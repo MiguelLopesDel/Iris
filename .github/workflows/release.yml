@@ -77,5 +77,13 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.profile }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.profile }}
+          # The layer cache lives in the registry, under one fixed tag per
+          # profile. The GitHub Actions cache was written every release under a
+          # new key and never read back: every release reinstalled the whole
+          # dependency stack (the CUDA image took 8-14 minutes), produced new
+          # layer digests, and so every server update downloaded 96-99% of the
+          # image even when no dependency changed; the 10 GB Actions cache
+          # filled up with copies nobody used. A cache hit reuses the layers
+          # themselves, so an update downloads only what changed.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.profile }}
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.profile }},mode=max,image-manifest=true,oci-mediatypes=true

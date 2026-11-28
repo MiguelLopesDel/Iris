@@ -117,3 +117,13 @@ def test_personal_and_secret_files_stay_out_of_locally_built_images() -> None:
     for entry in (".env", ".release-keys/", "*.jks", ".iris.local", ".iris-dev/",
                   "docker-compose.override.yml", "data/", "media/", "backups/"):
         assert entry in ignored, entry
+
+
+def test_release_images_reuse_their_layers_from_the_registry() -> None:
+    # The Actions cache was written under a new key every release and never
+    # read: every release rebuilt every layer, so every update downloaded the
+    # whole image. A registry cache under a fixed tag per profile is read back.
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "type=gha" not in workflow
+    assert "cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.profile }}" in workflow
+    assert "cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.profile }},mode=max" in workflow
