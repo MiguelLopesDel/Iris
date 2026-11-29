@@ -187,6 +187,27 @@ da interface de uma malha privada: `./scripts/server.sh listen <endereço>`. O g
 de instalação do servidor descreve o comando e os cuidados (tráfego em HTTP,
 ordem de subida da interface em relação ao Docker, `0.0.0.0`).
 
+## Endereço na rede local (app)
+
+Quando o celular chega ao servidor por uma VPN cuja criptografia roda no próprio
+aparelho, o túnel vira o limite da primeira sincronização. Em **Configurações →
+Conexão**, o campo opcional **Endereço na rede local** recebe o endereço do servidor
+na rede de casa (o servidor precisa escutar nessa interface, veja acima).
+
+- O endereço principal continua sendo a origem da sessão: o token é anexado para
+  ele, e o pedido só é desviado para o endereço local depois que o app confirma que
+  quem responde lá é o mesmo servidor. Num servidor pareado por código, isso é a
+  prova da chave de identidade, que exige HTTPS no endereço local. Num pareamento
+  antigo, é o `instance_id` do `/healthz` igual ao da sessão. Outra máquina no
+  endereço local nunca recebe o token.
+- A confirmação roda ao salvar, no início de cada sincronização e a cada troca de
+  rede. Se uma conexão ao endereço local falha, o mesmo pedido vai para o endereço
+  principal, e o desvio fica desligado até a próxima confirmação.
+- Ao salvar, o endereço local recebe a mesma política de conexão do principal
+  (consentimento de HTTP, modo de confiança, certificados fixados e chave de
+  identidade). Um endereço local em HTTP só funciona se o principal também tiver o
+  HTTP consentido.
+
 ## Pareamento por código
 
 Em vez de digitar o endereço e conferir certificados no celular, uma sessão do
@@ -251,7 +272,6 @@ subida em `<dados>/identity_key.pem`, legível só pelo usuário do servidor.
 
 ## Próximas etapas
 
-- **Troca automática de endereço:** hoje o pareamento escolhe um endereço. Com
-  vários (rede local em casa, malha ou endereço público fora), o app passaria a
-  usar o primeiro que responder em cada momento, mantendo a sessão, já que todos
-  pertencem ao mesmo servidor pareado.
+- **Troca automática de endereço:** o app já usa um endereço local configurado à
+  mão (acima). Falta o pareamento trazer os endereços do servidor, para que o app
+  escolha sozinho o primeiro que responder em cada momento.

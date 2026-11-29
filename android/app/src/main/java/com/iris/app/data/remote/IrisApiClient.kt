@@ -25,6 +25,7 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -76,6 +77,92 @@ class IrisApiClient(
         } else {
             chain.proceed(request)
         }
+    }
+
+    /** The server's home-network address, used only while it proves to be this server (#48). */
+    val localRoute = LocalRoute()
+
+    /**
+     * Runs after the token was attached for the main address: a request for it
+     * goes to the local address instead while the route is on. When the local
+     * address fails to answer, the same request goes to the main address and
+     * the route stays off until the next [checkLocalRoute].
+     */
+    private val localRouteInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val main = baseUrl.toHttpUrlOrNull()
+        val localUrl = main?.let { localRoute.rewrite(original.url, it) }
+        // A body that can be written only once could not be sent again to the main address.
+        if (localUrl == null || original.body?.isOneShot() == true) return@Interceptor chain.proceed(original)
+        try {
+            requireLocalIdentity(localUrl, main)
+            chain.withConnectTimeout(LOCAL_CONNECT_TIMEOUT_SECONDS.toInt(), TimeUnit.SECONDS)
+                .proceed(original.newBuilder().url(localUrl).build())
+        } catch (failure: IOException) {
+            if (chain.call().isCanceled()) throw failure
+            localRoute.turnOff()
+            chain.proceed(original)
+        }
+    }
+
+    /**
+     * Throws unless the server at the local address may receive this session's
+     * credentials. A server paired by code must prove its identity key there
+     * as it does at the main address (over HTTPS); an older pairing has only
+     * the instance id that [checkLocalRoute] compared.
+     */
+    private fun requireLocalIdentity(localUrl: okhttp3.HttpUrl, main: okhttp3.HttpUrl) {
+        val pinned = connectionSecurity.securityFor(ServerOrigin.of(main)).identityKeySha256 ?: return
+        if (!localUrl.isHttps) throw IOException("HTTPS required for paired server")
+        identityVerifier.requireIdentity(localUrl, pinned, credentialsStore?.serverInstanceId())
+    }
+
+    /**
+     * Saves [address] as the server's local network address (blank removes it).
+     * The local address gets the main address's connection policy (HTTP
+     * consent, trust mode, pinned certificates and identity key): it is the
+     * same server, reached another way.
+     */
+    fun setLocalAddress(address: String?) {
+        localRoute.configure(address)
+        val local = localRoute.configured ?: return
+        val main = baseUrl.toHttpUrlOrNull() ?: return
+        if (LocalRoute.sameOrigin(local, main)) return
+        val mainPolicy = connectionSecurity.securityFor(ServerOrigin.of(main))
+        connectionSecurity.update(ServerOrigin.of(local)) { mainPolicy }
+    }
+
+    /**
+     * Turns the local route on when the configured local address answers as the
+     * paired server, off otherwise. Blocking: call off the main thread, when a
+     * sync starts and when the network changes.
+     */
+    fun checkLocalRoute(): Boolean {
+        val local = localRoute.configured
+        val main = baseUrl.toHttpUrlOrNull()
+        val proven = local != null && main != null && !LocalRoute.sameOrigin(local, main) &&
+            runCatching { isSameServer(local, main) }.getOrDefault(false)
+        if (proven) localRoute.activate(local!!) else localRoute.turnOff()
+        return proven
+    }
+
+    private fun isSameServer(local: okhttp3.HttpUrl, main: okhttp3.HttpUrl): Boolean {
+        val instanceId = credentialsStore?.serverInstanceId()
+        if (connectionSecurity.securityFor(ServerOrigin.of(main)).identityKeySha256 != null) {
+            requireLocalIdentity(local, main)
+            return true
+        }
+        if (instanceId.isNullOrBlank()) return false
+        val request = Request.Builder().url(local.newBuilder().encodedPath("/healthz").query(null).build()).build()
+        val body = bareOkHttpClient.newBuilder()
+            .connectTimeout(LOCAL_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+            .newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return false
+                response.body?.string().orEmpty()
+            }
+        val health = json.decodeFromString<com.iris.app.data.model.HealthResponse>(body)
+        return health.instanceId == instanceId
     }
 
     private fun authInterceptor(expectedSessionIdentity: String?) = Interceptor { chain ->
@@ -237,9 +324,12 @@ class IrisApiClient(
         if (responseCount(response) >= 3) return@Authenticator null
 
         val currentBaseHttpUrl = baseUrl.toHttpUrlOrNull()
-        if (currentBaseHttpUrl == null ||
+        // A request the local route carried is for this same server.
+        val onLocalRoute = localRoute.carries(response.request.url)
+        if (currentBaseHttpUrl == null || (!onLocalRoute && (
             response.request.url.host != currentBaseHttpUrl.host ||
-            response.request.url.port != currentBaseHttpUrl.port
+                response.request.url.port != currentBaseHttpUrl.port
+            ))
         ) return@Authenticator null
 
         val initialCredentials = if (expectedSessionIdentity == null) null else {
@@ -333,6 +423,7 @@ class IrisApiClient(
         .addInterceptor(authInterceptor(expectedSessionIdentity))
         .addInterceptor(browsingTimeoutInterceptor)
         .addInterceptor(safeLoggingInterceptor)
+        .addInterceptor(localRouteInterceptor)
         .authenticator(tokenAuthenticator(expectedSessionIdentity))
         // Keep the same request concurrency limit as the browsing client.
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })
@@ -411,6 +502,8 @@ class IrisApiClient(
                     }
                 }
                 baseUrl = normalized
+                // The local address was proven for the previous server.
+                localRoute.turnOff()
                 cachedService = null
                 cachedServiceSessionIdentity = null
                 cachedBoundService = null
@@ -462,6 +555,8 @@ class IrisApiClient(
         const val IDENTITY_MISMATCH_CODE = 421
         /** A paired identity cannot protect credentials sent over cleartext HTTP. */
         const val HTTPS_REQUIRED_CODE = 426
+        /** A local address answers at once or not at all; waiting longer only delays the fallback. */
+        const val LOCAL_CONNECT_TIMEOUT_SECONDS = 3L
         /**
          * How every server response is decoded. Exposed so tests assert against
          * the real configuration instead of a copy that can drift from it —

@@ -36,6 +36,10 @@ import com.iris.app.data.remote.security.TrustMode
 
 data class SettingsUiState(
     val serverUrl: String = "",
+    /** The server's address on the home network, optional (#48). */
+    val localServerUrl: String = "",
+    /** Whether the local address is in use, once checked; null when unset or not checked. */
+    val localRouteInUse: Boolean? = null,
     val isTestingConnection: Boolean = false,
     val isServerOnline: Boolean? = null,
     val serverMode: String? = null,
@@ -103,7 +107,8 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             val currentUrl = settingsRepository.serverUrl.first()
-            _uiState.update { it.copy(serverUrl = currentUrl) }
+            val localUrl = settingsRepository.localServerUrl.first()
+            _uiState.update { it.copy(serverUrl = currentUrl, localServerUrl = localUrl) }
             if (currentUrl.isNotBlank()) testConnection()
         }
     }
@@ -118,14 +123,27 @@ class SettingsViewModel(
         }
     }
 
+    fun onLocalServerUrlChange(newUrl: String) {
+        _uiState.update { it.copy(localServerUrl = newUrl, localRouteInUse = null) }
+    }
+
     fun saveAndTestConnection() {
         val url = _uiState.value.serverUrl.trim()
         if (url.isBlank()) return
+        val localUrl = _uiState.value.localServerUrl.trim()
 
         viewModelScope.launch {
             settingsRepository.updateServerUrl(url)
             irisRepository.apiClient.updateBaseUrl(url)
+            settingsRepository.updateLocalServerUrl(localUrl)
             testConnection()
+            val inUse = if (localUrl.isEmpty()) null else withContext(Dispatchers.IO) {
+                irisRepository.apiClient.run {
+                    setLocalAddress(localUrl)
+                    checkLocalRoute()
+                }
+            }
+            _uiState.update { it.copy(localRouteInUse = inUse) }
         }
     }
 

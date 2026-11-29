@@ -641,6 +641,10 @@
     <string name="geo_east">E</string>
     <string name="geo_west">W</string>
     <string name="settings_server_url">Server URL</string>
+    <string name="settings_local_url">Local network address (optional)</string>
+    <string name="settings_local_url_help">At home, the app uses this address when it answers as this same server, bypassing the VPN.</string>
+    <string name="settings_local_route_on">Local network in use: the app reaches the server without the VPN.</string>
+    <string name="settings_local_route_off">The local address did not answer as this server from here; the app uses the main address.</string>
     <string name="settings_device_id">Device ID: %1$s…</string>
     <!-- server responses -->
     <string name="api_auth_required">Authentication required</string>
