@@ -17,7 +17,7 @@ from typing import Any
 _STANDARD_FIELDS = set(logging.makeLogRecord({}).__dict__)
 _EVENT_FIELDS = (
     "event", "request_id", "method", "path", "status_code", "duration_ms", "user_id", "device_id",
-    "phase", "phase_ms", "bytes", "item_count", "state",
+    "client", "phase", "phase_ms", "bytes", "item_count", "state",
 )
 
 
@@ -79,3 +79,20 @@ def configure_logging() -> None:
 def request_path(path: str) -> str:
     """Return a path safe to log; callers must never append query strings."""
     return path.split("?", 1)[0]
+
+
+def client_kind(user_agent: str | None) -> str:
+    """A coarse, non-identifying name for the program that sent a request.
+
+    Only the family is kept (the app, a browser, a script), never the version
+    string, which narrows down a device. Two clients loading the same thumbnail
+    at once look the same as one client loading it twice without it (#77).
+    """
+    agent = (user_agent or "").lower()
+    if agent.startswith("okhttp/"):
+        return "android"
+    if agent.startswith("mozilla/"):
+        return "browser"
+    if agent.startswith(("python-urllib/", "python-requests/", "python-httpx/", "curl/")):
+        return "script"
+    return "other" if agent else "none"
