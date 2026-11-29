@@ -16,7 +16,15 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from core import ai_jobs, ai_steps, instance_settings, model_migration
-from core.users_db import list_users, set_user_ai_enabled, user_ai_enabled
+from core.users_db import (
+    get_device,
+    list_users,
+    set_device_ai_paused,
+    set_user_ai_enabled,
+    set_user_ai_paused,
+    user_ai_enabled,
+    user_ai_paused,
+)
 
 router = APIRouter(tags=["ai-settings"])
 
@@ -62,7 +70,7 @@ def _workers(request: Request) -> list[dict]:
     conn = sqlite3.connect(path, timeout=10)
     try:
         rows = conn.execute(
-            """SELECT d.id, d.name, d.last_seen_at, u.username FROM devices d
+            """SELECT d.id, d.name, d.last_seen_at, u.username, d.ai_paused_at FROM devices d
                JOIN users u ON u.id = d.user_id
                WHERE d.platform = 'ai-worker' AND d.revoked_at IS NULL
                ORDER BY d.last_seen_at DESC"""
@@ -71,7 +79,7 @@ def _workers(request: Request) -> list[dict]:
         conn.close()
     now = time.time()
     workers = []
-    for device_id, name, last_seen_at, username in rows:
+    for device_id, name, last_seen_at, username, paused_at in rows:
         entry = activity.get(device_id, {})
         hours = max((now - entry.get("since", now)) / 3600, 1 / 60)
         workers.append({
@@ -80,6 +88,7 @@ def _workers(request: Request) -> list[dict]:
             "active": bool(entry) and now - entry.get("last_seen", 0) < 15 * 60,
             "done": entry.get("done", 0), "failed": entry.get("failed", 0),
             "per_hour": round(entry.get("done", 0) / hours) if entry else 0,
+            "paused": bool(paused_at),
         })
     return workers
 
@@ -100,6 +109,7 @@ async def admin_ai(request: Request):
                              "ai_enabled": user_ai_enabled(path, user.id), **counts})
         return {
             "mode": settings.mode,
+            "paused": settings.paused,
             "florence_ocr": settings.florence_ocr,
             "model_next": settings.model_next,
             "models_next": list(instance_settings.AI_NEXT_MODELS),
@@ -119,6 +129,7 @@ def _my_state(request: Request, user) -> dict:
     path = request.app.state.users_db_path
     settings = instance_settings.ai_settings(path)
     return {"enabled": user_ai_enabled(path, user.id), "mode": settings.mode,
+            "paused": user_ai_paused(path, user.id), "instance_paused": settings.paused,
             **_library_counts(user)}
 
 
@@ -236,3 +247,38 @@ async def redo_my_faces(request: Request):
         lambda conn: ai_steps.request(conn, ai_steps.FACES, None, priority=ai_steps.PRIORITY_LIBRARY),
     )
     return {"ok": True, "items": count}
+
+
+class PauseIn(BaseModel):
+    paused: bool
+
+
+@router.put("/api/me/ai/pause")
+async def pause_my_ai(request: Request, body: PauseIn):
+    """Pause or resume the processing of this account's photos; nothing is erased."""
+    user = _user(request)
+    await run_in_threadpool(set_user_ai_paused, request.app.state.users_db_path, user.id, body.paused)
+    return await run_in_threadpool(_my_state, request, user)
+
+
+@router.post("/api/me/ai/workers/{device_id}/pause")
+async def pause_my_worker(request: Request, device_id: str, body: PauseIn):
+    """Pause or resume one of this account's own processing computers."""
+    user = _user(request)
+    path = request.app.state.users_db_path
+    device = await run_in_threadpool(get_device, path, device_id)
+    if device is None or device.user_id != user.id:
+        raise HTTPException(404, "Computador não encontrado")
+    await run_in_threadpool(set_device_ai_paused, path, device_id, body.paused)
+    return {"ok": True, "paused": body.paused}
+
+
+@router.post("/api/admin/ai/workers/{device_id}/pause")
+async def pause_worker(request: Request, device_id: str, body: PauseIn):
+    """Pause or resume any processing computer of the instance."""
+    actor = _user(request)
+    if not actor.is_admin:
+        raise HTTPException(403, "Apenas administradores alteram a instalação")
+    if not await run_in_threadpool(set_device_ai_paused, request.app.state.users_db_path, device_id, body.paused):
+        raise HTTPException(404, "Computador não encontrado")
+    return {"ok": True, "paused": body.paused}

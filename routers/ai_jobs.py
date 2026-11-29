@@ -53,6 +53,16 @@ def _libraries(request: Request, actor) -> list:
     return [user for user in candidates if ai_policy.for_workers(path, user)]
 
 
+def _active_libraries(request: Request, actor, device_id: str) -> tuple[list, str]:
+    """The libraries to hand work from now, and why none if paused (ADR 0002, decision 3)."""
+    path = _users_db(request)
+    reason = ai_policy.worker_pause(path, device_id)
+    if reason:
+        return [], reason
+    libraries = [user for user in _libraries(request, actor) if not ai_policy.library_paused(path, user)]
+    return libraries, ""
+
+
 def _models(user) -> tuple[str, str]:
     """(model the worker must produce, migration target or "")."""
     target = model_migration.migration_target(user.db_path, user.model_name)
@@ -132,10 +142,11 @@ async def status(request: Request, captions: bool = False, steps: str = ""):
     _activity(request, device_id)
 
     def build():
-        libraries = _libraries(request, actor)
+        libraries, paused = _active_libraries(request, actor, device_id)
         settings = instance_settings.ai_settings(_users_db(request))
         body = {
             "mode": settings.mode,
+            "paused": paused,
             "libraries": len(libraries),
             # For a worker that writes captions, items that have AI but no
             # caption are work too (see claim).
@@ -175,7 +186,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
     _activity(request, device_id)
 
     def build():
-        libraries = _libraries(request, actor)
+        libraries, paused = _active_libraries(request, actor, device_id)
         captioning = captions and instance_settings.ai_settings(_users_db(request)).captions
         jobs: list[dict] = []
         if libraries:
@@ -198,7 +209,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
-                "options": _options(request)}
+                "options": _options(request), "paused": paused}
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:
             body["model_name"] = models.pop()

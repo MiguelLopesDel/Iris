@@ -28,8 +28,8 @@ import {
   removeSpaceMember,
   restoreSpaceItem,
   saveSpaceItem,
-} from './api.js?v=54';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=8';
+} from './api.js?v=55';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=9';
 
 const ROLE_LABELS = { viewer: 'Visualizador', contributor: 'Colaborador', manager: 'Gestor' };
 const CAN_ADD = new Set(['contributor', 'manager']);

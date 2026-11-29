@@ -51,6 +51,11 @@ TEXT_COLUMNS = (
 )
 INT_COLUMNS = ("width", "height", "schema_version")
 
+PAUSED = {
+    "instance": "O administrador pausou o processamento por IA: nenhuma foto nova até ele retomar.",
+    "computer": "Este computador está pausado no servidor: nenhuma foto nova até ser retomado.",
+}
+
 BATCH = 16
 FLUSH_EVERY = 300  # seconds
 # The indexer and the model libraries print a lot; a run shows one line per batch.
@@ -293,6 +298,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
         queue = int(body.get("pending", 0))
         _apply_server_options(body.get("options") or {})
         if not jobs:
+            if body.get("paused"):
+                log(PAUSED.get(body["paused"], "Processamento pausado no servidor."))
             return finish()
         started = time.monotonic()
 
