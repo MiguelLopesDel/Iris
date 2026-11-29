@@ -515,6 +515,9 @@ class IrisEngine:
     def rename_collection(self, collection_id: int, new_name: str) -> None:
         self.db.rename_collection(collection_id, new_name)
 
+    def set_collection_cover(self, collection_id: int, db_id: int | None) -> bool:
+        return self.db.set_collection_cover(collection_id, db_id)
+
     def delete_collection(self, collection_id: int) -> None:
         self.db.delete_collection(collection_id)
 

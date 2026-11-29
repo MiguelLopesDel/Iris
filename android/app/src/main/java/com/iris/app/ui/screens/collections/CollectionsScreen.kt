@@ -1,5 +1,12 @@
 package com.iris.app.ui.screens.collections
 
+import android.widget.Toast
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,6 +95,7 @@ fun CollectionsScreen(
     onDeviceFoldersClick: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.onShown() }
 
     Scaffold(
         topBar = {
@@ -159,6 +167,15 @@ fun CollectionMediaScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
+    // The item whose menu ("Usar como capa") is open.
+    var menuFor by remember { mutableStateOf<Int?>(null) }
+    val context = LocalContext.current
+    LaunchedEffect(uiState.message) {
+        uiState.message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.messageShown()
+        }
+    }
     val shouldLoadMore by remember {
         derivedStateOf {
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -257,11 +274,30 @@ fun CollectionMediaScreen(
                         items = uiState.members,
                         key = { it.index }
                     ) { record ->
-                        MediaCard(
-                            record = record,
-                            performanceMonitor = viewModel.performanceMonitor,
-                            onClick = { onMediaClick(record.index) }
-                        )
+                        Box {
+                            MediaCard(
+                                record = record,
+                                performanceMonitor = viewModel.performanceMonitor,
+                                onClick = { onMediaClick(record.index) },
+                                // Holding a photo of one's own album offers it as the cover.
+                                onLongClick = if (viewModel.canChooseCover && record.dbId != null) {
+                                    { menuFor = record.index }
+                                } else null
+                            )
+                            DropdownMenu(
+                                expanded = menuFor == record.index,
+                                onDismissRequest = { menuFor = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.album_use_as_cover)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                                    onClick = {
+                                        menuFor = null
+                                        viewModel.useAsCover(record)
+                                    }
+                                )
+                            }
+                        }
                     }
                     if (uiState.isLoadingMore) {
                         item(key = "loading-more") {

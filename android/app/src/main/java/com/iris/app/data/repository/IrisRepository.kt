@@ -275,6 +275,11 @@ class IrisRepository(
         moved
     }
 
+    suspend fun setCollectionCover(collectionId: Int, dbId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.setCollectionCover(collectionId, dbId)
+        Unit
+    }
+
     suspend fun renameRecord(idx: Int, name: String): Result<Unit> = runCatchingCancellable {
         apiClient.apiService.renameRecord(idx, name)
         Unit

@@ -673,4 +673,7 @@
     <string name="albums_pinned">Fixado</string>
     <string name="albums_mine">Meus álbuns</string>
     <string name="albums_more">Mais</string>
+    <string name="album_use_as_cover">Usar como capa</string>
+    <string name="album_cover_changed">Capa do álbum alterada</string>
+    <string name="album_cover_failed">Não foi possível alterar a capa</string>
 </resources>

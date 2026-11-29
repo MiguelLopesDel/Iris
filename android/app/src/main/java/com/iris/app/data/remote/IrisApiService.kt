@@ -166,6 +166,14 @@ interface IrisApiService {
         @Query("media_type") mediaType: String = "all"
     ): com.iris.app.data.model.TimelineResponse
 
+    /** Makes an item of the album its cover; dbId 0 goes back to the newest item. */
+    @FormUrlEncoded
+    @POST("api/collections/{id}/cover")
+    suspend fun setCollectionCover(
+        @Path("id") collectionId: Int,
+        @Field("db_id") dbId: Int
+    ): Map<String, Boolean>
+
     @FormUrlEncoded
     @POST("api/records/{idx}/rename")
     suspend fun renameRecord(

@@ -40,7 +40,9 @@ data class CollectionMediaUiState(
     val page: Int = 1,
     val totalPages: Int = 1,
     val totalRecords: Int = 0,
-    val error: String? = null
+    val error: String? = null,
+    /** A one-time note for the user ("Capa do álbum alterada"); cleared once shown. */
+    val message: String? = null
 ) {
     /**
      * Only with nothing to show: a later page that fails must not hide the
@@ -72,6 +74,16 @@ class CollectionsViewModel(
                 }
             }
         }
+    }
+
+    private var shownBefore = false
+
+    /**
+     * The tab came on screen. The first time the data is already loading; on
+     * a return it reloads quietly, so a cover chosen inside an album shows.
+     */
+    fun onShown() {
+        if (shownBefore) loadData() else shownBefore = true
     }
 
     fun setTab(tab: Int) {
@@ -224,6 +236,29 @@ class CollectionMediaViewModel(
             collectionName = "",
             error = "AUTH_REQUIRED",
         )
+    }
+
+    /** Only a person's own album has a cover to choose: not a smart album or a kind of document. */
+    val canChooseCover: Boolean get() = collectionId > 0 && documentKind == null && smartAlbum == null
+
+    /** "Usar como capa": the album shows [record] as its cover from now on. */
+    fun useAsCover(record: MediaRecord) {
+        val dbId = record.dbId ?: return
+        if (!canChooseCover) return
+        viewModelScope.launch {
+            val result = repository.setCollectionCover(collectionId, dbId)
+            _uiState.update {
+                it.copy(
+                    message = appString(
+                        if (result.isSuccess) R.string.album_cover_changed else R.string.album_cover_failed
+                    )
+                )
+            }
+        }
+    }
+
+    fun messageShown() {
+        _uiState.update { it.copy(message = null) }
     }
 
     fun onFirstContentDrawn() {

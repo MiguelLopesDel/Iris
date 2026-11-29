@@ -2895,6 +2895,16 @@ async def rename_collection(col_id: int, name: str = Form(...)):
         return {"ok": True}
 
 
+@app.post("/api/collections/{col_id}/cover", response_model=OkOut)
+async def set_collection_cover(col_id: int, db_id: int = Form(0)):
+    """Make an item of the album its cover; ``db_id=0`` goes back to the newest item."""
+    backend = _get_backend()
+    with trace("api.collections.cover"):
+        if not backend.set_collection_cover(col_id, db_id or None):
+            raise HTTPException(status_code=400, detail="O item não está neste álbum")
+        return {"ok": True}
+
+
 @app.post("/api/collections/{col_id}/delete", response_model=OkOut)
 async def delete_collection(col_id: int):
     backend = _get_backend()

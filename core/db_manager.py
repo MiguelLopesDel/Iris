@@ -3,6 +3,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from core.indexer_db import ensure_collection_cover_column
+
 
 class DatabaseManager:
     """Manages SQLite connections with thread-local persistence and WAL mode."""
@@ -74,17 +76,41 @@ class DatabaseManager:
         if not self.db_path.exists() or not self.has_collections_tables():
             return []
         conn = self.get_connection()
+        ensure_collection_cover_column(conn)
+        # The chosen cover while it is still in the album; otherwise the newest item.
         rows = conn.execute(
             """
             SELECT c.id, c.name, c.description, COUNT(mc.meme_id) AS count,
-                   MAX(mc.meme_id) AS cover_db_id
+                   COALESCE(
+                       (SELECT chosen.meme_id FROM media_collections chosen
+                        WHERE chosen.collection_id = c.id AND chosen.meme_id = c.cover_meme_id),
+                       MAX(mc.meme_id)
+                   ) AS cover_db_id,
+                   c.cover_meme_id IS NOT NULL AS cover_chosen
             FROM collections c
             LEFT JOIN media_collections mc ON mc.collection_id = c.id
             GROUP BY c.id
             ORDER BY c.name
             """
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [{**dict(row), "cover_chosen": bool(row["cover_chosen"])} for row in rows]
+
+    def set_collection_cover(self, collection_id: int, db_id: int | None) -> bool:
+        """Make ``db_id`` the album's cover; None goes back to the newest item.
+
+        False when the item is not in the album: a cover from outside it
+        would show something the album does not hold.
+        """
+        conn = self.get_connection()
+        ensure_collection_cover_column(conn)
+        if db_id is not None and conn.execute(
+            "SELECT 1 FROM media_collections WHERE collection_id = ? AND meme_id = ?",
+            (collection_id, db_id),
+        ).fetchone() is None:
+            return False
+        conn.execute("UPDATE collections SET cover_meme_id = ? WHERE id = ?", (db_id, collection_id))
+        conn.commit()
+        return True
 
     def create_collection(self, name: str, description: str = "") -> int:
         import datetime as _dt

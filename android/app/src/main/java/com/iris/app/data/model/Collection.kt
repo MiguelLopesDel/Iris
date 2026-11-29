@@ -11,7 +11,9 @@ data class IrisCollection(
     @SerialName("name") val name: String = "",
     @SerialName("count") val count: Int = 0,
     /** The most recently added item's thumbnail; empty for an empty album or an older server. */
-    @SerialName("cover_url") val coverUrl: String = ""
+    @SerialName("cover_url") val coverUrl: String = "",
+    /** Whether a person chose the cover; otherwise it is the newest item. */
+    @SerialName("cover_chosen") val coverChosen: Boolean = false
 )
 
 /**

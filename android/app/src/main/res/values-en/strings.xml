@@ -673,4 +673,7 @@
     <string name="albums_pinned">Pinned</string>
     <string name="albums_mine">My albums</string>
     <string name="albums_more">More</string>
+    <string name="album_use_as_cover">Use as cover</string>
+    <string name="album_cover_changed">Album cover changed</string>
+    <string name="album_cover_failed">Couldn\'t change the cover</string>
 </resources>
