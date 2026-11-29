@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from pathlib import Path
 
 from core.embedding_models import DEFAULT_MODEL, resolve_embedding_model
@@ -95,6 +96,12 @@ def init_users_db(path: Path) -> None:
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_devices_user_id ON devices(user_id)")
+        # The refresh token a rotation replaced and when: see exchange_device_refresh_token.
+        device_columns = {row[1] for row in conn.execute("PRAGMA table_info(devices)")}
+        if "previous_refresh_token_hash" not in device_columns:
+            conn.execute("ALTER TABLE devices ADD COLUMN previous_refresh_token_hash TEXT")
+        if "refresh_rotated_at" not in device_columns:
+            conn.execute("ALTER TABLE devices ADD COLUMN refresh_rotated_at TEXT")
         # Per-account preferences that are the account owner's to decide.
         conn.execute(
             """
@@ -370,13 +377,68 @@ def get_device(path: Path, device_id: str) -> IrisDevice | None:
     return _device_from_row(row) if row else None
 
 
-def rotate_device_refresh_token(path: Path, device_id: str, token_hash: str) -> bool:
+# How long the refresh token a rotation replaced is still accepted. A device
+# whose rotation response was lost (it timed out while the server was slow, the
+# network changed) still holds that token and retries with it; refusing it
+# signed the device out. Okta allows up to 60 s; a phone may retry only on its
+# next request, so this is a little longer.
+REFRESH_REUSE_GRACE_SECONDS = 120
+
+
+class RefreshExchange(Enum):
+    ROTATED = "rotated"
+    #: The replaced token, presented after the grace period: a copy of it is in
+    #: someone else's hands, so the device is revoked (RFC 9700, section 4.14.2).
+    REUSED = "reused"
+    INVALID = "invalid"
+
+
+def exchange_device_refresh_token(
+    path: Path,
+    device_id: str,
+    presented_hash: str,
+    new_hash: str,
+    *,
+    grace_seconds: int = REFRESH_REUSE_GRACE_SECONDS,
+) -> RefreshExchange:
+    """Replace a device's refresh token with ``new_hash`` if ``presented_hash`` may be exchanged.
+
+    One write transaction, each step a compare-and-set: two concurrent
+    exchanges of the same token cannot both see it as current.
+
+    - The current token: rotate, remembering it as the previous one.
+    - The previous token within the grace period after its rotation: issue a
+      new token again. The rotation time is kept, so the grace period does
+      not restart.
+    - The previous token after the grace period: revoke the device.
+    """
+    _ensure_schema(path)
+    now = datetime.now(UTC)
+    threshold = (now - timedelta(seconds=grace_seconds)).isoformat()
     with _connect(path) as conn:
-        cursor = conn.execute(
-            "UPDATE devices SET refresh_token_hash = ?, last_seen_at = ? WHERE id = ? AND revoked_at IS NULL",
-            (token_hash, now_iso(), device_id),
+        rotated = conn.execute(
+            "UPDATE devices SET previous_refresh_token_hash = refresh_token_hash, refresh_rotated_at = ?, "
+            "refresh_token_hash = ?, last_seen_at = ? "
+            "WHERE id = ? AND revoked_at IS NULL AND refresh_token_hash = ?",
+            (now.isoformat(), new_hash, now.isoformat(), device_id, presented_hash),
         )
-    return cursor.rowcount == 1
+        if rotated.rowcount == 1:
+            return RefreshExchange.ROTATED
+        retried = conn.execute(
+            "UPDATE devices SET refresh_token_hash = ?, last_seen_at = ? "
+            "WHERE id = ? AND revoked_at IS NULL AND previous_refresh_token_hash = ? AND refresh_rotated_at >= ?",
+            (new_hash, now.isoformat(), device_id, presented_hash, threshold),
+        )
+        if retried.rowcount == 1:
+            return RefreshExchange.ROTATED
+        reused = conn.execute(
+            "UPDATE devices SET revoked_at = ?, token_version = token_version + 1 "
+            "WHERE id = ? AND revoked_at IS NULL AND previous_refresh_token_hash = ?",
+            (now.isoformat(), device_id, presented_hash),
+        )
+        if reused.rowcount == 1:
+            return RefreshExchange.REUSED
+    return RefreshExchange.INVALID
 
 
 def touch_device(path: Path, device_id: str, *, min_interval_seconds: int = 300) -> None:

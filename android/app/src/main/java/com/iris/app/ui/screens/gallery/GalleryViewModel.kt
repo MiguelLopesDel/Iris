@@ -625,16 +625,20 @@ class GalleryViewModel(
                         "SERVER_OFFLINE"
                     else -> rawMsg.ifBlank { appString(R.string.gallery_error_load_library) }
                 }
-                if (errorMsg == "AUTH_REQUIRED") {
-                    repository.logoutDevice()
+                if (errorMsg == "AUTH_REQUIRED" && currentSessionKey() == null) {
+                    // The server ended the session: the token authenticator already
+                    // cleared the credentials when it refused the refresh.
                     requireLoginAndClearCatalog()
                     return@onFailure
                 }
+                // A 401 with the session still stored: the refresh did not get through
+                // this time (timeout, network). Signing out here lost a valid session.
+                val shownError = if (errorMsg == "AUTH_REQUIRED") appString(R.string.gallery_error_load_library) else errorMsg
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        error = errorMsg,
+                        error = shownError,
                         offlineReason = if (errorMsg == "SERVER_OFFLINE") offlineReason(ex) else null,
                     )
                 }
