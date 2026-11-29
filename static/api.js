@@ -116,6 +116,14 @@ export async function redoMyFaces() {
   return apiJson('POST', '/api/me/ai/faces/redo', {});
 }
 
+export async function setMyAiPaused(paused) {
+  return apiJson('PUT', '/api/me/ai/pause', { paused });
+}
+
+export async function setWorkerPaused(deviceId, paused) {
+  return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/pause`, { paused });
+}
+
 export async function forgetWorkerResults(deviceId) {
   return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/forget`, {});
 }

@@ -494,6 +494,8 @@
         <p class="system-hint">A IA analisa cada foto para você poder buscar pelo conteúdo ("cachorro na praia"),
           achar o texto que aparece nas imagens, separar documentos e reconhecer pessoas.</p>
         <label class="switch-row"><input type="checkbox" id="my-ai-enabled"><span class="switch-control"></span><span>Analisar minhas fotos com IA</span></label>
+        <label class="switch-row"><input type="checkbox" id="my-ai-paused"><span class="switch-control"></span><span>Pausar por enquanto</span></label>
+        <p id="my-ai-pause-note" class="system-hint" hidden></p>
         <p id="my-ai-where" class="system-hint"></p>
         <p id="my-ai-counts" class="system-hint"></p>
         <details class="settings-more">
@@ -718,6 +720,15 @@
         <p id="ai-server-warning" class="system-warning" hidden>Este servidor está sem os modelos de IA carregados
           (<code>IRIS_LOAD_MODEL=0</code>): no modo "Neste servidor", nada seria analisado.</p>
         <div class="system-form-grid">
+          <label>Processamento
+            <select data-setting="ai_paused">
+              <option value="off">Em andamento</option>
+              <option value="on">Pausado — os computadores param de receber fotos; nada se perde</option>
+            </select>
+            <small class="instance-source" data-source-for="ai_paused"></small>
+            <small class="system-hint">Retomar continua de onde parou. Vale para os computadores de processamento; no modo
+              "Neste servidor" as fotos são analisadas ao chegar, e para parar é preciso escolher "Desligado".</small>
+          </label>
           <label>Leitura do texto nas imagens
             <select data-setting="ai_florence_ocr">
               <option value="on">Reforçada — melhor em memes e prints</option>
@@ -1009,7 +1020,7 @@
 
 <div id="toast-container"></div>
 
-<script type="module" src="/static/app.js?v=95"></script>
+<script type="module" src="/static/app.js?v=96"></script>
 
 </body>
 </html>

@@ -3,8 +3,10 @@
    Biblioteca and Administração; the side navigation jumps between them
    without touching the URL hash (which picks the app's tab). */
 
-import { escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, redoMyFaces, setMyAi } from './api.js?v=54';
-import { confirmModal, toast } from './ui.js?v=8';
+import {
+  escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, redoMyFaces, setMyAi, setMyAiPaused, setWorkerPaused,
+} from './api.js?v=55';
+import { confirmModal, toast } from './ui.js?v=9';
 
 // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -86,6 +88,15 @@ function renderMyAi(state) {
   document.getElementById('my-ai-counts').textContent = state.items
     ? `${number(analysed)} de ${number(state.items)} fotos e vídeos já analisados.`
     : '';
+  const paused = document.getElementById('my-ai-paused');
+  paused.checked = !!state.paused;
+  paused.disabled = !state.enabled;
+  const note = document.getElementById('my-ai-pause-note');
+  const waiting = number(state.without_ai);
+  note.hidden = !(state.enabled && (state.paused || state.instance_paused));
+  note.textContent = state.paused
+    ? `Pausado: ${waiting} fotos e vídeos esperam. Ao retomar, a análise continua de onde parou.`
+    : `O administrador pausou a análise neste servidor: ${waiting} fotos e vídeos esperam.`;
 }
 
 let myAiBound = false;
@@ -111,6 +122,17 @@ export async function loadMyAi() {
       status.textContent = enabled ? 'Análise ligada.' : 'Análise desligada. O que já foi extraído continua guardado.';
     } catch (error) {
       event.target.checked = !enabled;
+      status.textContent = `Erro: ${error.message}`;
+    }
+  });
+  document.getElementById('my-ai-paused').addEventListener('change', async (event) => {
+    const paused = event.target.checked;
+    status.textContent = 'Salvando...';
+    try {
+      renderMyAi(await setMyAiPaused(paused));
+      status.textContent = paused ? 'Pausado. Nada foi apagado.' : 'Retomado.';
+    } catch (error) {
+      event.target.checked = !paused;
       status.textContent = `Erro: ${error.message}`;
     }
   });
@@ -178,10 +200,12 @@ function renderWorkers(workers) {
   list.innerHTML = workers.map((worker) => `
     <li class="device-row">
       <span class="device-name">${escapeHtml(worker.name)}
-        <span class="device-badge">${worker.active ? 'trabalhando' : 'parado'}</span></span>
+        <span class="device-badge">${worker.paused ? 'pausado' : worker.active ? 'trabalhando' : 'parado'}</span></span>
       <span class="device-meta">conta ${escapeHtml(worker.account)} · visto ${escapeHtml(when(worker.last_seen_at))}
         ${worker.done ? ` · ${number(worker.done)} feitos desde que o servidor ligou (${number(worker.per_hour)}/h)` : ''}
         ${worker.failed ? ` · ${number(worker.failed)} com falha` : ''}</span>
+      <button type="button" class="btn btn-subtle" data-pause-worker="${escapeHtml(worker.id)}"
+        data-paused="${worker.paused ? '1' : ''}">${worker.paused ? 'Retomar' : 'Pausar'}</button>
       <button type="button" class="btn btn-subtle btn-danger" data-forget-worker="${escapeHtml(worker.id)}"
         data-worker-name="${escapeHtml(worker.name)}">Apagar o que processou</button>
     </li>`).join('');
@@ -192,6 +216,18 @@ function bindWorkerActions() {
   if (list.dataset.bound) return;
   list.dataset.bound = '1';
   list.addEventListener('click', async (event) => {
+    const pause = event.target.closest('[data-pause-worker]');
+    if (pause) {
+      pause.disabled = true;
+      try {
+        await setWorkerPaused(pause.dataset.pauseWorker, !pause.dataset.paused);
+        await loadAdminAi();
+      } catch (error) {
+        pause.disabled = false;
+        toast(`Erro: ${error.message}`, 'error');
+      }
+      return;
+    }
     const button = event.target.closest('[data-forget-worker]');
     if (!button) return;
     const ok = await confirmModal(

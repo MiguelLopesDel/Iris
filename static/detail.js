@@ -18,9 +18,9 @@ import {
   redoMyItem,
   setFavorite,
   trashRecords,
-} from './api.js?v=54';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=8';
-import { pickPersonModal } from './persons.js?v=12';
+} from './api.js?v=55';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=9';
+import { pickPersonModal } from './persons.js?v=13';
 
 const modal = document.getElementById('detail-modal');
 const stageMedia = document.getElementById('detail-media');

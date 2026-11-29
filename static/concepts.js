@@ -15,8 +15,8 @@ import {
   rejectConceptMedia,
   updateConcept,
   mediaUrl,
-} from './api.js?v=54';
-import { confirmModal, toast } from './ui.js?v=8';
+} from './api.js?v=55';
+import { confirmModal, toast } from './ui.js?v=9';
 
 var wizardStep = 0;
 var wizardData = {};

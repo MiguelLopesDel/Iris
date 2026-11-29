@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from core import instance_settings
-from core.users_db import user_ai_enabled
+from core.users_db import device_ai_paused, user_ai_enabled, user_ai_paused
 
 
 def on_server(users_db_path: Path, user, load_model: bool) -> bool:
@@ -20,6 +20,24 @@ def on_server(users_db_path: Path, user, load_model: bool) -> bool:
     if instance_settings.ai_settings(users_db_path).mode != "server":
         return False
     return user_ai_enabled(users_db_path, user.id)
+
+
+def worker_pause(users_db_path: Path, device_id: str) -> str:
+    """Why this processing computer gets no new work now: "instance", "computer", or ""."""
+    if instance_settings.ai_settings(users_db_path).paused:
+        return "instance"
+    if device_ai_paused(users_db_path, device_id):
+        return "computer"
+    return ""
+
+
+def library_paused(users_db_path: Path, user) -> bool:
+    """Whether the account paused the processing of its photos.
+
+    A pause stops handing out new work; a result for work already handed out
+    is still accepted, so nothing computed is lost.
+    """
+    return user_ai_paused(users_db_path, user.id)
 
 
 def for_workers(users_db_path: Path, user) -> bool:

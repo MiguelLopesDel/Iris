@@ -102,6 +102,9 @@ def init_users_db(path: Path) -> None:
             conn.execute("ALTER TABLE devices ADD COLUMN previous_refresh_token_hash TEXT")
         if "refresh_rotated_at" not in device_columns:
             conn.execute("ALTER TABLE devices ADD COLUMN refresh_rotated_at TEXT")
+        # A processing computer paused by its owner or an administrator.
+        if "ai_paused_at" not in device_columns:
+            conn.execute("ALTER TABLE devices ADD COLUMN ai_paused_at TEXT")
         # Per-account preferences that are the account owner's to decide.
         conn.execute(
             """
@@ -466,6 +469,44 @@ def list_devices(path: Path, user_id: int) -> list[IrisDevice]:
     with _connect(path) as conn:
         rows = conn.execute("SELECT * FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC", (user_id,)).fetchall()
     return [_device_from_row(row) for row in rows]
+
+
+def set_device_ai_paused(path: Path, device_id: str, paused: bool) -> bool:
+    """Pause or resume one processing computer. False when there is no such device."""
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        cursor = conn.execute(
+            "UPDATE devices SET ai_paused_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (now_iso() if paused else None, device_id),
+        )
+    return cursor.rowcount == 1
+
+
+def device_ai_paused(path: Path, device_id: str) -> bool:
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        row = conn.execute("SELECT ai_paused_at FROM devices WHERE id = ?", (device_id,)).fetchone()
+    return bool(row and row[0])
+
+
+def user_ai_paused(path: Path, user_id: int) -> bool:
+    """Whether this account paused the processing of its photos (off by default)."""
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        row = conn.execute(
+            "SELECT value FROM user_settings WHERE user_id = ? AND key = 'ai_paused'", (user_id,)
+        ).fetchone()
+    return row is not None and row[0] == "on"
+
+
+def set_user_ai_paused(path: Path, user_id: int, paused: bool) -> None:
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        conn.execute(
+            """INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, 'ai_paused', ?, ?)
+               ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+            (user_id, "on" if paused else "off", now_iso()),
+        )
 
 
 def user_ai_enabled(path: Path, user_id: int) -> bool:
