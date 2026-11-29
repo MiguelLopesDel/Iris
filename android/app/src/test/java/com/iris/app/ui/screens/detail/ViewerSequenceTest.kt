@@ -45,4 +45,29 @@ class ViewerSequenceTest {
             ViewerSequence.around(device),
         )
     }
+
+    @Test
+    fun `a viewer restored after process death opens on its item, not the saved page`() {
+        // Process death: the grid's sequence is gone, the saved state is not.
+        ViewerSequence.set(emptyList())
+        val start = ViewerItem.Server(88)
+
+        val sequence = ViewerSequence.around(start)
+        // The item the user had swiped to belonged to the lost sequence.
+        val page = ViewerSequence.pageOf(sequence, savedKey = ViewerItem.Server(91).key, start = start)
+
+        assertEquals(listOf(start), sequence)
+        assertEquals(0, page)
+    }
+
+    @Test
+    fun `a viewer recreated with its sequence returns to the item it was on`() {
+        ViewerSequence.set(server(7, 3, 9))
+        val start = ViewerItem.Server(3)
+
+        val sequence = ViewerSequence.around(start)
+
+        assertEquals(2, ViewerSequence.pageOf(sequence, savedKey = ViewerItem.Server(9).key, start = start))
+        assertEquals(1, ViewerSequence.pageOf(sequence, savedKey = start.key, start = start))
+    }
 }
