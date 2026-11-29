@@ -70,9 +70,13 @@ jobs:
           "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "${KEY_ALIAS:-iris}" \
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
             --out "$apk" app-release-unsigned.apk
+          # Every signer's certificate, one line each once repeated ones are merged.
+          # The prefix changed with build-tools 37 ("Signer #1" became
+          # "V3.0 Signer:"), so only the part after it is matched. A second,
+          # different certificate leaves two lines, and the check fails.
           cert="$("$tools/apksigner" verify --print-certs "$apk" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-          [ "$cert" = "$EXPECTED_CERT_SHA256" ] || {
+            | sed -n 's/^.*[Ss]igner.* certificate SHA-256 digest: //p' | sort -u)"
+          [ -n "$cert" ] && [ "$cert" = "$EXPECTED_CERT_SHA256" ] || {
             echo "Signed with an unexpected certificate ($cert); not publishing." >&2
             exit 1
           }
