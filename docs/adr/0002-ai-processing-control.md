@@ -141,9 +141,10 @@ limit stays.
 
 1. Results from workers: producer recorded, member AI kept out of shared
    spaces, face thumbnails re-encoded, per-account limits. It applies to the
-   workers that exist today.
-2. Steps per item, tiers, redo of an item or a step, and the faces backfill.
-3. Pause and resume, separate from consent and erasure.
+   workers that exist today (#177).
+2. Steps per item, tiers, redo of an item or a step, and the faces backfill
+   (#178).
+3. Pause and resume, separate from consent and erasure (#179).
 4. Members' own workers independent of the instance mode, accepted by the
-   administrator.
-5. Face grouping consent, on by default.
+   administrator (#180).
+5. Face grouping consent, on by default (#181).
