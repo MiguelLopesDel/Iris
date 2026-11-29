@@ -105,7 +105,7 @@ from core.index_rebuild import rebuild_indexes_in_background
 from core.indexer_db import init_db
 from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
-from core.observability import configure_logging, request_path
+from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate
 from core.record_catalog import RecordCatalog
@@ -1108,6 +1108,7 @@ async def log_request(request: Request, call_next):
                 # Which paired device asked (an opaque id; none for the web), to tell
                 # one client loading twice from two clients loading the same thing.
                 "device_id": getattr(request.state, "iris_device_id", None),
+                "client": client_kind(request.headers.get("user-agent")),
             },
         )
     return response
