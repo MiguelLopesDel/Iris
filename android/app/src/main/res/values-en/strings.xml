@@ -410,7 +410,6 @@
     <string name="folder_stickers">Stickers</string>
     <!-- common (media kinds) -->
     <string name="common_clear">Clear</string>
-    <string name="common_images">Images</string>
     <string name="common_videos">Videos</string>
     <string name="common_today">Today</string>
     <string name="common_yesterday">Yesterday</string>
@@ -676,4 +675,18 @@
     <string name="album_use_as_cover">Use as cover</string>
     <string name="album_cover_changed">Album cover changed</string>
     <string name="album_cover_failed">Couldn\'t change the cover</string>
+    <string name="search_tuning">Search settings</string>
+    <string name="search_filters_clear">Clear</string>
+    <string name="search_filters_apply">Show results</string>
+    <string name="search_filters_period">Period</string>
+    <string name="search_filters_location">Place</string>
+    <string name="search_filters_source">Source</string>
+    <string name="search_filters_person">People</string>
+    <string name="search_filters_more">More…</string>
+    <string name="search_period_this_month">This month</string>
+    <string name="search_period_this_year">This year</string>
+    <string name="search_period_choose">Choose…</string>
+    <string name="search_period_since">Since %1$s</string>
+    <string name="search_period_until">Until %1$s</string>
+    <string name="search_no_results_filters">Nothing matches these filters. Try removing one.</string>
 </resources>

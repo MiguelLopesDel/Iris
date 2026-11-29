@@ -1,5 +1,9 @@
 package com.iris.app.ui.screens.search
 
+import com.iris.app.data.model.SearchFilters
+import com.iris.app.ui.screens.gallery.GalleryMediaType
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -200,7 +204,7 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                     ) {
                         Icon(
                             imageVector = Icons.Default.Tune,
-                            contentDescription = stringResource(R.string.search_filters),
+                            contentDescription = stringResource(R.string.search_tuning),
                             tint = if (uiState.showFilters) IrisOnAccent else IrisTextSoft
                         )
                     }
@@ -231,50 +235,45 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 }
             }
 
-            // Media type filters row
+            // Filtros (period, place, origin, person) and the kind of media.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilterChip(
-                    selected = uiState.mediaType == "all",
-                    onClick = { viewModel.setMediaType("all") },
-                    label = { Text(stringResource(R.string.common_all)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = IrisAccent,
-                        selectedLabelColor = IrisOnAccent
-                    )
-                )
-                FilterChip(
-                    selected = uiState.mediaType == "image",
-                    onClick = { viewModel.setMediaType("image") },
-                    label = { Text(stringResource(R.string.common_images)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = IrisAccent,
-                        selectedLabelColor = IrisOnAccent
-                    )
-                )
-                FilterChip(
-                    selected = uiState.mediaType == "video",
-                    onClick = { viewModel.setMediaType("video") },
-                    label = { Text(stringResource(R.string.common_videos)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = IrisAccent,
-                        selectedLabelColor = IrisOnAccent
-                    )
-                )
-
-                if (uiState.results.isNotEmpty()) {
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = countPluralResource(R.plurals.search_result_count, uiState.total, uiState.total),
-                        fontSize = 12.sp,
-                        color = IrisTextSoft,
-                        modifier = Modifier.align(Alignment.CenterVertically)
+                SearchFiltersButton(activeCount = uiState.filters.activeCount, onClick = viewModel::openFilterPanel)
+                GalleryMediaType.entries.forEach { type ->
+                    FilterChip(
+                        selected = uiState.mediaType == type.value,
+                        onClick = { viewModel.setMediaType(type.value) },
+                        label = { Text(stringResource(type.label)) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = IrisAccent,
+                            selectedLabelColor = IrisOnAccent
+                        )
                     )
                 }
+            }
+            ActiveFilterChips(filters = uiState.filters, onChange = viewModel::applyFilters)
+            if (uiState.results.isNotEmpty()) {
+                Text(
+                    text = countPluralResource(R.plurals.search_result_count, uiState.total, uiState.total),
+                    fontSize = 12.sp,
+                    color = IrisTextSoft,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+
+            if (uiState.showFilterPanel) {
+                SearchFiltersSheet(
+                    current = uiState.filters,
+                    facets = uiState.facets,
+                    persons = uiState.persons,
+                    onApply = viewModel::applyFilters,
+                    onDismiss = viewModel::closeFilterPanel
+                )
             }
 
             // Results area
@@ -318,9 +317,13 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 uiState.results.isEmpty() -> {
                     EmptyState(
                         title = stringResource(R.string.search_no_results_title),
-                        message = stringResource(R.string.search_no_results_message, uiState.query),
+                        message = if (uiState.query.isBlank()) stringResource(R.string.search_no_results_filters)
+                            else stringResource(R.string.search_no_results_message, uiState.query),
                         actionLabel = stringResource(R.string.common_clear_search),
-                        onAction = { viewModel.onQueryChange("") }
+                        onAction = {
+                            if (uiState.query.isBlank()) viewModel.applyFilters(SearchFilters())
+                            else viewModel.onQueryChange("")
+                        }
                     )
                 }
 

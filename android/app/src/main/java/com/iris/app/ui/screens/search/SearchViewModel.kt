@@ -1,5 +1,9 @@
 package com.iris.app.ui.screens.search
 
+import com.iris.app.data.model.SearchResponse
+import com.iris.app.data.model.SearchFilters
+import com.iris.app.data.model.SearchFacets
+import com.iris.app.data.model.Person
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -38,8 +42,17 @@ data class SearchUiState(
     val total: Int = 0,
     val isSearching: Boolean = false,
     val error: String? = null,
-    val hasSearched: Boolean = false
+    val hasSearched: Boolean = false,
+    /** Period, place, origin and person; they narrow the search, or list the library without text. */
+    val filters: SearchFilters = SearchFilters(),
+    val showFilterPanel: Boolean = false,
+    /** What the panel offers; null until it is first opened. */
+    val facets: SearchFacets? = null,
+    val persons: List<Person> = emptyList()
 ) {
+    /** A search runs with text or, without it, with at least one filter. */
+    val canSearch: Boolean get() = query.trim().length >= MIN_QUERY_LENGTH || !filters.isEmpty
+
     /**
      * The state right after the query is edited. A search still running for
      * the old text is cancelled, so it must stop showing as running: nothing
@@ -105,6 +118,11 @@ class SearchViewModel(
     fun onQueryChange(newQuery: String) {
         searchJob.cancel()
         _uiState.update { it.withQuery(newQuery) }
+        // Clearing the text with filters on lists what the filters keep.
+        if (newQuery.isBlank() && !_uiState.value.filters.isEmpty) {
+            performSearch()
+            return
+        }
         if (newQuery.trim().length >= SearchUiState.MIN_QUERY_LENGTH) {
             searchJob.launch(viewModelScope) {
                 delay(400) // Debounce typing
@@ -122,8 +140,33 @@ class SearchViewModel(
 
     fun setMediaType(type: String) {
         _uiState.update { it.copy(mediaType = type) }
-        if (_uiState.value.query.isNotBlank()) {
+        if (_uiState.value.canSearch) {
             performSearch()
+        }
+    }
+
+    fun openFilterPanel() {
+        _uiState.update { it.copy(showFilterPanel = true) }
+        if (_uiState.value.facets != null) return
+        viewModelScope.launch {
+            val facets = repository.getSearchFacets().getOrNull()
+            val persons = repository.getPersons().getOrDefault(emptyList()).filter { it.name.isNotBlank() }
+            _uiState.update { it.copy(facets = facets ?: SearchFacets(), persons = persons) }
+        }
+    }
+
+    fun closeFilterPanel() {
+        _uiState.update { it.copy(showFilterPanel = false) }
+    }
+
+    /** The panel's "Ver resultados", or removing one filter's chip. */
+    fun applyFilters(filters: SearchFilters) {
+        _uiState.update { it.copy(filters = filters, showFilterPanel = false) }
+        if (_uiState.value.canSearch) {
+            performSearch()
+        } else {
+            searchJob.cancel()
+            _uiState.update { it.copy(results = emptyList(), total = 0, hasSearched = false, isSearching = false) }
         }
     }
 
@@ -166,24 +209,35 @@ class SearchViewModel(
 
     fun performSearch() {
         val q = _uiState.value.query.trim()
-        if (q.isBlank()) return
+        val filters = _uiState.value.filters
+        if (q.isBlank() && filters.isEmpty) return
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
 
         searchJob.launch(viewModelScope) {
             _uiState.update { it.copy(isSearching = true, error = null) }
 
-            val result = when (_uiState.value.mode) {
-                SearchMode.SEMANTIC -> repository.searchText(
+            val result = when {
+                // No text: what the filters keep, newest first, like the gallery.
+                q.isBlank() -> repository.getRecords(
+                    page = 1,
+                    perPage = FILTERED_PAGE,
+                    sortBy = "data",
+                    mediaType = _uiState.value.mediaType,
+                    filters = filters.toQuery()
+                ).map { SearchResponse(total = it.total, results = it.records) }
+                _uiState.value.mode == SearchMode.SEMANTIC -> repository.searchText(
                     query = q,
                     threshold = _uiState.value.threshold,
                     balance = _uiState.value.balance,
                     textBonus = _uiState.value.textBonus,
                     lexicalWeight = _uiState.value.lexicalWeight,
-                    mediaType = _uiState.value.mediaType
+                    mediaType = _uiState.value.mediaType,
+                    filters = filters.toQuery()
                 )
-                SearchMode.FILENAME -> repository.searchFilename(
+                else -> repository.searchFilename(
                     query = q,
-                    mediaType = _uiState.value.mediaType
+                    mediaType = _uiState.value.mediaType,
+                    filters = filters.toQuery()
                 )
             }
 
@@ -216,6 +270,11 @@ class SearchViewModel(
                 }
             }
         }
+    }
+
+    companion object {
+        /** Items a search without text shows: the newest the filters keep. */
+        const val FILTERED_PAGE = 200
     }
 
     class Factory(

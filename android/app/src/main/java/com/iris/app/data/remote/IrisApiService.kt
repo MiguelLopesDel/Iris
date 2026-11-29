@@ -47,6 +47,7 @@ import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.QueryMap
 
 interface IrisApiService {
 
@@ -144,8 +145,13 @@ interface IrisApiService {
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
         @Query("concept_ids") conceptIds: String = "",
-        @Query("album") album: String = ""
+        @Query("album") album: String = "",
+        /** The search filters ([com.iris.app.data.model.SearchFilters.toQuery]). */
+        @QueryMap filters: Map<String, String> = emptyMap()
     ): RecordsResponse
+
+    @GET("api/search/facets")
+    suspend fun getSearchFacets(): com.iris.app.data.model.SearchFacets
 
     @GET("api/albums/smart")
     suspend fun getSmartAlbums(): com.iris.app.data.model.SmartAlbumsResponse
@@ -237,7 +243,8 @@ interface IrisApiService {
         @Query("translate") translate: Boolean = true,
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
-        @Query("concept_ids") conceptIds: String = ""
+        @Query("concept_ids") conceptIds: String = "",
+        @QueryMap filters: Map<String, String> = emptyMap()
     ): SearchResponse
 
     @GET("api/search/filename")
@@ -246,7 +253,8 @@ interface IrisApiService {
         @Query("top_k") topK: Int = 50,
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
-        @Query("concept_ids") conceptIds: String = ""
+        @Query("concept_ids") conceptIds: String = "",
+        @QueryMap filters: Map<String, String> = emptyMap()
     ): SearchResponse
 
     @GET("api/search/similar/{idx}")

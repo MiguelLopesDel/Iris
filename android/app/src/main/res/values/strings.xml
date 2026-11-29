@@ -410,7 +410,6 @@
     <string name="folder_stickers">Figurinhas</string>
     <!-- common (media kinds) -->
     <string name="common_clear">Limpar</string>
-    <string name="common_images">Imagens</string>
     <string name="common_videos">Vídeos</string>
     <string name="common_today">Hoje</string>
     <string name="common_yesterday">Ontem</string>
@@ -676,4 +675,18 @@
     <string name="album_use_as_cover">Usar como capa</string>
     <string name="album_cover_changed">Capa do álbum alterada</string>
     <string name="album_cover_failed">Não foi possível alterar a capa</string>
+    <string name="search_tuning">Ajustes da busca</string>
+    <string name="search_filters_clear">Limpar</string>
+    <string name="search_filters_apply">Ver resultados</string>
+    <string name="search_filters_period">Período</string>
+    <string name="search_filters_location">Local</string>
+    <string name="search_filters_source">Origem</string>
+    <string name="search_filters_person">Pessoas</string>
+    <string name="search_filters_more">Mais…</string>
+    <string name="search_period_this_month">Este mês</string>
+    <string name="search_period_this_year">Este ano</string>
+    <string name="search_period_choose">Escolher…</string>
+    <string name="search_period_since">Desde %1$s</string>
+    <string name="search_period_until">Até %1$s</string>
+    <string name="search_no_results_filters">Nada com esses filtros. Tente tirar algum.</string>
 </resources>

@@ -265,6 +265,28 @@ class SmartAlbumOut(_Out):
     cover_url: str = ""
 
 
+class YearFacetOut(_Out):
+    year: int
+    count: int = 0
+
+
+class LocationFacetOut(_Out):
+    label: str
+    count: int = 0
+
+
+class SourceFacetOut(_Out):
+    # camera, screenshots, whatsapp, downloads
+    key: str
+    count: int = 0
+
+
+class SearchFacetsOut(_Out):
+    years: list[YearFacetOut] = []
+    locations: list[LocationFacetOut] = []
+    sources: list[SourceFacetOut] = []
+
+
 class SmartAlbumsOut(_Out):
     albums: list[SmartAlbumOut] = []
 
