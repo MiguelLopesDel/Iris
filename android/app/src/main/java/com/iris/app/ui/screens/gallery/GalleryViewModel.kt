@@ -45,6 +45,8 @@ data class GalleryUiState(
     val totalPages: Int = 1,
     val totalRecords: Int = 0,
     val mediaType: String = "all",
+    /** The library by kind, for the header ("17.258 fotos · 488 vídeos"); empty until the server says. */
+    val typeCounts: Map<String, Int> = emptyMap(),
     val serverInfo: ServerInfo? = null,
     val isServerChecking: Boolean = false,
     val cloudSyncStatus: CloudSyncStatus = CloudSyncStatus(),
@@ -605,6 +607,7 @@ class GalleryViewModel(
                         serverTotalPages = response.totalPages.coerceAtLeast(1),
                         totalPages = maxOf(response.totalPages.coerceAtLeast(1), current.deviceTotalPages),
                         totalRecords = totalRecordEstimate(),
+                        typeCounts = response.typeCounts.ifEmpty { current.typeCounts },
                         error = null
                     )
                 }

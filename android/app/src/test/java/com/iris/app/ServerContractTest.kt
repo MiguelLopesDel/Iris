@@ -47,6 +47,8 @@ class ServerContractTest {
         assertEquals(2, decoded.total)
         assertEquals(1, decoded.page)
         assertEquals(2, decoded.records.size)
+        // The gallery header's counts, by kind, from the same response.
+        assertEquals(mapOf("image" to 1, "video" to 1, "audio" to 0), decoded.typeCounts)
     }
 
     @Test

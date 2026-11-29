@@ -5,14 +5,16 @@
       "name": "Abril 2026",
       "description": "",
       "count": 1,
-      "cover_url": "<masked>"
+      "cover_url": "<masked>",
+      "cover_chosen": false
     },
     {
       "id": 2,
       "name": "Memórias de férias",
       "description": "",
       "count": 0,
-      "cover_url": "<masked>"
+      "cover_url": "<masked>",
+      "cover_chosen": false
     }
   ]
 }

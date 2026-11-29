@@ -52,7 +52,6 @@ import com.iris.app.ui.screens.collections.CollectionMediaScreen
 import com.iris.app.ui.screens.collections.CollectionMediaViewModel
 import com.iris.app.ui.screens.collections.CollectionsScreen
 import com.iris.app.ui.screens.collections.CollectionsViewModel
-import com.iris.app.ui.screens.collections.FAVORITES_COLLECTION_ID
 import com.iris.app.ui.screens.detail.MediaDetailScreen
 import com.iris.app.ui.screens.detail.MediaDetailViewModel
 import com.iris.app.ui.screens.detail.ViewerItem
@@ -146,7 +145,7 @@ fun IrisNavGraph(
     val bottomNavItems = listOf(
         BottomNavItem(
             route = NavRoute.Gallery.route,
-            label = stringResource(R.string.nav_photos),
+            label = stringResource(R.string.nav_gallery),
             selectedIcon = Icons.Filled.PhotoLibrary,
             unselectedIcon = Icons.Outlined.PhotoLibrary
         ),
@@ -344,10 +343,9 @@ fun IrisNavGraph(
                     onTrashClick = { navController.navigate(NavRoute.Trash.route) },
                     onDocumentsClick = { navController.navigate(NavRoute.Documents.route) },
                     onDeviceFoldersClick = { navController.navigate(NavRoute.DeviceFolders.route) },
-                    onFavoritesClick = {
-                        navController.navigate(
-                            NavRoute.CollectionMedia.createRoute(FAVORITES_COLLECTION_ID, appString(R.string.collections_shortcut_favorites))
-                        )
+                    onSmartAlbumClick = { key, name ->
+                        if (key == "all") navController.navigateToTab(NavRoute.Gallery.route)
+                        else navController.navigate(NavRoute.SmartAlbum.createRoute(key, name))
                     }
                 )
             }
@@ -371,6 +369,38 @@ fun IrisNavGraph(
                         colName,
                         application.irisRepository,
                         application.performanceMonitor
+                    )
+                )
+                CollectionMediaScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onMediaClick = { index ->
+                        ViewerSequence.setRecords(viewModel.uiState.value.members)
+                        navController.navigate(NavRoute.Detail.createRoute(index))
+                    }
+                )
+            }
+
+            composable(
+                route = NavRoute.SmartAlbum.route,
+                arguments = listOf(
+                    navArgument("key") { type = NavType.StringType },
+                    navArgument("name") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    }
+                )
+            ) { backStackEntry ->
+                val key = backStackEntry.arguments?.getString("key") ?: ""
+                val name = backStackEntry.arguments?.getString("name") ?: ""
+                val viewModel: CollectionMediaViewModel = viewModel(
+                    key = "smart_$key",
+                    factory = CollectionMediaViewModel.Factory(
+                        0,
+                        name,
+                        application.irisRepository,
+                        application.performanceMonitor,
+                        smartAlbum = key
                     )
                 )
                 CollectionMediaScreen(

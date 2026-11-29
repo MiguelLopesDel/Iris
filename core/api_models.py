@@ -192,6 +192,9 @@ class RecordsPageOut(_Out):
     total_pages: int
     missing_count: int = 0
     records: list[RecordOut] = []
+    # The whole library by kind ({"image": n, "video": n, "audio": n}), not
+    # just this filter: the gallery header says what the library holds.
+    type_counts: dict[str, int] = {}
 
 
 class SearchResponseOut(_Out):
@@ -247,8 +250,23 @@ class CollectionOut(_Out):
     name: str | None = None
     description: str = ""
     count: int = 0
-    # Thumbnail of the most recently added item; empty for an empty album.
+    # The chosen cover's thumbnail, or else the most recently added item's;
+    # empty for an empty album.
     cover_url: str = ""
+    # True when a person chose the cover ("Usar como capa").
+    cover_chosen: bool = False
+
+
+class SmartAlbumOut(_Out):
+    # all, camera, screenshots, videos, audio, whatsapp, favorites, downloads, gifs
+    key: str
+    count: int = 0
+    # Thumbnail of the newest item; empty for an empty album.
+    cover_url: str = ""
+
+
+class SmartAlbumsOut(_Out):
+    albums: list[SmartAlbumOut] = []
 
 
 class CollectionsOut(_Out):

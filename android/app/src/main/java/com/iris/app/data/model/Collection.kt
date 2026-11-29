@@ -9,7 +9,28 @@ data class IrisCollection(
     // Defaults so a null name degrades to an unnamed entry instead of failing
     // the whole response — see the note in Person.
     @SerialName("name") val name: String = "",
-    @SerialName("count") val count: Int = 0
+    @SerialName("count") val count: Int = 0,
+    /** The most recently added item's thumbnail; empty for an empty album or an older server. */
+    @SerialName("cover_url") val coverUrl: String = "",
+    /** Whether a person chose the cover; otherwise it is the newest item. */
+    @SerialName("cover_chosen") val coverChosen: Boolean = false
+)
+
+/**
+ * An album the library makes by itself: everything ("all"), by kind ("videos",
+ * "audio", "gifs"), by origin ("camera", "screenshots", "whatsapp",
+ * "downloads") or the hearted ("favorites").
+ */
+@Serializable
+data class SmartAlbum(
+    @SerialName("key") val key: String = "",
+    @SerialName("count") val count: Int = 0,
+    @SerialName("cover_url") val coverUrl: String = ""
+)
+
+@Serializable
+data class SmartAlbumsResponse(
+    @SerialName("albums") val albums: List<SmartAlbum> = emptyList()
 )
 
 @Serializable

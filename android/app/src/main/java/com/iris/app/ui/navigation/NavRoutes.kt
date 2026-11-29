@@ -19,6 +19,9 @@ sealed class NavRoute(val route: String) {
             return "collection_media/$collectionId?name=$encodedName"
         }
     }
+    object SmartAlbum : NavRoute("smart_album/{key}?name={name}") {
+        fun createRoute(key: String, name: String): String = "smart_album/$key?name=${routeArgument(name)}"
+    }
     object Detail : NavRoute("detail/{recordIndex}") {
         fun createRoute(recordIndex: Int): String = "detail/$recordIndex"
     }

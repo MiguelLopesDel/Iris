@@ -191,10 +191,8 @@
     <string name="person_media_error_load_person">Error loading this person\'s media</string>
     <!-- collections -->
     <string name="collections_title">Albums</string>
-    <string name="collections_tab_albums">Albums (%1$d)</string>
     <string name="collections_tab_people">People</string>
     <string name="collections_tab_shared">Shared</string>
-    <string name="collections_shortcut_favorites">Favorites</string>
     <string name="collections_shortcut_documents">Documents</string>
     <string name="collections_shortcut_on_phone">On this phone</string>
     <string name="collections_empty_title">No albums</string>
@@ -481,11 +479,8 @@
     <string name="signed_out_no_accounts">The server has no accounts yet. Create the account on the server and then pair this device.</string>
     <string name="signed_out_replaced">The server was reinstalled. Sign in with the new account or pair this device again.</string>
     <string name="backup_state_signed_out">Sign in to back up</string>
-    <string name="backup_state_signed_out_short">Sign in</string>
     <string name="backup_state_offline">No connection to the server</string>
-    <string name="backup_state_offline_short">No connection</string>
     <string name="backup_state_attention">The backup needs attention</string>
-    <string name="backup_state_attention_short">Backup problem</string>
     <string name="backup_state_ok">Backup up to date</string>
     <plurals name="backup_label_items"><item quantity="one">%1$s item</item><item quantity="other">%1$s items</item></plurals>
     <!-- viewer -->
@@ -535,7 +530,7 @@
     <plurals name="status_badge_media"><item quantity="one">%d media item</item><item quantity="other">%d media items</item></plurals>
     <string name="status_badge_login">Sign-in req.</string>
     <string name="status_badge_online">Online</string>
-    <string name="nav_photos">Photos</string>
+    <string name="nav_gallery">Gallery</string>
     <string name="nav_albums">Albums</string>
     <string name="nav_search">Search</string>
     <!-- viewer info -->
@@ -658,4 +653,27 @@
     <string name="app_update_not_now">Not now</string>
     <string name="app_update_downloading">Downloading…</string>
     <string name="app_update_failed">Could not download the update. Try again later.</string>
+    <string name="gallery_title">Gallery</string>
+    <string name="gallery_type_all">All</string>
+    <string name="gallery_type_photos">Photos</string>
+    <string name="gallery_type_videos">Videos</string>
+    <string name="gallery_type_audio">Audio</string>
+    <plurals name="gallery_count_photos"><item quantity="one">%1$s photo</item><item quantity="other">%1$s photos</item></plurals>
+    <plurals name="gallery_count_videos"><item quantity="one">%1$s video</item><item quantity="other">%1$s videos</item></plurals>
+    <plurals name="gallery_count_audio"><item quantity="one">%1$s audio file</item><item quantity="other">%1$s audio files</item></plurals>
+    <string name="album_all">All</string>
+    <string name="album_camera">Camera</string>
+    <string name="album_screenshots">Screenshots</string>
+    <string name="album_videos">Videos</string>
+    <string name="album_audio">Audio</string>
+    <string name="album_whatsapp">WhatsApp</string>
+    <string name="album_favorites">Favorites</string>
+    <string name="album_downloads">Downloads</string>
+    <string name="album_gifs">GIFs</string>
+    <string name="albums_pinned">Pinned</string>
+    <string name="albums_mine">My albums</string>
+    <string name="albums_more">More</string>
+    <string name="album_use_as_cover">Use as cover</string>
+    <string name="album_cover_changed">Album cover changed</string>
+    <string name="album_cover_failed">Couldn\'t change the cover</string>
 </resources>

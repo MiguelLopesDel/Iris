@@ -40,6 +40,8 @@ class DeviceGalleryReader(
     suspend fun page(page: Int, pageSize: Int, mediaType: String): DeviceGalleryPage =
         withContext(Dispatchers.IO) {
             if (!hasMediaPermission()) return@withContext DeviceGalleryPage(permissionGranted = false)
+            // The phone's photos and videos only: its audio files are not part of the gallery.
+            if (mediaType == "audio") return@withContext DeviceGalleryPage()
 
             val selection = buildString {
                 append("${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)")

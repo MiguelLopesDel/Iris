@@ -92,6 +92,14 @@ def create_collections_table(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    ensure_collection_cover_column(conn)
+
+
+def ensure_collection_cover_column(conn: sqlite3.Connection) -> None:
+    """The cover a person chose for an album (NULL: the newest item is the cover)."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(collections)")}
+    if cols and "cover_meme_id" not in cols:
+        conn.execute("ALTER TABLE collections ADD COLUMN cover_meme_id INTEGER DEFAULT NULL")
 
 
 def create_media_collections_table(conn: sqlite3.Connection) -> None:

@@ -143,8 +143,12 @@ interface IrisApiService {
         @Query("sort_asc") sortAsc: Int = 0,
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
-        @Query("concept_ids") conceptIds: String = ""
+        @Query("concept_ids") conceptIds: String = "",
+        @Query("album") album: String = ""
     ): RecordsResponse
+
+    @GET("api/albums/smart")
+    suspend fun getSmartAlbums(): com.iris.app.data.model.SmartAlbumsResponse
 
     @GET("api/records/on-this-day")
     suspend fun getOnThisDay(
@@ -161,6 +165,14 @@ interface IrisApiService {
     suspend fun getTimeline(
         @Query("media_type") mediaType: String = "all"
     ): com.iris.app.data.model.TimelineResponse
+
+    /** Makes an item of the album its cover; dbId 0 goes back to the newest item. */
+    @FormUrlEncoded
+    @POST("api/collections/{id}/cover")
+    suspend fun setCollectionCover(
+        @Path("id") collectionId: Int,
+        @Field("db_id") dbId: Int
+    ): Map<String, Boolean>
 
     @FormUrlEncoded
     @POST("api/records/{idx}/rename")

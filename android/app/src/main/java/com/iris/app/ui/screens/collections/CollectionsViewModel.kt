@@ -7,11 +7,13 @@ import com.iris.app.R
 import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.IrisConcept
 import com.iris.app.data.model.MediaRecord
+import com.iris.app.data.model.SmartAlbum
 import com.iris.app.data.repository.IrisRepository
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
 import com.iris.app.ui.state.LatestJob
 import com.iris.app.ui.text.appString
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,15 +22,14 @@ import kotlinx.coroutines.launch
 
 data class CollectionsUiState(
     val collections: List<IrisCollection> = emptyList(),
+    /** Fixado: the albums the library makes by itself, in the server's order. */
+    val smartAlbums: List<SmartAlbum> = emptyList(),
     val concepts: List<IrisConcept> = emptyList(),
     val selectedTab: Int = 0, // 0 = Coleções, 1 = Conceitos
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val error: String? = null
 )
-
-/** Not an album on the server: the hearted photos, shown as one. */
-const val FAVORITES_COLLECTION_ID = -1
 
 data class CollectionMediaUiState(
     val collectionId: Int,
@@ -39,7 +40,9 @@ data class CollectionMediaUiState(
     val page: Int = 1,
     val totalPages: Int = 1,
     val totalRecords: Int = 0,
-    val error: String? = null
+    val error: String? = null,
+    /** A one-time note for the user ("Capa do álbum alterada"); cleared once shown. */
+    val message: String? = null
 ) {
     /**
      * Only with nothing to show: a later page that fails must not hide the
@@ -73,6 +76,16 @@ class CollectionsViewModel(
         }
     }
 
+    private var shownBefore = false
+
+    /**
+     * The tab came on screen. The first time the data is already loading; on
+     * a return it reloads quietly, so a cover chosen inside an album shows.
+     */
+    fun onShown() {
+        if (shownBefore) loadData() else shownBefore = true
+    }
+
     fun setTab(tab: Int) {
         _uiState.update { it.copy(selectedTab = tab) }
     }
@@ -82,7 +95,10 @@ class CollectionsViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = !isRefresh, isRefreshing = isRefresh, error = null) }
 
+            val smartRequest = async { repository.getSmartAlbums() }
             val collectionsResult = repository.getCollections()
+            // An older server has no smart albums: the user's own albums still show.
+            val smartAlbums = smartRequest.await().getOrNull()
             if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@launch
             val collections = collectionsResult.getOrDefault(emptyList())
 
@@ -90,6 +106,7 @@ class CollectionsViewModel(
                 _uiState.update {
                     it.copy(
                         collections = collections,
+                        smartAlbums = smartAlbums ?: it.smartAlbums,
                         isLoading = false,
                         isRefreshing = false,
                         error = null
@@ -121,7 +138,9 @@ class CollectionMediaViewModel(
     private val repository: IrisRepository,
     val performanceMonitor: PerformanceMonitor,
     /** Shows one kind of document instead of an album. */
-    private val documentKind: String? = null
+    private val documentKind: String? = null,
+    /** Shows a smart album ("camera", "videos"...) instead of an album. */
+    private val smartAlbum: String? = null
 ) : ViewModel() {
     // One page request at a time: reloading cancels a next page still on its
     // way, which would otherwise be appended to the fresh first page.
@@ -179,8 +198,8 @@ class CollectionMediaViewModel(
             }
             val request = if (documentKind != null) {
                 repository.getDocumentsPage(documentKind, page)
-            } else if (collectionId == FAVORITES_COLLECTION_ID) {
-                repository.getFavoritesPage(page)
+            } else if (smartAlbum != null) {
+                repository.getSmartAlbumPage(smartAlbum, page)
             } else {
                 repository.getCollectionMembersPage(collectionId, page)
             }
@@ -219,6 +238,29 @@ class CollectionMediaViewModel(
         )
     }
 
+    /** Only a person's own album has a cover to choose: not a smart album or a kind of document. */
+    val canChooseCover: Boolean get() = collectionId > 0 && documentKind == null && smartAlbum == null
+
+    /** "Usar como capa": the album shows [record] as its cover from now on. */
+    fun useAsCover(record: MediaRecord) {
+        val dbId = record.dbId ?: return
+        if (!canChooseCover) return
+        viewModelScope.launch {
+            val result = repository.setCollectionCover(collectionId, dbId)
+            _uiState.update {
+                it.copy(
+                    message = appString(
+                        if (result.isSuccess) R.string.album_cover_changed else R.string.album_cover_failed
+                    )
+                )
+            }
+        }
+    }
+
+    fun messageShown() {
+        _uiState.update { it.copy(message = null) }
+    }
+
     fun onFirstContentDrawn() {
         firstContentFinish?.invoke()
         firstContentFinish = null
@@ -229,12 +271,13 @@ class CollectionMediaViewModel(
         private val collectionName: String,
         private val repository: IrisRepository,
         private val performanceMonitor: PerformanceMonitor,
-        private val documentKind: String? = null
+        private val documentKind: String? = null,
+        private val smartAlbum: String? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return CollectionMediaViewModel(
-                collectionId, collectionName, repository, performanceMonitor, documentKind
+                collectionId, collectionName, repository, performanceMonitor, documentKind, smartAlbum
             ) as T
         }
     }

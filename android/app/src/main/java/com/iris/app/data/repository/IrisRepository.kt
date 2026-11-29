@@ -213,7 +213,8 @@ class IrisRepository(
         sortAsc: Int = 0,
         mediaType: String = "all",
         collectionIds: String = "",
-        conceptIds: String = ""
+        conceptIds: String = "",
+        album: String = ""
     ): Result<RecordsResponse> = runCatchingCancellable {
         val safePage = maxOf(1, page)
         val safePerPage = perPage.coerceIn(12, 500)
@@ -224,9 +225,18 @@ class IrisRepository(
             sortAsc = sortAsc,
             mediaType = mediaType,
             collectionIds = collectionIds,
-            conceptIds = conceptIds
+            conceptIds = conceptIds,
+            album = album
         )
     }
+
+    /** The albums the library makes by itself (Câmera, Vídeos, Favoritos...), with size and cover. */
+    suspend fun getSmartAlbums(): Result<List<com.iris.app.data.model.SmartAlbum>> =
+        runCatchingCancellable { apiClient.apiService.getSmartAlbums().albums }
+
+    /** One page of a smart album, newest first. */
+    suspend fun getSmartAlbumPage(key: String, page: Int = 1, perPage: Int = 60): Result<RecordsResponse> =
+        getRecords(page = page, perPage = perPage, sortBy = "data", album = key)
 
     suspend fun getRecordDetail(idx: Int): Result<MediaRecord> = runCatchingCancellable {
         apiClient.apiService.getRecordDetail(idx)
@@ -243,9 +253,6 @@ class IrisRepository(
         apiClient.apiService.setFavorite(idx, favorite)
         Unit
     }
-
-    suspend fun getFavoritesPage(page: Int = 1, perPage: Int = 60): Result<RecordsResponse> =
-        runCatchingCancellable { apiClient.apiService.getFavorites(page, perPage) }
 
     suspend fun getDocumentKinds(): Result<com.iris.app.data.model.DocumentKinds> =
         runCatchingCancellable { apiClient.apiService.getDocumentKinds() }
@@ -266,6 +273,11 @@ class IrisRepository(
         val moved = apiClient.apiService.moveToTrash(dbIds.joinToString(",")).moved
         check(moved > 0) { "Nothing was moved to the trash" }
         moved
+    }
+
+    suspend fun setCollectionCover(collectionId: Int, dbId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.setCollectionCover(collectionId, dbId)
+        Unit
     }
 
     suspend fun renameRecord(idx: Int, name: String): Result<Unit> = runCatchingCancellable {

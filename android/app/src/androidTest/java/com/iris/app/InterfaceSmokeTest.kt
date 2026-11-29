@@ -293,7 +293,7 @@ class InterfaceSmokeTest {
         // Device sync and server settings: backup opens from the gallery's
         // status icon, settings from the backup screen.
         scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("Fotos").performClick()
+        compose.onNodeWithContentDescription("Galeria").performClick()
         compose.onNodeWithTag(BACKUP_STATUS_TAG).performClick()
         waitForText("Backup")
         waitForText("ui-teste")
@@ -352,7 +352,7 @@ class InterfaceSmokeTest {
         fixture.emptySpaces = true
 
         compose.onNodeWithText("Álbuns").performClick()
-        waitForText("Nenhum álbum")
+        waitForText("Crie um álbum no Iris para reunir fotos e vídeos.")
 
         compose.onNodeWithText("Pessoas").performClick()
         waitForText("Erro ao carregar pessoas")
@@ -360,7 +360,7 @@ class InterfaceSmokeTest {
         compose.onNodeWithText("Tentar novamente").performClick()
         waitForText("Pessoa de Teste")
         scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        waitForText("Nenhum álbum")
+        waitForText("Crie um álbum no Iris para reunir fotos e vídeos.")
 
         compose.onNodeWithText("Compartilhados").performClick()
         waitForText("Nenhum grupo ainda")
@@ -624,6 +624,7 @@ class InterfaceSmokeTest {
                 } else {
                     """{"collections":[{"id":1,"name":"Viagem de Teste","count":1}]}"""
                 }
+                path == "/api/albums/smart" -> """{"albums":[{"key":"all","count":2,"cover_url":""},{"key":"videos","count":1,"cover_url":""},{"key":"favorites","count":0,"cover_url":""}]}"""
                 path == "/api/concepts" -> """{"concepts":[]}"""
                 path == "/api/persons" -> {
                     status = personsStatusCode

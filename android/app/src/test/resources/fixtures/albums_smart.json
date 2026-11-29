@@ -1,0 +1,49 @@
+{
+  "albums": [
+    {
+      "key": "all",
+      "count": 2,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "camera",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "screenshots",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "videos",
+      "count": 1,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "audio",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "whatsapp",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "favorites",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "downloads",
+      "count": 0,
+      "cover_url": "<masked>"
+    },
+    {
+      "key": "gifs",
+      "count": 0,
+      "cover_url": "<masked>"
+    }
+  ]
+}
