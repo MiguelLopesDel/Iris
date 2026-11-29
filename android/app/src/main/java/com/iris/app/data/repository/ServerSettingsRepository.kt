@@ -40,6 +40,7 @@ class ServerSettingsRepository(private val context: Context) {
 
     private object PreferencesKeys {
         val SERVER_URL = stringPreferencesKey("server_url")
+        val LOCAL_SERVER_URL = stringPreferencesKey("local_server_url")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val THEME_COLORS = stringPreferencesKey("theme_colors")
         val SEARCH_BALANCE = floatPreferencesKey("search_balance")
@@ -78,6 +79,19 @@ class ServerSettingsRepository(private val context: Context) {
 
     val serverUrl: Flow<String> = context.dataStore.data.map { preferences ->
         preferences[PreferencesKeys.SERVER_URL] ?: DEFAULT_SERVER_URL
+    }
+
+    /** The server's address on the home network; blank when there is none (#48). */
+    val localServerUrl: Flow<String> = context.dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.LOCAL_SERVER_URL].orEmpty()
+    }
+
+    suspend fun updateLocalServerUrl(url: String) {
+        context.dataStore.edit { preferences ->
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) preferences.remove(PreferencesKeys.LOCAL_SERVER_URL)
+            else preferences[PreferencesKeys.LOCAL_SERVER_URL] = trimmed
+        }
     }
 
     /** Light, dark or the system's (see ui.theme.ThemeMode); light when never chosen. */

@@ -2,6 +2,8 @@ package com.iris.app
 
 import android.app.Activity
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
 import androidx.work.Configuration
 import coil.ImageLoader
@@ -41,6 +43,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+import com.iris.app.ui.state.LatestJob
 import java.security.MessageDigest
 
 class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provider {
@@ -209,6 +213,16 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
             }
         }
 
+        // The local address is checked when it is set and on every network change (#48).
+        applicationScope.launch(Dispatchers.IO) {
+            isServerConfigurationReady.first { it }
+            settingsRepository.localServerUrl.collectLatest { address ->
+                apiClient.setLocalAddress(address)
+                apiClient.checkLocalRoute()
+            }
+        }
+        watchNetworkForLocalRoute()
+
         // WorkManager initialization is expensive on some phones. Let the first
         // gallery frame render before scheduling background work.
         applicationScope.launch {
@@ -335,6 +349,29 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
     }
 
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    /**
+     * A network change can put the phone on or off the home network: the local
+     * route is turned off at once and checked again on the new network.
+     */
+    private fun watchNetworkForLocalRoute() {
+        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
+        val recheck = LatestJob()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun changed() {
+                apiClient.localRoute.turnOff()
+                if (apiClient.localRoute.configured == null) return
+                recheck.launch(applicationScope) {
+                    delay(NETWORK_SETTLE_MS) // a network just announced may not route yet
+                    withContext(Dispatchers.IO) { apiClient.checkLocalRoute() }
+                }
+            }
+
+            override fun onAvailable(network: Network) = changed()
+            override fun onLost(network: Network) = changed()
+        }
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+    }
+
     private fun updatePrivateImageCacheOwner(sessionIdentity: String?) {
         val fingerprint = sessionIdentity?.let { identity ->
             MessageDigest.getInstance("SHA-256")
@@ -360,6 +397,7 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
 
     companion object {
         private const val BACKGROUND_START_DELAY_MS = 2_000L
+        private const val NETWORK_SETTLE_MS = 1_000L
 
         /**
          * Pages of 200 pulled into the mirror per launch. Ten covers 2.000 of

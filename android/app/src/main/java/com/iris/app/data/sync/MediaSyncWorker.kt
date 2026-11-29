@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,6 +102,8 @@ class MediaSyncWorker(
             // URL, token, or other credential in the UI status.
             stage = "server_health"
             app.settingsRepository.markCloudSyncChecking(accountKey)
+            // At home the server's local address skips the VPN tunnel (#48).
+            withContext(Dispatchers.IO) { app.apiClient.checkLocalRoute() }
             val healthResult = app.irisRepository.checkServerHealth()
             ensureSession(app, sessionIdentity, accountKey)
             if (healthResult.isFailure) {

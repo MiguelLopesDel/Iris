@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
@@ -256,6 +257,36 @@ val performanceReport by performanceMonitor.report.collectAsStateWithLifecycle()
                     )
                 )
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = uiState.localServerUrl,
+                onValueChange = { viewModel.onLocalServerUrlChange(it) },
+                label = { Text(stringResource(R.string.settings_local_url)) },
+                placeholder = { Text("http://192.168.1.100:8000/") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Default.Home, contentDescription = null)
+                },
+                supportingText = {
+                    Text(
+                        when (uiState.localRouteInUse) {
+                            true -> stringResource(R.string.settings_local_route_on)
+                            false -> stringResource(R.string.settings_local_route_off)
+                            null -> stringResource(R.string.settings_local_url_help)
+                        }
+                    )
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = IrisSurface,
+                    unfocusedContainerColor = IrisSurface,
+                    focusedBorderColor = IrisAccent,
+                    unfocusedBorderColor = IrisSurfaceBright
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 

@@ -641,6 +641,10 @@
     <string name="geo_east">L</string>
     <string name="geo_west">O</string>
     <string name="settings_server_url">URL do Servidor</string>
+    <string name="settings_local_url">Endereço na rede local (opcional)</string>
+    <string name="settings_local_url_help">Em casa, o app usa este endereço quando ele responde como este mesmo servidor, sem passar pela VPN.</string>
+    <string name="settings_local_route_on">Rede local em uso: o app fala com o servidor sem a VPN.</string>
+    <string name="settings_local_route_off">A rede local não respondeu como este servidor daqui; o app usa o endereço principal.</string>
     <string name="settings_device_id">ID do Dispositivo: %1$s…</string>
     <!-- server responses -->
     <string name="api_auth_required">Autenticação necessária</string>
