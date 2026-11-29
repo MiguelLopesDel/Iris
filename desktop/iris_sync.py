@@ -33,6 +33,7 @@ import socket
 import sqlite3
 import ssl
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -118,12 +119,22 @@ class Client:
         self.config = config
         self.access_token = ""
         self.sleep = sleep
+        # The AI worker talks to the server from several threads; the refresh
+        # token rotates, so only one of them may trade it at a time.
+        self._refresh_lock = threading.Lock()
 
     def _open(self, method: str, path: str, body: bytes | None, headers: dict[str, str]):
         request = urllib.request.Request(
             self.config.server.rstrip("/") + path, data=body, method=method, headers=headers
         )
         return urllib.request.urlopen(request, timeout=120, context=tls_context(self.config.ca_file))
+
+    def _renew(self, stale: str) -> None:
+        """Refresh unless another thread already replaced the ``stale`` access token."""
+        with self._refresh_lock:
+            if self.access_token and self.access_token != stale:
+                return
+            self.refresh()
 
     def refresh(self) -> None:
         """Trade the refresh token for a new access token; it rotates, so save it."""
@@ -153,11 +164,13 @@ class Client:
         if json_body is not None:
             data, content_type = json.dumps(json_body).encode(), "application/json"
         refreshed = False
+        stale = ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if not self.access_token:
-                self.refresh()
+            if not self.access_token or self.access_token == stale:
+                self._renew(stale)
                 refreshed = True
-            headers = {"Authorization": f"Bearer {self.access_token}"}
+            token = self.access_token
+            headers = {"Authorization": f"Bearer {token}"}
             if content_type:
                 headers["Content-Type"] = content_type
             try:
@@ -165,7 +178,7 @@ class Client:
                     return response.status, json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code == 401 and not refreshed:
-                    self.access_token = ""
+                    stale = token
                     continue
                 if exc.code >= 500 and exc.code != 507 and attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))
@@ -184,18 +197,20 @@ class Client:
 
     def download(self, path: str, target: Path) -> None:
         """Save a file the API serves (bytes, not JSON) to ``target``."""
+        stale = ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            if not self.access_token:
-                self.refresh()
+            if not self.access_token or self.access_token == stale:
+                self._renew(stale)
+            token = self.access_token
             try:
-                with self._open("GET", path, None, {"Authorization": f"Bearer {self.access_token}"}) as response:
+                with self._open("GET", path, None, {"Authorization": f"Bearer {token}"}) as response:
                     with target.open("wb") as handle:
                         while block := response.read(1 << 20):
                             handle.write(block)
                 return
             except urllib.error.HTTPError as exc:
                 if exc.code == 401 and attempt == 1:
-                    self.access_token = ""
+                    stale = token
                     continue
                 if exc.code >= 500 and attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))

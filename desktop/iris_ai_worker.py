@@ -30,8 +30,11 @@ import socket
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -90,6 +93,30 @@ CAPTIONS = True
 
 # Models stay loaded between batches: loading them took longer than the batch.
 _models: dict[tuple, object] = {}
+_faces_checked = False
+
+
+def faces_on_cpu_warning(device: str, providers: list[str]) -> str:
+    """The warning for a GPU computer whose face detector would run on the CPU, or ""."""
+    if device != "cuda" or "CUDAExecutionProvider" in providers:
+        return ""
+    return ("Aviso: a GPU está em uso, mas a detecção de rostos vai rodar no processador, "
+            "porque o onnxruntime deste ambiente não tem CUDA. Instale o onnxruntime-gpu "
+            "neste ambiente (pip install onnxruntime-gpu) para ela usar a GPU.")
+
+
+def _check_faces_device(device: str) -> None:
+    global _faces_checked
+    if _faces_checked:
+        return
+    _faces_checked = True
+    try:
+        import onnxruntime
+        providers = list(onnxruntime.get_available_providers())
+    except Exception:  # no face runtime at all: the indexer says so itself
+        return
+    if warning := faces_on_cpu_warning(device, providers):
+        print(warning, file=sys.stderr, flush=True)
 
 
 def process_batch(files: list[Path], model_name: str, workdir: Path, *, faces: bool = True) -> dict[str, dict]:
@@ -128,6 +155,8 @@ def process_batch(files: list[Path], model_name: str, workdir: Path, *, faces: b
         florence_ocr=FLORENCE_OCR,
     )
     key = (model_name, config.device, FLORENCE_OCR, CAPTIONS)
+    if faces:
+        _check_faces_device(config.device)
     with _quiet():
         if key not in _models:
             _models.clear()  # a different model: free the GPU before loading it
@@ -213,6 +242,7 @@ def process_faces(files: list[Path], workdir: Path) -> dict[str, dict]:
     conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
     faces_mod.create_face_tables(conn)
     device = resolve_device("auto")
+    _check_faces_device(device)
     results: dict[str, dict] = {}
     try:
         for index, path in enumerate(files, start=1):
@@ -263,7 +293,33 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | None = None,
+@dataclass
+class _Batch:
+    """One claimed batch: its jobs, their downloaded files and how long that took."""
+    body: dict
+    jobs: list[dict]
+    queue: int
+    scratch: tempfile.TemporaryDirectory | None = None
+    files: dict[str, dict] = field(default_factory=dict)
+    seconds: float = 0.0
+
+    @property
+    def media(self) -> Path:
+        return Path(self.scratch.name) / "incoming"
+
+    def cleanup(self) -> None:
+        if self.scratch is not None:
+            self.scratch.cleanup()
+            self.scratch = None
+
+
+def _log(message: str) -> None:
+    # Under systemd stdout is a pipe: unflushed lines reached the journal in
+    # bursts, all stamped with the same time.
+    print(message, flush=True)
+
+
+def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None = None,
               only: str = "",
               process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch,
               process_faces_only: Callable[[list[Path], Path], dict[str, dict]] = process_faces,
@@ -272,115 +328,174 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
 
     ``only`` narrows a trial during a model change: "new" takes items with no
     AI at all, "processed" items that already have it (comparable side by side).
+
+    The models run here, on the calling thread; talking to the server does not
+    wait for them. While a batch is processed, the next one is claimed and
+    downloaded, and the previous one's results are sent: on a home server those
+    round trips took as long as a fifth of each batch, with the GPU idle.
     """
     totals = {"done": 0, "failed": 0}
+    lock = threading.Lock()
     # Flushing makes the server group faces and rebuild the library's search
     # index: on a small server that took longer than the batch itself, so it
     # happens every few minutes and when the run ends, not after every batch.
     last_flush = time.monotonic()
     dirty = False
 
-    def finish() -> dict[str, int]:
-        if dirty:
-            client.request("POST", "/api/ai-jobs/flush")
-        return totals
+    def fail(job: dict, error: str) -> None:
+        with lock:
+            totals["failed"] += 1
+        client.request("POST", f"/api/ai-jobs/{job['id']}/fail", json_body={"error": error[:500]})
+        log(f"Falha no item {job['id']}: {error}")
 
-    while True:
-        remaining = None if limit is None else limit - totals["done"] - totals["failed"]
-        if remaining is not None and remaining <= 0:
-            return finish()
-        size = batch if remaining is None else min(batch, remaining)
+    def fetch(size: int, ahead: bool = False) -> _Batch:
+        started = time.monotonic()
         # Asking for captions also brings items that have AI but no caption.
         query = (f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
-                 + "&steps=faces")
+                 + "&steps=faces" + ("&ahead=1" if ahead else ""))
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
             raise SyncError(body.get("detail") or f"HTTP {status}")
-        jobs = body.get("jobs", [])
-        queue = int(body.get("pending", 0))
-        _apply_server_options(body.get("options") or {})
-        if not jobs:
-            if body.get("paused"):
-                log(PAUSED.get(body["paused"], "Processamento pausado no servidor."))
-            return finish()
+        claimed = _Batch(body=body, jobs=body.get("jobs", []), queue=int(body.get("pending", 0)))
+        if not claimed.jobs:
+            return claimed
+        claimed.scratch = tempfile.TemporaryDirectory(prefix="iris-ai-")
+        claimed.media.mkdir()
+        for job in claimed.jobs:
+            # Named by id: unique, and maps a result back to its job.
+            target = claimed.media / f"{job['id']}{Path(job['filename']).suffix.lower()}"
+            try:
+                client.download(f"/api/ai-jobs/{job['id']}/file", target)
+            except RuntimeError as exc:
+                fail(job, str(exc))
+                continue
+            if job.get("sha256") and _sha256(target) != job["sha256"]:
+                fail(job, "o arquivo baixado não confere com o da biblioteca")
+                continue
+            claimed.files[target.name] = job
+        claimed.seconds = time.monotonic() - started
+        return claimed
+
+    def run_models(current: _Batch) -> tuple[dict[str, dict], list[str]]:
+        files, media, workdir = current.files, current.media, Path(current.scratch.name)
+        results: dict[str, dict] = {}
+        faces_only = [name for name, job in files.items() if job.get("steps") == ["faces"]]
+        if faces_only:
+            faces_dir = workdir / "faces-only"
+            faces_dir.mkdir()
+            try:
+                results.update(process_faces_only(sorted(media / name for name in faces_only), faces_dir))
+            except Exception as exc:
+                for name in faces_only:
+                    fail(files.pop(name), f"{type(exc).__name__}: {exc}")
+        # Libraries can be on different models while one is being moved: each
+        # model's items go through the pipeline together. Items whose owner
+        # turned face grouping off go through without the face detector: their
+        # faces are not even computed here.
+        by_model: dict[tuple[str, bool], list[str]] = {}
+        for name, job in files.items():
+            if name in faces_only:
+                continue
+            key = (job.get("model_name") or current.body.get("model_name", ""), job.get("faces", True) is not False)
+            by_model.setdefault(key, []).append(name)
+        for index, ((model_name, with_faces), names) in enumerate(by_model.items()):
+            group_dir = workdir / f"model-{index}"
+            group_dir.mkdir()
+            try:
+                paths = sorted(media / name for name in names)
+                group = (process(paths, model_name, group_dir) if with_faces
+                         else process(paths, model_name, group_dir, faces=False))
+                results.update(group)
+            except Exception as exc:  # the whole group: report each item
+                for name in names:
+                    fail(files.pop(name), f"{type(exc).__name__}: {exc}")
+        return results, faces_only
+
+    def send(current: _Batch, results: dict[str, dict], faces_only: list[str], captioned: bool,
+             ai_seconds: float) -> None:
         started = time.monotonic()
-
-        def fail(job: dict, error: str) -> None:
-            totals["failed"] += 1
-            client.request("POST", f"/api/ai-jobs/{job['id']}/fail", json_body={"error": error[:500]})
-            log(f"Falha no item {job['id']}: {error}")
-
-        with tempfile.TemporaryDirectory(prefix="iris-ai-") as scratch:
-            workdir = Path(scratch)
-            media = workdir / "incoming"
-            media.mkdir()
-            files: dict[str, dict] = {}
-            for job in jobs:
-                # Named by id: unique, and maps a result back to its job.
-                target = media / f"{job['id']}{Path(job['filename']).suffix.lower()}"
-                try:
-                    client.download(f"/api/ai-jobs/{job['id']}/file", target)
-                except RuntimeError as exc:
-                    fail(job, str(exc))
-                    continue
-                if job.get("sha256") and _sha256(target) != job["sha256"]:
-                    fail(job, "o arquivo baixado não confere com o da biblioteca")
-                    continue
-                files[target.name] = job
-            # Libraries can be on different models while one is being moved:
-            # each model's items go through the pipeline together.
-            results: dict[str, dict] = {}
-            faces_only = [name for name, job in files.items() if job.get("steps") == ["faces"]]
-            if faces_only:
-                faces_dir = workdir / "faces-only"
-                faces_dir.mkdir()
-                try:
-                    results.update(process_faces_only(sorted(media / name for name in faces_only), faces_dir))
-                except Exception as exc:
-                    for name in faces_only:
-                        fail(files.pop(name), f"{type(exc).__name__}: {exc}")
-            # Items whose owner turned face grouping off go through without the
-            # face detector: their faces are not even computed here.
-            by_model: dict[tuple[str, bool], list[str]] = {}
-            for name, job in files.items():
-                if name in faces_only:
-                    continue
-                key = (job.get("model_name") or body.get("model_name", ""), job.get("faces", True) is not False)
-                by_model.setdefault(key, []).append(name)
-            for index, ((model_name, with_faces), names) in enumerate(by_model.items()):
-                group_dir = workdir / f"model-{index}"
-                group_dir.mkdir()
-                try:
-                    paths = sorted(media / name for name in names)
-                    group = (process(paths, model_name, group_dir) if with_faces
-                             else process(paths, model_name, group_dir, faces=False))
-                    results.update(group)
-                except Exception as exc:  # the whole group: report each item
-                    for name in names:
-                        fail(files.pop(name), f"{type(exc).__name__}: {exc}")
-            for name, job in files.items():
-                result = results.get(name)
-                if result is None:
-                    fail(job, "o pipeline não conseguiu processar este arquivo")
-                    continue
-                result["sha256"] = job.get("sha256", "")
-                # Tells the server captioning ran: an item still without one is
-                # not offered again for it.
-                if name not in faces_only:
-                    result["captioned"] = CAPTIONS
-                status, body = client.request("POST", f"/api/ai-jobs/{job['id']}/result", json_body=result)
-                if status == 200:
+        for name, job in current.files.items():
+            result = results.get(name)
+            if result is None:
+                fail(job, "o pipeline não conseguiu processar este arquivo")
+                continue
+            result["sha256"] = job.get("sha256", "")
+            # Tells the server captioning ran: an item still without one is
+            # not offered again for it.
+            if name not in faces_only:
+                result["captioned"] = captioned
+            status, body = client.request("POST", f"/api/ai-jobs/{job['id']}/result", json_body=result)
+            if status == 200:
+                with lock:
                     totals["done"] += 1
-                else:
-                    fail(job, body.get("detail") or f"HTTP {status}")
-        dirty = True
-        if time.monotonic() - last_flush > FLUSH_EVERY:
-            client.request("POST", "/api/ai-jobs/flush")
-            last_flush, dirty = time.monotonic(), False
-        handled = totals["done"] + totals["failed"]
+            else:
+                fail(job, body.get("detail") or f"HTTP {status}")
+        with lock:
+            handled = totals["done"] + totals["failed"]
         goal = f"/{limit}" if limit else ""
-        log(f"{len(jobs)} item(ns) em {time.monotonic() - started:.0f}s · {handled}{goal} nesta execução"
-            f" · {max(0, queue - len(jobs))} na fila")
+        log(f"{len(current.jobs)} item(ns): baixar {current.seconds:.0f}s · IA {ai_seconds:.0f}s"
+            f" · enviar {time.monotonic() - started:.0f}s · {handled}{goal} nesta execução"
+            f" · {max(0, current.queue - len(current.jobs))} na fila")
+
+    with ThreadPoolExecutor(1, thread_name_prefix="iris-ai-fetch") as fetcher, \
+            ThreadPoolExecutor(1, thread_name_prefix="iris-ai-send") as sender:
+        sending: Future | None = None
+
+        def settle() -> None:
+            # Results must be on the server before a flush, and errors surface here.
+            nonlocal sending
+            if sending is not None:
+                sending.result()
+                sending = None
+
+        claimed = 0
+        # The first claim also takes back what an earlier run left leased here.
+        current = fetch(batch if limit is None else min(batch, limit))
+        # An older server would hand a batch claimed ahead the very items still
+        # in flight: with one, each batch is sent before the next is claimed.
+        ahead = bool(current.body.get("claim_ahead"))
+        try:
+            while current.jobs:
+                claimed += len(current.jobs)
+                room = None if limit is None else limit - claimed
+                more = room is None or room > 0
+                size = batch if room is None else min(batch, room)
+                upcoming = fetcher.submit(fetch, size, True) if more and ahead else None
+                # Options apply to the batch they came with, never to one already running.
+                _apply_server_options(current.body.get("options") or {})
+                started = time.monotonic()
+                results, faces_only = run_models(current)
+                ai_seconds = time.monotonic() - started
+                current.cleanup()
+                settle()
+                sending = sender.submit(send, current, results, faces_only, CAPTIONS, ai_seconds)
+                dirty = True
+                if time.monotonic() - last_flush > FLUSH_EVERY:
+                    settle()
+                    client.request("POST", "/api/ai-jobs/flush")
+                    last_flush, dirty = time.monotonic(), False
+                if not more:
+                    break
+                if upcoming is None:
+                    settle()
+                    current = fetch(size)
+                    continue
+                current = upcoming.result()
+                if not current.jobs and sending is not None:
+                    # Claimed while the last batch was in flight: what it gave
+                    # back (a failure to retry) is only free once it is sent.
+                    settle()
+                    current = fetch(size, True)
+            _apply_server_options(current.body.get("options") or {})
+            if not current.jobs and current.body.get("paused"):
+                log(PAUSED.get(current.body["paused"], "Processamento pausado no servidor."))
+            settle()
+        finally:
+            current.cleanup()
+        if dirty:
+            client.request("POST", "/api/ai-jobs/flush")
+    return totals
+
 
 
 # ── Commands ────────────────────────────────────────────────────────────────
@@ -476,6 +591,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Environment=PYTHONUNBUFFERED=1
 ExecStart={python} {script} run --interval {interval}
 Restart=on-failure
 RestartSec=120
