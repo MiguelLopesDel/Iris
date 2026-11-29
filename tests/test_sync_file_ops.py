@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 
 import pytest
 
@@ -86,6 +87,10 @@ def test_verified_source_rechecks_if_identity_changed(tmp_path) -> None:
     source.write_bytes(payload)
     verified = VerifiedUploadSource.calculate(source)
     source.write_bytes(b"tampered media")
+    # The kernel stamps mtime from a coarse clock (one tick is 4 ms at HZ=250),
+    # so a rewrite of the same size right after can keep the same identity.
+    # Move mtime on, as any later write would.
+    os.utime(source, ns=(verified.mtime_ns, verified.mtime_ns + 1_000_000_000))
 
     with pytest.raises(ValueError, match="does not match"):
         durable_move_upload(
