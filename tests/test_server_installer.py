@@ -32,7 +32,7 @@ exec "$@"
 
 def _install(
     tmp_path: Path, *, gpu: bool, toolkit: bool, args: tuple[str, ...] = (), folder: str = "Iris",
-    env_settings: dict[str, str] | None = None,
+    env_settings: dict[str, str] | None = None, cdi_spec: bool = False,
 ):
     project = tmp_path / folder
     (project / "scripts").mkdir(parents=True, exist_ok=True)
@@ -52,6 +52,10 @@ def _install(
 
     bin_dir = tmp_path / f"bin-{folder}"
     bin_dir.mkdir(exist_ok=True)
+    cdi_dir = tmp_path / f"cdi-{folder}"
+    cdi_dir.mkdir(exist_ok=True)
+    if cdi_spec:
+        (cdi_dir / "nvidia.yaml").write_text("cdiVersion: 0.5.0\nkind: nvidia.com/gpu\n")
     runtimes = '{"nvidia":{},"runc":{}}' if toolkit else '{"runc":{}}'
     _stub(bin_dir, "docker", f"""
 echo "docker $*" >> "{tmp_path}/docker.log"
@@ -69,6 +73,8 @@ exit 0
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "IRIS_SYSTEMD_DIR": str(tmp_path / "systemd"),
+        # The host's own CDI spec (/etc/cdi, /var/run/cdi) must not decide the image.
+        "IRIS_CDI_DIRS": str(cdi_dir),
     }
     result = subprocess.run(
         ["bash", "scripts/server.sh", "install", *args],
@@ -120,6 +126,11 @@ def test_a_gpu_docker_cannot_use_keeps_the_cpu_image_and_says_why(tmp_path: Path
     project, result = _install(tmp_path, gpu=True, toolkit=False)
     assert _compose_file(project) is None
     assert "NVIDIA Container Toolkit" in result.stderr
+
+
+def test_a_cdi_spec_lets_docker_use_the_gpu_without_a_runtime(tmp_path: Path) -> None:
+    project, _ = _install(tmp_path, gpu=True, toolkit=False, cdi_spec=True)
+    assert _compose_file(project) == "docker-compose.yml:docker-compose.gpu.yml"
 
 
 def test_flags_override_detection_in_both_directions(tmp_path: Path) -> None:
