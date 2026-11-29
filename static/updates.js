@@ -3,7 +3,7 @@
 // (scripts/server.sh updater install). The server restarts during an update,
 // so progress is polled until it answers again.
 
-import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=53';
+import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=54';
 
 let poll = null;
 let bound = false;

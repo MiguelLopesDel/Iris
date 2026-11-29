@@ -33,7 +33,7 @@ from typing import Any
 
 import numpy as np
 
-from core import model_migration
+from core import ai_steps, model_migration
 
 LEASE_SECONDS = 15 * 60
 MAX_ATTEMPTS = 3
@@ -58,16 +58,23 @@ class AiJobError(Exception):
         self.detail = detail
 
 
+#: A job's work: the whole pipeline, or face detection alone on an item that has the rest.
+STEPS_ALL = ("all",)
+STEPS_FACES = (ai_steps.FACES,)
+
+
 @dataclass(frozen=True)
 class Job:
     media_id: int
     filename: str
     size: int
     sha256: str
+    steps: tuple[str, ...] = STEPS_ALL
 
 
 def ensure_table(conn: sqlite3.Connection) -> None:
     model_migration.ensure_tables(conn)
+    ai_steps.ensure_table(conn)
     conn.execute(
         """CREATE TABLE IF NOT EXISTS ai_jobs (
                meme_id INTEGER PRIMARY KEY,
@@ -154,17 +161,24 @@ def _pending_where(target: str, only: str = "", captions: bool = False) -> tuple
         elif only == "processed":
             where = f"{where} AND NOT {_NO_AI}"
         return where, (target,)
-    # No image embedding yet (NULL, or an empty placeholder).
-    if captions and only != "new":
-        return f"({_NO_AI} OR {_NO_CAPTION})", ()
-    return _NO_AI, ()
+    # No image embedding yet (NULL, or an empty placeholder), or asked again.
+    if only == "new":
+        return _NO_AI, ()
+    asked = ai_steps.full_requested_sql()
+    if captions:
+        return f"({_NO_AI} OR {asked} OR {_NO_CAPTION})", ()
+    return f"({_NO_AI} OR {asked})", ()
 
 
 def pending_count(
     conn: sqlite3.Connection, target: str = "", only: str = "", captions: bool = False,
+    faces: bool = False,
 ) -> int:
+    """Items waiting for a worker; with ``faces``, also those waiting for face detection alone."""
     ensure_table(conn)
     where, params = _pending_where(target, only, captions)
+    if faces and not target and only == "":
+        where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
     return conn.execute(
         f"""SELECT COUNT(*) FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
             WHERE {where} AND COALESCE(j.attempts, 0) < ?""",
@@ -174,11 +188,17 @@ def pending_count(
 
 def claim(
     conn: sqlite3.Connection, device_id: str, limit: int, now: float | None = None, target: str = "",
-    only: str = "", captions: bool = False,
+    only: str = "", captions: bool = False, faces: bool = False,
 ) -> list[Job]:
-    """Lease up to ``limit`` pending items to this device, newest first.
+    """Lease up to ``limit`` pending items to this device.
 
-    Newest first: what was just synced is what someone is about to look for.
+    In tiers (ADR 0002): items with no AI at all, then items someone asked to
+    analyse again, then items missing a caption, each newest first -- what was
+    just synced is what someone is about to look for. With ``faces`` (a worker
+    that can run face detection alone), items that have everything else but
+    whose faces were never looked for come last, an item asked about before
+    one never run, before a whole library asked again.
+
     An item leased to another device is skipped until its lease runs out; one
     already leased to this device is offered again (a worker that restarted).
     """
@@ -186,26 +206,40 @@ def claim(
     limit = max(1, min(MAX_CLAIM, int(limit)))
     ensure_table(conn)
     where, params = _pending_where(target, only, captions)
+    free = "COALESCE(j.attempts, 0) < ? AND (j.meme_id IS NULL OR j.lease_expires_at < ? OR j.device_id = ?)"
     with conn:
         rows = conn.execute(
             f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
                        COALESCE(m.content_hash, '')
                 FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
-                WHERE {where}
-                  AND COALESCE(j.attempts, 0) < ?
-                  AND (j.meme_id IS NULL OR j.lease_expires_at < ? OR j.device_id = ?)
-                ORDER BY CASE WHEN {_NO_AI} THEN 0 ELSE 1 END,
+                WHERE {where} AND {free}
+                ORDER BY CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1 ELSE 2 END,
                          COALESCE(m.file_mtime, 0) DESC, m.id DESC
                 LIMIT ?""",
             (*params, MAX_ATTEMPTS, now, device_id, limit),
         ).fetchall()
+        jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
+        if faces and not target and only == "" and len(jobs) < limit:
+            taken = {job.media_id for job in jobs}
+            face_rows = conn.execute(
+                f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
+                           COALESCE(m.content_hash, '')
+                    FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+                    WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
+                    ORDER BY {ai_steps.faces_priority_sql()},
+                             COALESCE(m.file_mtime, 0) DESC, m.id DESC
+                    LIMIT ?""",
+                (MAX_ATTEMPTS, now, device_id, limit),
+            ).fetchall()
+            jobs += [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), STEPS_FACES)
+                     for r in face_rows if int(r[0]) not in taken][: limit - len(jobs)]
         conn.executemany(
             """INSERT INTO ai_jobs (meme_id, device_id, lease_expires_at) VALUES (?, ?, ?)
                ON CONFLICT(meme_id) DO UPDATE SET device_id = excluded.device_id,
                    lease_expires_at = excluded.lease_expires_at""",
-            [(row[0], device_id, now + LEASE_SECONDS) for row in rows],
+            [(job.media_id, device_id, now + LEASE_SECONDS) for job in jobs],
         )
-    return [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
+    return jobs
 
 
 def require_lease(conn: sqlite3.Connection, media_id: int, device_id: str, now: float | None = None) -> None:
@@ -295,6 +329,10 @@ def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tupl
         if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 1_000_000:
             columns[name] = value
 
+    return columns, _validated_faces(payload)
+
+
+def _validated_faces(payload: dict) -> list[tuple]:
     faces = payload.get("faces") or []
     if not isinstance(faces, list) or len(faces) > _MAX_FACES:
         raise AiJobError(400, "faces inválido")
@@ -321,7 +359,7 @@ def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tupl
             str(face.get("bbox", ""))[:200], float(score), frame_time,
             _vector(face.get("embedding"), _FACE_DIM, "rosto"), thumbnail,
         ))
-    return columns, face_rows
+    return face_rows
 
 
 _VECTOR_COLUMNS = ("model_name", "embedding_dim", "embedding", "desc_embedding")
@@ -392,15 +430,27 @@ def store_result(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
         ).fetchone()
         faces_written = 0
-        if has_faces and not conn.execute(
-            "SELECT 1 FROM faces WHERE meme_id = ? LIMIT 1", (media_id,)
-        ).fetchone():
-            conn.executemany(
-                """INSERT INTO faces (meme_id, person_id, bbox, det_score, frame_time, embedding,
-                                      thumbnail, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)""",
-                [(media_id, *face, now) for face in faces],
-            )
-            faces_written = len(faces)
+        # A worker that reports on face detection says whether it ran; one that
+        # does not (older) is believed only when it found faces: none from it
+        # may mean detection failed unseen, so the step stays pending.
+        faces_ran = payload.get("faces_done")
+        # Faces are touched only where detection is still to run: an item
+        # processed again for a caption keeps the faces and people it has.
+        wanted = bool(has_faces) and bool(conn.execute(
+            f"SELECT {ai_steps.faces_pending_sql()} FROM memes m WHERE m.id = ?", (media_id,)
+        ).fetchone()[0])
+        if not wanted:
+            faces_ran = None
+            faces = []
+        if wanted and (faces_ran is True or (faces_ran is None and faces)):
+            faces_written = _merge_faces(conn, media_id, faces, now)
+            ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.DONE, producer=producer,
+                            device_id=device_id, via="full", found=faces_written)
+        elif faces_ran is False:
+            ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.FAILED, producer=producer,
+                            device_id=device_id, via="full",
+                            error=str(payload.get("faces_error") or "a detecção de rostos falhou"))
+        ai_steps.clear(conn, media_id, ai_steps.FULL)
         conn.execute(
             """INSERT OR REPLACE INTO ai_producers (meme_id, producer, device_id, faces, produced_at)
                VALUES (?, ?, ?, ?, ?)""",
@@ -416,6 +466,75 @@ def store_result(
             )
         else:
             conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+
+
+def _merge_faces(conn: sqlite3.Connection, media_id: int, faces: list[tuple], now: str) -> int:
+    """Put a new detection's faces on an item without losing the people someone named.
+
+    Faces linked to a named person stay; the item's other faces are replaced by
+    the new ones, except a new face that is the same as one that stays. The new
+    faces are grouped into people on the next flush, the named ones included.
+    Returns how many faces were added.
+    """
+    from core.faces import SAME_FACE_COSINE
+
+    kept = [
+        np.frombuffer(row[0], dtype=np.float32)
+        for row in conn.execute(
+            """SELECT f.embedding FROM faces f JOIN persons p ON p.id = f.person_id
+               WHERE f.meme_id = ? AND COALESCE(p.name, '') != ''""",
+            (media_id,),
+        )
+    ]
+    conn.execute(
+        """DELETE FROM faces WHERE meme_id = ? AND (person_id IS NULL OR person_id NOT IN
+               (SELECT id FROM persons WHERE COALESCE(name, '') != ''))""",
+        (media_id,),
+    )
+
+    def known(embedding: bytes) -> bool:
+        vector = np.frombuffer(embedding, dtype=np.float32)
+        norm = float(np.linalg.norm(vector)) or 1.0
+        return any(float(np.dot(vector, other)) / (norm * (float(np.linalg.norm(other)) or 1.0))
+                   >= SAME_FACE_COSINE for other in kept)
+
+    new = [face for face in faces if not known(face[3])]
+    conn.executemany(
+        """INSERT INTO faces (meme_id, person_id, bbox, det_score, frame_time, embedding,
+                              thumbnail, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)""",
+        [(media_id, *face, now) for face in new],
+    )
+    return len(new)
+
+
+def store_faces_result(
+    conn: sqlite3.Connection, media_id: int, device_id: str, payload: Any,
+    producer: str = PRODUCER_INSTANCE,
+) -> None:
+    """Write a face-detection-only result (a ``faces`` job) and release the lease."""
+    require_lease(conn, media_id, device_id)
+    if not isinstance(payload, dict):
+        raise AiJobError(400, "Resultado inválido")
+    faces = _validated_faces(payload)
+    current = conn.execute("SELECT content_hash FROM memes WHERE id = ?", (media_id,)).fetchone()
+    if current is None:
+        raise AiJobError(404, "Item não existe mais")
+    if payload.get("sha256") and current[0] and payload["sha256"] != current[0]:
+        raise AiJobError(409, "O arquivo processado não é o desta biblioteca")
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with conn:
+        if payload.get("faces_done") is False:
+            ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.FAILED, producer=producer,
+                            device_id=device_id, via=ai_steps.FACES,
+                            error=str(payload.get("faces_error") or "a detecção de rostos falhou"))
+        else:
+            from core.faces import create_face_tables
+
+            create_face_tables(conn)
+            written = _merge_faces(conn, media_id, faces, now)
+            ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.DONE, producer=producer,
+                            device_id=device_id, via=ai_steps.FACES, found=written)
+        conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
 
 
 def rebuild_vector_indices(db_path: Path) -> None:
@@ -490,7 +609,7 @@ def forget(conn: sqlite3.Connection) -> int:
     with conn:
         assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
         conn.execute(f"UPDATE memes SET {assignments}", list(FORGET_COLUMNS.values()))
-        for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers"):
+        for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
     return had
@@ -504,7 +623,14 @@ def member_limit_reached(conn: sqlite3.Connection, now: float | None = None) -> 
         "SELECT COUNT(*), COALESCE(SUM(faces), 0) FROM ai_producers WHERE producer = ? AND produced_at >= ?",
         (PRODUCER_MEMBER, since),
     ).fetchone()
-    return items >= MEMBER_ITEMS_PER_HOUR or faces >= MEMBER_FACES_PER_HOUR
+    # Face-detection-only results are counted from the step they wrote.
+    face_items, face_faces = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(found), 0) FROM ai_steps WHERE step = ? AND via = ?"
+        " AND producer = ? AND updated_at >= ?",
+        (ai_steps.FACES, ai_steps.FACES, PRODUCER_MEMBER, since),
+    ).fetchone()
+    return (items + face_items >= MEMBER_ITEMS_PER_HOUR
+            or faces + face_faces >= MEMBER_FACES_PER_HOUR)
 
 
 def produced_by_member(conn: sqlite3.Connection, media_id: int) -> bool:
@@ -525,8 +651,20 @@ def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
     """
     ensure_table(conn)
     ids = [row[0] for row in conn.execute("SELECT meme_id FROM ai_producers WHERE device_id = ?", (device_id,))]
+    # Faces it found on items whose other AI data is someone else's.
+    face_only = [row[0] for row in conn.execute(
+        "SELECT meme_id FROM ai_steps WHERE device_id = ? AND step = ? AND via = ?",
+        (device_id, ai_steps.FACES, ai_steps.FACES),
+    ) if row[0] not in set(ids)]
+    if face_only:
+        with conn:
+            for start in range(0, len(face_only), 500):
+                chunk = face_only[start:start + 500]
+                marks = ",".join("?" * len(chunk))
+                conn.execute(f"DELETE FROM faces WHERE meme_id IN ({marks})", chunk)
+                conn.execute(f"DELETE FROM ai_steps WHERE step = 'faces' AND meme_id IN ({marks})", chunk)
     if not ids:
-        return 0
+        return len(face_only)
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
     with conn:
@@ -535,7 +673,7 @@ def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
             marks = ",".join("?" * len(chunk))
             conn.execute(f"UPDATE memes SET {assignments} WHERE id IN ({marks})",
                          [*FORGET_COLUMNS.values(), *chunk])
-            for table in ("faces", "embedding_next", "ai_jobs", "ai_producers"):
+            for table in ("faces", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
                 if table in tables:
                     conn.execute(f"DELETE FROM {table} WHERE meme_id IN ({marks})", chunk)
-    return len(ids)
+    return len(ids) + len(face_only)

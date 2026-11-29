@@ -2,9 +2,9 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=53';
-import { openDetail } from './detail.js?v=15';
-import { confirmModal, promptModal, toast } from './ui.js?v=7';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=54';
+import { openDetail } from './detail.js?v=16';
+import { confirmModal, promptModal, toast } from './ui.js?v=8';
 
 let openAlbum = null;  // { id, name, records } while an album is open
 

@@ -109,16 +109,25 @@ def _options(request: Request) -> dict:
     return {"florence_ocr": settings.florence_ocr, "captions": settings.captions}
 
 
-def _pending(libraries, only: str = "", captions: bool = False) -> int:
+def _pending(libraries, only: str = "", captions: bool = False, faces: bool = False) -> int:
     total = 0
     for user in libraries:
         _model, target = _models(user)
-        total += _run(user, lambda conn, t=target: ai_jobs.pending_count(conn, t, only, captions))
+        total += _run(user, lambda conn, t=target: ai_jobs.pending_count(conn, t, only, captions, faces))
     return total
 
 
+def _can(steps: str, step: str) -> bool:
+    """Whether the worker said it can run ``step`` on its own (``steps=faces``).
+
+    An older worker does not say, and is offered only whole-pipeline jobs: it
+    would post a full result for a faces job.
+    """
+    return step in {part.strip() for part in steps.split(",")}
+
+
 @router.get("/status")
-async def status(request: Request, captions: bool = False):
+async def status(request: Request, captions: bool = False, steps: str = ""):
     actor, device_id = _worker(request)
     _activity(request, device_id)
 
@@ -130,7 +139,8 @@ async def status(request: Request, captions: bool = False):
             "libraries": len(libraries),
             # For a worker that writes captions, items that have AI but no
             # caption are work too (see claim).
-            "pending": _pending(libraries, captions=captions and settings.captions),
+            "pending": _pending(libraries, captions=captions and settings.captions,
+                                faces=_can(steps, ai_jobs.ai_steps.FACES)),
             "without_ai": _pending(libraries, "new"),
             "options": _options(request),
         }
@@ -152,12 +162,15 @@ async def status(request: Request, captions: bool = False):
 
 
 @router.post("/claim")
-async def claim(request: Request, limit: int = 8, only: str = "", captions: bool = False):
+async def claim(request: Request, limit: int = 8, only: str = "", captions: bool = False, steps: str = ""):
     """``captions``: the worker writes captions, so items lacking one are offered.
+    ``steps=faces``: it can also run face detection alone, on items that have
+    everything else (each job says which: ``"steps": ["all"]`` or ``["faces"]``).
 
     An older worker does not ask, and is offered what it always was: handing it
     those items would come back without a caption and mark them as done.
     """
+    faces = _can(steps, ai_jobs.ai_steps.FACES)
     actor, device_id = _worker(request)
     _activity(request, device_id)
 
@@ -178,13 +191,13 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                 if not actor.is_admin and _run(user, ai_jobs.member_limit_reached):
                     continue
                 claimed = _run(user, lambda conn, t=target, n=room: ai_jobs.claim(
-                    conn, device_id, n, target=t, only=only, captions=captioning))
+                    conn, device_id, n, target=t, only=only, captions=captioning, faces=faces))
                 jobs += [
                     {"id": f"{user.id}.{job.media_id}", "filename": job.filename, "size": job.size,
-                     "sha256": job.sha256, "model_name": model}
+                     "sha256": job.sha256, "model_name": model, "steps": list(job.steps)}
                     for job in claimed
                 ]
-        body = {"jobs": jobs, "pending": _pending(libraries, only, captioning),
+        body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
                 "options": _options(request)}
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:
@@ -213,6 +226,13 @@ async def result(request: Request, job_id: str):
         payload = await request.json()
     except ValueError as exc:
         raise HTTPException(400, "Resultado inválido") from exc
+    if isinstance(payload, dict) and payload.get("steps") == list(ai_jobs.STEPS_FACES):
+        await run_in_threadpool(
+            _run, user,
+            lambda conn: ai_jobs.store_faces_result(conn, media_id, device_id, payload, producer=_producer(actor)),
+        )
+        _activity(request, device_id, done=1, touched=user.id)
+        return {"ok": True}
     model, target = _models(user)
     await run_in_threadpool(
         _run, user,

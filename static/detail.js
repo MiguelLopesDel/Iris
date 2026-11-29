@@ -15,11 +15,12 @@ import {
   listPersons,
   listSpaces,
   mediaUrl,
-  trashRecords,
+  redoMyItem,
   setFavorite,
-} from './api.js?v=53';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=7';
-import { pickPersonModal } from './persons.js?v=11';
+  trashRecords,
+} from './api.js?v=54';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=8';
+import { pickPersonModal } from './persons.js?v=12';
 
 const modal = document.getElementById('detail-modal');
 const stageMedia = document.getElementById('detail-media');
@@ -215,6 +216,7 @@ function renderAside(r, token) {
            download="${escapeHtml(r.arquivo || '')}">Baixar</a>` : ''}
       ${hasFile(r) ? '<button class="btn btn-subtle" type="button" data-detail-action="rename">Renomear</button>' : ''}
       ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="space">Adicionar a um grupo</button>' : ''}
+      ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="redo" title="A IA analisa esta foto de novo: descrição, texto e rostos. Os nomes das pessoas ficam.">Analisar de novo</button>' : ''}
       <button class="btn btn-subtle" type="button" data-detail-action="similar">Fotos parecidas</button>
       ${hasFile(r) && canOpenHostFolder() ? `<button class="btn btn-subtle" data-open-folder="${escapeHtml(r.resolved_path)}">Abrir pasta</button>` : ''}
       ${r.db_id ? '<button class="btn btn-subtle btn-danger" type="button" data-detail-action="trash">Mover para a lixeira</button>' : ''}
@@ -371,10 +373,21 @@ function wireAsideActions(r) {
   }
   const metaBtn = asideEl.querySelector('[data-detail-action="metadata"]');
   if (metaBtn) metaBtn.addEventListener('click', () => loadMetadata(r, metaBtn));
-  const actions = { favorite: toggleFavorite, rename: renameCurrent, space: addCurrentToSpace, trash: trashCurrent };
+  const actions = {
+    favorite: toggleFavorite, rename: renameCurrent, space: addCurrentToSpace, trash: trashCurrent, redo: redoCurrent,
+  };
   for (const [name, run] of Object.entries(actions)) {
     const button = asideEl.querySelector(`[data-detail-action="${name}"]`);
     if (button) button.addEventListener('click', () => run(r));
+  }
+}
+
+async function redoCurrent(r) {
+  try {
+    await redoMyItem(r.db_id);
+    toast('Vai ser analisada de novo, antes do resto da fila', 'success');
+  } catch (error) {
+    toast(`Não foi possível: ${error.message}`, 'error');
   }
 }
 
