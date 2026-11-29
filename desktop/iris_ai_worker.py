@@ -339,6 +339,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     # Flushing makes the server group faces and rebuild the library's search
     # index: on a small server that took longer than the batch itself, so it
     # happens every few minutes and when the run ends, not after every batch.
+    # It goes out on the sending thread, after the results it covers, so the
+    # models do not wait for it either (it took about 40s on a home server).
     last_flush = time.monotonic()
     dirty = False
 
@@ -440,13 +442,21 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     with ThreadPoolExecutor(1, thread_name_prefix="iris-ai-fetch") as fetcher, \
             ThreadPoolExecutor(1, thread_name_prefix="iris-ai-send") as sender:
         sending: Future | None = None
+        flushing: Future | None = None
 
         def settle() -> None:
-            # Results must be on the server before a flush, and errors surface here.
+            # The last batch's results are on the server, and its errors surface here.
+            # The sending thread runs in order, so a flush queued before them is done too.
             nonlocal sending
             if sending is not None:
                 sending.result()
                 sending = None
+
+        def flush_in_background() -> None:
+            nonlocal flushing
+            if flushing is not None:
+                flushing.result()  # the previous one, minutes ago: surfaces its error
+            flushing = sender.submit(client.request, "POST", "/api/ai-jobs/flush")
 
         claimed = 0
         # The first claim also takes back what an earlier run left leased here.
@@ -471,8 +481,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 sending = sender.submit(send, current, results, faces_only, CAPTIONS, ai_seconds)
                 dirty = True
                 if time.monotonic() - last_flush > FLUSH_EVERY:
-                    settle()
-                    client.request("POST", "/api/ai-jobs/flush")
+                    flush_in_background()
                     last_flush, dirty = time.monotonic(), False
                 if not more:
                     break
@@ -490,6 +499,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             if not current.jobs and current.body.get("paused"):
                 log(PAUSED.get(current.body["paused"], "Processamento pausado no servidor."))
             settle()
+            if flushing is not None:
+                flushing.result()
         finally:
             current.cleanup()
         if dirty:

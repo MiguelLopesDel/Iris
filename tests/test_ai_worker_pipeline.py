@@ -155,3 +155,40 @@ def test_threads_that_find_the_token_expired_together_refresh_it_once(monkeypatc
         thread.join(timeout=10)
 
     assert refreshes == ["r0"]
+
+
+def test_a_flush_does_not_hold_up_the_models(monkeypatch):
+    """The server regroups faces and rebuilds indices on a flush; the GPU need not wait."""
+    server = FakeServer(4, understands_ahead=True)
+    flushing, models_ran_meanwhile = threading.Event(), threading.Event()
+    answered_after_models: list[bool] = []
+    answer = server.request
+
+    def request(method, path, json_body=None):
+        if path == "/api/ai-jobs/flush" and not flushing.is_set():
+            server.events.append("flush")
+            flushing.set()
+            # Answer only once the next batch reached the models (bounded, so a
+            # blocking flush fails the test instead of hanging it).
+            answered_after_models.append(models_ran_meanwhile.wait(timeout=5))
+            return 200, {"ok": True}
+        return answer(method, path, json_body)
+
+    batches: list[int] = []
+
+    def process(files, _model, _workdir):
+        batches.append(len(files))
+        # The second batch runs once the flush after the first one started.
+        if len(batches) == 2 and flushing.wait(timeout=5):
+            models_ran_meanwhile.set()
+        return {f.name: {"model_name": "m"} for f in files}
+
+    monkeypatch.setattr(server, "request", request)
+    monkeypatch.setattr(iris_ai_worker, "FLUSH_EVERY", 0)
+
+    totals = iris_ai_worker.work_once(server, batch=2, process=process, log=lambda _m: None)
+
+    assert totals == {"done": 4, "failed": 0}
+    assert answered_after_models == [True], "the models waited for the flush"
+    # The flush covers the results sent before it.
+    assert server.events.index("flush") > server.events.index("result:1.0")
