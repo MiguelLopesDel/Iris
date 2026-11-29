@@ -3199,13 +3199,24 @@ async def reject_concept_media(concept_id: int, db_ids: str = Form(...)):
 async def list_persons(include_single: bool = False):
     backend = _get_backend()
     with trace("api.persons.list"):
+        enabled = _faces_enabled()
         if not backend.has_face_tables():
-            return {"persons": []}
+            return {"persons": [], "faces_enabled": enabled}
         everyone = backend.list_persons()
         if include_single:
-            return {"persons": everyone}
+            return {"persons": everyone, "faces_enabled": enabled}
         shown = backend.list_persons(include_single=False)
-        return {"persons": shown, "hidden_single": len(everyone) - len(shown)}
+        return {"persons": shown, "hidden_single": len(everyone) - len(shown), "faces_enabled": enabled}
+
+
+def _faces_enabled() -> bool:
+    from core.faces import faces_allowed
+
+    try:
+        with closing(_import_db()) as conn:
+            return faces_allowed(conn)
+    except sqlite3.Error:
+        return True
 
 
 @app.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)

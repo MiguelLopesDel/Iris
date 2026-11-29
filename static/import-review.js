@@ -6,8 +6,8 @@
    one import job, so importing many at once never collides), plus a lightbox
    to inspect any candidate (and its match) at full size. */
 
-import { escapeHtml, getImportReview, resolveImportReview } from './api.js?v=56';
-import { confirmModal, toast } from './ui.js?v=10';
+import { escapeHtml, getImportReview, resolveImportReview } from './api.js?v=57';
+import { confirmModal, toast } from './ui.js?v=11';
 
 let busy = false;
 const selected = new Set(); // item ids currently checked (persist across categories)

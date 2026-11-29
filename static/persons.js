@@ -10,11 +10,12 @@ import {
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=56';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=10';
+} from './api.js?v=57';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=11';
 
 let _persons = [];
 let _hiddenSingle = 0;
+let _facesEnabled = true;
 // People seen in one photo and never named are hidden until asked for.
 let _showSingle = false;
 
@@ -26,6 +27,7 @@ export async function initPersons() {
     const data = await listPersons(_showSingle);
     _persons = data.persons || [];
     _hiddenSingle = data.hidden_single || 0;
+    _facesEnabled = data.faces_enabled !== false;
     renderPersons();
   } catch (err) {
     container.innerHTML = `<p style="color:var(--accent);">Erro: ${escapeHtml(err.message)}</p>`;
@@ -68,8 +70,12 @@ async function runCluster(recluster) {
 
 function renderPersons() {
   const container = document.getElementById('persons-list');
+  if (!_facesEnabled) {
+    container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">☻</span><p>O agrupamento de rostos está desligado na sua conta.</p><small>Para ver as pessoas das suas fotos, ligue em Configurações › Privacidade e IA › Agrupar rostos.</small></div>';
+    return;
+  }
   if (!_persons.length) {
-    container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">☻</span><p>Nenhuma pessoa ainda.</p><small>Indexe mídias com rostos (ou rode o backfill) e clique em “Agrupar rostos”.</small></div>';
+    container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">☻</span><p>Nenhuma pessoa ainda.</p><small>As pessoas aparecem aqui conforme a IA encontra rostos nas suas fotos.</small></div>';
     return;
   }
   const note = _showSingle

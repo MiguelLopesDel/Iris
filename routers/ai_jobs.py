@@ -205,7 +205,8 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     conn, device_id, n, target=t, only=only, captions=captioning, faces=faces))
                 jobs += [
                     {"id": f"{user.id}.{job.media_id}", "filename": job.filename, "size": job.size,
-                     "sha256": job.sha256, "model_name": model, "steps": list(job.steps)}
+                     "sha256": job.sha256, "model_name": model, "steps": list(job.steps),
+                     "faces": job.faces}
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),

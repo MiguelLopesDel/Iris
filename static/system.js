@@ -20,13 +20,13 @@ import {
   startImport,
   updateSettings,
   escapeHtml,
-} from './api.js?v=56';
-import { confirmModal } from './ui.js?v=10';
-import { loadDevices } from './devices.js?v=7';
-import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=9';
+} from './api.js?v=57';
+import { confirmModal } from './ui.js?v=11';
+import { loadDevices } from './devices.js?v=8';
+import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=10';
 import { uploadFiles } from './web_upload.js?v=1';
-import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=5';
-import { loadUpdates } from './updates.js?v=5';
+import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=6';
+import { loadUpdates } from './updates.js?v=6';
 
 let initialized = false;
 let importPoll = null;

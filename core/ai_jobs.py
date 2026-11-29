@@ -70,6 +70,8 @@ class Job:
     size: int
     sha256: str
     steps: tuple[str, ...] = STEPS_ALL
+    #: Whether the library's owner lets faces be looked for: a worker skips detection when not.
+    faces: bool = True
 
 
 def ensure_table(conn: sqlite3.Connection) -> None:
@@ -177,7 +179,7 @@ def pending_count(
     """Items waiting for a worker; with ``faces``, also those waiting for face detection alone."""
     ensure_table(conn)
     where, params = _pending_where(target, only, captions)
-    if faces and not target and only == "":
+    if faces and not target and only == "" and _faces_allowed(conn):
         where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
     return conn.execute(
         f"""SELECT COUNT(*) FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
@@ -218,8 +220,9 @@ def claim(
                 LIMIT ?""",
             (*params, MAX_ATTEMPTS, now, device_id, limit),
         ).fetchall()
-        jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3])) for r in rows]
-        if faces and not target and only == "" and len(jobs) < limit:
+        allowed = _faces_allowed(conn)
+        jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), faces=allowed) for r in rows]
+        if faces and allowed and not target and only == "" and len(jobs) < limit:
             taken = {job.media_id for job in jobs}
             face_rows = conn.execute(
                 f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
@@ -436,7 +439,7 @@ def store_result(
         faces_ran = payload.get("faces_done")
         # Faces are touched only where detection is still to run: an item
         # processed again for a caption keeps the faces and people it has.
-        wanted = bool(has_faces) and bool(conn.execute(
+        wanted = bool(has_faces) and _faces_allowed(conn) and bool(conn.execute(
             f"SELECT {ai_steps.faces_pending_sql()} FROM memes m WHERE m.id = ?", (media_id,)
         ).fetchone()[0])
         if not wanted:
@@ -466,6 +469,12 @@ def store_result(
             )
         else:
             conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+
+
+def _faces_allowed(conn: sqlite3.Connection) -> bool:
+    from core.faces import faces_allowed
+
+    return faces_allowed(conn)
 
 
 def _merge_faces(conn: sqlite3.Connection, media_id: int, faces: list[tuple], now: str) -> int:
@@ -523,6 +532,10 @@ def store_faces_result(
         raise AiJobError(409, "O arquivo processado não é o desta biblioteca")
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with conn:
+        if not _faces_allowed(conn):
+            # Turned off while the job was out: what it found is not kept.
+            conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+            return
         if payload.get("faces_done") is False:
             ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.FAILED, producer=producer,
                             device_id=device_id, via=ai_steps.FACES,

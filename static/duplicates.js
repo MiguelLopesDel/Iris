@@ -1,6 +1,6 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=56';
+import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=57';
 
 var viewMode = 'groups'; // 'groups' | 'flat'
 var duplicateLevels = {

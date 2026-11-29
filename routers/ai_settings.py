@@ -130,8 +130,21 @@ def _my_state(request: Request, user) -> dict:
     settings = instance_settings.ai_settings(path)
     return {"enabled": user_ai_enabled(path, user.id), "mode": settings.mode,
             "paused": user_ai_paused(path, user.id), "instance_paused": settings.paused,
-            "member_workers": settings.member_workers,
+            "member_workers": settings.member_workers, "faces": _faces_allowed(user),
             **_library_counts(user)}
+
+
+def _faces_allowed(user) -> bool:
+    from core.faces import faces_allowed
+
+    try:
+        conn = sqlite3.connect(f"file:{user.db_path}?mode=ro", uri=True, timeout=10)
+    except sqlite3.OperationalError:
+        return True
+    try:
+        return faces_allowed(conn)
+    finally:
+        conn.close()
 
 
 @router.get("/api/me/ai")
@@ -315,3 +328,35 @@ async def pause_worker(request: Request, device_id: str, body: PauseIn):
     if not await run_in_threadpool(set_device_ai_paused, request.app.state.users_db_path, device_id, body.paused):
         raise HTTPException(404, "Computador não encontrado")
     return {"ok": True, "paused": body.paused}
+
+
+class FacesIn(BaseModel):
+    enabled: bool
+    #: When turning grouping off, also erase the faces and people found so far.
+    erase: bool = False
+
+
+@router.put("/api/me/ai/faces")
+async def set_my_faces(request: Request, body: FacesIn):
+    """Turn face grouping on or off for this account's photos (on by default).
+
+    Off, faces are not looked for or grouped; with ``erase`` the faces and
+    people found so far go too. On again, photos are looked at anew.
+    """
+    user = _user(request)
+
+    def run() -> int:
+        from core import faces
+
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        try:
+            faces.set_faces_allowed(conn, body.enabled)
+            return faces.erase_faces(conn) if body.erase and not body.enabled else 0
+        finally:
+            conn.close()
+
+    erased = await run_in_threadpool(run)
+    registry = getattr(request.app.state, "backend_registry", None)
+    if erased and registry is not None:
+        registry.refresh(user.id)
+    return {"ok": True, "erased": erased, **await run_in_threadpool(_my_state, request, user)}
