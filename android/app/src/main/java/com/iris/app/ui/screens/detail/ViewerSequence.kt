@@ -48,4 +48,13 @@ internal object ViewerSequence {
      */
     fun around(start: ViewerItem): List<ViewerItem> =
         items.takeIf { list -> list.any { it.key == start.key } } ?: listOf(start)
+
+    /**
+     * The page of [sequence] to show: the item saved as [savedKey] when it is
+     * still there, [start] otherwise. Always a page of [sequence], so a saved
+     * position that outlived its sequence never indexes outside it.
+     */
+    fun pageOf(sequence: List<ViewerItem>, savedKey: String, start: ViewerItem): Int =
+        sequence.indexOfFirst { it.key == savedKey }.takeIf { it >= 0 }
+            ?: sequence.indexOfFirst { it.key == start.key }.coerceAtLeast(0)
 }

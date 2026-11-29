@@ -31,10 +31,20 @@ jobs:
       - name: Build the unsigned release APK
         working-directory: android
         run: ./gradlew --no-daemon :app:assembleRelease
+      # R8's mapping travels with the APK and is attached to the release, so a
+      # crash report from that version can be decoded (issue #190).
+      - name: Collect the APK and its R8 mapping
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk release-out/
+          cp android/app/build/outputs/mapping/release/mapping.txt release-out/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-apk
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: |
+            release-out/app-release-unsigned.apk
+            release-out/mapping.txt
           if-no-files-found: error
           retention-days: 1
 
@@ -81,6 +91,8 @@ jobs:
             exit 1
           }
           echo "APK=$apk" >> "$GITHUB_ENV"
+          mv mapping.txt "iris-${GITHUB_REF_NAME#v}-mapping.txt"
+          echo "MAPPING=iris-${GITHUB_REF_NAME#v}-mapping.txt" >> "$GITHUB_ENV"
       - name: Attach to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,4 +102,4 @@ jobs:
           # ./iris release creates the release with its notes right after the tag.
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --verify-tag --title "Iris ${GITHUB_REF_NAME#v}" --notes ""
-          gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
+          gh release upload "$GITHUB_REF_NAME" "$APK" "$MAPPING" --clobber

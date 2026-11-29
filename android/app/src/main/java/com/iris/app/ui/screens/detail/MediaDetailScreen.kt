@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -39,7 +39,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -130,7 +132,18 @@ internal fun MediaDetailScreen(
     val apiClient = application.apiClient
     val accountIdentity by application.credentialsStore.accountIdentity.collectAsStateWithLifecycle()
     val sequence = remember(start) { ViewerSequence.around(start) }
-    val pagerState = rememberPagerState(initialPage = sequence.indexOfFirst { it.key == start.key }.coerceAtLeast(0)) { sequence.size }
+    // The item on screen is saved by key, not by page: a saved page only means
+    // something against the sequence it was saved with, and that sequence lives
+    // in memory, so after process death it is gone (issue #190).
+    var currentKey by rememberSaveable(start.key) { mutableStateOf(start.key) }
+    val pagerState = remember(sequence) {
+        PagerState(currentPage = ViewerSequence.pageOf(sequence, currentKey, start)) { sequence.size }
+    }
+    LaunchedEffect(pagerState, sequence) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            sequence.getOrNull(page)?.let { currentKey = it.key }
+        }
+    }
 
     var chromeVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
@@ -151,7 +164,7 @@ internal fun MediaDetailScreen(
     val lightPanel = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     ViewerSystemBarIcons(darkNavigationIcons = showDetails && lightPanel)
 
-    val current = sequence[pagerState.currentPage]
+    val current = sequence[pagerState.currentPage.coerceIn(sequence.indices)]
 
     // The current item, when it is Iris's.
     val viewModel = (current as? ViewerItem.Server)?.let { viewModelFor(it.index) }
