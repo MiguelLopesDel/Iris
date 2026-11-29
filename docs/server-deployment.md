@@ -428,12 +428,18 @@ O Iris consulta as tags publicadas no GitHub a cada seis horas, e a seção
 **Configurações › Atualizações** mostra a versão em uso e a mais recente aos
 administradores. Para desligar a consulta, use `IRIS_UPDATE_CHECK=0` no `.env`.
 
-O botão **Atualizar agora** precisa do agente de atualização, instalado uma vez no
-servidor:
+O botão **Atualizar agora** precisa do agente de atualização, que o
+`./scripts/server.sh install` e o `./scripts/server.sh update` instalam sozinhos
+quando ele falta (pedem a senha do `sudo` no terminal). Sem terminal e sem `sudo`
+liberado, como num `update` agendado, eles só avisam o comando. Uma instalação
+anterior a este recurso ganha o agente no segundo `update`, porque o primeiro
+ainda roda o script da versão antiga. À mão:
 
 ```bash
 ./scripts/server.sh updater install     # ./scripts/server.sh updater uninstall para remover
 ```
+
+Depois de um `uninstall`, o `update` não reinstala o agente; só um `updater install` o traz de volta.
 
 O container não ganha acesso ao Docker. O botão só deixa um pedido em
 `<dados>/updater/request.json`; uma unidade `systemd` do host vê o arquivo e roda
