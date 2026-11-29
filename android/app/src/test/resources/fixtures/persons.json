@@ -15,5 +15,6 @@
       "face_count": 1
     }
   ],
-  "hidden_single": 0
+  "hidden_single": 0,
+  "faces_enabled": true
 }

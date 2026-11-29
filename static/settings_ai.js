@@ -5,9 +5,9 @@
 
 import {
   escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
-  setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=56';
-import { confirmModal, toast } from './ui.js?v=10';
+  setMyFaces, setMyWorkerPaused, setWorkerPaused,
+} from './api.js?v=57';
+import { confirmModal, toast } from './ui.js?v=11';
 
 // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -89,6 +89,10 @@ function renderMyAi(state) {
   document.getElementById('my-ai-counts').textContent = state.items
     ? `${number(analysed)} de ${number(state.items)} fotos e vídeos já analisados.`
     : '';
+  const faces = document.getElementById('my-ai-faces');
+  faces.checked = state.faces !== false;
+  faces.disabled = !state.enabled;
+  document.getElementById('my-ai-faces-redo').disabled = state.faces === false;
   const paused = document.getElementById('my-ai-paused');
   paused.checked = !!state.paused;
   paused.disabled = !state.enabled;
@@ -164,6 +168,27 @@ export async function loadMyAi() {
       await renderMyWorkers();
     } catch (error) {
       button.disabled = false;
+      status.textContent = `Erro: ${error.message}`;
+    }
+  });
+  document.getElementById('my-ai-faces').addEventListener('change', async (event) => {
+    const enabled = event.target.checked;
+    let erase = false;
+    if (!enabled) {
+      erase = await confirmModal(
+        'Daqui em diante nenhum rosto seu é procurado nem agrupado. Quer apagar também os rostos e as pessoas já encontrados, inclusive os nomes que você deu? Se não apagar, eles ficam guardados e voltam a ser usados se você ligar de novo.',
+        { kicker: 'Privacidade', title: 'Desligar o agrupamento de rostos', confirmLabel: 'Apagar também', cancelLabel: 'Só desligar', danger: true },
+      );
+    }
+    status.textContent = 'Salvando...';
+    try {
+      const state = await setMyFaces(enabled, erase);
+      renderMyAi(state);
+      status.textContent = enabled
+        ? 'Agrupamento de rostos ligado. As fotos ainda não verificadas entram na fila.'
+        : erase ? `Desligado. ${number(state.erased)} rostos apagados.` : 'Desligado. Os rostos já encontrados continuam guardados.';
+    } catch (error) {
+      event.target.checked = !enabled;
       status.textContent = `Erro: ${error.message}`;
     }
   });

@@ -224,6 +224,8 @@ class PersonsOut(_Out):
     persons: list[PersonOut] = []
     # People seen in a single photo and not named, left out unless asked for.
     hidden_single: int = 0
+    # The account turned face grouping off (Privacy and AI): nothing is grouped.
+    faces_enabled: bool = True
 
 
 class PersonMediaOut(_Out):

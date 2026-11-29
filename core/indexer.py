@@ -1400,6 +1400,8 @@ def _extract_faces_safe(conn, meme_id: int, item: dict, device: str) -> None:
     try:
         from core import faces as faces_mod
 
+        if not faces_mod.faces_allowed(conn):
+            return  # the owner turned face grouping off: nothing is looked for or recorded
         if item.get("is_video"):
             sampled = _sample_video_frames(Path(item["path"]), 6)
             images = [img for img, _t in sampled]

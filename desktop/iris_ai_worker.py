@@ -92,7 +92,7 @@ CAPTIONS = True
 _models: dict[tuple, object] = {}
 
 
-def process_batch(files: list[Path], model_name: str, workdir: Path) -> dict[str, dict]:
+def process_batch(files: list[Path], model_name: str, workdir: Path, *, faces: bool = True) -> dict[str, dict]:
     """Run the indexer on ``files`` into a scratch DB; results by file name.
 
     Each result carries what the server stores: the AI columns, both
@@ -124,7 +124,7 @@ def process_batch(files: list[Path], model_name: str, workdir: Path) -> dict[str
         library_name="media",
         library_root=workdir,
         copy_to_library=False,
-        extract_faces=True,
+        extract_faces=faces,
         florence_ocr=FLORENCE_OCR,
     )
     key = (model_name, config.device, FLORENCE_OCR, CAPTIONS)
@@ -339,16 +339,22 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
                 except Exception as exc:
                     for name in faces_only:
                         fail(files.pop(name), f"{type(exc).__name__}: {exc}")
-            by_model: dict[str, list[str]] = {}
+            # Items whose owner turned face grouping off go through without the
+            # face detector: their faces are not even computed here.
+            by_model: dict[tuple[str, bool], list[str]] = {}
             for name, job in files.items():
                 if name in faces_only:
                     continue
-                by_model.setdefault(job.get("model_name") or body.get("model_name", ""), []).append(name)
-            for index, (model_name, names) in enumerate(by_model.items()):
+                key = (job.get("model_name") or body.get("model_name", ""), job.get("faces", True) is not False)
+                by_model.setdefault(key, []).append(name)
+            for index, ((model_name, with_faces), names) in enumerate(by_model.items()):
                 group_dir = workdir / f"model-{index}"
                 group_dir.mkdir()
                 try:
-                    results.update(process(sorted(media / name for name in names), model_name, group_dir))
+                    paths = sorted(media / name for name in names)
+                    group = (process(paths, model_name, group_dir) if with_faces
+                             else process(paths, model_name, group_dir, faces=False))
+                    results.update(group)
                 except Exception as exc:  # the whole group: report each item
                     for name in names:
                         fail(files.pop(name), f"{type(exc).__name__}: {exc}")

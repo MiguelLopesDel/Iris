@@ -120,6 +120,10 @@ export async function setMyAiPaused(paused) {
   return apiJson('PUT', '/api/me/ai/pause', { paused });
 }
 
+export async function setMyFaces(enabled, erase = false) {
+  return apiJson('PUT', '/api/me/ai/faces', { enabled, erase });
+}
+
 export async function getMyWorkers() {
   return apiGet('/api/me/ai/workers');
 }

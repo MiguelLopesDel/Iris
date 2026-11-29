@@ -260,6 +260,51 @@ def extract_faces_for_record(
 # ---------------------------------------------------------------------------
 # Agrupamento (clustering) → persons
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Consent (ADR 0002, decision 5)
+# ---------------------------------------------------------------------------
+# Faces are biometric data, so grouping them has its own choice per account,
+# on by default. It is kept in the library itself: every place that detects or
+# groups faces (the indexer, processing computers, grouping) has the library's
+# connection, not necessarily its account.
+
+
+def faces_allowed(conn: sqlite3.Connection) -> bool:
+    """Whether this library's owner lets faces be detected and grouped (yes by default)."""
+    try:
+        row = conn.execute("SELECT value FROM library_preferences WHERE key = 'faces'").fetchone()
+    except sqlite3.OperationalError:  # no preference stored yet
+        return True
+    return row is None or row[0] != "off"
+
+
+def set_faces_allowed(conn: sqlite3.Connection, allowed: bool) -> None:
+    with conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS library_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        conn.execute(
+            "INSERT INTO library_preferences (key, value) VALUES ('faces', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            ("on" if allowed else "off",),
+        )
+
+
+def erase_faces(conn: sqlite3.Connection) -> int:
+    """Erase every face and person of this library, and the record that faces were looked for.
+
+    Returns how many faces there were. Turning face grouping on again looks
+    for them anew.
+    """
+    if not has_face_tables(conn):
+        return 0
+    with conn:
+        count = conn.execute("SELECT COUNT(*) FROM faces").fetchone()[0]
+        conn.execute("DELETE FROM faces")
+        conn.execute("DELETE FROM persons")
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_steps'").fetchone():
+            conn.execute("DELETE FROM ai_steps WHERE step = 'faces'")
+    return count
+
+
 def cluster_faces(
     conn: sqlite3.Connection, threshold: float = CLUSTER_COSINE, recluster: bool = False
 ) -> dict[str, int]:
@@ -267,7 +312,10 @@ def cluster_faces(
 
     Incremental por padrão: rostos sem pessoa casam no centróide de pessoas existentes ou
     formam pessoas novas; nomes já dados são preservados. ``recluster=True`` refaz do zero.
+    Nothing is grouped while the library's owner turned face grouping off.
     """
+    if not faces_allowed(conn):
+        return {"persons": 0, "assigned": 0}
     conn.row_factory = sqlite3.Row
     if recluster:
         conn.execute("UPDATE faces SET person_id = NULL")
