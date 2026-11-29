@@ -10,8 +10,8 @@ import {
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=55';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=9';
+} from './api.js?v=56';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=10';
 
 let _persons = [];
 let _hiddenSingle = 0;

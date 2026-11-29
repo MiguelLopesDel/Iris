@@ -54,6 +54,8 @@ INT_COLUMNS = ("width", "height", "schema_version")
 PAUSED = {
     "instance": "O administrador pausou o processamento por IA: nenhuma foto nova até ele retomar.",
     "computer": "Este computador está pausado no servidor: nenhuma foto nova até ser retomado.",
+    "not_accepted": "O administrador deste servidor não aceita resultados de computadores das próprias pessoas.",
+    "consent_off": "A análise por IA está desligada na sua conta: ligue em Privacidade e IA para processar suas fotos.",
 }
 
 BATCH = 16

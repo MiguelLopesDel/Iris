@@ -4,9 +4,10 @@
    without touching the URL hash (which picks the app's tab). */
 
 import {
-  escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, redoMyFaces, setMyAi, setMyAiPaused, setWorkerPaused,
-} from './api.js?v=55';
-import { confirmModal, toast } from './ui.js?v=9';
+  escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
+  setMyWorkerPaused, setWorkerPaused,
+} from './api.js?v=56';
+import { confirmModal, toast } from './ui.js?v=10';
 
 // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -99,6 +100,34 @@ function renderMyAi(state) {
     : `O administrador pausou a análise neste servidor: ${waiting} fotos e vídeos esperam.`;
 }
 
+async function renderMyWorkers() {
+  const list = document.getElementById('my-ai-workers');
+  const note = document.getElementById('my-ai-workers-note');
+  let state;
+  try {
+    state = await getMyWorkers();
+  } catch {
+    document.getElementById('my-ai-workers-box').hidden = true;
+    return;
+  }
+  document.getElementById('my-ai-workers-box').hidden = false;
+  document.getElementById('my-ai-worker-login').textContent =
+    `python desktop/iris_ai_worker.py login ${window.location.origin}`;
+  document.getElementById('my-ai-workers-steps').hidden = !state.accepted;
+  note.textContent = state.accepted
+    ? 'Um computador seu com GPU pode analisar as suas fotos e devolver o resultado. Ele trabalha só na sua biblioteca, e o que ele calcula não entra nos grupos compartilhados.'
+    : 'O administrador deste servidor não aceita resultados de computadores das próprias pessoas.';
+  list.innerHTML = state.workers.map((worker) => `
+    <li class="device-row">
+      <span class="device-name">${escapeHtml(worker.name)}
+        <span class="device-badge">${worker.paused ? 'pausado' : worker.active ? 'trabalhando' : 'parado'}</span></span>
+      <span class="device-meta">visto ${escapeHtml(when(worker.last_seen_at))}
+        ${worker.done ? ` · ${number(worker.done)} feitos desde que o servidor ligou` : ''}</span>
+      <button type="button" class="btn btn-subtle" data-my-worker="${escapeHtml(worker.id)}"
+        data-paused="${worker.paused ? '1' : ''}">${worker.paused ? 'Retomar' : 'Pausar'}</button>
+    </li>`).join('');
+}
+
 let myAiBound = false;
 
 export async function loadMyAi() {
@@ -107,6 +136,7 @@ export async function loadMyAi() {
   try {
     renderMyAi(await getMyAi());
     card.hidden = false;
+    renderMyWorkers();
   } catch {
     card.hidden = true;
   }
@@ -122,6 +152,18 @@ export async function loadMyAi() {
       status.textContent = enabled ? 'Análise ligada.' : 'Análise desligada. O que já foi extraído continua guardado.';
     } catch (error) {
       event.target.checked = !enabled;
+      status.textContent = `Erro: ${error.message}`;
+    }
+  });
+  document.getElementById('my-ai-workers').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-my-worker]');
+    if (!button) return;
+    button.disabled = true;
+    try {
+      await setMyWorkerPaused(button.dataset.myWorker, !button.dataset.paused);
+      await renderMyWorkers();
+    } catch (error) {
+      button.disabled = false;
       status.textContent = `Erro: ${error.message}`;
     }
   });

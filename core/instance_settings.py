@@ -157,6 +157,9 @@ SETTINGS: dict[str, Setting] = {
         # Stop handing work to processing computers for now, keeping everything:
         # resuming continues where it stopped (ADR 0002, decision 3).
         Setting("ai_paused", "IRIS_AI_PAUSED", "off", _choice("on", "off")),
+        # Accept AI results computed by members on their own computers, for
+        # their own libraries, whatever the instance does itself (ADR 0002).
+        Setting("ai_member_workers", "IRIS_AI_MEMBER_WORKERS", "on", _choice("on", "off")),
         # Also read text with Florence-2 (better on stylised text, slower).
         Setting("ai_florence_ocr", "IRIS_AI_FLORENCE_OCR", "on", _choice("on", "off")),
         # Describe images with Florence-2 (the caption search reads). Off, items
@@ -319,6 +322,7 @@ class AiSettings:
     model_next: str
     captions: bool = True
     paused: bool = False
+    member_workers: bool = True
 
 
 def ai_settings(path: Path) -> AiSettings:
@@ -329,4 +333,5 @@ def ai_settings(path: Path) -> AiSettings:
         model_next=str(resolved["ai_model_next"].value),
         captions=resolved["ai_captions"].value == "on",
         paused=resolved["ai_paused"].value == "on",
+        member_workers=resolved["ai_member_workers"].value == "on",
     )

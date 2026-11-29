@@ -498,6 +498,16 @@
         <p id="my-ai-pause-note" class="system-hint" hidden></p>
         <p id="my-ai-where" class="system-hint"></p>
         <p id="my-ai-counts" class="system-hint"></p>
+        <details class="settings-more" id="my-ai-workers-box">
+          <summary>Analisar no meu computador</summary>
+          <p id="my-ai-workers-note" class="system-hint"></p>
+          <ul id="my-ai-workers" class="devices-list"></ul>
+          <ol id="my-ai-workers-steps" class="ai-worker-steps">
+            <li>No computador com GPU, tenha uma cópia do Iris e o ambiente Python com PyTorch.</li>
+            <li>Entre com a sua conta: <pre><code id="my-ai-worker-login"></code></pre></li>
+            <li>Deixe rodando: <pre><code>python desktop/iris_ai_worker.py install-service --enable</code></pre></li>
+          </ol>
+        </details>
         <details class="settings-more">
           <summary>Procurar rostos de novo</summary>
           <p class="system-hint">Faltou alguém em "Quem aparece"? A IA procura os rostos de novo em todas as suas fotos e
@@ -728,6 +738,15 @@
             <small class="instance-source" data-source-for="ai_paused"></small>
             <small class="system-hint">Retomar continua de onde parou. Vale para os computadores de processamento; no modo
               "Neste servidor" as fotos são analisadas ao chegar, e para parar é preciso escolher "Desligado".</small>
+          </label>
+          <label>Computadores das próprias pessoas
+            <select data-setting="ai_member_workers">
+              <option value="on">Aceitar — cada pessoa pode analisar as próprias fotos no próprio computador</option>
+              <option value="off">Não aceitar — só os computadores da administração</option>
+            </select>
+            <small class="instance-source" data-source-for="ai_member_workers"></small>
+            <small class="system-hint">Vale mesmo com o processamento "Neste servidor" ou "Desligado". O que vem desses
+              computadores fica só na biblioteca da pessoa: não entra nos grupos compartilhados.</small>
           </label>
           <label>Leitura do texto nas imagens
             <select data-setting="ai_florence_ocr">
@@ -1020,7 +1039,7 @@
 
 <div id="toast-container"></div>
 
-<script type="module" src="/static/app.js?v=96"></script>
+<script type="module" src="/static/app.js?v=97"></script>
 
 </body>
 </html>

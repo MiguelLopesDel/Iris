@@ -50,13 +50,13 @@ def _libraries(request: Request, actor) -> list:
     """The accounts this worker may process now, by policy and consent."""
     path = _users_db(request)
     candidates = list_users(path) if actor.is_admin else [actor]
-    return [user for user in candidates if ai_policy.for_workers(path, user)]
+    return [user for user in candidates if ai_policy.worker_may_process(path, actor, user)]
 
 
 def _active_libraries(request: Request, actor, device_id: str) -> tuple[list, str]:
     """The libraries to hand work from now, and why none if paused (ADR 0002, decision 3)."""
     path = _users_db(request)
-    reason = ai_policy.worker_pause(path, device_id)
+    reason = ai_policy.worker_pause(path, device_id) or ai_policy.member_worker_block(path, actor)
     if reason:
         return [], reason
     libraries = [user for user in _libraries(request, actor) if not ai_policy.library_paused(path, user)]
@@ -96,7 +96,7 @@ def _job(request: Request, actor, job_id: str):
     if user_id != actor.id and not actor.is_admin:
         raise HTTPException(404, "Trabalho desconhecido")
     user = get_user_by_id(_users_db(request), user_id)
-    if user is None or not ai_policy.for_workers(_users_db(request), user):
+    if user is None or not ai_policy.worker_may_process(_users_db(request), actor, user):
         raise HTTPException(404, "Trabalho desconhecido")
     return user, media_id
 

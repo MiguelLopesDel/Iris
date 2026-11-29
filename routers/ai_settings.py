@@ -130,6 +130,7 @@ def _my_state(request: Request, user) -> dict:
     settings = instance_settings.ai_settings(path)
     return {"enabled": user_ai_enabled(path, user.id), "mode": settings.mode,
             "paused": user_ai_paused(path, user.id), "instance_paused": settings.paused,
+            "member_workers": settings.member_workers,
             **_library_counts(user)}
 
 
@@ -259,6 +260,38 @@ async def pause_my_ai(request: Request, body: PauseIn):
     user = _user(request)
     await run_in_threadpool(set_user_ai_paused, request.app.state.users_db_path, user.id, body.paused)
     return await run_in_threadpool(_my_state, request, user)
+
+
+@router.get("/api/me/ai/workers")
+async def my_workers(request: Request):
+    """This account's own processing computers, and whether the instance accepts their work."""
+    user = _user(request)
+    path = request.app.state.users_db_path
+    activity = request.app.state.__dict__.get("ai_worker_activity", {})
+
+    def build():
+        conn = sqlite3.connect(path, timeout=10)
+        try:
+            rows = conn.execute(
+                """SELECT id, name, last_seen_at, ai_paused_at FROM devices
+                   WHERE user_id = ? AND platform = 'ai-worker' AND revoked_at IS NULL
+                   ORDER BY last_seen_at DESC""",
+                (user.id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        now = time.time()
+        return {
+            "accepted": instance_settings.ai_settings(path).member_workers,
+            "workers": [
+                {"id": device_id, "name": name, "last_seen_at": last_seen_at, "paused": bool(paused_at),
+                 "active": now - activity.get(device_id, {}).get("last_seen", 0) < 15 * 60,
+                 "done": activity.get(device_id, {}).get("done", 0)}
+                for device_id, name, last_seen_at, paused_at in rows
+            ],
+        }
+
+    return await run_in_threadpool(build)
 
 
 @router.post("/api/me/ai/workers/{device_id}/pause")

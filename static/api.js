@@ -120,6 +120,14 @@ export async function setMyAiPaused(paused) {
   return apiJson('PUT', '/api/me/ai/pause', { paused });
 }
 
+export async function getMyWorkers() {
+  return apiGet('/api/me/ai/workers');
+}
+
+export async function setMyWorkerPaused(deviceId, paused) {
+  return apiJson('POST', `/api/me/ai/workers/${encodeURIComponent(deviceId)}/pause`, { paused });
+}
+
 export async function setWorkerPaused(deviceId, paused) {
   return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/pause`, { paused });
 }

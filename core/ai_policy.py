@@ -22,6 +22,35 @@ def on_server(users_db_path: Path, user, load_model: bool) -> bool:
     return user_ai_enabled(users_db_path, user.id)
 
 
+def worker_may_process(users_db_path: Path, actor, user) -> bool:
+    """Whether a processing computer signed in as ``actor`` may work on ``user``'s library.
+
+    An administrator's computer is the instance's own: it follows where the
+    instance runs AI and serves every account that allows it. A member's
+    computer serves only that member's library, whatever the instance does
+    itself, while the administrator accepts members' results and the member
+    allows AI (ADR 0002, decision 5).
+    """
+    if actor.is_admin:
+        return for_workers(users_db_path, user)
+    return (
+        actor.id == user.id
+        and instance_settings.ai_settings(users_db_path).member_workers
+        and user_ai_enabled(users_db_path, user.id)
+    )
+
+
+def member_worker_block(users_db_path: Path, actor) -> str:
+    """Why a member's computer gets no work at all: "not_accepted", "consent_off", or ""."""
+    if actor.is_admin:
+        return ""
+    if not instance_settings.ai_settings(users_db_path).member_workers:
+        return "not_accepted"
+    if not user_ai_enabled(users_db_path, actor.id):
+        return "consent_off"
+    return ""
+
+
 def worker_pause(users_db_path: Path, device_id: str) -> str:
     """Why this processing computer gets no new work now: "instance", "computer", or ""."""
     if instance_settings.ai_settings(users_db_path).paused:
