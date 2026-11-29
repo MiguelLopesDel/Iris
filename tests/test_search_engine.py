@@ -625,6 +625,18 @@ class FilteredSearchTests(unittest.TestCase):
 
         self.assertEqual([r.arquivo for r in results], ["clip.mp4"])
 
+    def test_search_filters_reach_items_outside_the_candidate_pool(self) -> None:
+        import numpy as np
+
+        engine = self._engine()
+        query = np.ones((1, 8), dtype=np.float32)
+        far_id = engine._record_db_id(5)
+        options = SearchOptions(candidate_pool=2, allowed_db_ids=frozenset({far_id}), threshold=-10.0)
+
+        results = engine.search_by_embedding(query, options)
+
+        self.assertEqual([r.arquivo for r in results], ["clip.mp4"])
+
     def test_exclusions_do_not_shrink_the_result_list(self) -> None:
         import numpy as np
 

@@ -214,7 +214,8 @@ class IrisRepository(
         mediaType: String = "all",
         collectionIds: String = "",
         conceptIds: String = "",
-        album: String = ""
+        album: String = "",
+        filters: Map<String, String> = emptyMap()
     ): Result<RecordsResponse> = runCatchingCancellable {
         val safePage = maxOf(1, page)
         val safePerPage = perPage.coerceIn(12, 500)
@@ -226,9 +227,14 @@ class IrisRepository(
             mediaType = mediaType,
             collectionIds = collectionIds,
             conceptIds = conceptIds,
-            album = album
+            album = album,
+            filters = filters
         )
     }
+
+    /** Years, places and origins the search filters offer, each with its size. */
+    suspend fun getSearchFacets(): Result<com.iris.app.data.model.SearchFacets> =
+        runCatchingCancellable { apiClient.apiService.getSearchFacets() }
 
     /** The albums the library makes by itself (Câmera, Vídeos, Favoritos...), with size and cover. */
     suspend fun getSmartAlbums(): Result<List<com.iris.app.data.model.SmartAlbum>> =
@@ -299,7 +305,8 @@ class IrisRepository(
         translate: Boolean = true,
         mediaType: String = "all",
         collectionIds: String = "",
-        conceptIds: String = ""
+        conceptIds: String = "",
+        filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
         apiClient.apiService.searchText(
             query = query,
@@ -311,7 +318,8 @@ class IrisRepository(
             translate = translate,
             mediaType = mediaType,
             collectionIds = collectionIds,
-            conceptIds = conceptIds
+            conceptIds = conceptIds,
+            filters = filters
         )
     }
 
@@ -320,14 +328,16 @@ class IrisRepository(
         topK: Int = 50,
         mediaType: String = "all",
         collectionIds: String = "",
-        conceptIds: String = ""
+        conceptIds: String = "",
+        filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
         apiClient.apiService.searchFilename(
             query = query,
             topK = topK,
             mediaType = mediaType,
             collectionIds = collectionIds,
-            conceptIds = conceptIds
+            conceptIds = conceptIds,
+            filters = filters
         )
     }
 

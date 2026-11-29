@@ -1115,6 +1115,7 @@ class IrisEngine:
         # match that fell outside the pool, often leaving nothing at all.
         restricted = bool(
             options.collection_ids or options.concept_ids or options.media_type != "all"
+            or options.allowed_db_ids is not None
         )
         if restricted:
             candidate_indices = list(range(len(self.records)))
@@ -1154,6 +1155,14 @@ class IrisEngine:
             candidate_indices = [
                 idx for idx in candidate_indices
                 if os.path.splitext(self._record_filename(idx))[1].lower() in allowed_exts
+            ]
+            if not candidate_indices:
+                return []
+
+        if options.allowed_db_ids is not None:
+            candidate_indices = [
+                idx for idx in candidate_indices
+                if self._record_db_id(idx) in options.allowed_db_ids
             ]
             if not candidate_indices:
                 return []

@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from core import documents, favorites, smart_albums
+from core import documents, favorites, search_filters, smart_albums
 from core.api_models import (
     DocumentKindsOut,
     LibraryVersionOut,
@@ -23,6 +23,7 @@ from core.api_models import (
     RecordDetailOut,
     RecordMetadataOut,
     RecordsPageOut,
+    SearchFacetsOut,
     SmartAlbumsOut,
     TimelineOut,
 )
@@ -125,6 +126,49 @@ def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None)
     return lambda index: db_id(index) in allowed
 
 
+async def filter_ids(
+    backend, date_from: str, date_to: str, location: str, source: str, person_id: int
+) -> frozenset[int] | None:
+    """Media ids passing the search filters; None without any (see core/search_filters.py)."""
+    try:
+        filters = search_filters.parse_filters(date_from, date_to, location, source, person_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if filters.empty:
+        return None
+    engine = getattr(backend, "engine", None)
+    if engine is None:
+        return frozenset()
+    return await run_in_threadpool(
+        search_filters.allowed_ids, engine.db.get_connection(), backend.get_all_records(), filters
+    )
+
+
+def _position_db_ids(backend) -> Callable[[int], int]:
+    columns = getattr(backend.get_all_records(), "columns", None)
+    if columns is not None:
+        return lambda index: int(columns.db_id[index])
+
+    def db_id(index: int) -> int:
+        record = backend.get_record(index)
+        return int(record.db_id or 0) if record is not None else 0
+
+    return db_id
+
+
+@router.get("/api/search/facets", response_model=SearchFacetsOut)
+async def get_search_facets(request: Request):
+    """What the search filter panel offers: years, places and origins, each with its size."""
+    backend = _operations(request).get_backend()
+    engine = getattr(backend, "engine", None)
+    if engine is None:
+        return {}
+    with trace("api.search.facets"):
+        return await run_in_threadpool(
+            search_filters.facets, engine.db.get_connection(), backend.get_all_records()
+        )
+
+
 @router.get("/api/albums/smart", response_model=SmartAlbumsOut)
 async def get_smart_albums(request: Request):
     """The albums the library makes by itself, each with its size and newest item as cover."""
@@ -163,6 +207,11 @@ async def get_records(
     collection_ids: str = Query(""),
     concept_ids: str = Query(""),
     album: str = Query("", description="A smart album (see /api/albums/smart)"),
+    date_from: str = Query("", description="YYYY-MM-DD, inclusive"),
+    date_to: str = Query("", description="YYYY-MM-DD, inclusive"),
+    location: str = Query(""),
+    source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
+    person_id: int = Query(0),
 ):
     operations = _operations(request)
     backend = operations.get_backend()
@@ -178,6 +227,10 @@ async def get_records(
         if album:
             belongs = await run_in_threadpool(_album_filter, backend, album)
             record_indices = [index for index in record_indices if belongs(index)]
+        allowed = await filter_ids(backend, date_from, date_to, location, source, person_id)
+        if allowed is not None:
+            db_ids = _position_db_ids(backend)
+            record_indices = [index for index in record_indices if db_ids(index) in allowed]
 
         total = len(record_indices)
         total_pages = max(1, (total + per_page - 1) // per_page)

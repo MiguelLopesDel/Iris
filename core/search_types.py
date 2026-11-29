@@ -36,6 +36,8 @@ class SearchOptions:
     concept_ids: frozenset[int] = frozenset()
     media_type: str = "all"
     excluded_db_ids: frozenset[int] = frozenset()
+    # Only these media ids (the search filters: period, place, origin, person); None = all.
+    allowed_db_ids: frozenset[int] | None = None
 
 
 class IndexRecord:

@@ -153,6 +153,7 @@ from routers.backup import BackupRouteOperations
 from routers.backup import router as backup_router
 from routers.pairing import router as pairing_router
 from routers.records import RecordRouteOperations
+from routers.records import filter_ids as _filter_ids
 from routers.records import router as records_router
 from routers.setup import router as setup_router
 from routers.spaces import router as spaces_router
@@ -2652,10 +2653,16 @@ async def search_text(
     media_type: str = Query("all"),
     collection_ids: str = Query(""),
     concept_ids: str = Query(""),
+    date_from: str = Query("", description="YYYY-MM-DD, inclusive"),
+    date_to: str = Query("", description="YYYY-MM-DD, inclusive"),
+    location: str = Query(""),
+    source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
+    person_id: int = Query(0),
 ):
     _require_search_model()
     backend = _get_backend()
     with trace("api.search.text"):
+        allowed = await _filter_ids(backend, date_from, date_to, location, source, person_id)
         options = _options_from_params(
             top_k=top_k,
             threshold=threshold,
@@ -2667,6 +2674,7 @@ async def search_text(
             collection_ids=collection_ids,
             concept_ids=concept_ids,
         )
+        options.allowed_db_ids = allowed
         results = await _run_search(backend.search_text, q.strip(), options)
         return {
             "query": q,
@@ -2682,9 +2690,15 @@ async def search_filename(
     media_type: str = Query("all"),
     collection_ids: str = Query(""),
     concept_ids: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    location: str = Query(""),
+    source: str = Query(""),
+    person_id: int = Query(0),
 ):
     backend = _get_backend()
     with trace("api.search.filename"):
+        allowed_ids = await _filter_ids(backend, date_from, date_to, location, source, person_id)
         query = q.strip()
         options = _options_from_params(
             top_k=top_k,
@@ -2709,6 +2723,8 @@ async def search_filename(
         if options.concept_ids:
             allowed = backend.get_concept_db_ids(options.concept_ids)
             records = [record for record in records if record.db_id in allowed]
+        if allowed_ids is not None:
+            records = [record for record in records if record.db_id in allowed_ids]
         scored = [
             (score, record)
             for record in records

@@ -20,6 +20,7 @@ Desenvolvido com **Kotlin**, **Jetpack Compose** e **Material 3**, seguindo o de
    - Slider de balanço dinâmico: **Visual** (Cores/Objetos) vs. **Conceitual** (Significado/Texto).
    - Exibição de pontuação de similaridade (*score %*).
    - Ação de busca aleatória (*Surpreenda-me*).
+   - **Filtros** de período, local, origem (Câmera, Prints, WhatsApp, Downloads) e pessoa, que se combinam com o texto ou, sem texto, listam o que sobra.
 
 3. **Visualizador de Detalhes (Estilo Google Photos)**:
    - Visualização de imagens em alta resolução com pinch-to-zoom (gestos de zoom e arrasto).

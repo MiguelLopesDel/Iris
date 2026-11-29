@@ -1,0 +1,144 @@
+"""Search filters: period, place, origin and person (Android "Busca" → "Filtros").
+
+They narrow the filename search and the gallery listing (a search with no
+text); semantic search gets the same ids through ``SearchOptions`` (see
+tests/test_search_engine.py). The period uses the date the gallery shows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import sqlite3
+from pathlib import Path
+
+import httpx
+import numpy as np
+import pytest
+from PIL import Image
+
+from core import sync_db
+from core.faces import create_face_tables
+from core.indexer_db import init_db
+
+
+def _epoch(day: str) -> float:
+    return dt.datetime.combine(dt.date.fromisoformat(day), dt.time(12)).timestamp()
+
+
+# name, shown date, place, phone folder, person
+FILES = [
+    ("praia-2024.jpg", "2024-01-15", "Paraty, BR", "DCIM/Camera/", 1),
+    ("praia-2025.jpg", "2025-02-10", "Paraty, BR", "DCIM/Camera/", None),
+    ("cidade-2024.jpg", "2024-12-31", "Guarulhos, BR", "DCIM/Screenshots/", 1),
+    ("sem-local.jpg", "2023-06-01", "", "", None),
+]
+
+
+def _call(app, path: str) -> httpx.Response:
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            return await c.get(path)
+
+    return asyncio.run(go())
+
+
+def _seed(root: Path) -> Path:
+    media = root / "media"
+    media.mkdir(parents=True, exist_ok=True)
+    db_path = root / "catalog.db"
+    init_db(db_path).close()
+    embedding = np.ones(768, dtype=np.float32)
+    conn = sqlite3.connect(db_path)
+    try:
+        sync_db.ensure_tables(conn)
+        create_face_tables(conn)
+        conn.execute("INSERT INTO persons (id, name, created_at, updated_at) VALUES (1, 'Ana', 'x', 'x')")
+        for name, day, place, folder, person in FILES:
+            Image.new("RGB", (16, 16), (10, 20, 30)).save(media / name)
+            metadata = json.dumps({"location_label": place}) if place else ""
+            media_id = conn.execute(
+                "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
+                " file_mtime, metadata_json, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', ?, ?, ?, ?)",
+                (name, str(media / name), name, _epoch(day), metadata, embedding.tobytes(), embedding.tobytes()),
+            ).lastrowid
+            if folder:
+                conn.execute(
+                    "INSERT OR IGNORE INTO device_sources (device_id, source_id, relative_path, updated_at)"
+                    " VALUES ('phone', ?, ?, 'x')",
+                    (folder, folder),
+                )
+                conn.execute(
+                    "INSERT INTO media_origins (media_id, device_id, source_id, created_at) VALUES (?, 'phone', ?, 'x')",
+                    (media_id, folder),
+                )
+            if person:
+                conn.execute(
+                    "INSERT INTO faces (meme_id, person_id, embedding, created_at) VALUES (?, ?, x'00', 'x')",
+                    (media_id, person),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path
+
+
+@pytest.fixture
+def app(tmp_path):
+    import server
+    from core.backend import create_backend
+
+    previous = getattr(server, "_backend", None)
+    server._backend = create_backend(
+        db_path=str(_seed(tmp_path)), media_root=str(tmp_path / "media"), load_model=False
+    )
+    server._invalidate_view_caches()
+    try:
+        yield server.app
+    finally:
+        server._backend = previous
+        server._invalidate_view_caches()
+
+
+def _names(app, query: str) -> set[str]:
+    response = _call(app, f"/api/records?per_page=100&{query}")
+    assert response.status_code == 200, response.text
+    return {r["arquivo"] for r in response.json()["records"]}
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("date_from=2024-01-01&date_to=2024-12-31", {"praia-2024.jpg", "cidade-2024.jpg"}),
+    ("date_from=2025-01-01", {"praia-2025.jpg"}),
+    ("date_to=2023-12-31", {"sem-local.jpg"}),
+    ("location=Paraty, BR", {"praia-2024.jpg", "praia-2025.jpg"}),
+    ("source=screenshots", {"cidade-2024.jpg"}),
+    ("person_id=1", {"praia-2024.jpg", "cidade-2024.jpg"}),
+    # Filters combine: Paraty in 2024.
+    ("location=Paraty, BR&date_from=2024-01-01&date_to=2024-12-31", {"praia-2024.jpg"}),
+    ("location=Nowhere", set()),
+])
+def test_the_gallery_listing_keeps_what_the_filters_allow(app, query, expected):
+    assert _names(app, query) == expected
+
+
+def test_filename_search_takes_the_same_filters(app):
+    body = _call(app, "/api/search/filename?q=praia&date_from=2025-01-01").json()
+
+    assert [r["arquivo"] for r in body["results"]] == ["praia-2025.jpg"]
+
+
+@pytest.mark.parametrize("query", ["date_from=ontem", "source=nope"])
+def test_a_malformed_filter_is_refused(app, query):
+    assert _call(app, f"/api/records?{query}").status_code == 422
+
+
+def test_the_panel_offers_years_places_and_origins_with_counts(app):
+    facets = _call(app, "/api/search/facets").json()
+
+    assert facets["years"] == [
+        {"year": 2025, "count": 1}, {"year": 2024, "count": 2}, {"year": 2023, "count": 1},
+    ]
+    assert facets["locations"] == [{"label": "Paraty, BR", "count": 2}, {"label": "Guarulhos, BR", "count": 1}]
+    assert facets["sources"] == [{"key": "camera", "count": 2}, {"key": "screenshots", "count": 1}]
