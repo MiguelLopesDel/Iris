@@ -157,7 +157,10 @@ server rebuilds the search indices of the libraries it touched. The settings pag
 lists the processing computers, what each did, and how much waits per account.
 
 Run it from a checkout of this repository, with the environment that has the
-models' runtime (PyTorch, ideally with CUDA):
+models' runtime (PyTorch, ideally with CUDA). On a GPU computer, also install
+`onnxruntime-gpu` in that environment: face detection runs on ONNX Runtime, and
+the plain `onnxruntime` package keeps it on the processor, where it can take as
+long as everything else in a batch. The worker warns when that is the case.
 
 ```bash
 python desktop/iris_ai_worker.py login https://<server>.<tailnet>.ts.net

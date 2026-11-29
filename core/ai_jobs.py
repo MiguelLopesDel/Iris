@@ -190,7 +190,7 @@ def pending_count(
 
 def claim(
     conn: sqlite3.Connection, device_id: str, limit: int, now: float | None = None, target: str = "",
-    only: str = "", captions: bool = False, faces: bool = False,
+    only: str = "", captions: bool = False, faces: bool = False, ahead: bool = False,
 ) -> list[Job]:
     """Lease up to ``limit`` pending items to this device.
 
@@ -202,13 +202,21 @@ def claim(
     one never run, before a whole library asked again.
 
     An item leased to another device is skipped until its lease runs out; one
-    already leased to this device is offered again (a worker that restarted).
+    already leased to this device is offered again (a worker that restarted),
+    except with ``ahead``: a worker claiming its next batch while earlier ones
+    are still being processed or sent, which would otherwise get them twice.
     """
     now = time.time() if now is None else now
     limit = max(1, min(MAX_CLAIM, int(limit)))
     ensure_table(conn)
     where, params = _pending_where(target, only, captions)
-    free = "COALESCE(j.attempts, 0) < ? AND (j.meme_id IS NULL OR j.lease_expires_at < ? OR j.device_id = ?)"
+    free = "COALESCE(j.attempts, 0) < ? AND (j.meme_id IS NULL OR j.lease_expires_at < ?"
+    free_params: tuple = (MAX_ATTEMPTS, now)
+    if ahead:
+        free += ")"
+    else:
+        free += " OR j.device_id = ?)"
+        free_params += (device_id,)
     with conn:
         rows = conn.execute(
             f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
@@ -218,7 +226,7 @@ def claim(
                 ORDER BY CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1 ELSE 2 END,
                          COALESCE(m.file_mtime, 0) DESC, m.id DESC
                 LIMIT ?""",
-            (*params, MAX_ATTEMPTS, now, device_id, limit),
+            (*params, *free_params, limit),
         ).fetchall()
         allowed = _faces_allowed(conn)
         jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), faces=allowed) for r in rows]
@@ -232,7 +240,7 @@ def claim(
                     ORDER BY {ai_steps.faces_priority_sql()},
                              COALESCE(m.file_mtime, 0) DESC, m.id DESC
                     LIMIT ?""",
-                (MAX_ATTEMPTS, now, device_id, limit),
+                (*free_params, limit),
             ).fetchall()
             jobs += [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), STEPS_FACES)
                      for r in face_rows if int(r[0]) not in taken][: limit - len(jobs)]

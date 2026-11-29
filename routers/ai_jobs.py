@@ -173,13 +173,19 @@ async def status(request: Request, captions: bool = False, steps: str = ""):
 
 
 @router.post("/claim")
-async def claim(request: Request, limit: int = 8, only: str = "", captions: bool = False, steps: str = ""):
+async def claim(request: Request, limit: int = 8, only: str = "", captions: bool = False, steps: str = "",
+                ahead: bool = False):
     """``captions``: the worker writes captions, so items lacking one are offered.
     ``steps=faces``: it can also run face detection alone, on items that have
     everything else (each job says which: ``"steps": ["all"]`` or ``["faces"]``).
 
     An older worker does not ask, and is offered what it always was: handing it
     those items would come back without a caption and mark them as done.
+
+    ``ahead``: the worker claims its next batch while earlier ones are still in
+    flight, so items already leased to it are skipped. ``claim_ahead`` in the
+    answer tells a worker this server understands it; one without it gets the
+    worker's earlier one-batch-at-a-time behaviour.
     """
     faces = _can(steps, ai_jobs.ai_steps.FACES)
     actor, device_id = _worker(request)
@@ -202,7 +208,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                 if not actor.is_admin and _run(user, ai_jobs.member_limit_reached):
                     continue
                 claimed = _run(user, lambda conn, t=target, n=room: ai_jobs.claim(
-                    conn, device_id, n, target=t, only=only, captions=captioning, faces=faces))
+                    conn, device_id, n, target=t, only=only, captions=captioning, faces=faces, ahead=ahead))
                 jobs += [
                     {"id": f"{user.id}.{job.media_id}", "filename": job.filename, "size": job.size,
                      "sha256": job.sha256, "model_name": model, "steps": list(job.steps),
@@ -210,7 +216,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
-                "options": _options(request), "paused": paused}
+                "options": _options(request), "paused": paused, "claim_ahead": True}
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:
             body["model_name"] = models.pop()
