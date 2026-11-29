@@ -19,18 +19,18 @@ import {
   openFolder,
   rejectEnrichmentSuggestion,
   trashRecords
-} from './api.js?v=55';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=54';
-import { openDetail } from './detail.js?v=17';
-import { initCollections } from './collections.js?v=40';
-import { initConcepts } from './concepts.js?v=40';
-import { initDuplicates } from './duplicates.js?v=39';
-import { initSystem, uploadDroppedFiles } from './system.js?v=59';
-import { initPersons } from './persons.js?v=13';
-import { initImportReview } from './import-review.js?v=14';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=10';
-import { initTrash } from './trash.js?v=7';
-import { confirmModal, toast } from './ui.js?v=9';
+} from './api.js?v=56';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=55';
+import { openDetail } from './detail.js?v=18';
+import { initCollections } from './collections.js?v=41';
+import { initConcepts } from './concepts.js?v=41';
+import { initDuplicates } from './duplicates.js?v=40';
+import { initSystem, uploadDroppedFiles } from './system.js?v=60';
+import { initPersons } from './persons.js?v=14';
+import { initImportReview } from './import-review.js?v=15';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=11';
+import { initTrash } from './trash.js?v=8';
+import { confirmModal, toast } from './ui.js?v=10';
 
 window.__irisSelection = window.__irisSelection || new Map();
 
