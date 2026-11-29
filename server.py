@@ -24,7 +24,7 @@ import time
 import uuid
 import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +43,7 @@ from starlette.middleware.sessions import SessionMiddleware
 sys.path.insert(0, str(Path(__file__).parent))
 
 from core import (
+    ai_jobs,
     ai_policy,
     app_config,
     compute_device,
@@ -3986,25 +3987,35 @@ def _private_original_for(db_id: int) -> PrivateOriginal | None:
     resolved = Path(allowed)
     if not resolved.is_file():
         return None
-    words = (
-        record.descricao_ia,
-        record.tags,
-        record.objects,
-        record.texto_extraido,
-        record.source_work,
-        record.context,
-    )
-    embedding = getattr(record, "embedding", None)
     user = _current_user()
-    return PrivateOriginal(
-        path=resolved,
-        name=record.arquivo or resolved.name,
-        metadata=space_catalog.ItemMetadata(
+    if _ai_from_member_worker(db_id):
+        # Computed on a member's own computer: that member's claim, which must
+        # not shape what the other members of a space find (ADR 0002). The
+        # item enters without it; its file name is still searchable.
+        metadata = space_catalog.ItemMetadata()
+    else:
+        words = (
+            record.descricao_ia,
+            record.tags,
+            record.objects,
+            record.texto_extraido,
+            record.source_work,
+            record.context,
+        )
+        metadata = space_catalog.ItemMetadata(
             description=" ".join(w for w in words if w).strip(),
-            embedding=_vector_bytes(embedding),
+            embedding=_vector_bytes(getattr(record, "embedding", None)),
             embedding_model=user.model_name if user is not None else None,
-        ),
-    )
+        )
+    return PrivateOriginal(path=resolved, name=record.arquivo or resolved.name, metadata=metadata)
+
+
+def _ai_from_member_worker(db_id: int) -> bool:
+    try:
+        with closing(_import_db()) as conn:
+            return ai_jobs.produced_by_member(conn, db_id)
+    except sqlite3.Error:
+        return False
 
 
 def _vector_bytes(embedding: object) -> bytes | None:

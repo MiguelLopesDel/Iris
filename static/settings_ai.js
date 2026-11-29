@@ -3,7 +3,7 @@
    Biblioteca and Administração; the side navigation jumps between them
    without touching the URL hash (which picks the app's tab). */
 
-import { escapeHtml, forgetMyAi, getAdminAi, getMyAi, setMyAi } from './api.js?v=52';
+import { escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, setMyAi } from './api.js?v=53';
 import { confirmModal, toast } from './ui.js?v=7';
 
 // ── Navigation ────────────────────────────────────────────────────────────
@@ -173,7 +173,35 @@ function renderWorkers(workers) {
       <span class="device-meta">conta ${escapeHtml(worker.account)} · visto ${escapeHtml(when(worker.last_seen_at))}
         ${worker.done ? ` · ${number(worker.done)} feitos desde que o servidor ligou (${number(worker.per_hour)}/h)` : ''}
         ${worker.failed ? ` · ${number(worker.failed)} com falha` : ''}</span>
+      <button type="button" class="btn btn-subtle btn-danger" data-forget-worker="${escapeHtml(worker.id)}"
+        data-worker-name="${escapeHtml(worker.name)}">Apagar o que processou</button>
     </li>`).join('');
+}
+
+function bindWorkerActions() {
+  const list = document.getElementById('ai-workers');
+  if (list.dataset.bound) return;
+  list.dataset.bound = '1';
+  list.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-forget-worker]');
+    if (!button) return;
+    const ok = await confirmModal(
+      `As fotos ficam. Some o que "${button.dataset.workerName}" calculou delas, em todas as contas: `
+        + 'busca pelo conteúdo, texto lido, descrições e rostos. Elas voltam para a fila e são processadas de novo. '
+        + 'Para o computador parar de trabalhar, remova-o também da lista de dispositivos.',
+      { kicker: 'Processamento por IA', title: 'Apagar o que este computador processou?', confirmLabel: 'Apagar', danger: true },
+    );
+    if (!ok) return;
+    button.disabled = true;
+    try {
+      const { cleared } = await forgetWorkerResults(button.dataset.forgetWorker);
+      toast(`Dados de IA de ${number(cleared)} itens apagados`, 'success');
+      await loadAdminAi();
+    } catch (error) {
+      button.disabled = false;
+      toast(`Erro: ${error.message}`, 'error');
+    }
+  });
 }
 
 function renderAccounts(accounts) {
@@ -231,6 +259,7 @@ export async function loadAdminAi() {
     section.hidden = false;
     document.getElementById('ai-server-warning').hidden = state.server_can_process;
     renderWorkers(state.workers);
+    bindWorkerActions();
     renderAccounts(state.accounts);
     renderMigration(state);
     renderWorkerInstructions();

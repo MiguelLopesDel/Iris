@@ -10,7 +10,7 @@ import {
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=52';
+} from './api.js?v=53';
 import { confirmModal, openModal, promptModal, toast } from './ui.js?v=7';
 
 let _persons = [];

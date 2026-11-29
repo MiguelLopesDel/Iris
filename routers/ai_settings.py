@@ -154,3 +154,40 @@ async def forget_my_ai(request: Request):
     if registry is not None:
         registry.refresh(user.id)
     return {"ok": True, "forgotten": forgotten, **await run_in_threadpool(_my_state, request, user)}
+
+
+@router.post("/api/admin/ai/workers/{device_id}/forget")
+async def forget_worker_results(request: Request, device_id: str):
+    """Erase the AI data one processing computer wrote, in every library.
+
+    For a worker the administrator no longer trusts: the items it processed
+    become pending and are processed again. Revoking the device, so it stops
+    working, is done in the device list.
+    """
+    actor = _user(request)
+    if not actor.is_admin:
+        raise HTTPException(403, "Apenas administradores alteram a instalação")
+
+    def run(user) -> int:
+        from core import faces
+
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        try:
+            cleared = ai_jobs.forget_device(conn, device_id)
+            if cleared and faces.has_face_tables(conn):
+                # People left without faces disappear; the others keep theirs.
+                faces.cluster_faces(conn)
+        finally:
+            conn.close()
+        if cleared:
+            ai_jobs.rebuild_vector_indices(user.db_path)
+        return cleared
+
+    registry = getattr(request.app.state, "backend_registry", None)
+    total = 0
+    for user in await run_in_threadpool(list_users, request.app.state.users_db_path):
+        cleared = await run_in_threadpool(run, user)
+        if cleared and registry is not None:
+            registry.refresh(user.id)
+        total += cleared
+    return {"ok": True, "cleared": total}

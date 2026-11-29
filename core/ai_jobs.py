@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 import math
 import os
 import sqlite3
@@ -77,6 +78,35 @@ def ensure_table(conn: sqlite3.Connection) -> None:
                FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
            )"""
     )
+    # Who wrote an item's AI data from a worker (ADR 0002, decision 6). An
+    # item without a row was processed by this server, or before this record
+    # existed, and is the instance's own.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS ai_producers (
+               meme_id INTEGER PRIMARY KEY,
+               producer TEXT NOT NULL,
+               device_id TEXT NOT NULL,
+               faces INTEGER NOT NULL DEFAULT 0,
+               produced_at REAL NOT NULL,
+               FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+           )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_device ON ai_producers(device_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_time ON ai_producers(producer, produced_at)")
+
+
+#: A worker signed in by an administrator: the instance's own processing.
+PRODUCER_INSTANCE = "instance"
+#: A worker signed in by the library's owner, a member: that member's claim.
+PRODUCER_MEMBER = "member"
+
+# What a member's worker may write into its library per rolling hour. Work is
+# withheld at claim time once a limit is reached, never refused at result
+# time: a refused result counts as a failed attempt, and three of those take
+# the item out of the queue for good. A fast GPU does a few items a second.
+MEMBER_ITEMS_PER_HOUR = 20_000
+MEMBER_FACES_PER_HOUR = 40_000
+_HOUR = 3600.0
 
 
 _NO_AI = "(m.embedding IS NULL OR length(m.embedding) = 0)"
@@ -212,6 +242,34 @@ def _vector(value: Any, dim: int, name: str) -> bytes:
     return raw
 
 
+_MAX_FACE_THUMB_SIDE = 1024
+
+
+def _reencoded_face_thumbnail(raw: bytes) -> bytes:
+    """A face thumbnail decoded and written again by this server.
+
+    The bytes a worker sends are served to apps and browsers as a JPEG; stored
+    as sent, a malformed or polyglot file would reach them unchanged. Only
+    what decodes as a small image is kept, as a fresh JPEG.
+    """
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"}:
+                raise AiJobError(400, "miniatura de rosto inválida")
+            width, height = image.size
+            # Checked before decoding: the header alone gives the size.
+            if not (0 < width <= _MAX_FACE_THUMB_SIDE and 0 < height <= _MAX_FACE_THUMB_SIDE):
+                raise AiJobError(400, "miniatura de rosto inválida")
+            rgb = image.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise AiJobError(400, "miniatura de rosto inválida") from exc
+    out = io.BytesIO()
+    rgb.save(out, format="JPEG", quality=85)
+    return out.getvalue()
+
+
 def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tuple]]:
     if not isinstance(payload, dict):
         raise AiJobError(400, "Resultado inválido")
@@ -258,6 +316,7 @@ def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tupl
                 raise AiJobError(400, "miniatura de rosto inválida") from exc
             if len(thumbnail) > _MAX_FACE_THUMB:
                 raise AiJobError(400, "miniatura de rosto grande demais")
+            thumbnail = _reencoded_face_thumbnail(thumbnail)
         face_rows.append((
             str(face.get("bbox", ""))[:200], float(score), frame_time,
             _vector(face.get("embedding"), _FACE_DIM, "rosto"), thumbnail,
@@ -289,7 +348,7 @@ def _current_vectors(value: Any, current_model: str) -> dict[str, Any]:
 
 def store_result(
     conn: sqlite3.Connection, media_id: int, device_id: str, model_name: str, payload: Any,
-    migrating: bool = False, current_model: str = "",
+    migrating: bool = False, current_model: str = "", producer: str = PRODUCER_INSTANCE,
 ) -> None:
     """Write one worker result: the AI columns, the faces, and release the lease.
 
@@ -332,6 +391,7 @@ def store_result(
         has_faces = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
         ).fetchone()
+        faces_written = 0
         if has_faces and not conn.execute(
             "SELECT 1 FROM faces WHERE meme_id = ? LIMIT 1", (media_id,)
         ).fetchone():
@@ -340,6 +400,12 @@ def store_result(
                                       thumbnail, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)""",
                 [(media_id, *face, now) for face in faces],
             )
+            faces_written = len(faces)
+        conn.execute(
+            """INSERT OR REPLACE INTO ai_producers (meme_id, producer, device_id, faces, produced_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (media_id, producer, device_id, faces_written, time.time()),
+        )
         if payload.get("captioned") and not has_caption(columns.get("descricao_ia")):
             # Captioning ran and gave nothing (audio, an unreadable frame): do
             # not offer the item again for it, or it would come back forever.
@@ -424,7 +490,52 @@ def forget(conn: sqlite3.Connection) -> int:
     with conn:
         assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
         conn.execute(f"UPDATE memes SET {assignments}", list(FORGET_COLUMNS.values()))
-        for table in ("faces", "persons", "embedding_next", "ai_jobs"):
+        for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers"):
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
     return had
+
+
+def member_limit_reached(conn: sqlite3.Connection, now: float | None = None) -> bool:
+    """Whether this library's members' workers wrote their hourly share already."""
+    ensure_table(conn)
+    since = (time.time() if now is None else now) - _HOUR
+    items, faces = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(faces), 0) FROM ai_producers WHERE producer = ? AND produced_at >= ?",
+        (PRODUCER_MEMBER, since),
+    ).fetchone()
+    return items >= MEMBER_ITEMS_PER_HOUR or faces >= MEMBER_FACES_PER_HOUR
+
+
+def produced_by_member(conn: sqlite3.Connection, media_id: int) -> bool:
+    """Whether this item's AI data came from a member's own worker."""
+    try:
+        row = conn.execute("SELECT producer FROM ai_producers WHERE meme_id = ?", (media_id,)).fetchone()
+    except sqlite3.OperationalError:  # a library no worker has touched
+        return False
+    return row is not None and row[0] == PRODUCER_MEMBER
+
+
+def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
+    """Erase the AI data one worker wrote into this library; the items stay.
+
+    They become pending again and are processed anew. Faces go with them, and
+    a person left without faces disappears on the next grouping. Returns how
+    many items were cleared.
+    """
+    ensure_table(conn)
+    ids = [row[0] for row in conn.execute("SELECT meme_id FROM ai_producers WHERE device_id = ?", (device_id,))]
+    if not ids:
+        return 0
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
+    with conn:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" * len(chunk))
+            conn.execute(f"UPDATE memes SET {assignments} WHERE id IN ({marks})",
+                         [*FORGET_COLUMNS.values(), *chunk])
+            for table in ("faces", "embedding_next", "ai_jobs", "ai_producers"):
+                if table in tables:
+                    conn.execute(f"DELETE FROM {table} WHERE meme_id IN ({marks})", chunk)
+    return len(ids)
