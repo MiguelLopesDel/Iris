@@ -65,7 +65,7 @@ class DeviceMediaSourcePickerTest {
         compose.onNodeWithText("Câmera").assertIsDisplayed()
         compose.onNodeWithText("WhatsApp").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("Movies").fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithText("Outras pastas (1)").performClick()
+        compose.onNodeWithText("Outra pasta (1)").performClick()
         compose.onNodeWithText("Movies").assertIsDisplayed()
 
         compose.onNode(hasSetTextAction()).performTextInput("whats")
