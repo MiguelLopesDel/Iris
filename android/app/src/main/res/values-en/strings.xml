@@ -689,4 +689,17 @@
     <string name="search_period_since">Since %1$s</string>
     <string name="search_period_until">Until %1$s</string>
     <string name="search_no_results_filters">Nothing matches these filters. Try removing one.</string>
+    <!-- Upload failures: stored as codes, shown in the app's language (UploadFailure). -->
+    <string name="upload_failure_unreadable">Android does not let Iris read this file. Allow access to photos and try again.</string>
+    <string name="upload_failure_source_missing">The file is no longer on the device</string>
+    <string name="upload_failure_server_state">The server reports this upload is in state %1$s</string>
+    <string name="upload_failure_bytes_mismatch">The server received different bytes from the file</string>
+    <string name="upload_failure_processing_failed">The server could not process the uploaded media</string>
+    <string name="upload_failure_complete_failed">Could not finish the upload</string>
+    <string name="upload_failure_reserve_failed">Could not reserve the upload</string>
+    <string name="upload_failure_offset_conflict">Persistent upload offset conflict (409)</string>
+    <string name="upload_failure_http_error">HTTP error %1$s during upload</string>
+    <string name="upload_failure_unknown">Unknown error during upload</string>
+    <string name="upload_failure_incomplete_batch">The server returned an incomplete or mismatched batch</string>
+    <string name="upload_failure_missing_upload_id">The server did not give an upload id</string>
 </resources>

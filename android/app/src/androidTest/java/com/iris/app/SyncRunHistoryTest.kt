@@ -7,6 +7,7 @@ import com.iris.app.data.model.SyncRunOutcome
 import com.iris.app.data.model.SyncRunTrigger
 import com.iris.app.data.model.UploadJobState
 import com.iris.app.data.sync.SyncRunRecorder
+import com.iris.app.data.sync.UploadFailure
 import com.iris.app.data.sync.UploadSpeedMeter
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -82,6 +83,25 @@ class SyncRunHistoryTest {
         assertEquals(UploadJobState.QUEUED, jobs.getValue("a.jpg").state)
         assertEquals("Only hash refusals are retried", UploadJobState.FAILED, jobs.getValue("b.jpg").state)
         assertEquals("Rows from before read as hashed without location", false, jobs.getValue("a.jpg").hashedWithLocation)
+    }
+
+    @Test
+    fun upgrading_from_version_11_stores_failure_sentences_as_codes() = runBlocking {
+        val missing = db.insertOrIgnoreJob("account-a", "content://media/1", "a.jpg", 10L, "h1", "2026-01-01T00:00:00Z")
+        db.updateJobState("account-a", missing, UploadJobState.FAILED, "O arquivo não existe mais no aparelho")
+        val http = db.insertOrIgnoreJob("account-a", "content://media/2", "b.jpg", 10L, "h2", "2026-01-01T00:00:00Z")
+        db.updateJobState("account-a", http, UploadJobState.FAILED, "Erro HTTP 413 durante envio")
+        val server = db.insertOrIgnoreJob("account-a", "content://media/3", "c.jpg", 10L, "h3", "2026-01-01T00:00:00Z")
+        db.updateJobState("account-a", server, UploadJobState.FAILED, "Arquivo grande demais para este servidor")
+        db.writableDatabase.version = 11
+        db.close()
+
+        db = UploadDatabaseHelper(context, databaseName)
+        assertEquals(UploadDatabaseHelper.DATABASE_VERSION, db.readableDatabase.version)
+        val jobs = db.getAllJobs("account-a").associateBy { it.filename }
+        assertEquals(UploadFailure.SOURCE_MISSING.stored(), jobs.getValue("a.jpg").errorMessage)
+        assertEquals(UploadFailure.HTTP_ERROR.stored(413), jobs.getValue("b.jpg").errorMessage)
+        assertEquals("A server message stays as it came", "Arquivo grande demais para este servidor", jobs.getValue("c.jpg").errorMessage)
     }
 
     @Test

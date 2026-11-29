@@ -689,4 +689,17 @@
     <string name="search_period_since">Desde %1$s</string>
     <string name="search_period_until">Até %1$s</string>
     <string name="search_no_results_filters">Nada com esses filtros. Tente tirar algum.</string>
+    <!-- Upload failures: stored as codes, shown in the app's language (UploadFailure). -->
+    <string name="upload_failure_unreadable">O Android não deixa o Iris ler este arquivo. Libere o acesso às fotos e tente de novo.</string>
+    <string name="upload_failure_source_missing">O arquivo não existe mais no aparelho</string>
+    <string name="upload_failure_server_state">O servidor informa que este envio está em estado %1$s</string>
+    <string name="upload_failure_bytes_mismatch">O servidor recebeu bytes diferentes do arquivo</string>
+    <string name="upload_failure_processing_failed">O servidor não conseguiu processar a mídia enviada</string>
+    <string name="upload_failure_complete_failed">Falha ao concluir o envio</string>
+    <string name="upload_failure_reserve_failed">Falha ao reservar envio</string>
+    <string name="upload_failure_offset_conflict">Conflito persistente de offset no upload (409)</string>
+    <string name="upload_failure_http_error">Erro HTTP %1$s durante envio</string>
+    <string name="upload_failure_unknown">Erro desconhecido durante envio</string>
+    <string name="upload_failure_incomplete_batch">O servidor retornou um lote incompleto ou incompatível</string>
+    <string name="upload_failure_missing_upload_id">O servidor não informou o identificador do envio</string>
 </resources>

@@ -87,6 +87,7 @@ import com.iris.app.data.model.LocalUploadJob
 import com.iris.app.data.model.CloudConnectionState
 import com.iris.app.data.model.UploadJobState
 import com.iris.app.data.model.UploadQueueSummary
+import com.iris.app.data.sync.UploadFailure
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.CloudSyncNotice
@@ -992,7 +993,7 @@ private fun UploadJobCard(job: LocalUploadJob) {
             if (job.state == UploadJobState.FAILED && !job.errorMessage.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = job.errorMessage,
+                    text = UploadFailure.describe(job.errorMessage).orEmpty(),
                     fontSize = 11.sp,
                     color = IrisDanger
                 )
