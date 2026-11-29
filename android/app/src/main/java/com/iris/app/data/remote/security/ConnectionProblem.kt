@@ -65,10 +65,20 @@ sealed interface ConnectionProblem {
             return parts.size == 4 && name.count { it == '.' } == 3 && parts[0] == 100 && parts[1] in 64..127
         }
 
+        /**
+         * Android names the errno in the message ("connect failed: ECONNREFUSED
+         * (Connection refused)"), and the name is never translated. The words
+         * after it come from the C library and may be in the device's language
+         * on other platforms, so they are only a fallback.
+         */
+        private fun isRefused(error: ConnectException): Boolean {
+            val message = error.message.orEmpty()
+            return "ECONNREFUSED" in message || "refused" in message.lowercase()
+        }
+
         private fun unreachable(causes: List<Throwable>): Unreachable.Reason? = when {
             causes.any { it is UnknownHostException } -> Unreachable.Reason.UNKNOWN_HOST
-            causes.any { it is ConnectException && "refused" in it.message.orEmpty().lowercase() } ->
-                Unreachable.Reason.REFUSED
+            causes.any { it is ConnectException && isRefused(it) } -> Unreachable.Reason.REFUSED
             causes.any { it is SocketTimeoutException || it is NoRouteToHostException || it is ConnectException } ->
                 Unreachable.Reason.SILENT
             else -> null
