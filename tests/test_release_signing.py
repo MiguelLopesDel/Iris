@@ -66,3 +66,38 @@ def test_passwords_never_go_on_a_command_line() -> None:
     script = "\n".join(step.get("run", "") for step in _jobs()["sign"]["steps"])
     assert "--ks-pass env:" in script and "--key-pass env:" in script
     assert "set -x" not in script and "echo \"$KEY" not in script
+
+
+def _certificate_filter() -> str:
+    """The pipeline the sign job runs on `apksigner verify --print-certs`."""
+    run = next(
+        step["run"]
+        for step in yaml.safe_load((WORKFLOWS / "android-release.yml").read_text())["jobs"]["sign"]["steps"]
+        if step.get("name") == "Sign and check the certificate"
+    )
+    match = re.search(r"--print-certs \"\$apk\" \\\n\s*\| (.+?)\)\"", run)
+    assert match, "the certificate check no longer reads apksigner's output"
+    return match.group(1)
+
+
+def test_the_certificate_check_reads_every_apksigner_output_format():
+    import subprocess
+
+    digest = "54416ef8064792d91f31b40360e6579e6c94e07591b30d12b8d027fb5a01d39d"
+    other = "0" * 64
+    outputs = {
+        # build-tools 35 and earlier
+        "old": f"Signer #1 certificate DN: CN=Iris\nSigner #1 certificate SHA-256 digest: {digest}\n",
+        # build-tools 37: the release that failed to publish 0.12.0
+        "new": f"V3.0 Signer: certificate DN: CN=Iris\nV3.0 Signer: certificate SHA-256 digest: {digest}\n"
+        f"V3.0 Signer: public key SHA-256 digest: {other}\n",
+        "two": f"Signer #1 certificate SHA-256 digest: {digest}\nSigner #2 certificate SHA-256 digest: {other}\n",
+    }
+    pipeline = _certificate_filter()
+
+    def certificate(text: str) -> str:
+        return subprocess.run(["bash", "-c", pipeline], input=text, capture_output=True, text=True, check=True).stdout.strip()
+
+    assert certificate(outputs["old"]) == digest
+    assert certificate(outputs["new"]) == digest
+    assert certificate(outputs["two"]) != digest, "a second certificate must not pass"
