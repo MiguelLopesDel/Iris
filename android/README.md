@@ -11,7 +11,7 @@ Desenvolvido com **Kotlin**, **Jetpack Compose** e **Material 3**, seguindo o de
 1. **Galeria Multimodal**:
    - Grade adaptativa de mídias com rolagem infinita.
    - Suporte a imagens e vídeos (com identificador visual e badges).
-   - Filtros por tipo de mídia (*Todas*, *Imagens*, *Vídeos*).
+   - Aba **Galeria** com a contagem da biblioteca por tipo e chips *Tudo*, *Fotos*, *Vídeos*, *Áudios*.
    - Suporte a Pull-to-refresh.
    - Indicador em tempo real de status da conexão com o servidor Iris.
 

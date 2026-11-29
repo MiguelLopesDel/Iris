@@ -192,6 +192,9 @@ class RecordsPageOut(_Out):
     total_pages: int
     missing_count: int = 0
     records: list[RecordOut] = []
+    # The whole library by kind ({"image": n, "video": n, "audio": n}), not
+    # just this filter: the gallery header says what the library holds.
+    type_counts: dict[str, int] = {}
 
 
 class SearchResponseOut(_Out):

@@ -284,16 +284,22 @@ fun GalleryScreen(
             }
             TopAppBar(
                 title = {
-                    // The backup's state in words, with the library's size: what a
-                    // person wants to know when opening the app.
-                    BackupStatusPill(
+                    // What the gallery holds, by kind: photos, videos and audio
+                    // all live here, so the tab is "Galeria", not "Fotos".
+                    GalleryTitle(
+                        typeCounts = uiState.typeCounts,
+                        totalItems = if (uiState.totalRecords > 0) uiState.totalRecords else uiState.records.size,
+                    )
+                },
+                actions = {
+                    // The backup's state at a glance; tapping it opens the backup screen.
+                    BackupStatusButton(
                         state = backupState(
                             signedIn = uiState.isDeviceLoggedIn,
                             serverOnline = uiState.isServerOnline,
                             connectionState = uiState.cloudSyncStatus.connectionState,
                             syncError = uiState.cloudSyncStatus.syncError,
                         ),
-                        totalItems = if (uiState.totalRecords > 0) uiState.totalRecords else uiState.records.size,
                         onClick = onBackupClick,
                     )
                 },
@@ -309,6 +315,10 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
+            // Outside the grid, so an empty kind ("Áudios" with none) still
+            // shows the chips to go back.
+            GalleryTypeChips(selected = uiState.mediaType, onSelect = viewModel::setMediaType)
+
             if (!uiState.deviceMediaPermissionGranted) {
                 TextButton(onClick = { mediaPermissionLauncher.launch(requestedMediaPermissions) }) {
                     Text(stringResource(R.string.gallery_show_device_photos))

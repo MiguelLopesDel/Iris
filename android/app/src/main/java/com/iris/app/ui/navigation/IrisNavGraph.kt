@@ -146,7 +146,7 @@ fun IrisNavGraph(
     val bottomNavItems = listOf(
         BottomNavItem(
             route = NavRoute.Gallery.route,
-            label = stringResource(R.string.nav_photos),
+            label = stringResource(R.string.nav_gallery),
             selectedIcon = Icons.Filled.PhotoLibrary,
             unselectedIcon = Icons.Outlined.PhotoLibrary
         ),

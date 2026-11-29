@@ -66,7 +66,29 @@ DEFAULT_WEIGHTS = {"balance": 0.5, "text_bonus": 2.0, "lexical_weight": 0.25}
 
 VIDEO_EXTENSIONS = frozenset({".mp4", ".webm", ".mkv", ".mov", ".ogg"})
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"})
-AUDIO_EXTENSIONS = frozenset({".mp3"})
+# The audio files the indexer accepts (core/indexer.py). ".ogg" stays a video:
+# it has carried both, and the gallery always listed it with the videos.
+AUDIO_EXTENSIONS = frozenset({".mp3", ".opus", ".flac", ".wav", ".aac", ".m4a"})
+MEDIA_KIND_EXTENSIONS = {
+    "image": IMAGE_EXTENSIONS,
+    "video": VIDEO_EXTENSIONS,
+    "audio": AUDIO_EXTENSIONS,
+}
+
+
+def media_kind(filename: str) -> str:
+    """"image", "video" or "audio": what a client should show the file as."""
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    if ext in AUDIO_EXTENSIONS:
+        return "audio"
+    return "image"
+
+
+def media_type_extensions(media_type: str) -> frozenset[str] | None:
+    """The extensions a ``media_type`` filter keeps; None keeps everything."""
+    return MEDIA_KIND_EXTENSIONS.get(media_type)
 
 
 def queries_may_leave_the_machine() -> bool:
@@ -1125,7 +1147,7 @@ class IrisEngine:
                 return []
 
         if options.media_type != "all":
-            allowed_exts = VIDEO_EXTENSIONS if options.media_type == "video" else IMAGE_EXTENSIONS
+            allowed_exts = media_type_extensions(options.media_type) or IMAGE_EXTENSIONS
             candidate_indices = [
                 idx for idx in candidate_indices
                 if os.path.splitext(self._record_filename(idx))[1].lower() in allowed_exts

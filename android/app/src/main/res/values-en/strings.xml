@@ -481,11 +481,8 @@
     <string name="signed_out_no_accounts">The server has no accounts yet. Create the account on the server and then pair this device.</string>
     <string name="signed_out_replaced">The server was reinstalled. Sign in with the new account or pair this device again.</string>
     <string name="backup_state_signed_out">Sign in to back up</string>
-    <string name="backup_state_signed_out_short">Sign in</string>
     <string name="backup_state_offline">No connection to the server</string>
-    <string name="backup_state_offline_short">No connection</string>
     <string name="backup_state_attention">The backup needs attention</string>
-    <string name="backup_state_attention_short">Backup problem</string>
     <string name="backup_state_ok">Backup up to date</string>
     <plurals name="backup_label_items"><item quantity="one">%1$s item</item><item quantity="other">%1$s items</item></plurals>
     <!-- viewer -->
@@ -535,7 +532,7 @@
     <plurals name="status_badge_media"><item quantity="one">%d media item</item><item quantity="other">%d media items</item></plurals>
     <string name="status_badge_login">Sign-in req.</string>
     <string name="status_badge_online">Online</string>
-    <string name="nav_photos">Photos</string>
+    <string name="nav_gallery">Gallery</string>
     <string name="nav_albums">Albums</string>
     <string name="nav_search">Search</string>
     <!-- viewer info -->
@@ -658,4 +655,12 @@
     <string name="app_update_not_now">Not now</string>
     <string name="app_update_downloading">Downloading…</string>
     <string name="app_update_failed">Could not download the update. Try again later.</string>
+    <string name="gallery_title">Gallery</string>
+    <string name="gallery_type_all">All</string>
+    <string name="gallery_type_photos">Photos</string>
+    <string name="gallery_type_videos">Videos</string>
+    <string name="gallery_type_audio">Audio</string>
+    <plurals name="gallery_count_photos"><item quantity="one">%1$s photo</item><item quantity="other">%1$s photos</item></plurals>
+    <plurals name="gallery_count_videos"><item quantity="one">%1$s video</item><item quantity="other">%1$s videos</item></plurals>
+    <plurals name="gallery_count_audio"><item quantity="one">%1$s audio file</item><item quantity="other">%1$s audio files</item></plurals>
 </resources>

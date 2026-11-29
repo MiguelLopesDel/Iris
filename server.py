@@ -108,7 +108,13 @@ from core.observability import configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate
 from core.record_catalog import RecordCatalog
-from core.search_engine import DEFAULT_MODEL, IMAGE_EXTENSIONS, LOW_RESOURCE_MODEL, VIDEO_EXTENSIONS
+from core.search_engine import (
+    DEFAULT_MODEL,
+    LOW_RESOURCE_MODEL,
+    VIDEO_EXTENSIONS,
+    media_kind,
+    media_type_extensions,
+)
 from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
@@ -1181,7 +1187,6 @@ def _options_from_params(
 
 def _record_to_json(r: IndexRecord) -> dict[str, Any]:
     """IndexRecord → JSON, excluding heavy numpy arrays."""
-    ext = os.path.splitext(r.resolved_path or r.caminho)[1].lower()
     return {
         "index": r.index,
         "db_id": r.db_id,
@@ -1199,7 +1204,7 @@ def _record_to_json(r: IndexRecord) -> dict[str, Any]:
         "content_hash": r.content_hash,
         "file_size": r.file_size,
         "file_mtime": r.file_mtime,
-        "media_type": "video" if ext in VIDEO_EXTENSIONS else "image",
+        "media_type": media_kind(r.resolved_path or r.caminho),
         "thumbnail_url": _thumbnail_url(r),
         # Inline placeholder so a client can paint the cell before the
         # thumbnail request finishes. See core/thumb_hash.py.
@@ -2568,13 +2573,7 @@ def _filter_records(
     allowed_concepts = (
         backend.get_concept_db_ids(options.concept_ids) if options.concept_ids else None
     )
-    allowed_extensions = (
-        VIDEO_EXTENSIONS
-        if options.media_type == "video"
-        else IMAGE_EXTENSIONS
-        if options.media_type == "image"
-        else None
-    )
+    allowed_extensions = media_type_extensions(options.media_type)
     filtered: list[int] = []
     for index in record_indices:
         record = backend.get_record(index)
@@ -2697,17 +2696,12 @@ async def search_filename(
         # separate from gallery filtering, whose compact cache stores positions
         # rather than records.
         records = list(backend.get_all_records())
-        if options.media_type == "video":
+        allowed_extensions = media_type_extensions(options.media_type)
+        if allowed_extensions is not None:
             records = [
                 record
                 for record in records
-                if os.path.splitext(record.arquivo)[1].lower() in VIDEO_EXTENSIONS
-            ]
-        elif options.media_type == "image":
-            records = [
-                record
-                for record in records
-                if os.path.splitext(record.arquivo)[1].lower() in IMAGE_EXTENSIONS
+                if os.path.splitext(record.arquivo)[1].lower() in allowed_extensions
             ]
         if options.collection_ids:
             allowed = backend.get_collection_db_ids(options.collection_ids)

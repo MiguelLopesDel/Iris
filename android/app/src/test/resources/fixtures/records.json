@@ -62,5 +62,10 @@
         }
       ]
     }
-  ]
+  ],
+  "type_counts": {
+    "image": 1,
+    "video": 1,
+    "audio": 0
+  }
 }

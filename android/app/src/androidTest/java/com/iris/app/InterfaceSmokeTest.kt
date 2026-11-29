@@ -293,7 +293,7 @@ class InterfaceSmokeTest {
         // Device sync and server settings: backup opens from the gallery's
         // status icon, settings from the backup screen.
         scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithText("Fotos").performClick()
+        compose.onNodeWithContentDescription("Galeria").performClick()
         compose.onNodeWithTag(BACKUP_STATUS_TAG).performClick()
         waitForText("Backup")
         waitForText("ui-teste")

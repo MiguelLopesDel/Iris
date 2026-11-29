@@ -481,11 +481,8 @@
     <string name="signed_out_no_accounts">O servidor ainda não tem contas. Crie a conta no servidor e depois pareie este aparelho.</string>
     <string name="signed_out_replaced">O servidor foi reinstalado. Entre com a conta nova ou pareie este aparelho de novo.</string>
     <string name="backup_state_signed_out">Entrar para fazer backup</string>
-    <string name="backup_state_signed_out_short">Entrar</string>
     <string name="backup_state_offline">Sem conexão com o servidor</string>
-    <string name="backup_state_offline_short">Sem conexão</string>
     <string name="backup_state_attention">O backup precisa de atenção</string>
-    <string name="backup_state_attention_short">Backup com problema</string>
     <string name="backup_state_ok">Backup em dia</string>
     <plurals name="backup_label_items"><item quantity="one">%1$s item</item><item quantity="other">%1$s itens</item></plurals>
     <!-- viewer -->
@@ -535,7 +532,7 @@
     <plurals name="status_badge_media"><item quantity="one">%d mídia</item><item quantity="other">%d mídias</item></plurals>
     <string name="status_badge_login">Login nec.</string>
     <string name="status_badge_online">Online</string>
-    <string name="nav_photos">Fotos</string>
+    <string name="nav_gallery">Galeria</string>
     <string name="nav_albums">Álbuns</string>
     <string name="nav_search">Busca</string>
     <!-- viewer info -->
@@ -658,4 +655,12 @@
     <string name="app_update_not_now">Agora não</string>
     <string name="app_update_downloading">Baixando…</string>
     <string name="app_update_failed">Não foi possível baixar a atualização. Tente de novo mais tarde.</string>
+    <string name="gallery_title">Galeria</string>
+    <string name="gallery_type_all">Tudo</string>
+    <string name="gallery_type_photos">Fotos</string>
+    <string name="gallery_type_videos">Vídeos</string>
+    <string name="gallery_type_audio">Áudios</string>
+    <plurals name="gallery_count_photos"><item quantity="one">%1$s foto</item><item quantity="other">%1$s fotos</item></plurals>
+    <plurals name="gallery_count_videos"><item quantity="one">%1$s vídeo</item><item quantity="other">%1$s vídeos</item></plurals>
+    <plurals name="gallery_count_audio"><item quantity="one">%1$s áudio</item><item quantity="other">%1$s áudios</item></plurals>
 </resources>

@@ -33,6 +33,7 @@ from core.media_metadata import (
 )
 from core.memories import on_this_day
 from core.perf import trace
+from core.search_engine import MEDIA_KIND_EXTENSIONS
 
 router = APIRouter(tags=["records"])
 logger = logging.getLogger("iris")
@@ -55,6 +56,34 @@ class RecordRouteOperations:
 
 def _operations(request: Request) -> RecordRouteOperations:
     return request.app.state.record_route_operations
+
+
+def _type_counts(backend) -> dict[str, int]:
+    """How many images, videos and audio files the library holds.
+
+    Counted with the same extension sets the ``media_type`` filter uses, so a
+    chip's count matches what choosing it shows. Kept on the backend object
+    with the catalogue's size: a rebuilt catalogue or a new upload recounts.
+    """
+    records = backend.get_all_records()
+    size = len(records)
+    cached = getattr(backend, "_iris_type_counts", None)
+    if cached is not None and cached[0] == size:
+        return cached[1]
+    columns = getattr(records, "columns", None)
+    names = columns.arquivo if columns is not None else [r.arquivo for r in records]
+    counts = dict.fromkeys(MEDIA_KIND_EXTENSIONS, 0)
+    for name in names:
+        ext = os.path.splitext(str(name))[1].lower()
+        for kind, extensions in MEDIA_KIND_EXTENSIONS.items():
+            if ext in extensions:
+                counts[kind] += 1
+                break
+    try:
+        backend._iris_type_counts = (size, counts)
+    except AttributeError:
+        pass
+    return counts
 
 
 @router.get("/api/records", response_model=RecordsPageOut)
@@ -108,6 +137,7 @@ async def get_records(
                 if not record.resolved_path or not os.path.exists(record.resolved_path)
             ),
             "records": records,
+            "type_counts": await run_in_threadpool(_type_counts, backend),
         }
 
 
