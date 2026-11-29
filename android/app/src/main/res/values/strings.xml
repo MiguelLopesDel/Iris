@@ -191,10 +191,8 @@
     <string name="person_media_error_load_person">Erro ao carregar mídias da pessoa</string>
     <!-- collections -->
     <string name="collections_title">Álbuns</string>
-    <string name="collections_tab_albums">Álbuns (%1$d)</string>
     <string name="collections_tab_people">Pessoas</string>
     <string name="collections_tab_shared">Compartilhados</string>
-    <string name="collections_shortcut_favorites">Favoritos</string>
     <string name="collections_shortcut_documents">Documentos</string>
     <string name="collections_shortcut_on_phone">No celular</string>
     <string name="collections_empty_title">Nenhum álbum</string>
@@ -663,4 +661,16 @@
     <plurals name="gallery_count_photos"><item quantity="one">%1$s foto</item><item quantity="other">%1$s fotos</item></plurals>
     <plurals name="gallery_count_videos"><item quantity="one">%1$s vídeo</item><item quantity="other">%1$s vídeos</item></plurals>
     <plurals name="gallery_count_audio"><item quantity="one">%1$s áudio</item><item quantity="other">%1$s áudios</item></plurals>
+    <string name="album_all">Todas</string>
+    <string name="album_camera">Câmera</string>
+    <string name="album_screenshots">Prints</string>
+    <string name="album_videos">Vídeos</string>
+    <string name="album_audio">Áudios</string>
+    <string name="album_whatsapp">WhatsApp</string>
+    <string name="album_favorites">Favoritos</string>
+    <string name="album_downloads">Downloads</string>
+    <string name="album_gifs">GIFs</string>
+    <string name="albums_pinned">Fixado</string>
+    <string name="albums_mine">Meus álbuns</string>
+    <string name="albums_more">Mais</string>
 </resources>

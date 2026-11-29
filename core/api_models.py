@@ -254,6 +254,18 @@ class CollectionOut(_Out):
     cover_url: str = ""
 
 
+class SmartAlbumOut(_Out):
+    # all, camera, screenshots, videos, audio, whatsapp, favorites, downloads, gifs
+    key: str
+    count: int = 0
+    # Thumbnail of the newest item; empty for an empty album.
+    cover_url: str = ""
+
+
+class SmartAlbumsOut(_Out):
+    albums: list[SmartAlbumOut] = []
+
+
 class CollectionsOut(_Out):
     collections: list[CollectionOut] = []
 

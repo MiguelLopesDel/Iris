@@ -191,10 +191,8 @@
     <string name="person_media_error_load_person">Error loading this person\'s media</string>
     <!-- collections -->
     <string name="collections_title">Albums</string>
-    <string name="collections_tab_albums">Albums (%1$d)</string>
     <string name="collections_tab_people">People</string>
     <string name="collections_tab_shared">Shared</string>
-    <string name="collections_shortcut_favorites">Favorites</string>
     <string name="collections_shortcut_documents">Documents</string>
     <string name="collections_shortcut_on_phone">On this phone</string>
     <string name="collections_empty_title">No albums</string>
@@ -663,4 +661,16 @@
     <plurals name="gallery_count_photos"><item quantity="one">%1$s photo</item><item quantity="other">%1$s photos</item></plurals>
     <plurals name="gallery_count_videos"><item quantity="one">%1$s video</item><item quantity="other">%1$s videos</item></plurals>
     <plurals name="gallery_count_audio"><item quantity="one">%1$s audio file</item><item quantity="other">%1$s audio files</item></plurals>
+    <string name="album_all">All</string>
+    <string name="album_camera">Camera</string>
+    <string name="album_screenshots">Screenshots</string>
+    <string name="album_videos">Videos</string>
+    <string name="album_audio">Audio</string>
+    <string name="album_whatsapp">WhatsApp</string>
+    <string name="album_favorites">Favorites</string>
+    <string name="album_downloads">Downloads</string>
+    <string name="album_gifs">GIFs</string>
+    <string name="albums_pinned">Pinned</string>
+    <string name="albums_mine">My albums</string>
+    <string name="albums_more">More</string>
 </resources>

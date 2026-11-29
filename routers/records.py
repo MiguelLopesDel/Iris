@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from core import documents, favorites
+from core import documents, favorites, smart_albums
 from core.api_models import (
     DocumentKindsOut,
     LibraryVersionOut,
@@ -23,6 +23,7 @@ from core.api_models import (
     RecordDetailOut,
     RecordMetadataOut,
     RecordsPageOut,
+    SmartAlbumsOut,
     TimelineOut,
 )
 from core.media_metadata import (
@@ -86,6 +87,71 @@ def _type_counts(backend) -> dict[str, int]:
     return counts
 
 
+def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None) -> Callable[[int], bool]:
+    """Whether a catalogue position belongs to the smart album ``key``.
+
+    ``sources`` is :func:`smart_albums.source_album_ids` when the caller
+    already read it: listing every album reads the origins once, not per album.
+    """
+    if key == "all":
+        return lambda index: True
+    if key not in smart_albums.SMART_ALBUMS:
+        raise HTTPException(status_code=404, detail="Álbum desconhecido")
+    records = backend.get_all_records()
+    columns = getattr(records, "columns", None)
+
+    def name(index: int) -> str:
+        if columns is not None:
+            return str(columns.arquivo[index])
+        record = backend.get_record(index)
+        return record.arquivo if record is not None else ""
+
+    def db_id(index: int) -> int:
+        if columns is not None:
+            return int(columns.db_id[index])
+        record = backend.get_record(index)
+        return int(record.db_id or 0) if record is not None else 0
+
+    extensions = smart_albums.album_extensions(key)
+    if extensions is not None:
+        return lambda index: os.path.splitext(name(index))[1].lower() in extensions
+    engine = getattr(backend, "engine", None)
+    if engine is None:
+        return lambda index: False
+    if sources is not None and key in sources:
+        allowed = sources[key]
+    else:
+        allowed = smart_albums.album_ids(engine.db.get_connection(), key) or set()
+    return lambda index: db_id(index) in allowed
+
+
+@router.get("/api/albums/smart", response_model=SmartAlbumsOut)
+async def get_smart_albums(request: Request):
+    """The albums the library makes by itself, each with its size and newest item as cover."""
+    operations = _operations(request)
+    backend = operations.get_backend()
+
+    def build() -> list[dict[str, Any]]:
+        newest_first = operations.sorted_records(backend, "data", 0)
+        engine = getattr(backend, "engine", None)
+        sources = smart_albums.source_album_ids(engine.db.get_connection()) if engine is not None else None
+        albums = []
+        # "all" first: the whole library, the card that leads back to the gallery.
+        for key in ("all", *smart_albums.SMART_ALBUMS):
+            belongs = _album_filter(backend, key, sources)
+            members = [index for index in newest_first if belongs(index)]
+            cover = backend.get_record(members[0]) if members else None
+            albums.append({
+                "key": key,
+                "count": len(members),
+                "cover_url": operations.record_to_json(cover)["thumbnail_url"] if cover is not None else "",
+            })
+        return albums
+
+    with trace("api.albums.smart"):
+        return {"albums": await run_in_threadpool(build)}
+
+
 @router.get("/api/records", response_model=RecordsPageOut)
 async def get_records(
     request: Request,
@@ -96,6 +162,7 @@ async def get_records(
     media_type: str = Query("all"),
     collection_ids: str = Query(""),
     concept_ids: str = Query(""),
+    album: str = Query("", description="A smart album (see /api/albums/smart)"),
 ):
     operations = _operations(request)
     backend = operations.get_backend()
@@ -108,6 +175,9 @@ async def get_records(
         # Cached ordering is stable; memberships and filters remain live.
         record_indices = operations.sorted_records(backend, sort_by, sort_asc)
         record_indices = operations.filter_records(record_indices, backend, options)
+        if album:
+            belongs = await run_in_threadpool(_album_filter, backend, album)
+            record_indices = [index for index in record_indices if belongs(index)]
 
         total = len(record_indices)
         total_pages = max(1, (total + per_page - 1) // per_page)

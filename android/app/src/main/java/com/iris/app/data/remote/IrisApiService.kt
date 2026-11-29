@@ -143,8 +143,12 @@ interface IrisApiService {
         @Query("sort_asc") sortAsc: Int = 0,
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
-        @Query("concept_ids") conceptIds: String = ""
+        @Query("concept_ids") conceptIds: String = "",
+        @Query("album") album: String = ""
     ): RecordsResponse
+
+    @GET("api/albums/smart")
+    suspend fun getSmartAlbums(): com.iris.app.data.model.SmartAlbumsResponse
 
     @GET("api/records/on-this-day")
     suspend fun getOnThisDay(

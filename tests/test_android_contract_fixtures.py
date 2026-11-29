@@ -64,6 +64,7 @@ ENDPOINTS: dict[str, str] = {
     "import_suggestions.json": "/api/import/suggestions",
     "backup_config.json": "/api/backup/config",
     "timeline.json": "/api/records/timeline",
+    "albums_smart.json": "/api/albums/smart",
 }
 
 # Campos que dependem da máquina onde o teste roda: caminho absoluto, mtime,

@@ -34,8 +34,9 @@ Desenvolvido com **Kotlin**, **Jetpack Compose** e **Material 3**, seguindo o de
    - Listagem de pessoas detectadas com miniaturas dos rostos (`/api/faces/{id}/thumb`).
    - Grade dedicada com todas as mídias de uma pessoa selecionada.
 
-5. **Coleções & Conceitos**:
-   - Navegação por coleções personalizadas.
+5. **Álbuns**:
+   - **Fixado**: álbuns automáticos por tipo (Vídeos, Áudios), origem (Câmera, Prints, WhatsApp, Downloads) e Favoritos, com capa e contagem.
+   - **Meus álbuns** em grade com capa; **Mais** reúne Pessoas, Compartilhados, Documentos, GIFs, No celular e Lixeira.
    - Navegação por conceitos abstratos e semânticos.
 
 6. **Configuração do Servidor**:
