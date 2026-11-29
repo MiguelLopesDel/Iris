@@ -282,8 +282,13 @@ nvidia_gpu_present() {
 
 docker_reaches_nvidia() {
     # The NVIDIA Container Toolkit registers a Docker runtime, or a CDI spec.
-    docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia ||
-        [ -e /etc/cdi/nvidia.yaml ] || [ -e /var/run/cdi/nvidia.yaml ]
+    # IRIS_CDI_DIRS (space-separated) replaces the folders searched for the spec.
+    docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q nvidia && return 0
+    local dir
+    for dir in ${IRIS_CDI_DIRS-/etc/cdi /var/run/cdi}; do
+        [ -e "$dir/nvidia.yaml" ] && return 0
+    done
+    return 1
 }
 
 enable_gpu() {
