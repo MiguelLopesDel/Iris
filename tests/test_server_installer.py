@@ -22,9 +22,12 @@ def _service_user_stubs(tmp_path: Path, bin_dir: Path) -> None:
     _stub(bin_dir, "getent", 'echo "$2:x:2000:2000::/nonexistent:/usr/sbin/nologin"\n')
     _stub(bin_dir, "sudo", f"""
 echo "sudo $*" >> "{tmp_path}/sudo.log"
-case "$1" in chown|useradd) exit 0 ;; esac
+case "$1" in chown|useradd) exit 0 ;; -n) exit 0 ;; esac
 exec "$@"
 """)
+    # `install` and `update` set up the update agent: its units land here, never in /etc.
+    _stub(bin_dir, "systemctl", f'echo "systemctl $*" >> "{tmp_path}/systemctl.log"\n')
+    (tmp_path / "systemd").mkdir(exist_ok=True)
 
 
 def _install(
@@ -65,10 +68,11 @@ exit 0
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "HOME": str(tmp_path),
+        "IRIS_SYSTEMD_DIR": str(tmp_path / "systemd"),
     }
     result = subprocess.run(
         ["bash", "scripts/server.sh", "install", *args],
-        cwd=project, env=env, capture_output=True, text=True, timeout=60,
+        cwd=project, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return project, result
@@ -158,7 +162,8 @@ def _env(tmp_path: Path, bin_dir: Path, **extra: str) -> dict:
     return {
         "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
         "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null", **extra,
+        "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": "/dev/null",
+        "IRIS_SYSTEMD_DIR": str(tmp_path / "systemd"), **extra,
     }
 
 
@@ -200,7 +205,8 @@ def _head(project: Path, env: dict) -> str:
 
 def _server(project: Path, env: dict, *args: str, ok: bool = True) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        ["bash", "scripts/server.sh", *args], cwd=project, env=env, capture_output=True, text=True, timeout=60
+        ["bash", "scripts/server.sh", *args], cwd=project, env=env, capture_output=True, text=True, timeout=60,
+        stdin=subprocess.DEVNULL,
     )
     assert (result.returncode == 0) == ok, result.stdout + result.stderr
     return result
@@ -518,10 +524,7 @@ def test_a_time_zone_set_by_hand_is_kept(tmp_path: Path) -> None:
 
 def _agent_env(tmp_path: Path, **extra: str) -> tuple[dict, Path]:
     bin_dir = _docker_stub(tmp_path, **extra)
-    _stub(bin_dir, "systemctl", f'echo "systemctl $*" >> "{tmp_path}/systemctl.log"\n')
-    units = tmp_path / "systemd"
-    units.mkdir()
-    return _env(tmp_path, bin_dir, IRIS_SYSTEMD_DIR=str(units)), units
+    return _env(tmp_path, bin_dir), tmp_path / "systemd"
 
 
 def test_the_update_agent_installs_a_path_unit_watching_the_request(tmp_path: Path) -> None:
@@ -589,3 +592,54 @@ def test_update_does_not_back_up_first(tmp_path: Path) -> None:
     result = _server(project, env, "update")
     assert "Backing up" not in result.stdout
     assert not any("backup_scheduler" in line for line in _docker(tmp_path))
+
+
+def test_install_sets_up_the_update_agent(tmp_path: Path) -> None:
+    """Without it, "update now" in the web interface would need a step nobody knows about."""
+    project, _ = _install(tmp_path, gpu=False, toolkit=False)
+    # Named after the compose project, so staging on the same host gets its own.
+    [unit] = [path.name for path in (tmp_path / "systemd").glob("*.path")]
+    assert unit.startswith("iris-") and unit.endswith("-updater.path") and "--" not in unit
+    assert (project / "data" / "updater" / "agent.json").is_file()
+
+
+def test_update_sets_up_a_missing_agent_once(tmp_path: Path) -> None:
+    env, units = _agent_env(tmp_path)
+    project = _released_clone(tmp_path, env)
+    _server(project, env, "update")
+    assert (units / "iris-updater.path").is_file()
+    assert (project / "data" / "updater" / "agent.json").is_file()
+
+    _server(project, env, "update")
+    enables = [line for line in (tmp_path / "systemctl.log").read_text().splitlines() if "enable" in line]
+    assert len(enables) == 1
+
+
+def test_without_root_or_a_terminal_update_only_says_how(tmp_path: Path) -> None:
+    env, units = _agent_env(tmp_path)
+    _stub(tmp_path / "bin", "sudo", 'exit 1\n')  # sudo would ask for a password nobody can type
+    project = _released_clone(tmp_path, env)
+    result = _server(project, env, "update")
+    assert "sudo ./scripts/server.sh updater install" in result.stdout
+    assert "Update completed" in result.stdout
+    assert not (units / "iris-updater.path").exists()
+
+
+def test_an_update_run_by_the_agent_leaves_the_agent_alone(tmp_path: Path) -> None:
+    env, units = _agent_env(tmp_path)
+    project = _released_clone(tmp_path, env)
+    _server(project, {**env, "IRIS_UPDATER_RUN": "1"}, "update")
+    assert not (tmp_path / "systemctl.log").exists()
+
+
+def test_an_agent_removed_on_purpose_stays_removed(tmp_path: Path) -> None:
+    env, units = _agent_env(tmp_path)
+    project = _released_clone(tmp_path, env)
+    _server(project, env, "updater", "install")
+    _server(project, env, "updater", "uninstall")
+    _server(project, env, "update")
+    assert not (units / "iris-updater.path").exists()
+
+    _server(project, env, "updater", "install")
+    _server(project, env, "updater", "ensure")
+    assert (units / "iris-updater.path").is_file()

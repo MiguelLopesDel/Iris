@@ -542,7 +542,8 @@ updater_dir() {
 updater_unit() {
     # Production and staging on one host each get their own unit.
     local name
-    name="$(env_value COMPOSE_PROJECT_NAME | tr -c 'a-zA-Z0-9_-' '-')"
+    name="$(env_value COMPOSE_PROJECT_NAME)"
+    name="${name//[^a-zA-Z0-9_-]/-}"
     printf '%s-updater\n' "${name:-iris}"
 }
 
@@ -589,9 +590,26 @@ WantedBy=multi-user.target
 EOF
     as_root systemctl daemon-reload
     as_root systemctl enable --now "$unit.path" >/dev/null
+    as_data_owner rm -f "$dir/disabled"
     printf '{"installed_at": "%s", "unit": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$unit" \
         | as_data_owner bash -c "cat > '$dir/agent.json'"
     echo "Update agent installed ($unit.path). Administrators can now update from System in the web interface."
+}
+
+ensure_updater() {
+    # `install` and `update` set the agent up, so "update now" works without a
+    # step nobody knows about. Never fatal: the terminal update keeps working.
+    [ "${IRIS_UPDATER_RUN:-}" = 1 ] && return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    [ -f "$(updater_dir)/disabled" ] && return 0 # removed on purpose: stay removed
+    if [ -f "$(updater_units_dir)/$(updater_unit).path" ] && [ -f "$(updater_dir)/agent.json" ]; then
+        return 0
+    fi
+    if [ "$(id -u)" != 0 ] && [ ! -t 0 ] && ! sudo -n true 2>/dev/null; then
+        echo "To update from the web interface, run once: sudo ./scripts/server.sh updater install"
+        return 0
+    fi
+    ( updater_install ) || echo "The update agent was not installed; run ./scripts/server.sh updater install to retry." >&2
 }
 
 updater_uninstall() {
@@ -603,6 +621,7 @@ updater_uninstall() {
     as_root rm -f "$units/$unit.path" "$units/$unit.service"
     as_root systemctl daemon-reload
     as_data_owner rm -f "$dir/agent.json" "$dir/request.json"
+    as_data_owner mkdir -p "$dir" && as_data_owner touch "$dir/disabled"
     echo "Update agent removed; updates go back to ./scripts/server.sh update only."
 }
 
@@ -702,6 +721,7 @@ case "${1:-}" in
         nocow_databases
         start_server
         wait_for_health
+        "$project_root/scripts/server.sh" updater ensure
         echo "Daily backups go to $IRIS_BACKUP_HOST_DIR at $(env_value IRIS_BACKUP_TIME)" \
             "($(env_value IRIS_BACKUP_TIMEZONE)); change it in .env or in System > Installation."
         echo "Shared-space storage (IRIS_SPACE_STORAGE in .env):"
@@ -757,6 +777,9 @@ case "${1:-}" in
         fi
         start_server
         wait_for_health
+        # The release's own script: this one may be the previous version's,
+        # still running from the file the checkout replaced.
+        "$project_root/scripts/server.sh" updater ensure
         echo "Update completed. Run ./scripts/server.sh status to confirm."
         ;;
     backup)
@@ -812,12 +835,13 @@ case "${1:-}" in
         case "${2:-}" in
             install) updater_install ;;
             uninstall) updater_uninstall ;;
+            ensure) ensure_updater ;;
             run) require_compose; updater_run ;;
-            *) echo "Usage: $0 updater {install|uninstall|run}" >&2; exit 2 ;;
+            *) echo "Usage: $0 updater {install|uninstall|ensure|run}" >&2; exit 2 ;;
         esac
         ;;
     *)
-        echo "Usage: $0 {install [--gpu|--cpu] [--no-harden]|harden|doctor|setup-code|create-admin|attach-library --user <conta> --from data/<pasta>|status|logs|update|backup [--pin] [--accept-missing]|backups|verify-backup <folder>|restore <folder>|storage|port <1024-65535>|listen <address>|updater {install|uninstall|run}}" >&2
+        echo "Usage: $0 {install [--gpu|--cpu] [--no-harden]|harden|doctor|setup-code|create-admin|attach-library --user <conta> --from data/<pasta>|status|logs|update|backup [--pin] [--accept-missing]|backups|verify-backup <folder>|restore <folder>|storage|port <1024-65535>|listen <address>|updater {install|uninstall|ensure|run}}" >&2
         exit 2
         ;;
 esac
