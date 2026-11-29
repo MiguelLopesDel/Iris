@@ -2,12 +2,58 @@
 
 from __future__ import annotations
 
+import atexit
+import importlib.abc
+import importlib.machinery
 import os
+import shutil
 import sqlite3
+import sys
+import tempfile
 from pathlib import Path
 
 # The suite never asks GitHub for releases; tests drive UpdateChecker with a fake fetch.
 os.environ.setdefault("IRIS_UPDATE_CHECK", "0")
+
+
+# ── The in-process server keeps its data out of the checkout ────────────────
+#
+# server.py reads IRIS_DATA_DIR once, at import, and defaults to ./data: a test
+# that imports it in this process would open the developer's data/users.db and
+# migrate it (issue #186). Only that import gets a temporary directory; the
+# variable is not left in os.environ, so a server a test starts in a subprocess
+# still finds the data/ it was given.
+
+TEST_SERVER_DATA = Path(tempfile.mkdtemp(prefix="iris-test-data-"))
+atexit.register(shutil.rmtree, TEST_SERVER_DATA, ignore_errors=True)
+
+
+class _IsolatedServerData(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name != "server":
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return spec
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            previous = os.environ.get("IRIS_DATA_DIR")
+            os.environ["IRIS_DATA_DIR"] = str(TEST_SERVER_DATA)
+            try:
+                run(module)
+            finally:
+                if previous is None:
+                    os.environ.pop("IRIS_DATA_DIR", None)
+                else:
+                    os.environ["IRIS_DATA_DIR"] = previous
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+if "IRIS_DATA_DIR" not in os.environ:
+    sys.meta_path.insert(0, _IsolatedServerData())
 
 from core.concepts import create_concept_tables  # noqa: E402
 from core.web_enrichment import create_web_enrichment_tables  # noqa: E402
