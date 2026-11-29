@@ -1,14 +1,10 @@
 package com.iris.app.data.remote.security
 
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.net.ConnectException
-import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
@@ -26,20 +22,32 @@ class ConnectionMessagesTest {
 
     @Test
     fun `a closed port is told apart from a silent address`() {
-        // A port that was free a moment ago: nothing listens there.
-        val port = ServerSocket(0).use { it.localPort }
-        val origin = ServerOrigin("127.0.0.1", port)
-        val error = try {
-            OkHttpClient().newCall(Request.Builder().url("http://127.0.0.1:$port/healthz").build()).execute().close()
-            fail("nothing should answer on a closed port")
-            return
-        } catch (error: IOException) {
-            error
-        }
+        val origin = ServerOrigin("192.168.0.10", 8443)
+        // As Android reports it. The errno name stays the same in any language.
+        val refused = ConnectException(
+            "failed to connect to /192.168.0.10 (port 8443) from /192.168.0.20 (port 41234) after 10000ms: " +
+                "isConnected failed: ECONNREFUSED (Connection refused)",
+        )
 
-        val found = problem(error, origin)
+        val found = problem(refused, origin)
         assertEquals(ConnectionProblem.Unreachable(origin, ConnectionProblem.Unreachable.Reason.REFUSED), found)
-        assertTrue(ConnectionMessages.describe(found!!).contains("porta $port"))
+        assertTrue(ConnectionMessages.describe(found!!).contains("porta 8443"))
+    }
+
+    @Test
+    fun `a refused connection is recognised whatever the host language`() {
+        // On the JVM the words come from the C library: "Conexão recusada" under pt_BR.
+        val origin = ServerOrigin("127.0.0.1", 8443)
+        val wrapped = IOException("unexpected end", ConnectException("ECONNREFUSED (Conexão recusada)"))
+
+        assertEquals(
+            ConnectionProblem.Unreachable(origin, ConnectionProblem.Unreachable.Reason.REFUSED),
+            problem(wrapped, origin),
+        )
+        assertEquals(
+            ConnectionProblem.Unreachable(origin, ConnectionProblem.Unreachable.Reason.SILENT),
+            problem(ConnectException("ENETUNREACH (Network is unreachable)"), origin),
+        )
     }
 
     @Test
