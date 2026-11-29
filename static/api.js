@@ -108,6 +108,10 @@ export async function forgetMyAi() {
   return apiJson('POST', '/api/me/ai/forget', {});
 }
 
+export async function forgetWorkerResults(deviceId) {
+  return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/forget`, {});
+}
+
 // ── Shared spaces ─────────────────────────────────────────────────────────
 
 const spaceUrl = (id, rest = '') => `/api/spaces/${encodeURIComponent(id)}${rest}`;

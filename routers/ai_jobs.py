@@ -37,6 +37,11 @@ def _worker(request: Request):
     return user, device_id
 
 
+def _producer(actor) -> str:
+    """Whose claim a result is: the instance's (an administrator's worker) or a member's."""
+    return ai_jobs.PRODUCER_INSTANCE if actor.is_admin else ai_jobs.PRODUCER_MEMBER
+
+
 def _users_db(request: Request):
     return request.app.state.users_db_path
 
@@ -168,6 +173,10 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     break
                 model, target = _models(user)
                 room = limit - len(jobs)
+                # A member's own worker gets no more work this hour once it wrote
+                # its share (core/ai_jobs.py); the administrator's are not limited.
+                if not actor.is_admin and _run(user, ai_jobs.member_limit_reached):
+                    continue
                 claimed = _run(user, lambda conn, t=target, n=room: ai_jobs.claim(
                     conn, device_id, n, target=t, only=only, captions=captioning))
                 jobs += [
@@ -210,6 +219,7 @@ async def result(request: Request, job_id: str):
         lambda conn: ai_jobs.store_result(
             conn, media_id, device_id, model, payload, migrating=bool(target),
             current_model=model_migration.library_model(user.db_path, user.model_name),
+            producer=_producer(actor),
         ),
     )
     _activity(request, device_id, done=1, touched=user.id)
