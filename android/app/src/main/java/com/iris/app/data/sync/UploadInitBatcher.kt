@@ -59,7 +59,7 @@ internal class UploadInitBatcher(
         )
         val byClientId = response.uploads.associateBy { it.clientUploadId }
         check(byClientId.size == batch.size && byClientId.keys == batch.map { it.clientUploadId }.toSet()) {
-            "O servidor retornou um lote de inicialização incompleto ou incompatível"
+            UploadFailure.INCOMPLETE_BATCH.stored()
         }
         batch.forEach { item ->
             val serverItem = byClientId.getValue(item.clientUploadId)
@@ -67,14 +67,14 @@ internal class UploadInitBatcher(
                 item.result.completeExceptionally(
                     UploadInitBatchItemException(
                         serverItem.errorCode,
-                        serverItem.errorMessage ?: "Falha ao reservar envio",
+                        serverItem.errorMessage ?: UploadFailure.RESERVE_FAILED.stored(),
                     ),
                 )
             } else {
                 val uploadId = serverItem.uploadId
                 if (uploadId == null) {
                     item.result.completeExceptionally(
-                        IllegalStateException("Resposta do servidor sem upload_id"),
+                        IllegalStateException(UploadFailure.MISSING_UPLOAD_ID.stored()),
                     )
                 } else {
                     item.result.complete(

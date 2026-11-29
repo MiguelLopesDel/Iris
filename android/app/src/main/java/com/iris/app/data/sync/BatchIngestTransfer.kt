@@ -207,7 +207,7 @@ internal class BatchIngestTransfer(
             IngestItemPolicy.Action.SEND_AGAIN -> requeue(job)
             else -> {
                 db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                    message ?: "O servidor informa que este envio está em estado $state")
+                    message ?: UploadFailure.SERVER_STATE.stored(state))
                 ItemResult.FAILED
             }
         }
@@ -226,7 +226,7 @@ internal class BatchIngestTransfer(
                 }
                 if (refreshed.sha256 == job.sha256 && refreshed.byteSize == job.byteSize) {
                     db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                        message ?: "O servidor recebeu bytes diferentes do arquivo")
+                        UploadFailure.BYTES_MISMATCH.stored())
                     ItemResult.FAILED
                 } else {
                     requeue(job)
@@ -238,7 +238,7 @@ internal class BatchIngestTransfer(
             }
             IngestItemPolicy.Action.SEND_AGAIN -> requeue(job)
             else -> {
-                db.updateJobState(accountKey, job.id, UploadJobState.FAILED, message ?: "Erro HTTP $code durante envio")
+                db.updateJobState(accountKey, job.id, UploadJobState.FAILED, message ?: UploadFailure.HTTP_ERROR.stored(code))
                 ItemResult.FAILED
             }
         }

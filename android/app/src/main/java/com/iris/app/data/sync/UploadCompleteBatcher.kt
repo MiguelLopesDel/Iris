@@ -34,7 +34,7 @@ internal class UploadCompleteBatcher(
             item.errorCode?.let { status ->
                 throw UploadCompleteBatchItemException(
                     statusCode = status,
-                    message = item.errorMessage ?: "Falha ao concluir o envio",
+                    message = item.errorMessage ?: UploadFailure.COMPLETE_FAILED.stored(),
                 )
             }
         }
@@ -53,7 +53,7 @@ internal class UploadCompleteBatcher(
         val expectedIds = batch.map { it.uploadId }.toSet()
         val byUploadId = response.uploads.associateBy { it.uploadId }
         check(byUploadId.size == batch.size && byUploadId.keys == expectedIds) {
-            "O servidor retornou um lote de conclusão incompleto ou incompatível"
+            UploadFailure.INCOMPLETE_BATCH.stored()
         }
         batch.forEach { item -> item.result.complete(byUploadId.getValue(item.uploadId)) }
     }
