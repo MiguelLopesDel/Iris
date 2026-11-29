@@ -190,7 +190,8 @@ class ServerSettingsRepository(private val context: Context) {
             // The health probe succeeded. Keep reachability distinct from an
             // upload/file/auth error so the UI does not mislabel the server.
             preferences[keys.state] = CloudConnectionState.CONNECTED.name
-            preferences[keys.syncError] = "A conexão está ativa, mas a sincronização não terminou."
+            // Only its presence is read; a code, so it carries no language.
+            preferences[keys.syncError] = SYNC_UNFINISHED
         }
     }
 
@@ -366,6 +367,9 @@ class ServerSettingsRepository(private val context: Context) {
 
     companion object {
         val DEFAULT_SERVER_URL: String = BuildConfig.IRIS_DEFAULT_SERVER_URL
+
+        /** Stored as the sync error once the server answered but the sync did not finish. */
+        const val SYNC_UNFINISHED = "iris:sync_unfinished"
     }
 }
 

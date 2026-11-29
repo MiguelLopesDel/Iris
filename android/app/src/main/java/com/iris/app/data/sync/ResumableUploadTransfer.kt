@@ -171,7 +171,7 @@ internal class ResumableUploadTransfer(
                         "pending_processing" -> db.updateJobState(accountKey, job.id, UploadJobState.PENDING_PROCESSING)
                         else -> db.updateJobState(
                             accountKey, job.id, UploadJobState.FAILED,
-                            "O servidor informa que este envio está em estado ${init.state}",
+                            UploadFailure.SERVER_STATE.stored(init.state),
                         )
                     }
                     return@withContext if (init.state in setOf("ready", "duplicate", "pending_processing")) {
@@ -221,7 +221,7 @@ internal class ResumableUploadTransfer(
                     response.code() == 409 -> {
                         if (++conflicts > 3) {
                             db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                                "Conflito persistente de offset no upload (409)")
+                                UploadFailure.OFFSET_CONFLICT.stored())
                             return@withContext ItemResult.FAILED
                         }
                         val status = api.getUploadStatus(uploadId)
@@ -240,7 +240,8 @@ internal class ResumableUploadTransfer(
                     response.code() == 401 || isTransientHttpStatus(response.code()) -> return@withContext ItemResult.RETRY
                     response.code() == 404 -> { db.resetUploadProgress(accountKey, job.id); return@withContext ItemResult.RETRY }
                     else -> {
-                        val error = response.errorBody()?.string() ?: "Erro HTTP ${response.code()}"
+                        val error = response.errorBody()?.string()?.takeIf { it.isNotBlank() }
+                            ?: UploadFailure.HTTP_ERROR.stored(response.code())
                         db.updateJobState(accountKey, job.id, UploadJobState.FAILED, error)
                         return@withContext ItemResult.FAILED
                     }
@@ -258,7 +259,7 @@ internal class ResumableUploadTransfer(
                 "duplicate" -> db.updateJobState(accountKey, job.id, UploadJobState.DUPLICATE)
                 "failed_processing" -> {
                     db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                        completion.errorMessage ?: "O servidor não conseguiu processar a mídia enviada")
+                        completion.errorMessage ?: UploadFailure.PROCESSING_FAILED.stored())
                     return@withContext ItemResult.FAILED
                 }
                 else -> db.updateJobState(accountKey, job.id, UploadJobState.READY)
@@ -281,7 +282,7 @@ internal class ResumableUploadTransfer(
                 if (refreshed.sha256 == before && refreshed.byteSize == job.byteSize) {
                     // Same bytes on a second read: not a changed file. Retrying would loop.
                     db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                        failure.message ?: "O servidor recebeu bytes diferentes do arquivo")
+                        UploadFailure.BYTES_MISMATCH.stored())
                     ItemResult.FAILED
                 } else {
                     db.updateJobState(accountKey, job.id, UploadJobState.QUEUED)
@@ -289,7 +290,7 @@ internal class ResumableUploadTransfer(
                 }
             } else if (failure.statusCode != 401 && failure.statusCode != 409 && !isTransientHttpStatus(failure.statusCode)) {
                 db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                    failure.message ?: "Falha ao concluir o envio")
+                    failure.message ?: UploadFailure.COMPLETE_FAILED.stored())
                 ItemResult.FAILED
             } else {
                 ItemResult.RETRY
@@ -316,7 +317,7 @@ internal class ResumableUploadTransfer(
                 throw CancellationException("Device session changed during media sync")
             }
             settleHttpFailure(accountKey, job, failure.code(), remoteUploadStarted,
-                failure.localizedMessage ?: "Erro HTTP ${failure.code()} durante envio")
+                failure.localizedMessage ?: UploadFailure.HTTP_ERROR.stored(failure.code()))
         } catch (failure: UploadInitBatchItemException) {
             // The server's answer for this item within a batched reservation:
             // the same status rules as a whole request. As an unknown error it
@@ -326,14 +327,14 @@ internal class ResumableUploadTransfer(
                 throw CancellationException("Device session changed during media sync")
             }
             settleHttpFailure(accountKey, job, failure.statusCode, remoteUploadStarted,
-                failure.message ?: "Erro HTTP ${failure.statusCode} durante envio")
+                failure.message ?: UploadFailure.HTTP_ERROR.stored(failure.statusCode))
         } catch (failure: Exception) {
             if (!context.isSessionCurrent()) {
                 withContext(NonCancellable) { db.updateJobState(accountKey, job.id, UploadJobState.QUEUED) }
                 throw CancellationException("Device session changed during media sync")
             }
             db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
-                failure.localizedMessage ?: "Erro desconhecido durante envio")
+                failure.localizedMessage ?: UploadFailure.UNKNOWN.stored())
             ItemResult.FAILED
         }
     }
@@ -392,9 +393,11 @@ internal class ResumableUploadTransfer(
         /** The server's answer when the received bytes do not match the declared hash. */
         const val HASH_MISMATCH_STATUS = 422
 
-        const val UNREADABLE_MESSAGE = "O Android não deixa o Iris ler este arquivo. Libere o acesso às fotos e tente de novo."
+        /** Stored for a file Android does not let the app read; shown through [UploadFailure.describe]. */
+        val UNREADABLE_MESSAGE = UploadFailure.UNREADABLE.stored()
 
-        const val SOURCE_MISSING_MESSAGE = "O arquivo não existe mais no aparelho"
+        /** Stored for a file that is gone from the device. */
+        val SOURCE_MISSING_MESSAGE = UploadFailure.SOURCE_MISSING.stored()
     }
 }
 

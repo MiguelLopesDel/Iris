@@ -9,6 +9,7 @@ import com.iris.app.data.model.SyncRun
 import com.iris.app.data.model.SyncRunOutcome
 import com.iris.app.data.model.SyncRunTrigger
 import com.iris.app.data.model.UploadJobState
+import com.iris.app.data.sync.UploadFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -159,6 +160,24 @@ class UploadDatabaseHelper(
                 "UPDATE upload_jobs SET state = 'QUEUED', upload_id = NULL, next_byte_offset = 0, " +
                     "error_message = NULL WHERE state = 'FAILED' AND error_message LIKE '%Hash do arquivo%'"
             )
+        }
+        if (oldVersion < 12) {
+            // Failures were stored as Portuguese sentences, which stayed in Portuguese on a
+            // phone set to another language. Store the code instead; other text (a message
+            // the server sent) is kept as it is.
+            storeLegacyFailuresAsCodes(db)
+        }
+    }
+
+    private fun storeLegacyFailuresAsCodes(db: SQLiteDatabase) {
+        val converted = mutableListOf<Pair<Long, String>>()
+        db.rawQuery("SELECT id, error_message FROM upload_jobs WHERE error_message IS NOT NULL", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                UploadFailure.fromLegacy(cursor.getString(1))?.let { converted += cursor.getLong(0) to it }
+            }
+        }
+        for ((id, code) in converted) {
+            db.update("upload_jobs", ContentValues().apply { put("error_message", code) }, "id = ?", arrayOf(id.toString()))
         }
     }
 
@@ -828,7 +847,7 @@ class UploadDatabaseHelper(
 
     companion object {
         const val DATABASE_NAME = "iris_sync.db"
-        const val DATABASE_VERSION = 11
+        const val DATABASE_VERSION = 12
         const val SYNC_RUN_HISTORY_LIMIT = 50
         private const val JOB_COLUMNS =
             "SELECT id, local_uri, filename, byte_size, sha256, captured_at, upload_id, next_byte_offset, chunk_size, state, error_message, updated_at, source_id, source_name, source_relative_path, source_volume, source_media_store_id, source_generation, source_media_kind, source_date_modified, previous_sha256, verified_at, source_size, hashed_original, hashed_with_location FROM upload_jobs"
