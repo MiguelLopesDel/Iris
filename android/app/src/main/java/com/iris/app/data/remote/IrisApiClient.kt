@@ -194,6 +194,15 @@ class IrisApiClient(
         .body("{\"detail\":\"Device session changed\"}".toResponseBody("application/json".toMediaType()))
         .build()
 
+    /**
+     * The token refresh waits as long as other API calls. The server replaces the refresh
+     * token when it answers; giving up first (it took 23 s on a busy disk, against 15 s
+     * here) left the app with a token the server had already replaced.
+     */
+    private val refreshOkHttpClient by lazy {
+        bareOkHttpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+    }
+
     private val bareOkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -277,7 +286,7 @@ class IrisApiClient(
 
             try {
                 // Closed on every path: a refused refresh left its connection leaked.
-                bareOkHttpClient.newCall(refreshRequest).execute().use { refreshResponse ->
+                refreshOkHttpClient.newCall(refreshRequest).execute().use { refreshResponse ->
                 if (refreshResponse.isSuccessful) {
                     val body = refreshResponse.body?.string() ?: ""
                     val parsed = json.decodeFromString<com.iris.app.data.model.DeviceRefreshResponse>(

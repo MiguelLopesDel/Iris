@@ -1,6 +1,7 @@
 """Invite-only account and session endpoints."""
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 
@@ -11,16 +12,18 @@ from core.device_tokens import issue_access_token, new_refresh_token, token_hash
 from core.login_throttle import LoginThrottle
 from core.password_policy import PasswordRejected, check_new_password
 from core.users_db import (
+    RefreshExchange,
     create_device,
     create_user,
+    exchange_device_refresh_token,
     get_device,
     get_user_by_id,
     get_user_by_username,
-    rotate_device_refresh_token,
 )
 from core.web_sessions import end_web_session, start_web_session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+logger = logging.getLogger("iris")
 
 
 def _public_user(user) -> dict:
@@ -29,18 +32,6 @@ def _public_user(user) -> dict:
         "username": user.username,
         "display_name": user.display_name,
         "is_admin": user.is_admin,
-    }
-
-
-def _device_tokens(request: Request, user, device) -> dict:
-    refresh = new_refresh_token()
-    rotate_device_refresh_token(request.app.state.users_db_path, device.id, token_hash(refresh))
-    return {
-        "access_token": issue_access_token(request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version),
-        "refresh_token": refresh,
-        "token_type": "Bearer",
-        "expires_in": 900,
-        "device_id": device.id,
     }
 
 
@@ -110,13 +101,29 @@ async def device_login(
 
 @router.post("/devices/refresh")
 async def refresh_device_token(request: Request, refresh_token: str = Form(...), device_id: str = Form(...)):
-    device = get_device(request.app.state.users_db_path, device_id)
-    if device is None or device.revoked_at or device.refresh_token_hash != token_hash(refresh_token):
+    users_path = request.app.state.users_db_path
+    refresh = new_refresh_token()
+    outcome = exchange_device_refresh_token(users_path, device_id, token_hash(refresh_token), token_hash(refresh))
+    if outcome is RefreshExchange.REUSED:
+        logger.warning(
+            "device_refresh_token_reused device=%s revoked=true", device_id[:8],
+            extra={"event": "device_refresh_token_reused", "device_id": device_id},
+        )
+    if outcome is not RefreshExchange.ROTATED:
         raise HTTPException(401, "Sessão do dispositivo inválida")
-    user = get_user_by_id(request.app.state.users_db_path, device.user_id)
-    if user is None:
+    device = get_device(users_path, device_id)
+    user = get_user_by_id(users_path, device.user_id) if device else None
+    if device is None or user is None:
         raise HTTPException(401, "Sessão do dispositivo inválida")
-    return _device_tokens(request, user, device)
+    return {
+        "access_token": issue_access_token(
+            request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version,
+        ),
+        "refresh_token": refresh,
+        "token_type": "Bearer",
+        "expires_in": 900,
+        "device_id": device.id,
+    }
 
 
 @router.post("/logout")
