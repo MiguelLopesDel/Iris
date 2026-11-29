@@ -87,6 +87,39 @@ def pushed_commits(lines: Iterable[str], remote_name: str | None = None) -> list
     return sorted(commits)
 
 
+def _normalized_url(url: str) -> str:
+    url = url.strip().rstrip("/")
+    return url[:-4] if url.endswith(".git") else url
+
+
+def resolve_remote(name: str | None, url: str | None = None) -> str | None:
+    """The configured remote this push goes to, even when given as a URL.
+
+    git passes the URL in place of a name for ``git push <url>``. That has no
+    refs/remotes/<url>/* to exclude, which turned a new branch into a scan of
+    the whole history. A configured remote with the same URL has those refs.
+    """
+    if not name:
+        return None
+    try:
+        remotes = git("remote").split()
+    except subprocess.CalledProcessError:
+        return name
+    if name in remotes:
+        return name
+    wanted = _normalized_url(url or name)
+    try:
+        configured = git("config", "--get-regexp", r"^remote\..*\.(push)?url$").splitlines()
+    except subprocess.CalledProcessError:
+        return name
+    for line in configured:
+        key, _, value = line.partition(" ")
+        remote = key[len("remote."):].rsplit(".", 1)[0]
+        if remote in remotes and _normalized_url(value) == wanted:
+            return remote
+    return name
+
+
 def is_allowed_media_path(path: str) -> bool:
     return path.startswith(("static/", "docs/", "tests/fixtures/"))
 
@@ -118,7 +151,10 @@ def inspect_blob(commit: str, path: str) -> list[str]:
 
 def main() -> int:
     findings: list[str] = []
-    remote_name = sys.argv[1] if len(sys.argv) > 1 else None
+    remote_name = resolve_remote(
+        sys.argv[1] if len(sys.argv) > 1 else None,
+        sys.argv[2] if len(sys.argv) > 2 else None,
+    )
     for commit in pushed_commits(sys.stdin, remote_name):
         paths = git("diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines()
         for path in paths:
