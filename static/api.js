@@ -108,6 +108,14 @@ export async function forgetMyAi() {
   return apiJson('POST', '/api/me/ai/forget', {});
 }
 
+export async function redoMyItem(dbId) {
+  return apiJson('POST', `/api/me/ai/items/${encodeURIComponent(dbId)}/redo`, {});
+}
+
+export async function redoMyFaces() {
+  return apiJson('POST', '/api/me/ai/faces/redo', {});
+}
+
 export async function forgetWorkerResults(deviceId) {
   return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/forget`, {});
 }

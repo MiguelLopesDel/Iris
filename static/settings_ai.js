@@ -3,8 +3,8 @@
    Biblioteca and Administração; the side navigation jumps between them
    without touching the URL hash (which picks the app's tab). */
 
-import { escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, setMyAi } from './api.js?v=53';
-import { confirmModal, toast } from './ui.js?v=7';
+import { escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, redoMyFaces, setMyAi } from './api.js?v=54';
+import { confirmModal, toast } from './ui.js?v=8';
 
 // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -111,6 +111,15 @@ export async function loadMyAi() {
       status.textContent = enabled ? 'Análise ligada.' : 'Análise desligada. O que já foi extraído continua guardado.';
     } catch (error) {
       event.target.checked = !enabled;
+      status.textContent = `Erro: ${error.message}`;
+    }
+  });
+  document.getElementById('my-ai-faces-redo').addEventListener('click', async () => {
+    status.textContent = 'Pedindo...';
+    try {
+      const { items } = await redoMyFaces();
+      status.textContent = `Os rostos de ${number(items)} fotos e vídeos serão procurados de novo, depois do resto da fila. Os nomes que você deu às pessoas ficam.`;
+    } catch (error) {
       status.textContent = `Erro: ${error.message}`;
     }
   });

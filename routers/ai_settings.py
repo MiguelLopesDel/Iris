@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import ai_jobs, instance_settings, model_migration
+from core import ai_jobs, ai_steps, instance_settings, model_migration
 from core.users_db import list_users, set_user_ai_enabled, user_ai_enabled
 
 router = APIRouter(tags=["ai-settings"])
@@ -191,3 +191,48 @@ async def forget_worker_results(request: Request, device_id: str):
             registry.refresh(user.id)
         total += cleared
     return {"ok": True, "cleared": total}
+
+
+def _ask_again(user, operation):
+    conn = sqlite3.connect(user.db_path, timeout=30)
+    try:
+        ai_jobs.ensure_table(conn)
+        return operation(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/api/me/ai/items/{db_id}/redo")
+async def redo_my_item(request: Request, db_id: int):
+    """Analyse one of this account's items again, ahead of other pending work.
+
+    Its current data stays (and stays searchable) until the new result
+    arrives; faces linked to a named person are kept (core/ai_jobs.py).
+    """
+    user = _user(request)
+
+    def run(conn) -> bool:
+        if conn.execute("SELECT 1 FROM memes WHERE id = ?", (db_id,)).fetchone() is None:
+            return False
+        ai_steps.request(conn, ai_steps.FULL, [db_id], priority=ai_steps.PRIORITY_ITEM)
+        ai_steps.request(conn, ai_steps.FACES, [db_id], priority=ai_steps.PRIORITY_ITEM)
+        return True
+
+    if not await run_in_threadpool(_ask_again, user, run):
+        raise HTTPException(404, "Item não encontrado")
+    return {"ok": True}
+
+
+@router.post("/api/me/ai/faces/redo")
+async def redo_my_faces(request: Request):
+    """Look for faces again in every photo and video of this account.
+
+    After other pending work. Names given to people are kept: their faces stay,
+    and faces found again join them.
+    """
+    user = _user(request)
+    count = await run_in_threadpool(
+        _ask_again, user,
+        lambda conn: ai_steps.request(conn, ai_steps.FACES, None, priority=ai_steps.PRIORITY_LIBRARY),
+    )
+    return {"ok": True, "items": count}

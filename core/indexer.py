@@ -1389,7 +1389,14 @@ def _audio_placeholder() -> Image.Image:
 
 
 def _extract_faces_safe(conn, meme_id: int, item: dict, device: str) -> None:
-    """Detecta e grava rostos de uma mídia recém-indexada. Nunca quebra a indexação."""
+    """Detecta e grava rostos de uma mídia recém-indexada. Nunca quebra a indexação.
+
+    Records the outcome as the item's ``faces`` step (core/ai_steps.py): done,
+    even with no face found, or failed with why. A failure used to be only
+    printed, and the item then looked processed and was never tried again.
+    """
+    from core import ai_steps
+
     try:
         from core import faces as faces_mod
 
@@ -1399,15 +1406,24 @@ def _extract_faces_safe(conn, meme_id: int, item: dict, device: str) -> None:
             times: list[float | None] = [t for _img, t in sampled]
         else:
             face_image = item.get("face_image")
-            if face_image is None:
-                return
-            images, times = [face_image], [None]
-        if images:
-            faces_mod.extract_faces_for_record(
-                conn, meme_id, images, frame_times=times, device=device
-            )
+            images, times = ([face_image], [None]) if face_image is not None else ([], [])
+        if not images:
+            ai_steps.record(conn, meme_id, ai_steps.FACES, ai_steps.FAILED, error="sem imagem para ler")
+            conn.commit()
+            return
+        found = faces_mod.extract_faces_for_record(
+            conn, meme_id, images, frame_times=times, device=device
+        )
+        ai_steps.record(conn, meme_id, ai_steps.FACES, ai_steps.DONE, found=found)
+        conn.commit()
     except Exception as exc:  # noqa: BLE001 — face extraction is best-effort
         print(f"\n! Falha ao extrair rostos (meme {meme_id}): {exc}")
+        try:
+            ai_steps.record(conn, meme_id, ai_steps.FACES, ai_steps.FAILED,
+                            error=f"{type(exc).__name__}: {exc}")
+            conn.commit()
+        except sqlite3.Error:
+            pass
 
 
 def _sample_video_frames(path: Path, n_frames: int = 6) -> list[tuple[Image.Image, float]]:

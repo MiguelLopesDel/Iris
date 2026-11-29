@@ -136,6 +136,13 @@ def read_results(db_path: Path) -> dict[str, dict]:
         has_faces = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
         ).fetchone()
+        # Whether face detection ran on each item, as the indexer recorded it.
+        face_steps: dict[int, tuple[str, str]] = {}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_steps'").fetchone():
+            face_steps = {
+                row["meme_id"]: (row["status"], row["error"])
+                for row in conn.execute("SELECT meme_id, status, error FROM ai_steps WHERE step = 'faces'")
+            }
         results: dict[str, dict] = {}
         for row in conn.execute("SELECT * FROM memes"):
             if not row["embedding"]:
@@ -159,6 +166,11 @@ def read_results(db_path: Path) -> dict[str, dict]:
                         (row["id"],),
                     )
                 ]
+            status, error = face_steps.get(row["id"], ("", ""))
+            if status:
+                result["faces_done"] = status == "done"
+                if error:
+                    result["faces_error"] = error
             results[row["arquivo"]] = result
         secondary = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'secondary_vectors'"
@@ -180,6 +192,62 @@ def read_results(db_path: Path) -> dict[str, dict]:
         conn.close()
 
 
+def process_faces(files: list[Path], workdir: Path) -> dict[str, dict]:
+    """Face detection alone, for items that have everything else (a ``faces`` job).
+
+    The images are read as the indexer reads them for faces: the picture,
+    reduced to its working size, or six frames of a video.
+    """
+    from core import faces as faces_mod
+    from core.indexer import _sample_video_frames, load_media_preview, resolve_device
+
+    db_path = workdir / "faces.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
+    faces_mod.create_face_tables(conn)
+    device = resolve_device("auto")
+    results: dict[str, dict] = {}
+    try:
+        for index, path in enumerate(files, start=1):
+            conn.execute("INSERT INTO memes (id, arquivo) VALUES (?, ?)", (index, path.name))
+            try:
+                if path.suffix.lower() in {".mp4", ".webm", ".mkv", ".mov", ".ogg"}:
+                    sampled = _sample_video_frames(path, 6)
+                    images, times = [img for img, _t in sampled], [t for _img, t in sampled]
+                else:
+                    image, _audio = load_media_preview(path, _NO_MODELS, None)
+                    images, times = [image], [None]
+                with _quiet():
+                    faces_mod.extract_faces_for_record(conn, index, images, frame_times=times, device=device)
+            except Exception as exc:  # reported per item, like the indexer
+                results[path.name] = {"steps": ["faces"], "faces": [], "faces_done": False,
+                                      "faces_error": f"{type(exc).__name__}: {exc}"[:300]}
+                continue
+            results[path.name] = {
+                "steps": ["faces"], "faces_done": True,
+                "faces": [
+                    {"bbox": face[0], "det_score": face[1], "frame_time": face[2],
+                     "embedding": _b64(face[3]), "thumbnail": _b64(face[4])}
+                    for face in conn.execute(
+                        "SELECT bbox, det_score, frame_time, embedding, thumbnail FROM faces WHERE meme_id = ?",
+                        (index,),
+                    )
+                ],
+            }
+    finally:
+        conn.close()
+    return results
+
+
+class _NoModels:
+    """load_media_preview reads pictures and frames without any model."""
+
+    whisper_model = None
+
+
+_NO_MODELS = _NoModels()
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -190,7 +258,9 @@ def _sha256(path: Path) -> str:
 
 def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | None = None,
               only: str = "",
-              process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch) -> dict[str, int]:
+              process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch,
+              process_faces_only: Callable[[list[Path], Path], dict[str, dict]] = process_faces,
+              ) -> dict[str, int]:
     """Claim and process batches until the queue is empty or ``limit`` items were handled.
 
     ``only`` narrows a trial during a model change: "new" takes items with no
@@ -214,7 +284,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
             return finish()
         size = batch if remaining is None else min(batch, remaining)
         # Asking for captions also brings items that have AI but no caption.
-        query = f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
+        query = (f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
+                 + "&steps=faces")
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
             raise SyncError(body.get("detail") or f"HTTP {status}")
@@ -250,8 +321,19 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
             # Libraries can be on different models while one is being moved:
             # each model's items go through the pipeline together.
             results: dict[str, dict] = {}
+            faces_only = [name for name, job in files.items() if job.get("steps") == ["faces"]]
+            if faces_only:
+                faces_dir = workdir / "faces-only"
+                faces_dir.mkdir()
+                try:
+                    results.update(process_faces_only(sorted(media / name for name in faces_only), faces_dir))
+                except Exception as exc:
+                    for name in faces_only:
+                        fail(files.pop(name), f"{type(exc).__name__}: {exc}")
             by_model: dict[str, list[str]] = {}
             for name, job in files.items():
+                if name in faces_only:
+                    continue
                 by_model.setdefault(job.get("model_name") or body.get("model_name", ""), []).append(name)
             for index, (model_name, names) in enumerate(by_model.items()):
                 group_dir = workdir / f"model-{index}"
@@ -269,7 +351,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=print, limit: int | Non
                 result["sha256"] = job.get("sha256", "")
                 # Tells the server captioning ran: an item still without one is
                 # not offered again for it.
-                result["captioned"] = CAPTIONS
+                if name not in faces_only:
+                    result["captioned"] = CAPTIONS
                 status, body = client.request("POST", f"/api/ai-jobs/{job['id']}/result", json_body=result)
                 if status == 200:
                     totals["done"] += 1
