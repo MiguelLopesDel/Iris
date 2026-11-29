@@ -80,6 +80,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +93,8 @@ import com.iris.app.data.model.UploadQueueSummary
 import com.iris.app.data.sync.UploadFailure
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.components.passwordAutofill
+import com.iris.app.ui.components.usernameAutofill
 import com.iris.app.ui.components.CloudSyncNotice
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
@@ -325,13 +330,20 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                                 label = { Text(stringResource(R.string.backup_username)) },
                                 leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Next,
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedContainerColor = IrisSurfaceBright,
                                     unfocusedContainerColor = IrisSurfaceBright,
                                     focusedBorderColor = IrisAccent
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .usernameAutofill { viewModel.onUsernameChange(it) }
                             )
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -343,13 +355,20 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done,
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedContainerColor = IrisSurfaceBright,
                                     unfocusedContainerColor = IrisSurfaceBright,
                                     focusedBorderColor = IrisAccent
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .passwordAutofill { viewModel.onPasswordChange(it) }
                             )
 
                             if (uiState.loginError != null) {
