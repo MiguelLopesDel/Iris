@@ -149,10 +149,35 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
 - O app tem a mesma versão: `versionName` vem do `pyproject.toml` e `versionCode`
   é `maior·10000 + menor·100 + patch` (`0.7.0` → `700`).
 - O APK de release é assinado com a **chave fixa do projeto**, que nunca entra no
-  git (`.release-keys/` e `*.jks` são ignorados). O build a encontra pelas variáveis
-  `IRIS_RELEASE_KEYSTORE`, `IRIS_RELEASE_KEYSTORE_PASSWORD` e
-  `IRIS_RELEASE_KEY_ALIAS` (ou propriedades Gradle de mesmo nome); sem elas, o APK
-  sai sem assinatura:
+  git (`.release-keys/` e `*.jks` são ignorados). Quem assina é o workflow
+  **Release APK** (`.github/workflows/android-release.yml`), disparado pela tag:
+  - o job `build` compila o APK sem assinatura e sem acesso a segredo nenhum;
+  - o job `sign` não faz checkout nem roda o Gradle: só o `apksigner` do SDK do
+    runner, confere o certificado (SHA-256 fixo no workflow) e anexa o
+    `iris-X.Y.Z.apk` ao GitHub Release, que é onde o app descobre a versão nova;
+  - a chave e as senhas ficam nos secrets do environment `release`, que o GitHub
+    só entrega a jobs de tags `v*`. `tests/test_release_signing.py` falha se outro
+    job ou workflow passar a usá-las, se uma action deixar de estar fixada por
+    commit ou se aparecer `pull_request_target`.
+
+  A segunda execução de `./iris release X.Y.Z` cria a tag e o GitHub Release com as
+  notas; o APK chega alguns minutos depois. Configurar a chave (uma vez, do
+  computador que a guarda):
+
+  ```bash
+  gh api -X PUT repos/MiguelLopesDel/Iris/environments/release \
+    --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+  gh api -X POST repos/MiguelLopesDel/Iris/environments/release/deployment-branch-policies \
+    -f name='v*' -f type=tag
+  set -a; . .release-keys/release.env; set +a
+  base64 -w0 .release-keys/iris-release.jks | gh secret set IRIS_RELEASE_KEYSTORE_BASE64 --env release
+  printf '%s' "$IRIS_RELEASE_KEYSTORE_PASSWORD" | gh secret set IRIS_RELEASE_KEYSTORE_PASSWORD --env release
+  printf '%s' "$IRIS_RELEASE_KEY_ALIAS" | gh secret set IRIS_RELEASE_KEY_ALIAS --env release
+  ```
+
+  (`IRIS_RELEASE_KEY_PASSWORD` só é preciso se a senha da chave for diferente da do
+  keystore.) Para assinar à mão, o build local continua aceitando as mesmas
+  variáveis (`IRIS_RELEASE_KEYSTORE` aponta para o arquivo):
 
   ```bash
   set -a; . .release-keys/release.env; set +a
@@ -160,9 +185,7 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
   ```
 
   Perder a chave impede atualizar o app por cima: guarde a chave e a senha em dois
-  lugares fora deste computador. A segunda execução de `./iris release X.Y.Z`, depois
-  de criar a tag, compila esse APK a partir da tag e cria o GitHub Release com as
-  notas e o `iris-X.Y.Z.apk` anexado; é por ele que o app descobre a versão nova.
+  lugares fora dos computadores de trabalho.
 - Pré-lançamentos (`v0.7.0-rc.1`) nunca são escolhidos automaticamente; só rodam
   quando fixados com `IRIS_VERSION`.
 

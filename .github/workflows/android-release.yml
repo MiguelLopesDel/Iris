@@ -1,0 +1,89 @@
+name: Release APK
+
+# A tag vX.Y.Z attaches the signed app to its GitHub Release, which is where
+# installed apps look for updates.
+#
+# The signing key is the one secret this repository must never leak: an APK
+# signed with it is accepted as an update to every installed Iris. So:
+# - `build` compiles with no secrets at all; Gradle and its plugins and
+#   dependencies never run next to the key;
+# - `sign` checks out nothing and runs only apksigner from the runner's SDK.
+#   Its secrets live in the `release` environment, which GitHub hands only to
+#   jobs on v* tags, whatever this file says;
+# - every action is pinned to a commit. tests/test_release_signing.py fails
+#   when any of this changes.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build the unsigned release APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write # attach the APK to the release
+    env:
+      # The certificate every Iris APK is signed with (public, not a secret):
+      # a different key would make installed apps refuse the update.
+      EXPECTED_CERT_SHA256: 54416ef8064792d91f31b40360e6579e6c94e07591b30d12b8d027fb5a01d39d
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-apk
+      - name: Sign and check the certificate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.IRIS_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.IRIS_RELEASE_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.IRIS_RELEASE_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.IRIS_RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/release.jks"
+          trap 'shred -u "$keystore" 2>/dev/null || rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          apk="iris-${GITHUB_REF_NAME#v}.apk"
+          # Passwords reach apksigner through the environment, never the command line.
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "${KEY_ALIAS:-iris}" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$apk" app-release-unsigned.apk
+          cert="$("$tools/apksigner" verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          [ "$cert" = "$EXPECTED_CERT_SHA256" ] || {
+            echo "Signed with an unexpected certificate ($cert); not publishing." >&2
+            exit 1
+          }
+          echo "APK=$apk" >> "$GITHUB_ENV"
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # ./iris release creates the release with its notes right after the tag.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --verify-tag --title "Iris ${GITHUB_REF_NAME#v}" --notes ""
+          gh release upload "$GITHUB_REF_NAME" "$APK" --clobber
