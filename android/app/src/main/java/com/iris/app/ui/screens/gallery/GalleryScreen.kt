@@ -88,6 +88,7 @@ import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.CloudConnectionState
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.CloudSyncNotice
+import com.iris.app.data.sync.MediaRecognitionWorker
 import com.iris.app.ui.components.LibrarySelectionActions
 import com.iris.app.ui.components.MediaCard
 import com.iris.app.ui.components.SelectionTopBar
@@ -209,6 +210,21 @@ fun GalleryScreen(
     val selectedRecords = remember(selected, uiState.records) {
         uiState.records.filter { it.index in selected && it.deviceUri == null && it.dbId != null }
     }
+
+    // Which of the phone's photos Iris already holds, apart from the backup:
+    // without it, a photo not backed up from here showed twice.
+    val appContext = LocalContext.current.applicationContext
+    val recognition by remember { MediaRecognitionWorker.progress(appContext) }.collectAsStateWithLifecycle(null)
+    val recognizing by remember { MediaRecognitionWorker.active(appContext) }.collectAsStateWithLifecycle(false)
+    var permissionSeen by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(uiState.deviceMediaPermissionGranted, uiState.isDeviceLoggedIn) {
+        val granted = uiState.deviceMediaPermissionGranted
+        // Access just granted: start at once rather than within the hour.
+        if (granted && uiState.isDeviceLoggedIn) MediaRecognitionWorker.schedule(appContext, force = permissionSeen == false)
+        permissionSeen = granted
+    }
+    // Read the results as they come, and once more when the run ends.
+    LaunchedEffect(recognition?.done?.div(RECOGNITION_REFRESH_STEP), recognizing) { viewModel.refreshOrigins() }
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
     Scaffold(
@@ -260,6 +276,19 @@ fun GalleryScreen(
                 TextButton(onClick = { mediaPermissionLauncher.launch(requestedMediaPermissions) }) {
                     Text(stringResource(R.string.gallery_show_device_photos))
                 }
+            }
+
+            recognition?.let { progress ->
+                Text(
+                    text = stringResource(
+                        R.string.gallery_recognizing,
+                        java.text.NumberFormat.getIntegerInstance().format(progress.done),
+                        java.text.NumberFormat.getIntegerInstance().format(progress.total),
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             if (uiState.error == "AUTH_REQUIRED" && uiState.records.any { it.deviceUri != null }) {
@@ -763,3 +792,6 @@ private fun Modifier.pinchToZoomColumns(
         }
     }
 }
+
+/** Items recognized between two rereads of where each item lives, while recognition runs. */
+private const val RECOGNITION_REFRESH_STEP = 400

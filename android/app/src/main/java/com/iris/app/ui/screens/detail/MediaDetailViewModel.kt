@@ -174,7 +174,11 @@ class MediaDetailViewModel(
             val copy = try {
                 val hash = record.contentHash?.lowercase()
                 val job = hash?.let { h -> repository.getUploadQueue().lastOrNull { it.sha256.lowercase() == h } }
-                job?.let { withContext(Dispatchers.IO) { readDeviceMedia(it.localUri) } }
+                // Or a copy recognized apart from the backup (a folder it leaves out).
+                val localUri = job?.localUri ?: hash?.let { h ->
+                    repository.getRecognizedMedia().firstOrNull { it.sha256.lowercase() == h }?.localUri
+                }
+                localUri?.let { withContext(Dispatchers.IO) { readDeviceMedia(it) } }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

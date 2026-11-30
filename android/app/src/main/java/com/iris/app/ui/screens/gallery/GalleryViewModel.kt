@@ -226,15 +226,15 @@ class GalleryViewModel(
             return
         }
         viewModelScope.launch {
-            val jobs = try {
-                repository.getUploadQueue()
+            val (jobs, recognized) = try {
+                repository.getUploadQueue() to repository.getRecognizedMedia()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return@launch
             }
             if (currentSessionKey() != requestedSessionKey) return@launch
-            val originIndex = MediaOriginIndex.from(jobs)
+            val originIndex = MediaOriginIndex.from(jobs, recognized)
             queueOrigins = originIndex
             // A file changed since it was hashed keeps no hash: it stays visible
             // as a local item ("checking") instead of merging into the old copy.

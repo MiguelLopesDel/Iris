@@ -75,6 +75,17 @@ with TestClient(server.app) as phone, TestClient(server.app) as browser:
 
     single = phone.post("/api/sync/uploads", json=item("ignored"))
     assert single.json()["state"] == "duplicate", single.text
+
+    # Asking which contents are known sends and reserves nothing.
+    reservations = len(list((data / "users" / "1" / "sync_uploads").glob("*")))
+    asked = phone.post("/api/sync/known", json={"sha256": [digest.upper(), "e" * 64, "not a hash", 7]})
+    assert asked.status_code == 200, asked.text
+    assert asked.json() == {"known": [digest]}
+    assert len(list((data / "users" / "1" / "sync_uploads").glob("*"))) == reservations
+    assert phone.post("/api/sync/known", json={"sha256": ["e" * 64] * 1001}).status_code == 400
+    assert phone.post("/api/sync/known", json={"hashes": []}).status_code == 400
+    with TestClient(server.app) as stranger:
+        assert stranger.post("/api/sync/known", json={"sha256": [digest]}).status_code == 401
 print("ok")
 '''
     env = dict(

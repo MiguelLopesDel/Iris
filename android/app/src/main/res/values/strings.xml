@@ -722,4 +722,5 @@
     <plurals name="selection_remove_failed"><item quantity="one">%d não pôde ser tirada</item><item quantity="other">%d não puderam ser tiradas</item></plurals>
     <string name="selection_none_allowed">Nenhum dos itens escolhidos permite isso</string>
     <string name="selection_more">Mais ações</string>
+    <string name="gallery_recognizing">Conferindo fotos do aparelho já salvas no Iris: %1$s de %2$s</string>
 </resources>

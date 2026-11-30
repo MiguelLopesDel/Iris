@@ -105,6 +105,12 @@ class IrisRepository(
         return dbHelper.getAllJobs(expectedAccountIdentity)
     }
 
+    /** The phone's media recognized apart from the backup; see [com.iris.app.data.sync.MediaRecognizer]. */
+    suspend fun getRecognizedMedia(): List<com.iris.app.data.model.RecognizedMedia> {
+        val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()
+        return dbHelper.getRecognizedMedia(accountKey)
+    }
+
     /** Newest jobs only: the screen shows a window, never the whole queue. */
     suspend fun getRecentUploadJobs(limit: Int): List<LocalUploadJob> {
         val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()

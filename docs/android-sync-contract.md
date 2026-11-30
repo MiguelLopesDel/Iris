@@ -82,6 +82,14 @@ catalog registration. If downstream registration is asynchronous, the response s
 missing/corrupt file is a server recovery error, not permission to silently mark the
 client item backed up.
 
+## Recognizing copies already in Iris
+
+`POST /api/sync/known` with `{"sha256": [...]}` (up to 1000 hashes) answers
+`{"known": [...]}`: the hashes the account's library already holds. It reserves
+nothing and records no provenance. The app hashes every photo and video on the
+phone, in folders it backs up or not, and asks this to show one cell per photo
+instead of the phone's copy beside the server's; backing up is a separate step.
+
 ## Reading changes
 
 `GET /api/sync/changes?cursor={cursor}&limit=200` returns an ordered account-scoped change

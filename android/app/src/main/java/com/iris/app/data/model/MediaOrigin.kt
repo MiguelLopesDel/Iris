@@ -60,11 +60,18 @@ class MediaOriginIndex(
     private val stateByLocalUri: Map<String, MediaOrigin>,
     /** The fingerprint each local item had when hashed, keyed like [stateByLocalUri]. */
     private val knownByLocalUri: Map<String, KnownMedia> = emptyMap(),
+    /** Items hashed apart from the backup ([RecognizedMedia]), keyed like [stateByLocalUri]. */
+    private val recognizedByLocalUri: Map<String, RecognizedMedia> = emptyMap(),
 ) {
+    /** Contents on the phone that the server said it holds, though this device never sent them. */
+    private val recognizedOnServer: Set<String> =
+        recognizedByLocalUri.values.filter { it.onServer }.mapTo(HashSet()) { it.sha256.lowercase() }
 
     fun originOf(contentHash: String?): MediaOrigin {
         if (contentHash.isNullOrBlank()) return MediaOrigin.IRIS_ONLY
-        return stateByHash[contentHash.lowercase()] ?: MediaOrigin.IRIS_ONLY
+        val hash = contentHash.lowercase()
+        return stateByHash[hash]
+            ?: if (hash in recognizedOnServer) MediaOrigin.ON_DEVICE else MediaOrigin.IRIS_ONLY
     }
 
     /**
@@ -74,7 +81,11 @@ class MediaOriginIndex(
      */
     fun originOf(record: MediaRecord, backup: MediaScanPolicy? = null): MediaOrigin = record.deviceUri?.let { uri ->
         val key = MediaStoreKey.of(uri)
-        val origin = stateByLocalUri[key] ?: return@let notQueued(record, backup)
+        val origin = stateByLocalUri[key] ?: return@let if (recognizedHashOf(key, record) in recognizedOnServer) {
+            MediaOrigin.ON_DEVICE
+        } else {
+            notQueued(record, backup)
+        }
         val current = record.deviceFingerprint
         val known = knownByLocalUri[key]
         if (current != null && known != null &&
@@ -94,12 +105,25 @@ class MediaOriginIndex(
      */
     fun verifiedHashOf(record: MediaRecord): String? {
         val key = record.deviceUri?.let(MediaStoreKey::of) ?: return null
-        val known = knownByLocalUri[key] ?: return null
+        val known = knownByLocalUri[key] ?: return recognizedHashOf(key, record)
         val current = record.deviceFingerprint
         if (current != null && MediaChangePolicy.decide(known, current, null) == MediaChangePolicy.Verdict.VERIFY) {
             return null
         }
         return known.sha256
+    }
+
+    /** The hash recognition took of this file, while the file is still the one it hashed. */
+    private fun recognizedHashOf(key: String, record: MediaRecord): String? {
+        val recognized = recognizedByLocalUri[key] ?: return null
+        val current = record.deviceFingerprint
+        if (current != null && MediaChangePolicy.decide(
+                KnownMedia(0L, recognized.sha256, recognized.fingerprint, null), current, null
+            ) == MediaChangePolicy.Verdict.VERIFY
+        ) {
+            return null
+        }
+        return recognized.sha256.lowercase()
     }
 
     /** Processing and finished jobs mean the server has already accepted the bytes. */
@@ -111,7 +135,7 @@ class MediaOriginIndex(
     companion object {
         val EMPTY = MediaOriginIndex(emptyMap(), emptyMap())
 
-        fun from(jobs: List<LocalUploadJob>): MediaOriginIndex {
+        fun from(jobs: List<LocalUploadJob>, recognized: List<RecognizedMedia> = emptyList()): MediaOriginIndex {
             val stateByHash = mutableMapOf<String, MediaOrigin>()
             val stateByLocalUri = mutableMapOf<String, MediaOrigin>()
             val knownByLocalUri = mutableMapOf<String, KnownMedia>()
@@ -144,7 +168,12 @@ class MediaOriginIndex(
                     stateByHash[hash] = candidate
                 }
             }
-            return MediaOriginIndex(stateByHash, stateByLocalUri, knownByLocalUri)
+            return MediaOriginIndex(
+                stateByHash,
+                stateByLocalUri,
+                knownByLocalUri,
+                recognized.associateBy { MediaStoreKey.of(it.localUri) },
+            )
         }
 
         private fun notQueued(record: MediaRecord, backup: MediaScanPolicy?): MediaOrigin {

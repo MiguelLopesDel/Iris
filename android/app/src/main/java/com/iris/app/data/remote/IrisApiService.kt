@@ -236,6 +236,12 @@ interface IrisApiService {
         @Body request: com.iris.app.data.model.RestoreTrashRequest
     ): com.iris.app.data.model.RestoreTrashResponse
 
+    /** Which of these contents the library holds; reserves and sends nothing. */
+    @POST("api/sync/known")
+    suspend fun knownHashes(
+        @Body request: com.iris.app.data.model.KnownHashesRequest
+    ): com.iris.app.data.model.KnownHashesResponse
+
     @FormUrlEncoded
     @POST("api/trash")
     suspend fun moveToTrash(

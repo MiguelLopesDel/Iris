@@ -722,4 +722,5 @@
     <plurals name="selection_remove_failed"><item quantity="one">%d could not be removed</item><item quantity="other">%d could not be removed</item></plurals>
     <string name="selection_none_allowed">None of the chosen items allows this</string>
     <string name="selection_more">More actions</string>
+    <string name="gallery_recognizing">Checking which photos on this device are already in Iris: %1$s of %2$s</string>
 </resources>

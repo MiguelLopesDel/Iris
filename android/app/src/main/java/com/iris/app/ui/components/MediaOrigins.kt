@@ -34,8 +34,10 @@ fun rememberMediaOrigins(): MediaOriginIndex? {
         val expected = account
         if (expected != null) {
             scope.launch {
-                val jobs = runCatching { application.irisRepository.getUploadQueue(expected) }.getOrNull()
-                if (jobs != null) origins = MediaOriginIndex.from(jobs)
+                val loaded = runCatching {
+                    application.irisRepository.getUploadQueue(expected) to application.dbHelper.getRecognizedMedia(expected)
+                }.getOrNull()
+                if (loaded != null) origins = MediaOriginIndex.from(loaded.first, loaded.second)
             }
         }
         onPauseOrDispose { scope.cancel() }
