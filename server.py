@@ -66,7 +66,6 @@ from core import (
 from core import backup as backup_mod
 from core.api_models import (
     CollectionFromSuggestionOut,
-    DuplicatesOut,
     FilesystemOut,
     HealthOut,
     ImportReviewOut,
@@ -129,6 +128,8 @@ from routers.collections import CollectionRouteOperations
 from routers.collections import router as collections_router
 from routers.concepts import ConceptRouteOperations
 from routers.concepts import router as concepts_router
+from routers.duplicates import DuplicatesRouteOperations
+from routers.duplicates import router as duplicates_router
 from routers.enrichment import EnrichmentRouteOperations
 from routers.enrichment import router as enrichment_router
 from routers.pairing import router as pairing_router
@@ -1151,6 +1152,7 @@ app.include_router(concepts_router)
 app.include_router(persons_router)
 app.include_router(search_router)
 app.include_router(enrichment_router)
+app.include_router(duplicates_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -2594,6 +2596,10 @@ app.state.person_route_operations = PersonRouteOperations(
     results_to_json=_results_to_json,
     import_db=_import_db,
 )
+app.state.duplicates_route_operations = DuplicatesRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url_from_path=_thumbnail_url_from_path,
+)
 app.state.enrichment_route_operations = EnrichmentRouteOperations(
     backend_connection=_backend_connection,
     multiuser_enabled=_multiuser_enabled,
@@ -2610,72 +2616,6 @@ app.state.search_route_operations = SearchRouteOperations(
     filter_ids=_filter_ids,
     search_executor=_search_executor,
 )
-
-
-# ── Duplicates ────────────────────────────────────────────────────────────────
-
-
-def _similar_pairs(backend: SearchBackend, threshold: float, max_neighbors: int):
-    """Embedding-close pairs, or nothing when there is no local engine."""
-    engine = getattr(backend, "engine", None)
-    if engine is None:
-        return []
-    from core.duplicates import find_similar_pairs
-
-    return find_similar_pairs(engine, threshold=threshold, max_neighbors=max_neighbors)
-
-
-@app.get("/api/duplicates", response_model=DuplicatesOut)
-async def get_duplicates(
-    threshold: float = Query(0.985, ge=0.0, le=1.0),
-    max_neighbors: int = Query(12, ge=2, le=50),
-    min_group_size: int = Query(2, ge=2, le=500),
-):
-    backend = _get_backend()
-    with trace("api.duplicates"):
-        groups = backend.find_duplicate_groups(threshold, max_neighbors)
-        groups = [group for group in groups if len(group.items) >= min_group_size]
-        similar = await run_in_threadpool(_similar_pairs, backend, threshold, max_neighbors)
-        return {
-            "threshold": threshold,
-            "max_neighbors": max_neighbors,
-            "min_group_size": min_group_size,
-            "total_groups": len(groups),
-            "total_similar_pairs": len(similar),
-            "similar_pairs": [
-                {
-                    "left_index": pair.left_index,
-                    "right_index": pair.right_index,
-                    "left_arquivo": pair.left_arquivo,
-                    "right_arquivo": pair.right_arquivo,
-                    "score": pair.score,
-                }
-                for pair in similar
-            ],
-            "groups": [
-                {
-                    "group_id": g.group_id,
-                    "kind": g.kind,
-                    "score": g.score,
-                    "items": [
-                        {
-                            "index": it.index,
-                            "arquivo": it.arquivo,
-                            "resolved_path": it.resolved_path,
-                            "score_to_anchor": it.score_to_anchor,
-                            "thumbnail_url": _thumbnail_url_from_path(it.resolved_path),
-                            "file_mtime": (
-                                os.path.getmtime(it.resolved_path)
-                                if it.resolved_path and os.path.exists(it.resolved_path)
-                                else 0
-                            ),
-                        }
-                        for it in g.items
-                    ],
-                }
-                for g in groups
-            ],
-        }
 
 
 # ── Trash ─────────────────────────────────────────────────────────────────────

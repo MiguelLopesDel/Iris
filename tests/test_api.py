@@ -661,8 +661,15 @@ def test_duplicates_include_generated_thumbnail(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_backend", backend)
     monkeypatch.setattr(server, "_THUMB_DIR", tmp_path / "thumbs")
 
+    from routers.duplicates import get_duplicates
+
     payload = asyncio.run(
-        server.get_duplicates(threshold=0.985, max_neighbors=12, min_group_size=1)
+        get_duplicates(
+            threshold=0.985,
+            max_neighbors=12,
+            min_group_size=1,
+            ops=server.app.state.duplicates_route_operations,
+        )
     )
 
     thumbnail_url = payload["groups"][0]["items"][0]["thumbnail_url"]
