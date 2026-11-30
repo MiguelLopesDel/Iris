@@ -59,3 +59,9 @@ data class IrisConcept(
 data class ConceptsResponse(
     @SerialName("concepts") val concepts: List<IrisConcept> = emptyList()
 )
+
+/** What adding items to an album did: how many were not in it yet. */
+@Serializable
+data class CollectionMembersAdded(
+    @SerialName("added") val added: Int = 0
+)

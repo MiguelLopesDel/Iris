@@ -286,6 +286,16 @@ class IrisRepository(
         Unit
     }
 
+    /** Adds items to one of the person's albums; how many were not in it yet. */
+    suspend fun addToCollection(collectionId: Int, dbIds: List<Int>): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.addCollectionMembers(collectionId, dbIds.joinToString(",")).added
+    }
+
+    suspend fun removeFromCollection(collectionId: Int, dbIds: List<Int>): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.removeCollectionMembers(collectionId, dbIds.joinToString(","))
+        Unit
+    }
+
     suspend fun renameRecord(idx: Int, name: String): Result<Unit> = runCatchingCancellable {
         apiClient.apiService.renameRecord(idx, name)
         Unit

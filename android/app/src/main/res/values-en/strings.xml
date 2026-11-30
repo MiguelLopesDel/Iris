@@ -706,4 +706,20 @@
     <string name="upload_failure_unknown">Unknown error during upload</string>
     <string name="upload_failure_incomplete_batch">The server returned an incomplete or mismatched batch</string>
     <string name="upload_failure_missing_upload_id">The server did not give an upload id</string>
+    <!-- Choosing several items, on any screen -->
+    <string name="selection_add_to_album">Add to an album</string>
+    <string name="selection_album_picker_title">Add to which album?</string>
+    <string name="selection_album_none">You have no albums yet. Create one on the website.</string>
+    <plurals name="selection_added_to_album"><item quantity="one">%1$d added to %2$s</item><item quantity="other">%1$d added to %2$s</item></plurals>
+    <string name="selection_error_album">Could not add to the album</string>
+    <string name="selection_remove_from_album">Remove from album</string>
+    <plurals name="selection_removed_from_album"><item quantity="one">%d removed from the album</item><item quantity="other">%d removed from the album</item></plurals>
+    <string name="selection_error_remove_album">Could not remove from the album</string>
+    <plurals name="selection_saved_to_library"><item quantity="one">%d saved to your library</item><item quantity="other">%d saved to your library</item></plurals>
+    <plurals name="selection_save_failed"><item quantity="one">%d could not be saved</item><item quantity="other">%d could not be saved</item></plurals>
+    <plurals name="selection_remove_from_group_title"><item quantity="one">Remove %d item from the group?</item><item quantity="other">Remove %d items from the group?</item></plurals>
+    <plurals name="selection_removed_from_group"><item quantity="one">%d removed from the group</item><item quantity="other">%d removed from the group</item></plurals>
+    <plurals name="selection_remove_failed"><item quantity="one">%d could not be removed</item><item quantity="other">%d could not be removed</item></plurals>
+    <string name="selection_none_allowed">None of the chosen items allows this</string>
+    <string name="selection_more">More actions</string>
 </resources>

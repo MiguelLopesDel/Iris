@@ -180,6 +180,21 @@ interface IrisApiService {
         @Field("db_id") dbId: Int
     ): Map<String, Boolean>
 
+    /** Adds items to an album; db ids comma-separated. Returns how many were new to it. */
+    @FormUrlEncoded
+    @POST("api/collections/{id}/members")
+    suspend fun addCollectionMembers(
+        @Path("id") collectionId: Int,
+        @Field("db_ids") dbIds: String
+    ): com.iris.app.data.model.CollectionMembersAdded
+
+    @FormUrlEncoded
+    @POST("api/collections/{id}/members/remove")
+    suspend fun removeCollectionMembers(
+        @Path("id") collectionId: Int,
+        @Field("db_ids") dbIds: String
+    ): Map<String, Boolean>
+
     @FormUrlEncoded
     @POST("api/records/{idx}/rename")
     suspend fun renameRecord(
