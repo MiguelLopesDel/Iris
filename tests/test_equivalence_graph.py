@@ -29,6 +29,7 @@ from core.equivalence_graph import (
     members_of_component,
     record_member,
 )
+from routers import trash
 
 CROP = "crop_segments"
 
@@ -185,6 +186,26 @@ def test_the_component_survives_the_removal_of_every_file(conn):
 # ── A fiação, não só o módulo ────────────────────────────────────────────────
 
 
+def _patch_trash_ops(monkeypatch, **fakes):
+    """Swap what the trash routes get from the server, for this test only."""
+    import dataclasses
+
+    import server
+
+    state = server.app.state
+    if "get_backend" in fakes:
+        # The server's own helpers handed to the routes (record lookup) read it too.
+        monkeypatch.setattr(server, "_get_backend", fakes["get_backend"])
+    if "backend_connection" in fakes:
+        # So do the graph helpers (_remember_before_removal, _mark_removed_in_graph).
+        monkeypatch.setattr(server, "_backend_connection", fakes["backend_connection"])
+    monkeypatch.setattr(
+        state,
+        "trash_route_operations",
+        dataclasses.replace(state.trash_route_operations, **fakes),
+    )
+
+
 def test_the_trash_endpoint_records_evidence_before_deleting(tmp_path, monkeypatch):
     """The mechanism existing is not the same as the mechanism being called.
 
@@ -229,11 +250,11 @@ def test_the_trash_endpoint_records_evidence_before_deleting(tmp_path, monkeypat
         },
     )()
 
-    monkeypatch.setattr(server, "_get_backend", lambda: backend)
-    monkeypatch.setattr(server, "_backend_connection", lambda *a, **k: connection)
-    monkeypatch.setattr(server, "maybe_auto_snapshot", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_catalog_changed", lambda: None)
-    monkeypatch.setattr(server, "_trash_items", lambda originals: list(originals))
+    _patch_trash_ops(monkeypatch, get_backend=lambda: backend)
+    _patch_trash_ops(monkeypatch, backend_connection=lambda *a, **k: connection)
+    _patch_trash_ops(monkeypatch, maybe_auto_snapshot=lambda *a, **k: None)
+    monkeypatch.setattr(trash, "_catalog_changed", lambda ops: None)
+    monkeypatch.setattr(trash, "_trash_items", lambda ops, originals: list(originals))
     server._invalidate_view_caches()
 
     async def run():
@@ -294,11 +315,11 @@ def test_deletion_is_refused_when_the_evidence_cannot_be_recorded(tmp_path, monk
     def exploding_connection(*args, **kwargs):
         raise sqlite3.OperationalError("disco cheio")
 
-    monkeypatch.setattr(server, "_get_backend", lambda: backend)
-    monkeypatch.setattr(server, "_backend_connection", exploding_connection)
-    monkeypatch.setattr(server, "maybe_auto_snapshot", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_catalog_changed", lambda: None)
-    monkeypatch.setattr(server, "_trash_items", lambda originals: trashed.extend(originals) or [])
+    _patch_trash_ops(monkeypatch, get_backend=lambda: backend)
+    _patch_trash_ops(monkeypatch, backend_connection=exploding_connection)
+    _patch_trash_ops(monkeypatch, maybe_auto_snapshot=lambda *a, **k: None)
+    monkeypatch.setattr(trash, "_catalog_changed", lambda ops: None)
+    monkeypatch.setattr(trash, "_trash_items", lambda ops, originals: trashed.extend(originals) or [])
     server._invalidate_view_caches()
 
     async def run():
@@ -343,11 +364,11 @@ def _trash(server, records, db_ids, connection, monkeypatch):
             "engine": object(),
         },
     )()
-    monkeypatch.setattr(server, "_get_backend", lambda: backend)
-    monkeypatch.setattr(server, "_backend_connection", lambda *a, **k: connection)
-    monkeypatch.setattr(server, "maybe_auto_snapshot", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_catalog_changed", lambda: None)
-    monkeypatch.setattr(server, "_trash_items", lambda originals: list(originals))
+    _patch_trash_ops(monkeypatch, get_backend=lambda: backend)
+    _patch_trash_ops(monkeypatch, backend_connection=lambda *a, **k: connection)
+    _patch_trash_ops(monkeypatch, maybe_auto_snapshot=lambda *a, **k: None)
+    monkeypatch.setattr(trash, "_catalog_changed", lambda ops: None)
+    monkeypatch.setattr(trash, "_trash_items", lambda ops, originals: list(originals))
     server._invalidate_view_caches()
 
     async def run():
@@ -510,9 +531,9 @@ def test_trash_never_falls_back_to_a_configured_database(tmp_path, monkeypatch):
         },
     )()
     touched: list[object] = []
-    monkeypatch.setattr(server, "_get_backend", lambda: backend)
-    monkeypatch.setattr(server, "_remember_before_removal", lambda records: None)
-    monkeypatch.setattr(server, "maybe_auto_snapshot", lambda *a, **k: None)
+    _patch_trash_ops(monkeypatch, get_backend=lambda: backend)
+    _patch_trash_ops(monkeypatch, remember_before_removal=lambda records: None)
+    _patch_trash_ops(monkeypatch, maybe_auto_snapshot=lambda *a, **k: None)
     monkeypatch.setattr(library_trash, "move_to_trash", lambda *a, **k: touched.append(a) or [])
     server._invalidate_view_caches()
 

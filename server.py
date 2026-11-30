@@ -36,7 +36,6 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -74,7 +73,6 @@ from core.api_models import (
     ImportSuggestionsOut,
     OkOut,
     ServerInfoOut,
-    TrashOut,
 )
 from core.auth import load_or_create_secret
 from core.backend import create_backend
@@ -84,7 +82,6 @@ from core.device_tokens import read_access_token
 from core.embedding_models import resolve_embedding_model
 from core.file_durability import FileDurabilityService
 from core.file_ops import move_to_trash
-from core.index_rebuild import rebuild_indexes_in_background
 from core.indexer_db import init_db
 from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
@@ -143,6 +140,8 @@ from routers.search import router as search_router
 from routers.setup import router as setup_router
 from routers.spaces import router as spaces_router
 from routers.sync import router as sync_router
+from routers.trash import TrashRouteOperations
+from routers.trash import router as trash_router
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 configure_logging()
@@ -1153,6 +1152,7 @@ app.include_router(persons_router)
 app.include_router(search_router)
 app.include_router(enrichment_router)
 app.include_router(duplicates_router)
+app.include_router(trash_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -2566,148 +2566,11 @@ def _filter_records(
     return filtered
 
 
-app.state.record_route_operations = RecordRouteOperations(
-    get_backend=_get_backend,
-    options_from_params=_options_from_params,
-    sorted_records=_sorted_records,
-    filter_records=_filter_records,
-    record_to_json=_record_to_json,
-    attach_persons=_attach_persons,
-    backend_connection=_backend_connection,
-    invalidate_view_caches=_invalidate_view_caches,
-    refresh_backend_metadata=_refresh_backend_metadata,
-)
-app.state.collection_route_operations = CollectionRouteOperations(
-    get_backend=_get_backend,
-    record_for_db_id=_record_for_db_id,
-    record_to_json=_record_to_json,
-    thumbnail_url=_thumbnail_url,
-)
-app.state.concept_route_operations = ConceptRouteOperations(
-    get_backend=_get_backend,
-    record_for_db_id=_record_for_db_id,
-    record_to_json=_record_to_json,
-    open_uploaded_image=_open_uploaded_image,
-    max_search_top_k=_MAX_SEARCH_TOP_K,
-)
-app.state.person_route_operations = PersonRouteOperations(
-    get_backend=_get_backend,
-    thumbnail_url=_thumbnail_url,
-    results_to_json=_results_to_json,
-    import_db=_import_db,
-)
-app.state.duplicates_route_operations = DuplicatesRouteOperations(
-    get_backend=_get_backend,
-    thumbnail_url_from_path=_thumbnail_url_from_path,
-)
-app.state.enrichment_route_operations = EnrichmentRouteOperations(
-    backend_connection=_backend_connection,
-    multiuser_enabled=_multiuser_enabled,
-    record_for_db_id=_record_for_db_id,
-    refresh_backend_metadata=_refresh_backend_metadata,
-)
-app.state.search_route_operations = SearchRouteOperations(
-    get_backend=_get_backend,
-    load_model=_LOAD_MODEL,
-    max_search_top_k=_MAX_SEARCH_TOP_K,
-    open_uploaded_image=_open_uploaded_image,
-    options_from_params=_options_from_params,
-    results_to_json=_results_to_json,
-    filter_ids=_filter_ids,
-    search_executor=_search_executor,
-)
-
-
-# ── Trash ─────────────────────────────────────────────────────────────────────
-
-
-def _library_db_path() -> Path:
-    """The catalogue this request's backend serves -- never a global default.
-
-    Taking it from configuration instead would let a request whose backend is
-    a different (or a test's fake) catalogue act on whatever database the
-    install points at.
-    """
-    db_path = getattr(getattr(_get_backend(), "engine", None), "db_path", None)
-    if not db_path:
-        raise HTTPException(503, "Catálogo indisponível para a lixeira")
-    return Path(db_path)
-
-
 def _library_trash_days() -> int:
     if _multiuser_enabled():
         return int(instance_settings.resolve_all(_USERS_DB)["library_trash_days"].value)
     # A single-user install has no account registry to hold interface choices.
     return _positive_env_int("IRIS_TRASH_DAYS", library_trash.DEFAULT_TRASH_DAYS)
-
-
-def _trash_items(originals: dict[int, Path | None]) -> list[int]:
-    """Seam for tests: the catalogue rows and files leave together."""
-    return library_trash.move_to_trash(_library_db_path(), originals)
-
-
-def _catalog_changed() -> None:
-    """Items left or came back: views refresh now, indexes in the background.
-
-    Until the rebuild finishes the engine searches exactly, because its FAISS
-    indexes no longer match the catalogue's size; nothing is ever wrong, only
-    slower for a moment.
-    """
-    _invalidate_view_caches()
-    user = _current_user()
-    if user is not None:
-        registry = app.state.backend_registry
-        registry.invalidate(user.id)
-        rebuild_indexes_in_background(
-            db_path=user.db_path,
-            model_name=user.model_name,
-            on_finished=lambda: registry.refresh(user.id),
-        )
-    else:
-        rebuild_indexes_in_background(
-            db_path=_library_db_path(),
-            model_name=str(_active_config["model_name"]),
-            on_finished=lambda: _reload_backend(),
-        )
-
-
-@app.post("/api/trash", response_model=TrashOut)
-async def trash_records(db_ids: str = Form(...)):
-    """Move items to the Iris trash: gone from the library, restorable for a while."""
-    await run_in_threadpool(maybe_auto_snapshot, "pre-trash")
-    with trace("api.trash"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        records: dict[int, IndexRecord] = {}
-        originals: dict[int, Path | None] = {}
-        for db_id in ids:
-            record = _record_for_db_id(db_id)
-            if record is None:
-                continue
-            records[db_id] = record
-            path = record.resolved_path
-            originals[db_id] = Path(path) if path and os.path.exists(path) else None
-
-        # Fingerprints can only be read while the file is on disk, and a later
-        # detector cannot link what it can never fingerprint. A failure to
-        # record refuses the removal instead of proceeding: not freeing space
-        # is recoverable, destroying the evidence is not.
-        doomed = [r for i, r in records.items() if r.content_hash and originals[i] is not None]
-        try:
-            await run_in_threadpool(_remember_before_removal, doomed)
-        except Exception as exc:
-            logger.error("equivalence graph: recusando remover sem registrar: %s", exc)
-            raise HTTPException(
-                503, "Não foi possível registrar as evidências antes de remover"
-            ) from exc
-
-        moved = await run_in_threadpool(_trash_items, originals)
-        await run_in_threadpool(
-            _mark_removed_in_graph,
-            [records[i].content_hash for i in moved if records[i].content_hash],
-        )
-        if moved:
-            _catalog_changed()
-        return {"moved": len(moved), "failed": len(ids) - len(moved)}
 
 
 def _sweep_trash() -> None:
@@ -2723,96 +2586,6 @@ def _sweep_trash() -> None:
     for root in sorted((_DATA_DIR / "spaces").glob("*")):
         if (root / "space.db").is_file():
             space_catalog.purge_expired(root, space_days)
-
-
-def _trash_item_json(item: library_trash.TrashedItem) -> dict[str, Any]:
-    return {
-        "id": item.id,
-        "name": item.name,
-        "size_bytes": item.size_bytes,
-        "trashed_at": item.trashed_at,
-        "purge_after": item.purge_after,
-        "thumbnail_url": f"/api/trash/items/{item.id}/thumbnail" if item.has_file else None,
-    }
-
-
-@app.get("/api/trash/items")
-async def list_trashed(limit: int = Query(60, ge=1, le=200), before: int | None = Query(None)):
-    days = _library_trash_days()
-    db_path = _library_db_path()
-
-    def _load() -> list[library_trash.TrashedItem]:
-        # Lazily finish what the hourly sweep would, so the list never shows
-        # an item past its date.
-        library_trash.purge_expired(db_path, days)
-        return library_trash.list_trash(db_path, days, limit, before)
-
-    items = await run_in_threadpool(_load)
-    return {
-        "items": [_trash_item_json(item) for item in items],
-        "next_before": items[-1].id if len(items) == limit else None,
-        "trash_days": days,
-    }
-
-
-@app.get("/api/trash/items/{item_id}/thumbnail")
-async def trashed_thumbnail(item_id: int):
-    try:
-        held = library_trash.trashed_file(_library_db_path(), item_id)
-    except library_trash.TrashItemNotFound as exc:
-        raise HTTPException(404, "Item não encontrado na lixeira") from exc
-    thumb = held.parent / ".thumbnail.jpg"
-    if not thumb.exists():
-        await run_in_threadpool(_generate_thumbnail, str(held), thumb)
-    if not thumb.exists():
-        raise HTTPException(404, "Sem miniatura")
-    return FileResponse(
-        thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
-    )
-
-
-class RestoreTrashIn(BaseModel):
-    ids: list[int]
-
-
-@app.post("/api/trash/restore")
-async def restore_trashed(payload: RestoreTrashIn):
-    db_path = _library_db_path()
-    restored: list[tuple[int, str | None]] = []
-    conflicts: list[int] = []
-    missing: list[int] = []
-    skipped = 0
-    for item_id in payload.ids:
-        try:
-            done, lost = await run_in_threadpool(library_trash.restore, db_path, [item_id])
-        except library_trash.TrashRestoreConflict:
-            conflicts.append(item_id)
-            continue
-        except library_trash.TrashItemNotFound:
-            missing.append(item_id)
-            continue
-        restored += done
-        skipped += lost
-    if restored:
-        await run_in_threadpool(_mark_restored_in_graph, restored)
-        _catalog_changed()
-    return {
-        "restored": [item_id for item_id, _ in restored],
-        "conflicts": conflicts,
-        "missing": missing,
-        "links_not_restored": skipped,
-    }
-
-
-def _mark_restored_in_graph(restored: list[tuple[int, str | None]]) -> None:
-    try:
-        conn = _backend_connection()
-        equivalence_graph.mark_restored(
-            conn, [(content_hash, item_id) for item_id, content_hash in restored if content_hash]
-        )
-        conn.commit()
-    except Exception as exc:
-        logger.warning("equivalence graph: falha ao desfazer remoção: %s", exc)
 
 
 def _remember_quarantined_before_removal(items: list[dict]) -> None:
@@ -3144,3 +2917,71 @@ def _original_for_user(user: IrisUser, db_id: int) -> PrivateOriginal | None:
 app.state.private_original_for = _private_original_for
 app.state.original_for_user = _original_for_user
 app.state.thumbnail_generator = _generate_thumbnail
+
+
+# The routers' view of this server; set once everything above is defined.
+app.state.record_route_operations = RecordRouteOperations(
+    get_backend=_get_backend,
+    options_from_params=_options_from_params,
+    sorted_records=_sorted_records,
+    filter_records=_filter_records,
+    record_to_json=_record_to_json,
+    attach_persons=_attach_persons,
+    backend_connection=_backend_connection,
+    invalidate_view_caches=_invalidate_view_caches,
+    refresh_backend_metadata=_refresh_backend_metadata,
+)
+app.state.collection_route_operations = CollectionRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    thumbnail_url=_thumbnail_url,
+)
+app.state.concept_route_operations = ConceptRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    open_uploaded_image=_open_uploaded_image,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+)
+app.state.person_route_operations = PersonRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url=_thumbnail_url,
+    results_to_json=_results_to_json,
+    import_db=_import_db,
+)
+app.state.trash_route_operations = TrashRouteOperations(
+    active_config=_active_config,
+    backend_registry=lambda: app.state.backend_registry,
+    backend_connection=_backend_connection,
+    current_user=_current_user,
+    generate_thumbnail=_generate_thumbnail,
+    get_backend=_get_backend,
+    invalidate_view_caches=_invalidate_view_caches,
+    library_trash_days=_library_trash_days,
+    mark_removed_in_graph=_mark_removed_in_graph,
+    maybe_auto_snapshot=maybe_auto_snapshot,
+    record_for_db_id=_record_for_db_id,
+    reload_backend=_reload_backend,
+    remember_before_removal=_remember_before_removal,
+)
+app.state.duplicates_route_operations = DuplicatesRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url_from_path=_thumbnail_url_from_path,
+)
+app.state.enrichment_route_operations = EnrichmentRouteOperations(
+    backend_connection=_backend_connection,
+    multiuser_enabled=_multiuser_enabled,
+    record_for_db_id=_record_for_db_id,
+    refresh_backend_metadata=_refresh_backend_metadata,
+)
+app.state.search_route_operations = SearchRouteOperations(
+    get_backend=_get_backend,
+    load_model=_LOAD_MODEL,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+    open_uploaded_image=_open_uploaded_image,
+    options_from_params=_options_from_params,
+    results_to_json=_results_to_json,
+    filter_ids=_filter_ids,
+    search_executor=_search_executor,
+)
