@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -47,15 +48,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** What a page shows: a photo, or a video's still with a play button until it plays. */
+/** What a page shows: a photo, or a video's still (an audio's icon) with a play button until it plays. */
 internal data class MediaContent(
     val key: String,
     /** What Coil loads: an URL for Iris's items, a content URI for the phone's. */
     val image: Any?,
     val placeholder: ImageBitmap? = null,
     val isVideo: Boolean = false,
+    /** Played like a video, with a music icon where a video has its still. */
+    val isAudio: Boolean = false,
     val description: String = "",
-)
+) {
+    val isPlayable: Boolean get() = isVideo || isAudio
+}
 
 /**
  * A photo or video filling its page, with the gestures of a phone gallery:
@@ -94,7 +99,7 @@ internal fun ZoomableMedia(
     var lastTapAt by remember { mutableLongStateOf(0L) }
     var lastTapPosition by remember { mutableStateOf(Offset.Zero) }
     var pendingTap by remember { mutableStateOf<Job?>(null) }
-    val zoomable = !content.isVideo
+    val zoomable = !content.isPlayable
 
     // Leaving a page puts it back the way it opened.
     LaunchedEffect(isCurrent) {
@@ -253,18 +258,27 @@ internal fun ZoomableMedia(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (content.isVideo) {
+        if (content.isPlayable) {
             if (playing) {
                 video()
             } else {
                 // A still with a large play button: plain to see, and the pager
                 // can still be swiped, which a live player view would capture.
-                AsyncImage(
-                    model = content.image,
-                    contentDescription = content.description,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (content.isAudio) {
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = content.description,
+                        tint = Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(160.dp)
+                    )
+                } else {
+                    AsyncImage(
+                        model = content.image,
+                        contentDescription = content.description,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(80.dp)

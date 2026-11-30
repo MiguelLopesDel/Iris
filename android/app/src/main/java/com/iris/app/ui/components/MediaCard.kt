@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDone
@@ -145,8 +146,8 @@ fun MediaCard(
                 )
             }
 
-            // Video badge
-            if (record.isVideo) {
+            // Video or audio badge
+            if (record.isVideo || record.isAudio) {
                 Box(
                     modifier = Modifier
                         .padding(6.dp)
@@ -156,8 +157,8 @@ fun MediaCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.spaces_video),
+                        imageVector = if (record.isAudio) Icons.Default.MusicNote else Icons.Default.PlayArrow,
+                        contentDescription = stringResource(if (record.isAudio) R.string.gallery_type_audio else R.string.spaces_video),
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )

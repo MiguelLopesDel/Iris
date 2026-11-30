@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -198,7 +199,11 @@ fun MediaDetailsSheet(
         // The file: its name and size at a glance, the rest one tap away.
         var fileExpanded by remember(record.index) { mutableStateOf(false) }
         DetailCard(
-            icon = if (record.isVideo) Icons.Outlined.Movie else Icons.Outlined.Image,
+            icon = when {
+                record.isVideo -> Icons.Outlined.Movie
+                record.isAudio -> Icons.Outlined.AudioFile
+                else -> Icons.Outlined.Image
+            },
             onClick = { fileExpanded = !fileExpanded },
             trailing = {
                 Icon(

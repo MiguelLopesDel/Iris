@@ -217,9 +217,25 @@ internal fun isVideo(context: Context, uri: Uri): Boolean = runCatching {
     context.contentResolver.getType(uri)?.startsWith("video/") == true
 }.getOrDefault(false)
 
+internal fun isAudio(context: Context, uri: Uri): Boolean = runCatching {
+    context.contentResolver.getType(uri)?.startsWith("audio/") == true
+}.getOrDefault(false)
+
+/**
+ * An audio has no picture to look at, so its controls stay on screen instead
+ * of hiding after a few seconds as a video's do.
+ */
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+internal fun PlayerView.keepControlsFor(audio: Boolean) {
+    if (!audio) return
+    controllerShowTimeoutMs = 0
+    controllerHideOnTouch = false
+    showController()
+}
+
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-internal fun LocalVideoPlayer(uri: Uri) {
+internal fun LocalVideoPlayer(uri: Uri, audio: Boolean = false) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val exoPlayer = remember(uri) {
@@ -245,6 +261,7 @@ internal fun LocalVideoPlayer(uri: Uri) {
                 player = exoPlayer
                 useController = true
                 setShutterBackgroundColor(AndroidColor.BLACK)
+                keepControlsFor(audio)
             }
         },
         modifier = Modifier.fillMaxSize()
