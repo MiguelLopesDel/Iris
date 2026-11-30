@@ -21,7 +21,6 @@ import com.iris.app.data.repository.ServerSettingsRepository
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
 import com.iris.app.ui.state.isUnreadableResponse
-import com.iris.app.ui.text.appPlural
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -227,15 +226,15 @@ class GalleryViewModel(
             return
         }
         viewModelScope.launch {
-            val jobs = try {
-                repository.getUploadQueue()
+            val (jobs, recognized) = try {
+                repository.getUploadQueue() to repository.getRecognizedMedia()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return@launch
             }
             if (currentSessionKey() != requestedSessionKey) return@launch
-            val originIndex = MediaOriginIndex.from(jobs)
+            val originIndex = MediaOriginIndex.from(jobs, recognized)
             queueOrigins = originIndex
             // A file changed since it was hashed keeps no hash: it stays visible
             // as a local item ("checking") instead of merging into the old copy.
@@ -489,36 +488,6 @@ class GalleryViewModel(
                     _uiState.update { it.copy(memories = response.years.filter { year -> year.records.isNotEmpty() }) }
                 }
             }
-        }
-    }
-
-    /** Sends the chosen items to a shared group, one by one; [onDone] gets a summary to show. */
-    fun addToSpace(spaceId: Int, spaceName: String, dbIds: List<Int>, onDone: (String) -> Unit) {
-        if (dbIds.isEmpty()) return
-        viewModelScope.launch {
-            var created = 0
-            var already = 0
-            var failed = 0
-            for (dbId in dbIds) {
-                repository.addToSpace(spaceId, dbId)
-                    .onSuccess { if (it.created) created++ else already++ }
-                    .onFailure { failed++ }
-            }
-            onDone(GallerySelection.addedSummary(spaceName, created, already, failed))
-        }
-    }
-
-    /** Moves the chosen items to the server's trash; [onDone] gets a message to show. */
-    fun moveToTrash(dbIds: List<Int>, onDone: (String) -> Unit) {
-        if (dbIds.isEmpty()) return
-        viewModelScope.launch {
-            repository.moveToTrash(dbIds)
-                .onSuccess { moved ->
-                    // The collector in init reloads the grid.
-                    LibraryChanges.changed()
-                    onDone(appPlural(R.plurals.gallery_trashed_count, moved, moved))
-                }
-                .onFailure { onDone(appString(R.string.gallery_error_trash)) }
         }
     }
 

@@ -5,6 +5,7 @@ import com.iris.app.data.model.MediaOrigin
 import com.iris.app.data.model.MediaOriginIndex
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.MediaScanPolicy
+import com.iris.app.data.model.RecognizedMedia
 import com.iris.app.data.model.UploadJobState
 import com.iris.app.data.sync.MediaFingerprint
 import org.junit.Assert.assertEquals
@@ -216,5 +217,47 @@ class MediaOriginIndexTest {
         assertEquals(true, processing.hasServerCopy("abc"))
         assertEquals(true, finished.hasServerCopy("def"))
         assertEquals(false, MediaOriginIndex.EMPTY.hasServerCopy("abc"))
+    }
+
+    // ── Recognized apart from the backup ────────────────────────────────────
+
+    private val phoneUri = "content://media/external/images/media/77"
+    private val fingerprint = MediaFingerprint(size = 2_048L, dateModifiedSeconds = 1_700L, generation = 3L)
+
+    private fun recognized(sha256: String, onServer: Boolean) =
+        RecognizedMedia(phoneUri, sha256, fingerprint, onServer, checkedAt = 1L)
+
+    private fun phoneRecord(current: MediaFingerprint = fingerprint) = MediaRecord(
+        index = -77,
+        deviceUri = phoneUri,
+        deviceSourceId = "external:camera:image",
+        deviceFingerprint = current,
+    )
+
+    @Test
+    fun `a photo outside the backup that Iris holds reads as on both and joins the server's copy`() {
+        val index = MediaOriginIndex.from(emptyList(), listOf(recognized("ABC", onServer = true)))
+        val outsideBackup = MediaScanPolicy(mode = "selected", selectedSourceIds = emptySet())
+
+        assertEquals(MediaOrigin.ON_DEVICE, index.originOf("abc"))
+        assertEquals(MediaOrigin.ON_DEVICE, index.originOf(phoneRecord(), outsideBackup))
+        assertEquals("abc", index.verifiedHashOf(phoneRecord()))
+    }
+
+    @Test
+    fun `a recognized photo Iris does not hold keeps its backup state`() {
+        val index = MediaOriginIndex.from(emptyList(), listOf(recognized("abc", onServer = false)))
+
+        assertEquals(MediaOrigin.IRIS_ONLY, index.originOf("abc"))
+        assertEquals(MediaOrigin.DEVICE_ONLY, index.originOf(phoneRecord()))
+    }
+
+    @Test
+    fun `a file changed since it was recognized is not joined by its old hash`() {
+        val index = MediaOriginIndex.from(emptyList(), listOf(recognized("abc", onServer = true)))
+        val edited = phoneRecord(fingerprint.copy(size = 4_096L))
+
+        assertEquals(null, index.verifiedHashOf(edited))
+        assertEquals(MediaOrigin.DEVICE_ONLY, index.originOf(edited))
     }
 }

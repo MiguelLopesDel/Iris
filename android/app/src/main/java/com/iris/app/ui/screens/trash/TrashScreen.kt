@@ -1,7 +1,8 @@
 package com.iris.app.ui.screens.trash
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,9 @@ import com.iris.app.IrisApplication
 import com.iris.app.R
 import com.iris.app.data.model.TrashedItem
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.components.SelectionMark
+import com.iris.app.ui.components.SelectionTopBar
+import com.iris.app.ui.components.rememberSelection
 import com.iris.app.ui.text.appPlural
 import com.iris.app.ui.text.appString
 import com.iris.app.ui.theme.IrisAccent
@@ -59,7 +63,7 @@ import com.iris.app.ui.theme.IrisSurfaceBright
 import com.iris.app.ui.theme.IrisTextSoft
 
 /** The server's trash, where a photo moved there by mistake comes back with one tap. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -67,6 +71,8 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
     val apiClient = (context.applicationContext as IrisApplication).apiClient
     var restoring by remember { mutableStateOf<TrashedItem?>(null) }
     var restoringAll by remember { mutableStateOf(false) }
+    // Items chosen with a long press, by trash id.
+    val selection = rememberSelection<Int>()
 
     uiState.notice?.let { notice ->
         LaunchedEffect(notice) {
@@ -77,6 +83,16 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
 
     Scaffold(
         topBar = {
+            if (selection.active) {
+                SelectionTopBar(count = selection.keys.size, onCancel = selection::clear) {
+                    // Restoring only puts items back: nothing to confirm.
+                    TextButton(onClick = {
+                        viewModel.restore(selection.keys.toList())
+                        selection.clear()
+                    }) { Text(stringResource(R.string.common_restore)) }
+                }
+                return@Scaffold
+            }
             TopAppBar(
                 title = { Text(stringResource(R.string.trash_title)) },
                 navigationIcon = {
@@ -125,7 +141,12 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
                         )
                     }
                     items(uiState.items, key = { it.id }) { item ->
-                        Column(Modifier.clickable { restoring = item }) {
+                        Column(
+                            Modifier.combinedClickable(
+                                onClick = { if (selection.active) selection.toggle(item.id) else restoring = item },
+                                onLongClick = { selection.toggle(item.id) },
+                            )
+                        ) {
                             Box(
                                 Modifier
                                     .fillMaxWidth()
@@ -140,6 +161,9 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
                                     )
+                                }
+                                if (selection.active) {
+                                    SelectionMark(item.id in selection.keys, Modifier.align(Alignment.TopEnd))
                                 }
                                 Text(
                                     text = daysLeftLabel(daysLeft(item.purgeAfter)),

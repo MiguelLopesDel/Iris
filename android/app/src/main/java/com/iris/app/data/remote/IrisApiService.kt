@@ -180,6 +180,21 @@ interface IrisApiService {
         @Field("db_id") dbId: Int
     ): Map<String, Boolean>
 
+    /** Adds items to an album; db ids comma-separated. Returns how many were new to it. */
+    @FormUrlEncoded
+    @POST("api/collections/{id}/members")
+    suspend fun addCollectionMembers(
+        @Path("id") collectionId: Int,
+        @Field("db_ids") dbIds: String
+    ): com.iris.app.data.model.CollectionMembersAdded
+
+    @FormUrlEncoded
+    @POST("api/collections/{id}/members/remove")
+    suspend fun removeCollectionMembers(
+        @Path("id") collectionId: Int,
+        @Field("db_ids") dbIds: String
+    ): Map<String, Boolean>
+
     @FormUrlEncoded
     @POST("api/records/{idx}/rename")
     suspend fun renameRecord(
@@ -220,6 +235,12 @@ interface IrisApiService {
     suspend fun restoreTrash(
         @Body request: com.iris.app.data.model.RestoreTrashRequest
     ): com.iris.app.data.model.RestoreTrashResponse
+
+    /** Which of these contents the library holds; reserves and sends nothing. */
+    @POST("api/sync/known")
+    suspend fun knownHashes(
+        @Body request: com.iris.app.data.model.KnownHashesRequest
+    ): com.iris.app.data.model.KnownHashesResponse
 
     @FormUrlEncoded
     @POST("api/trash")

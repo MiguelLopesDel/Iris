@@ -189,6 +189,45 @@ async def upload_chunk(request: Request, upload_id: str, offset: int = Query(...
         _raise_http(exc)
 
 
+KNOWN_HASHES_MAX = 1000
+_HEX = frozenset("0123456789abcdef")
+
+
+@router.post("/known")
+async def known(request: Request):
+    """Which of these contents the library already holds.
+
+    A phone uses it to tell its copies of items already in Iris from new ones
+    without reserving or sending anything, including items in folders it does
+    not back up. The body is ``{"sha256": [...]}``; the answer lists the
+    hashes found, so it says nothing about anything the phone did not hash.
+    """
+    _user(request)
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise HTTPException(400, "JSON inválido") from None
+    hashes = payload.get("sha256") if isinstance(payload, dict) else None
+    if not isinstance(hashes, list) or len(hashes) > KNOWN_HASHES_MAX:
+        raise HTTPException(400, f"Envie até {KNOWN_HASHES_MAX} hashes em sha256")
+    wanted = sorted({
+        value.lower() for value in hashes
+        if isinstance(value, str) and len(value) == 64 and set(value.lower()) <= _HEX
+    })
+    if not wanted:
+        return {"known": []}
+
+    def read() -> list[str]:
+        with _connection(request) as conn:
+            placeholders = ",".join("?" * len(wanted))
+            rows = conn.execute(
+                f"SELECT DISTINCT content_hash FROM memes WHERE content_hash IN ({placeholders})", wanted
+            ).fetchall()
+            return sorted(row[0] for row in rows)
+
+    return {"known": await run_in_threadpool(read)}
+
+
 @router.get("/ingest/limits")
 async def ingest_limits(request: Request):
     """How many photos and bytes one batch may carry now."""

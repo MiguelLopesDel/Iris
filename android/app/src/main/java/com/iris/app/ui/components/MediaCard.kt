@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDone
@@ -23,7 +24,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.HourglassEmpty
-import androidx.compose.material.icons.outlined.MobileOff
+import androidx.compose.material.icons.outlined.SyncDisabled
 import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Icon
@@ -55,7 +56,8 @@ import com.iris.app.performance.PerformanceMonitor
 fun MediaCard(
     record: MediaRecord,
     performanceMonitor: PerformanceMonitor? = null,
-    origin: MediaOrigin = MediaOrigin.IRIS_ONLY,
+    /** Where the item lives; null when the screen does not know, and then no badge is shown. */
+    origin: MediaOrigin? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /** Starts selecting several items; null where a screen has no selection. */
@@ -144,8 +146,8 @@ fun MediaCard(
                 )
             }
 
-            // Video badge
-            if (record.isVideo) {
+            // Video or audio badge
+            if (record.isVideo || record.isAudio) {
                 Box(
                     modifier = Modifier
                         .padding(6.dp)
@@ -155,8 +157,8 @@ fun MediaCard(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = stringResource(R.string.spaces_video),
+                        imageVector = if (record.isAudio) Icons.Default.MusicNote else Icons.Default.PlayArrow,
+                        contentDescription = stringResource(if (record.isAudio) R.string.gallery_type_audio else R.string.spaces_video),
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
                     )
@@ -164,7 +166,7 @@ fun MediaCard(
             }
 
             // While selecting, the corner holds the selection mark instead.
-            if (selected == null) {
+            if (selected == null && origin != null) {
                 OriginBadge(
                     origin = origin,
                     modifier = Modifier
@@ -198,7 +200,7 @@ private fun OriginBadge(origin: MediaOrigin, modifier: Modifier = Modifier) {
         MediaOrigin.FAILED -> Icons.Outlined.CloudOff to stringResource(R.string.origin_failed)
         MediaOrigin.ON_DEVICE -> Icons.Outlined.CloudDone to stringResource(R.string.origin_on_device)
         MediaOrigin.CHECKING -> Icons.Outlined.Pending to stringResource(R.string.origin_checking)
-        MediaOrigin.NOT_IN_BACKUP -> Icons.Outlined.MobileOff to stringResource(R.string.origin_not_in_backup)
+        MediaOrigin.NOT_IN_BACKUP -> Icons.Outlined.SyncDisabled to stringResource(R.string.origin_not_in_backup)
     }
     // Dimmed: the ordinary synced state, and a choice the user made.
     val quiet = origin == MediaOrigin.ON_DEVICE || origin == MediaOrigin.NOT_IN_BACKUP

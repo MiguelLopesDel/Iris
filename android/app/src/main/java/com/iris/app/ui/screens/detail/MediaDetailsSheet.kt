@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -63,6 +64,7 @@ import com.iris.app.R
 import com.iris.app.data.local.DeviceMediaDetails
 import com.iris.app.data.model.MediaPersonRef
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.rememberMediaOrigins
 import java.util.Locale
 
 /**
@@ -81,6 +83,7 @@ fun MediaDetailsSheet(
     onMediaClick: (Int) -> Unit,
     onSearchText: (String) -> Unit,
 ) {
+    val origins = rememberMediaOrigins()
     val record = state.record ?: return
     val curated = state.metadata?.curated
     val full = state.metadata?.full
@@ -154,7 +157,7 @@ fun MediaDetailsSheet(
                     ) {
                         state.similarRecords.take(12).forEach { similar ->
                             Box(modifier = Modifier.width(110.dp)) {
-                                MediaCard(record = similar, onClick = { onMediaClick(similar.index) })
+                                MediaCard(record = similar, origin = origins?.originOf(similar.contentHash), onClick = { onMediaClick(similar.index) })
                             }
                         }
                     }
@@ -196,7 +199,11 @@ fun MediaDetailsSheet(
         // The file: its name and size at a glance, the rest one tap away.
         var fileExpanded by remember(record.index) { mutableStateOf(false) }
         DetailCard(
-            icon = if (record.isVideo) Icons.Outlined.Movie else Icons.Outlined.Image,
+            icon = when {
+                record.isVideo -> Icons.Outlined.Movie
+                record.isAudio -> Icons.Outlined.AudioFile
+                else -> Icons.Outlined.Image
+            },
             onClick = { fileExpanded = !fileExpanded },
             trailing = {
                 Icon(

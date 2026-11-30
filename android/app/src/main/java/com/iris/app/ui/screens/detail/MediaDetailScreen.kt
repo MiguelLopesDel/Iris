@@ -423,6 +423,7 @@ private fun ServerPage(
     val context = LocalContext.current
     val localUri = remember(item.localUri) { item.localUri?.let(Uri::parse) }
     val localIsVideo = remember(item.localUri) { localUri?.let { isVideo(context, it) } }
+    val localIsAudio = remember(item.localUri) { localUri?.let { isAudio(context, it) } }
     when {
         // The phone's own copy: shown at once, also before or without the server.
         localUri != null -> ZoomableMedia(
@@ -430,6 +431,7 @@ private fun ServerPage(
                 key = item.key,
                 image = localUri,
                 isVideo = record?.isVideo ?: localIsVideo ?: false,
+                isAudio = record?.isAudio ?: localIsAudio ?: false,
                 description = record?.cleanFilename ?: stringResource(R.string.viewer_device_media),
             ),
             isCurrent = isCurrent,
@@ -437,7 +439,7 @@ private fun ServerPage(
             onZoomChanged = gestures.onZoomChanged,
             onSwipe = gestures.onSwipe,
             onTurnPage = gestures.onTurnPage,
-            video = { LocalVideoPlayer(localUri) },
+            video = { LocalVideoPlayer(localUri, audio = record?.isAudio ?: localIsAudio ?: false) },
         )
         record != null -> {
             val mediaUrl = apiClient.resolveMediaUrl(record.resolvedPath ?: record.caminho)
@@ -445,9 +447,14 @@ private fun ServerPage(
             ZoomableMedia(
                 content = MediaContent(
                     key = item.key,
-                    image = if (record.isVideo) apiClient.resolveThumbnailUrl(record.thumbnailUrl) else mediaUrl,
+                    image = when {
+                        record.isVideo -> apiClient.resolveThumbnailUrl(record.thumbnailUrl)
+                        record.isAudio -> null
+                        else -> mediaUrl
+                    },
                     placeholder = placeholder,
                     isVideo = record.isVideo,
+                    isAudio = record.isAudio,
                     description = record.cleanFilename,
                 ),
                 isCurrent = isCurrent,
@@ -455,7 +462,7 @@ private fun ServerPage(
                 onZoomChanged = gestures.onZoomChanged,
                 onSwipe = gestures.onSwipe,
                 onTurnPage = gestures.onTurnPage,
-                video = { VideoStage(mediaUrl = mediaUrl, okHttpClient = apiClient.authenticatedOkHttpClient) },
+                video = { VideoStage(mediaUrl = mediaUrl, okHttpClient = apiClient.authenticatedOkHttpClient, audio = record.isAudio) },
             )
         }
         state.error != null -> EmptyState(
@@ -476,15 +483,16 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
     val context = LocalContext.current
     val uri = remember(item.uri) { Uri.parse(item.uri) }
     val video = remember(item.uri) { isVideo(context, uri) }
+    val audio = remember(item.uri) { isAudio(context, uri) }
     ZoomableMedia(
         // Coil draws a video's frame from its content URI.
-        content = MediaContent(key = item.key, image = uri, isVideo = video, description = stringResource(R.string.viewer_device_media)),
+        content = MediaContent(key = item.key, image = uri, isVideo = video, isAudio = audio, description = stringResource(R.string.viewer_device_media)),
         isCurrent = isCurrent,
         onTap = gestures.onTap,
         onZoomChanged = gestures.onZoomChanged,
         onSwipe = gestures.onSwipe,
         onTurnPage = gestures.onTurnPage,
-        video = { LocalVideoPlayer(uri) },
+        video = { LocalVideoPlayer(uri, audio = audio) },
     )
 }
 
@@ -494,6 +502,7 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
 private fun VideoStage(
     mediaUrl: String,
     okHttpClient: okhttp3.OkHttpClient,
+    audio: Boolean = false,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -532,6 +541,7 @@ private fun VideoStage(
                 player = exoPlayer
                 useController = true
                 setShutterBackgroundColor(AndroidColor.TRANSPARENT)
+                keepControlsFor(audio)
             }
         },
         modifier = Modifier.fillMaxSize()

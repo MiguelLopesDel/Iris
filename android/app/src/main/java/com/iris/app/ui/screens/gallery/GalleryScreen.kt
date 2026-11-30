@@ -32,21 +32,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import com.iris.app.ui.text.countPluralResource
 import androidx.compose.ui.res.stringResource
 import com.iris.app.IrisApplication
 import com.iris.app.R
-import com.iris.app.ui.screens.spaces.SpacePickerDialog
 import androidx.compose.material.icons.filled.Add
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.platform.LocalContext
-import com.iris.app.ui.components.rememberMediaShareAll
 import com.iris.app.ui.text.appString
-import com.iris.app.ui.theme.IrisDanger
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -95,7 +88,10 @@ import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.CloudConnectionState
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.CloudSyncNotice
+import com.iris.app.data.sync.MediaRecognitionWorker
+import com.iris.app.ui.components.LibrarySelectionActions
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.SelectionTopBar
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
@@ -211,76 +207,32 @@ fun GalleryScreen(
     // Several items chosen by a long press; their gallery indexes. Only Iris
     // items take part: one only on this phone has nothing to trash or fetch.
     var selected by remember { mutableStateOf(emptySet<Int>()) }
-    var confirmingTrash by remember { mutableStateOf(false) }
-    var pickingSpace by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val apiClient = (context.applicationContext as com.iris.app.IrisApplication).apiClient
-    val toast: (String) -> Unit = { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
-    val shareAll = rememberMediaShareAll(toast)
     val selectedRecords = remember(selected, uiState.records) {
         uiState.records.filter { it.index in selected && it.deviceUri == null && it.dbId != null }
     }
+
+    // Which of the phone's photos Iris already holds, apart from the backup:
+    // without it, a photo not backed up from here showed twice.
+    val appContext = LocalContext.current.applicationContext
+    val recognition by remember { MediaRecognitionWorker.progress(appContext) }.collectAsStateWithLifecycle(null)
+    val recognizing by remember { MediaRecognitionWorker.active(appContext) }.collectAsStateWithLifecycle(false)
+    var permissionSeen by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(uiState.deviceMediaPermissionGranted, uiState.isDeviceLoggedIn) {
+        val granted = uiState.deviceMediaPermissionGranted
+        // Access just granted: start at once rather than within the hour.
+        if (granted && uiState.isDeviceLoggedIn) MediaRecognitionWorker.schedule(appContext, force = permissionSeen == false)
+        permissionSeen = granted
+    }
+    // Read the results as they come, and once more when the run ends.
+    LaunchedEffect(recognition?.done?.div(RECOGNITION_REFRESH_STEP), recognizing) { viewModel.refreshOrigins() }
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
-
-    if (pickingSpace) {
-        SpacePickerDialog(
-            repository = (context.applicationContext as com.iris.app.IrisApplication).irisRepository,
-            onDismiss = { pickingSpace = false },
-            onPick = { space ->
-                pickingSpace = false
-                viewModel.addToSpace(space.id, space.name, selectedRecords.mapNotNull { it.dbId }, toast)
-                selected = emptySet()
-            },
-        )
-    }
-
-    if (confirmingTrash) {
-        AlertDialog(
-            onDismissRequest = { confirmingTrash = false },
-            title = { Text(countPluralResource(R.plurals.gallery_trash_title, selectedRecords.size, selectedRecords.size)) },
-            text = {
-                Text(
-                    stringResource(R.string.gallery_trash_message)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmingTrash = false
-                    viewModel.moveToTrash(selectedRecords.mapNotNull { it.dbId }, toast)
-                    selected = emptySet()
-                }) { Text(stringResource(R.string.gallery_trash_confirm), color = IrisDanger) }
-            },
-            dismissButton = { TextButton(onClick = { confirmingTrash = false }) { Text(stringResource(R.string.common_cancel)) } },
-        )
-    }
 
     Scaffold(
         topBar = {
             if (selected.isNotEmpty()) {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = { selected = emptySet() }) {
-                            Icon(Icons.Default.Close, contentDescription = stringResource(R.string.gallery_cancel_selection))
-                        }
-                    },
-                    title = { Text(countPluralResource(R.plurals.gallery_selected_count, selected.size, selected.size)) },
-                    actions = {
-                        IconButton(onClick = {
-                            shareAll(selectedRecords.map {
-                                apiClient.resolveMediaUrl(it.resolvedPath ?: it.caminho) to it.cleanFilename
-                            })
-                        }) {
-                            Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.gallery_share))
-                        }
-                        IconButton(onClick = { pickingSpace = true }) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.gallery_add_to_group))
-                        }
-                        IconButton(onClick = { confirmingTrash = true }) {
-                            Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.gallery_trash_confirm))
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = IrisBackground)
-                )
+                SelectionTopBar(count = selected.size, onCancel = { selected = emptySet() }) {
+                    LibrarySelectionActions(records = selectedRecords, onFinished = { selected = emptySet() })
+                }
                 return@Scaffold
             }
             TopAppBar(
@@ -324,6 +276,19 @@ fun GalleryScreen(
                 TextButton(onClick = { mediaPermissionLauncher.launch(requestedMediaPermissions) }) {
                     Text(stringResource(R.string.gallery_show_device_photos))
                 }
+            }
+
+            recognition?.let { progress ->
+                Text(
+                    text = stringResource(
+                        R.string.gallery_recognizing,
+                        java.text.NumberFormat.getIntegerInstance().format(progress.done),
+                        java.text.NumberFormat.getIntegerInstance().format(progress.total),
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
             }
 
             if (uiState.error == "AUTH_REQUIRED" && uiState.records.any { it.deviceUri != null }) {
@@ -827,3 +792,6 @@ private fun Modifier.pinchToZoomColumns(
         }
     }
 }
+
+/** Items recognized between two rereads of where each item lives, while recognition runs. */
+private const val RECOGNITION_REFRESH_STEP = 400

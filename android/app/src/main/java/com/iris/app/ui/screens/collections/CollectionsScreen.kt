@@ -1,9 +1,9 @@
 package com.iris.app.ui.screens.collections
 
 import android.widget.Toast
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -72,7 +72,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.components.LibrarySelectionActions
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.SelectionTopBar
+import com.iris.app.ui.components.rememberSelection
+import com.iris.app.ui.components.rememberMediaOrigins
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
@@ -165,10 +169,14 @@ fun CollectionMediaScreen(
     onBack: () -> Unit,
     onMediaClick: (Int) -> Unit
 ) {
+    val origins = rememberMediaOrigins()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
-    // The item whose menu ("Usar como capa") is open.
-    var menuFor by remember { mutableStateOf<Int?>(null) }
+    // Items chosen with a long press, by record index.
+    val selection = rememberSelection<Int>()
+    val selectedRecords = remember(selection.keys, uiState.members) {
+        uiState.members.filter { it.index in selection.keys && it.dbId != null }
+    }
     val context = LocalContext.current
     LaunchedEffect(uiState.message) {
         uiState.message?.let {
@@ -196,6 +204,43 @@ fun CollectionMediaScreen(
 
     Scaffold(
         topBar = {
+            if (selection.active) {
+                SelectionTopBar(count = selection.keys.size, onCancel = selection::clear) {
+                    LibrarySelectionActions(
+                        records = selectedRecords,
+                        onFinished = selection::clear,
+                        onLibraryChanged = viewModel::loadMembers,
+                        primary = {
+                            if (viewModel.canChooseCover) {
+                                IconButton(onClick = {
+                                    viewModel.removeFromAlbum(selectedRecords)
+                                    selection.clear()
+                                }) {
+                                    Icon(
+                                        Icons.Outlined.RemoveCircleOutline,
+                                        contentDescription = stringResource(R.string.selection_remove_from_album)
+                                    )
+                                }
+                            }
+                        },
+                        menu = { dismiss ->
+                            val only = selectedRecords.singleOrNull()
+                            if (viewModel.canChooseCover && only != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.album_use_as_cover)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                                    onClick = {
+                                        dismiss()
+                                        viewModel.useAsCover(only)
+                                        selection.clear()
+                                    }
+                                )
+                            }
+                        },
+                    )
+                }
+                return@Scaffold
+            }
             TopAppBar(
                 title = {
                     Column {
@@ -274,30 +319,22 @@ fun CollectionMediaScreen(
                         items = uiState.members,
                         key = { it.index }
                     ) { record ->
-                        Box {
-                            MediaCard(
-                                record = record,
-                                performanceMonitor = viewModel.performanceMonitor,
-                                onClick = { onMediaClick(record.index) },
-                                // Holding a photo of one's own album offers it as the cover.
-                                onLongClick = if (viewModel.canChooseCover && record.dbId != null) {
-                                    { menuFor = record.index }
-                                } else null
-                            )
-                            DropdownMenu(
-                                expanded = menuFor == record.index,
-                                onDismissRequest = { menuFor = null }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.album_use_as_cover)) },
-                                    leadingIcon = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                                    onClick = {
-                                        menuFor = null
-                                        viewModel.useAsCover(record)
-                                    }
-                                )
-                            }
-                        }
+                        val selectable = record.dbId != null
+                        MediaCard(
+                            record = record,
+                            performanceMonitor = viewModel.performanceMonitor,
+                            origin = origins?.originOf(record.contentHash),
+                            onClick = {
+                                when {
+                                    selection.active -> if (selectable) selection.toggle(record.index)
+                                    else -> onMediaClick(record.index)
+                                }
+                            },
+                            onLongClick = if (selectable) {
+                                { selection.toggle(record.index) }
+                            } else null,
+                            selected = if (selection.active && selectable) record.index in selection.keys else null,
+                        )
                     }
                     if (uiState.isLoadingMore) {
                         item(key = "loading-more") {

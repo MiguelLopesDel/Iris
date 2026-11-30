@@ -179,6 +179,11 @@ class SearchViewModel(
         _uiState.update { it.copy(showFilters = !it.showFilters) }
     }
 
+    /** Drops results that left the library (moved to the trash from a selection). */
+    fun dropResults(indexes: Set<Int>) {
+        _uiState.update { state -> state.copy(results = state.results.filterNot { it.index in indexes }) }
+    }
+
     fun searchRandom() {
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
         searchJob.launch(viewModelScope) {

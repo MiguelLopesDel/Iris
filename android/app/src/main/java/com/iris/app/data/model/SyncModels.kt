@@ -260,3 +260,14 @@ data class TimelineResponse(
     @SerialName("total") val total: Int = 0,
     @SerialName("buckets") val buckets: List<TimelineBucket> = emptyList()
 )
+
+/** Asks which of these contents the library already holds; see [com.iris.app.data.sync.MediaRecognizer]. */
+@Serializable
+data class KnownHashesRequest(
+    @SerialName("sha256") val sha256: List<String>
+)
+
+@Serializable
+data class KnownHashesResponse(
+    @SerialName("known") val known: List<String> = emptyList()
+)

@@ -12,6 +12,7 @@ import com.iris.app.data.repository.IrisRepository
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
 import com.iris.app.ui.state.LatestJob
+import com.iris.app.ui.text.appPlural
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -253,6 +254,26 @@ class CollectionMediaViewModel(
                         if (result.isSuccess) R.string.album_cover_changed else R.string.album_cover_failed
                     )
                 )
+            }
+        }
+    }
+
+    /** "Tirar do álbum": the items leave this album and stay in the library. */
+    fun removeFromAlbum(records: List<MediaRecord>) {
+        val dbIds = records.mapNotNull { it.dbId }
+        if (!canChooseCover || dbIds.isEmpty()) return
+        viewModelScope.launch {
+            val result = repository.removeFromCollection(collectionId, dbIds)
+            _uiState.update { state ->
+                if (result.isSuccess) {
+                    state.copy(
+                        members = state.members.filterNot { it.dbId in dbIds },
+                        totalRecords = (state.totalRecords - dbIds.size).coerceAtLeast(0),
+                        message = appPlural(R.plurals.selection_removed_from_album, dbIds.size, dbIds.size),
+                    )
+                } else {
+                    state.copy(message = appString(R.string.selection_error_remove_album))
+                }
             }
         }
     }

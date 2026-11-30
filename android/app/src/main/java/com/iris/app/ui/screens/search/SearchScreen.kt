@@ -74,7 +74,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.components.LibrarySelectionActions
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.SelectionTopBar
+import com.iris.app.ui.components.rememberSelection
+import com.iris.app.ui.components.rememberMediaOrigins
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
@@ -90,11 +94,28 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     onMediaClick: (Int) -> Unit
 ) {
-val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val origins = rememberMediaOrigins()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
+    // Results chosen with a long press, by record index.
+    val selection = rememberSelection<Int>()
+    val selectedRecords = remember(selection.keys, uiState.results) {
+        uiState.results.filter { it.index in selection.keys && it.dbId != null }
+    }
 
     Scaffold(
         topBar = {
+            if (selection.active) {
+                SelectionTopBar(count = selection.keys.size, onCancel = selection::clear) {
+                    val chosen = selectedRecords.map { it.index }.toSet()
+                    LibrarySelectionActions(
+                        records = selectedRecords,
+                        onFinished = selection::clear,
+                        onLibraryChanged = { viewModel.dropResults(chosen) },
+                    )
+                }
+                return@Scaffold
+            }
             TopAppBar(
                 title = {
                     Text(
@@ -339,9 +360,20 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                             items = uiState.results,
                             key = { record -> record.index }
                         ) { record ->
+                            val selectable = record.dbId != null
                             MediaCard(
                                 record = record,
-                                onClick = { onMediaClick(record.index) }
+                                origin = origins?.originOf(record.contentHash),
+                                onClick = {
+                                    when {
+                                        selection.active -> if (selectable) selection.toggle(record.index)
+                                        else -> onMediaClick(record.index)
+                                    }
+                                },
+                                onLongClick = if (selectable) {
+                                    { selection.toggle(record.index) }
+                                } else null,
+                                selected = if (selection.active && selectable) record.index in selection.keys else null,
                             )
                         }
                     }

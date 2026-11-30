@@ -706,4 +706,21 @@
     <string name="upload_failure_unknown">Erro desconhecido durante envio</string>
     <string name="upload_failure_incomplete_batch">O servidor retornou um lote incompleto ou incompatível</string>
     <string name="upload_failure_missing_upload_id">O servidor não informou o identificador do envio</string>
+    <!-- Choosing several items, on any screen -->
+    <string name="selection_add_to_album">Adicionar a um álbum</string>
+    <string name="selection_album_picker_title">Adicionar a qual álbum?</string>
+    <string name="selection_album_none">Você ainda não tem álbuns. Crie um pelo site.</string>
+    <plurals name="selection_added_to_album"><item quantity="one">%1$d adicionada a %2$s</item><item quantity="other">%1$d adicionadas a %2$s</item></plurals>
+    <string name="selection_error_album">Não foi possível adicionar ao álbum</string>
+    <string name="selection_remove_from_album">Tirar do álbum</string>
+    <plurals name="selection_removed_from_album"><item quantity="one">%d tirada do álbum</item><item quantity="other">%d tiradas do álbum</item></plurals>
+    <string name="selection_error_remove_album">Não foi possível tirar do álbum</string>
+    <plurals name="selection_saved_to_library"><item quantity="one">%d salva na sua biblioteca</item><item quantity="other">%d salvas na sua biblioteca</item></plurals>
+    <plurals name="selection_save_failed"><item quantity="one">%d não pôde ser salva</item><item quantity="other">%d não puderam ser salvas</item></plurals>
+    <plurals name="selection_remove_from_group_title"><item quantity="one">Tirar %d item do grupo?</item><item quantity="other">Tirar %d itens do grupo?</item></plurals>
+    <plurals name="selection_removed_from_group"><item quantity="one">%d tirada do grupo</item><item quantity="other">%d tiradas do grupo</item></plurals>
+    <plurals name="selection_remove_failed"><item quantity="one">%d não pôde ser tirada</item><item quantity="other">%d não puderam ser tiradas</item></plurals>
+    <string name="selection_none_allowed">Nenhum dos itens escolhidos permite isso</string>
+    <string name="selection_more">Mais ações</string>
+    <string name="gallery_recognizing">Conferindo fotos do aparelho já salvas no Iris: %1$s de %2$s</string>
 </resources>

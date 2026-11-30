@@ -60,6 +60,9 @@ data class MediaRecord(
     val isVideo: Boolean
         get() = mediaType.equals("video", ignoreCase = true)
 
+    val isAudio: Boolean
+        get() = mediaType.equals("audio", ignoreCase = true)
+
     val cleanFilename: String
         get() = arquivo.ifBlank {
             resolvedPath?.substringAfterLast('/') ?: appString(R.string.media_fallback_name, index)

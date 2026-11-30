@@ -51,14 +51,50 @@ class GalleryRecordMergerTest {
         )
     }
 
+    @Test
+    fun `a phone file not hashed yet joins the server's copy with the same name and size`() {
+        val remote = record(index = 1, hash = "ab12", mtime = 10.0, name = "IMG_1.jpg", size = 2048)
+        val local = record(index = 2, hash = null, mtime = 20.0, deviceUri = "content://local/2", name = "img_1.JPG", size = 2048)
+
+        assertEquals(
+            listOf(remote.copy(localCopyUri = "content://local/2")),
+            merger.merge(listOf(remote), listOf(local)),
+        )
+    }
+
+    @Test
+    fun `the same name with another size, or a hash that differs, is another photo`() {
+        val remote = record(index = 1, hash = "ab12", mtime = 10.0, name = "IMG_1.jpg", size = 2048)
+        val otherSize = record(index = 2, hash = null, mtime = 20.0, deviceUri = "content://local/2", name = "IMG_1.jpg", size = 4096)
+        val otherHash = record(index = 3, hash = "cd34", mtime = 30.0, deviceUri = "content://local/3", name = "IMG_1.jpg", size = 2048)
+
+        assertEquals(
+            listOf(otherHash, otherSize, remote),
+            merger.merge(listOf(remote), listOf(otherSize, otherHash)),
+        )
+    }
+
+    @Test
+    fun `two phone files sharing a name and size are left apart`() {
+        val remote = record(index = 1, hash = "ab12", mtime = 10.0, name = "IMG_1.jpg", size = 2048)
+        val first = record(index = 2, hash = null, mtime = 20.0, deviceUri = "content://local/2", name = "IMG_1.jpg", size = 2048)
+        val second = record(index = 3, hash = null, mtime = 30.0, deviceUri = "content://local/3", name = "IMG_1.jpg", size = 2048)
+
+        assertEquals(listOf(second, first, remote), merger.merge(listOf(remote), listOf(first, second)))
+    }
+
     private fun record(
         index: Int,
         hash: String?,
         mtime: Double?,
         deviceUri: String? = null,
+        name: String = "",
+        size: Long? = null,
     ) = MediaRecord(
         index = index,
+        arquivo = name,
         contentHash = hash,
+        fileSize = size,
         fileMtime = mtime,
         deviceUri = deviceUri,
     )

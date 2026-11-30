@@ -2,7 +2,9 @@ package com.iris.app.ui.screens.spaces
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,8 +87,12 @@ import com.iris.app.data.model.SpaceItem
 import com.iris.app.data.model.SpaceSummary
 import com.iris.app.data.repository.IrisRepository
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.components.SelectionMark
+import com.iris.app.ui.components.SelectionTopBar
+import com.iris.app.ui.components.rememberSelection
 import com.iris.app.ui.components.rememberMediaDownload
 import com.iris.app.ui.theme.IrisDanger
+import com.iris.app.ui.text.countPluralResource
 import com.iris.app.ui.theme.IrisText
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
@@ -233,6 +239,10 @@ fun SpaceScreen(
     var opened by remember { mutableStateOf<SpaceItem?>(null) }
     var showMembers by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
+    // Items chosen with a long press, by item id.
+    val selection = rememberSelection<Int>()
+    val selectedItems = remember(selection.keys, uiState.items) { uiState.items.filter { it.id in selection.keys } }
+    var confirmRemoveSelected by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.notice) {
         uiState.notice?.let { snackbar.showSnackbar(it); viewModel.showNotice(null) }
@@ -251,6 +261,22 @@ fun SpaceScreen(
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
+            if (selection.active) {
+                SelectionTopBar(count = selection.keys.size, onCancel = selection::clear) {
+                    IconButton(onClick = {
+                        viewModel.saveAllToLibrary(selectedItems)
+                        selection.clear()
+                    }) {
+                        Icon(Icons.Default.LibraryAdd, contentDescription = stringResource(R.string.spaces_action_save))
+                    }
+                    if (selectedItems.any { it.canRemove }) {
+                        IconButton(onClick = { confirmRemoveSelected = true }) {
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_remove))
+                        }
+                    }
+                }
+                return@Scaffold
+            }
             TopAppBar(
                 title = {
                     Column {
@@ -321,7 +347,12 @@ fun SpaceScreen(
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         items(uiState.items, key = { it.id }) { item ->
-                            SpaceThumbnail(item = item, onClick = { opened = item })
+                            SpaceThumbnail(
+                                item = item,
+                                selected = if (selection.active) item.id in selection.keys else null,
+                                onClick = { if (selection.active) selection.toggle(item.id) else opened = item },
+                                onLongClick = { selection.toggle(item.id) },
+                            )
                         }
                     }
                 }
@@ -374,6 +405,23 @@ fun SpaceScreen(
         }
     }
 
+    if (confirmRemoveSelected) {
+        val removable = selectedItems.count { it.canRemove }
+        AlertDialog(
+            onDismissRequest = { confirmRemoveSelected = false },
+            title = { Text(countPluralResource(R.plurals.selection_remove_from_group_title, removable, removable)) },
+            text = { Text(stringResource(R.string.spaces_remove_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveSelected = false
+                    viewModel.removeAll(selectedItems)
+                    selection.clear()
+                }) { Text(stringResource(R.string.common_remove), color = IrisDanger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemoveSelected = false }) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },
@@ -391,8 +439,9 @@ fun SpaceScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SpaceThumbnail(item: SpaceItem, onClick: () -> Unit) {
+private fun SpaceThumbnail(item: SpaceItem, selected: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val apiClient = (LocalContext.current.applicationContext as IrisApplication).apiClient
     Box(
         modifier = Modifier
@@ -400,7 +449,7 @@ private fun SpaceThumbnail(item: SpaceItem, onClick: () -> Unit) {
             .aspectRatio(1f)
             .clip(RoundedCornerShape(8.dp))
             .background(IrisSurface)
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         AsyncImage(
             model = apiClient.resolveThumbnailUrl(item.thumbnailUrl),
@@ -414,6 +463,7 @@ private fun SpaceThumbnail(item: SpaceItem, onClick: () -> Unit) {
                 modifier = Modifier.align(Alignment.Center).size(32.dp),
             )
         }
+        selected?.let { SelectionMark(it, Modifier.align(Alignment.TopEnd)) }
     }
 }
 

@@ -11,6 +11,7 @@ import com.iris.app.data.model.SpaceMember
 import com.iris.app.data.model.SpaceSummary
 import com.iris.app.data.repository.IrisRepository
 import com.iris.app.ui.state.LatestJob
+import com.iris.app.ui.text.appPlural
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -275,6 +276,52 @@ class SpaceViewModel(
                         showNotice(e.localizedMessage ?: appString(R.string.spaces_error_remove))
                     }
                 }
+        }
+    }
+
+    /** Saves several shared items to one's own library, then says how it went in one notice. */
+    fun saveAllToLibrary(items: List<SpaceItem>) {
+        val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            var saved = 0
+            var failed = 0
+            for (item in items) {
+                repository.saveSpaceItem(spaceId, item.id)
+                    .onSuccess { saved++ }
+                    .onFailure { failed++ }
+            }
+            if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@launch
+            showNotice(
+                listOfNotNull(
+                    saved.takeIf { it > 0 }?.let { appPlural(R.plurals.selection_saved_to_library, it, it) },
+                    failed.takeIf { it > 0 }?.let { appPlural(R.plurals.selection_save_failed, it, it) },
+                ).joinToString("; ")
+            )
+        }
+    }
+
+    /** Takes several items out of the group, for everyone; only those this account may remove. */
+    fun removeAll(items: List<SpaceItem>) {
+        val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
+        val removable = items.filter { it.canRemove }
+        if (removable.isEmpty()) return
+        viewModelScope.launch {
+            val removed = mutableSetOf<Int>()
+            var failed = 0
+            for (item in removable) {
+                repository.removeSpaceItem(spaceId, item.id)
+                    .onSuccess { removed += item.id }
+                    .onFailure { failed++ }
+            }
+            if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@launch
+            _uiState.update { state -> state.copy(items = state.items.filterNot { it.id in removed }) }
+            showNotice(
+                listOfNotNull(
+                    removed.size.takeIf { it > 0 }?.let { appPlural(R.plurals.selection_removed_from_group, it, it) },
+                    failed.takeIf { it > 0 }?.let { appPlural(R.plurals.selection_remove_failed, it, it) },
+                ).joinToString("; ")
+            )
         }
     }
 

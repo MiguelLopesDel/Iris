@@ -105,6 +105,12 @@ class IrisRepository(
         return dbHelper.getAllJobs(expectedAccountIdentity)
     }
 
+    /** The phone's media recognized apart from the backup; see [com.iris.app.data.sync.MediaRecognizer]. */
+    suspend fun getRecognizedMedia(): List<com.iris.app.data.model.RecognizedMedia> {
+        val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()
+        return dbHelper.getRecognizedMedia(accountKey)
+    }
+
     /** Newest jobs only: the screen shows a window, never the whole queue. */
     suspend fun getRecentUploadJobs(limit: Int): List<LocalUploadJob> {
         val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()
@@ -283,6 +289,16 @@ class IrisRepository(
 
     suspend fun setCollectionCover(collectionId: Int, dbId: Int): Result<Unit> = runCatchingCancellable {
         apiClient.apiService.setCollectionCover(collectionId, dbId)
+        Unit
+    }
+
+    /** Adds items to one of the person's albums; how many were not in it yet. */
+    suspend fun addToCollection(collectionId: Int, dbIds: List<Int>): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.addCollectionMembers(collectionId, dbIds.joinToString(",")).added
+    }
+
+    suspend fun removeFromCollection(collectionId: Int, dbIds: List<Int>): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.removeCollectionMembers(collectionId, dbIds.joinToString(","))
         Unit
     }
 

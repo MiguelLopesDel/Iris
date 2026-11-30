@@ -54,6 +54,7 @@ class UploadDatabaseHelper(
         createSyncCursorsTable(db)
         createSyncRunsTable(db)
         createScanStateTable(db)
+        createRecognizedMediaTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -166,6 +167,10 @@ class UploadDatabaseHelper(
             // phone set to another language. Store the code instead; other text (a message
             // the server sent) is kept as it is.
             storeLegacyFailuresAsCodes(db)
+        }
+        if (oldVersion < 13) {
+            // Hashes of the phone's media taken only to recognize copies Iris already holds.
+            createRecognizedMediaTable(db)
         }
     }
 
@@ -396,6 +401,8 @@ class UploadDatabaseHelper(
             arrayOf(accountKey)
         )
         db.delete("sync_cursors", "account_key = ?", arrayOf(accountKey))
+        // Another server holds other contents: what this one was found to hold says nothing.
+        db.delete("recognized_media", "account_key = ?", arrayOf(accountKey))
         requeued
     }
 
@@ -580,6 +587,70 @@ class UploadDatabaseHelper(
     }
 
     suspend fun getNextPendingJob(accountKey: String): LocalUploadJob? = claimNextPendingJob(accountKey)
+
+    /** Every photo and video of the phone recognized for [accountKey]; see [RecognizedMedia]. */
+    suspend fun getRecognizedMedia(accountKey: String): List<com.iris.app.data.model.RecognizedMedia> =
+        withContext(Dispatchers.IO) {
+            require(accountKey.isNotBlank()) { "An account key is required to read recognized media" }
+            readableDatabase.rawQuery(
+                "SELECT local_uri, sha256, size, date_modified, generation, on_server, checked_at " +
+                    "FROM recognized_media WHERE account_key = ?",
+                arrayOf(accountKey)
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(
+                            com.iris.app.data.model.RecognizedMedia(
+                                localUri = cursor.getString(0),
+                                sha256 = cursor.getString(1),
+                                fingerprint = com.iris.app.data.sync.MediaFingerprint(
+                                    size = cursor.getLong(2),
+                                    dateModifiedSeconds = if (cursor.isNull(3)) null else cursor.getLong(3),
+                                    generation = cursor.getLong(4),
+                                ),
+                                onServer = cursor.getInt(5) != 0,
+                                checkedAt = cursor.getLong(6),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+    /** Records hashes and what the server answered for them; replaces earlier rows of the same files. */
+    suspend fun saveRecognizedMedia(accountKey: String, items: List<com.iris.app.data.model.RecognizedMedia>) {
+        if (items.isEmpty()) return
+        require(accountKey.isNotBlank()) { "An account key is required to save recognized media" }
+        runInWriteTransaction { db ->
+            for (item in items) {
+                db.insertWithOnConflict(
+                    "recognized_media",
+                    null,
+                    ContentValues().apply {
+                        put("account_key", accountKey)
+                        put("local_uri", item.localUri)
+                        put("sha256", item.sha256.lowercase())
+                        put("size", item.fingerprint.size)
+                        item.fingerprint.dateModifiedSeconds?.let { put("date_modified", it) } ?: putNull("date_modified")
+                        put("generation", item.fingerprint.generation)
+                        put("on_server", if (item.onServer) 1 else 0)
+                        put("checked_at", item.checkedAt)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+        }
+    }
+
+    /** Forgets files no longer on the phone, so the table does not grow forever. */
+    suspend fun forgetRecognizedMedia(accountKey: String, localUris: Collection<String>) {
+        if (localUris.isEmpty()) return
+        runInWriteTransaction { db ->
+            for (uri in localUris) {
+                db.delete("recognized_media", "account_key = ? AND local_uri = ?", arrayOf(accountKey, uri))
+            }
+        }
+    }
 
     suspend fun getAllJobs(accountKey: String): List<LocalUploadJob> = withContext(Dispatchers.IO) {
         require(accountKey.isNotBlank()) { "An account key is required to read upload jobs" }
@@ -847,7 +918,7 @@ class UploadDatabaseHelper(
 
     companion object {
         const val DATABASE_NAME = "iris_sync.db"
-        const val DATABASE_VERSION = 12
+        const val DATABASE_VERSION = 13
         const val SYNC_RUN_HISTORY_LIMIT = 50
         private const val JOB_COLUMNS =
             "SELECT id, local_uri, filename, byte_size, sha256, captured_at, upload_id, next_byte_offset, chunk_size, state, error_message, updated_at, source_id, source_name, source_relative_path, source_volume, source_media_store_id, source_generation, source_media_kind, source_date_modified, previous_sha256, verified_at, source_size, hashed_original, hashed_with_location FROM upload_jobs"
@@ -930,6 +1001,24 @@ class UploadDatabaseHelper(
                     full_verification_started_at INTEGER,
                     last_full_verification_at INTEGER,
                     server_instance_id TEXT
+                )
+                """.trimIndent()
+            )
+        }
+
+        private fun createRecognizedMediaTable(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS recognized_media (
+                    account_key TEXT NOT NULL,
+                    local_uri TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    date_modified INTEGER,
+                    generation INTEGER NOT NULL DEFAULT 0,
+                    on_server INTEGER NOT NULL DEFAULT 0,
+                    checked_at INTEGER NOT NULL,
+                    PRIMARY KEY (account_key, local_uri)
                 )
                 """.trimIndent()
             )
