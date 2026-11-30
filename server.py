@@ -119,7 +119,7 @@ from core.search_engine import (
 from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
-from core.updates import UpdateChecker
+from core.updates import AppReleaseChecker, UpdateChecker
 from core.upload_processing_workers import UploadProcessingWorkers
 from core.users_db import (
     IrisUser,
@@ -149,6 +149,7 @@ from core.web_sessions import web_session_device
 from routers.admin import router as admin_router
 from routers.ai_jobs import router as ai_jobs_router
 from routers.ai_settings import router as ai_settings_router
+from routers.app_release import router as app_release_router
 from routers.auth import router as auth_router
 from routers.backup import BackupRouteOperations
 from routers.backup import router as backup_router
@@ -885,6 +886,8 @@ app.state.multiuser_enabled = _private_server_requested or (
 app.state.setup_required = app.state.multiuser_enabled and not _has_users
 # A legacy single library found here is migrated into the first account.
 app.state.setup_media_root = Path(_MEDIA_ROOT)
+# The newest Android app, asked of GitHub once for every phone of this server.
+app.state.app_release_checker = AppReleaseChecker()
 if app.state.multiuser_enabled:
     try:
         engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "1"))
@@ -1141,6 +1144,7 @@ app.include_router(auth_router)
 app.include_router(sync_router)
 app.include_router(spaces_router)
 app.include_router(admin_router)
+app.include_router(app_release_router)
 app.include_router(pairing_router)
 app.include_router(backup_router)
 app.include_router(records_router)

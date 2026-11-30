@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import com.iris.app.ui.state.LatestJob
+import com.iris.app.data.update.fetchServerRelease
 import java.security.MessageDigest
 
 class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provider {
@@ -114,7 +115,11 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
         instance = this
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
-                synchronized(this@IrisApplication) { startedActivities++ }
+                val cameToForeground = synchronized(this@IrisApplication) { startedActivities++ == 0 }
+                // A release published while the app sat in the background shows up on return.
+                if (cameToForeground && ::appUpdates.isInitialized) {
+                    applicationScope.launch { appUpdates.refresh() }
+                }
             }
 
             override fun onActivityStopped(activity: Activity) {
@@ -130,10 +135,14 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
 
-        // Newer app releases, from GitHub. Only the release build installs them: the
-        // lab and debug builds have another id or signing key.
-        appUpdates = AppUpdates(this, BuildConfig.VERSION_NAME, enabled = BuildConfig.BUILD_TYPE == "release")
-        applicationScope.launch { appUpdates.refresh() }
+        // Newer app releases, from this server (GitHub when it cannot say). Only the
+        // release build installs them: the lab and debug builds have another id or
+        // signing key.
+        appUpdates = AppUpdates(
+            this, BuildConfig.VERSION_NAME, enabled = BuildConfig.BUILD_TYPE == "release",
+            askServer = { fetchServerRelease(apiClient.authenticatedOkHttpClient, apiClient.baseUrl) },
+        )
+        // Checked each time an activity brings the app to the foreground (see above).
 
         credentialsStore = DeviceCredentialsStore(this)
         settingsRepository = ServerSettingsRepository(this)
