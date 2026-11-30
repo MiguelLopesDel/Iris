@@ -55,7 +55,8 @@ import com.iris.app.performance.PerformanceMonitor
 fun MediaCard(
     record: MediaRecord,
     performanceMonitor: PerformanceMonitor? = null,
-    origin: MediaOrigin = MediaOrigin.IRIS_ONLY,
+    /** Where the item lives; null when the screen does not know, and then no badge is shown. */
+    origin: MediaOrigin? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /** Starts selecting several items; null where a screen has no selection. */
@@ -164,7 +165,7 @@ fun MediaCard(
             }
 
             // While selecting, the corner holds the selection mark instead.
-            if (selected == null) {
+            if (selected == null && origin != null) {
                 OriginBadge(
                     origin = origin,
                     modifier = Modifier

@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.rememberMediaOrigins
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
@@ -165,6 +166,7 @@ fun CollectionMediaScreen(
     onBack: () -> Unit,
     onMediaClick: (Int) -> Unit
 ) {
+    val origins = rememberMediaOrigins()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     // The item whose menu ("Usar como capa") is open.
@@ -278,6 +280,7 @@ fun CollectionMediaScreen(
                             MediaCard(
                                 record = record,
                                 performanceMonitor = viewModel.performanceMonitor,
+                                origin = origins?.originOf(record.contentHash),
                                 onClick = { onMediaClick(record.index) },
                                 // Holding a photo of one's own album offers it as the cover.
                                 onLongClick = if (viewModel.canChooseCover && record.dbId != null) {

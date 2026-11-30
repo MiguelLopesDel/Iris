@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.rememberMediaOrigins
 import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
@@ -90,6 +91,7 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     onMediaClick: (Int) -> Unit
 ) {
+    val origins = rememberMediaOrigins()
 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
 
@@ -341,6 +343,7 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                         ) { record ->
                             MediaCard(
                                 record = record,
+                                origin = origins?.originOf(record.contentHash),
                                 onClick = { onMediaClick(record.index) }
                             )
                         }

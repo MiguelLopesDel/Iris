@@ -63,6 +63,7 @@ import com.iris.app.R
 import com.iris.app.data.local.DeviceMediaDetails
 import com.iris.app.data.model.MediaPersonRef
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.rememberMediaOrigins
 import java.util.Locale
 
 /**
@@ -81,6 +82,7 @@ fun MediaDetailsSheet(
     onMediaClick: (Int) -> Unit,
     onSearchText: (String) -> Unit,
 ) {
+    val origins = rememberMediaOrigins()
     val record = state.record ?: return
     val curated = state.metadata?.curated
     val full = state.metadata?.full
@@ -154,7 +156,7 @@ fun MediaDetailsSheet(
                     ) {
                         state.similarRecords.take(12).forEach { similar ->
                             Box(modifier = Modifier.width(110.dp)) {
-                                MediaCard(record = similar, onClick = { onMediaClick(similar.index) })
+                                MediaCard(record = similar, origin = origins?.originOf(similar.contentHash), onClick = { onMediaClick(similar.index) })
                             }
                         }
                     }

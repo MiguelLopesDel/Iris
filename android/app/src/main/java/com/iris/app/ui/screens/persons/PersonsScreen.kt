@@ -56,6 +56,7 @@ import com.iris.app.IrisApplication
 import com.iris.app.R
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.MediaCard
+import com.iris.app.ui.components.rememberMediaOrigins
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
 import com.iris.app.ui.theme.IrisSurface
@@ -231,6 +232,7 @@ fun PersonMediaScreen(
     onBack: () -> Unit,
     onMediaClick: (Int) -> Unit
 ) {
+    val origins = rememberMediaOrigins()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -316,6 +318,7 @@ fun PersonMediaScreen(
                     ) { record ->
                         MediaCard(
                             record = record,
+                            origin = origins?.originOf(record.contentHash),
                             onClick = { onMediaClick(record.index) }
                         )
                     }
