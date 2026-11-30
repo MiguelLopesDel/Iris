@@ -122,6 +122,7 @@ fun GalleryScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val appUpdates = remember { IrisApplication.instance.appUpdates }
     val appUpdate by appUpdates.available.collectAsStateWithLifecycle()
+    val updateScope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val signedOutText = signedOutMessage(uiState.serverReplaced, uiState.serverNeedsSetup)
     // While the server waits for its first account, notice it being created
@@ -349,7 +350,11 @@ fun GalleryScreen(
 
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
-                onRefresh = { viewModel.refresh() },
+                onRefresh = {
+                    viewModel.refresh()
+                    // Pulling to refresh also asks GitHub for a newer app at once.
+                    updateScope.launch { appUpdates.refresh(force = true) }
+                },
                 modifier = Modifier.fillMaxSize()
             ) {
                 when {

@@ -65,8 +65,34 @@ fun parseLatestRelease(json: String): AppRelease? {
 private fun JsonObject.flag(key: String) = this[key]?.jsonPrimitive?.booleanOrNull == true
 private fun JsonObject.text(key: String) = this[key]?.jsonPrimitive?.contentOrNull
 
+/** GitHub's answer about the latest release. */
+sealed interface LatestRelease {
+    data class Found(val release: AppRelease, val etag: String?) : LatestRelease
+    /** The same as when [etag] was given; a 304 does not count against the rate limit. */
+    data object Unchanged : LatestRelease
+    /** Offline, rate-limited, or no installable release. */
+    data object Unavailable : LatestRelease
+}
+
+fun fetchLatestRelease(client: OkHttpClient, url: String, etag: String?): LatestRelease = runCatching {
+    val request = Request.Builder().url(url)
+        .header("Accept", "application/vnd.github+json")
+        .apply { etag?.let { header("If-None-Match", it) } }
+        .build()
+    client.newCall(request).execute().use { response ->
+        when {
+            response.code == 304 -> LatestRelease.Unchanged
+            !response.isSuccessful -> LatestRelease.Unavailable
+            else -> response.body?.string()?.let(::parseLatestRelease)
+                ?.let { LatestRelease.Found(it, response.header("ETag")) }
+                ?: LatestRelease.Unavailable
+        }
+    }
+}.getOrDefault(LatestRelease.Unavailable)
+
 /**
- * Checks GitHub for a newer app at most every [interval] ms and remembers the answer,
+ * Checks GitHub for a newer app each time the app comes to the foreground, at most
+ * every [interval] ms, and remembers the answer,
  * so a launch without network still shows a release found earlier. Only release
  * builds check: lab and debug builds have another id or signing key, and the
  * release APK cannot replace them.
@@ -77,7 +103,9 @@ class AppUpdates(
     private val enabled: Boolean,
     private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build(),
     private val clock: () -> Long = System::currentTimeMillis,
-    private val interval: Long = 12 * 60 * 60 * 1000L,
+    // GitHub allows 60 unauthenticated requests an hour per address; a 304 answer
+    // to If-None-Match does not count, so frequent checks cost nothing.
+    private val interval: Long = 15 * 60 * 1000L,
     private val latestUrl: String = LATEST_RELEASE_URL,
 ) {
     private val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
@@ -98,16 +126,20 @@ class AppUpdates(
         if (!enabled) return
         val last = prefs.getLong(KEY_CHECKED_AT, 0L)
         if (!force && clock() - last < interval) return
-        val release = withContext(Dispatchers.IO) {
-            runCatching {
-                val request = Request.Builder().url(latestUrl)
-                    .header("Accept", "application/vnd.github+json")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) response.body?.string()?.let(::parseLatestRelease) else null
-                }
-            }.getOrNull()
-        } ?: return // offline or rate-limited: try again on a later launch
+        val answer = withContext(Dispatchers.IO) {
+            fetchLatestRelease(client, latestUrl, prefs.getString(KEY_ETAG, null))
+        }
+        val release = when (answer) {
+            // Unchanged since the last answer: the remembered release still holds.
+            LatestRelease.Unchanged -> {
+                prefs.edit().putLong(KEY_CHECKED_AT, clock()).apply()
+                return
+            }
+            LatestRelease.Unavailable -> return // offline or rate-limited: try again later
+            is LatestRelease.Found -> answer.release.also {
+                prefs.edit().putString(KEY_ETAG, answer.etag).apply()
+            }
+        }
         prefs.edit()
             .putLong(KEY_CHECKED_AT, clock())
             .putString(KEY_VERSION, release.version)
@@ -164,5 +196,6 @@ class AppUpdates(
         private const val KEY_VERSION = "latest_version"
         private const val KEY_URL = "latest_apk_url"
         private const val KEY_DISMISSED = "dismissed_version"
+        private const val KEY_ETAG = "latest_etag"
     }
 }
