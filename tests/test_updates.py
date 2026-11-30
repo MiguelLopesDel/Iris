@@ -139,3 +139,85 @@ def test_other_accounts_cannot_see_or_trigger_updates(tmp_path: Path):
     assert client.get("/api/admin/update").status_code == 403
     assert client.post("/api/admin/update/apply").status_code == 403
     assert not (tmp_path / updates.UPDATER_DIR / updates.REQUEST_FILE).exists()
+
+
+# -- the newest Android app, asked once for every phone ----------------------------
+
+
+def _github_release(tag: str = "v0.14.0", *, apk: bool = True, **flags) -> dict:
+    assets = [{"name": "iris-0.14.0-mapping.txt", "browser_download_url": "https://example.com/m"}]
+    if apk:
+        assets.append({"name": "iris-0.14.0.apk", "browser_download_url": "https://example.com/iris.apk"})
+    return {"tag_name": tag, "assets": assets, **flags}
+
+
+def test_only_a_stable_release_with_an_https_apk_is_offered():
+    assert updates.parse_app_release(_github_release()) == updates.AppRelease(
+        "0.14.0", "https://example.com/iris.apk"
+    )
+    assert updates.parse_app_release(_github_release(apk=False)) is None
+    assert updates.parse_app_release(_github_release(prerelease=True)) is None
+    assert updates.parse_app_release(_github_release("v1.0.0-rc.1")) is None
+    insecure = {"tag_name": "v0.14.0", "assets": [{"name": "a.apk", "browser_download_url": "http://x/a.apk"}]}
+    assert updates.parse_app_release(insecure) is None
+
+
+def test_phones_share_one_question_to_github_and_repeat_it_with_the_etag():
+    now = [0.0]
+    asked: list[str | None] = []
+
+    def fetch(_repo, etag):
+        asked.append(etag)
+        return (None, etag) if etag else (_github_release(), '"e1"')
+
+    checker = updates.AppReleaseChecker(fetch=fetch, clock=lambda: now[0], enabled=True, every=900)
+    for _ in range(50):  # every phone opening the app within the interval
+        assert checker.latest().version == "0.14.0"
+    now[0] = 901
+    assert checker.latest().version == "0.14.0"  # a 304 keeps the answer
+
+    assert asked == [None, '"e1"']
+
+
+def test_a_release_whose_apk_is_not_attached_yet_is_asked_for_again_in_full():
+    now = [0.0]
+    answers = iter([(_github_release(apk=False), '"no-apk"'), (_github_release(), '"e2"')])
+    asked: list[str | None] = []
+
+    def fetch(_repo, etag):
+        asked.append(etag)
+        return next(answers)
+
+    checker = updates.AppReleaseChecker(fetch=fetch, clock=lambda: now[0], enabled=True, every=900)
+    assert checker.latest() is None
+    now[0] = 901
+    assert checker.latest().version == "0.14.0"
+    assert asked == [None, None]
+
+
+def test_a_failed_question_keeps_the_last_app_release():
+    now = [0.0]
+    calls = iter([(_github_release(), '"e"')])
+
+    def fetch(_repo, _etag):
+        return next(calls)  # the second call raises StopIteration, like a network error
+
+    checker = updates.AppReleaseChecker(fetch=fetch, clock=lambda: now[0], enabled=True, every=900)
+    checker.latest()
+    now[0] = 901
+    assert checker.latest().version == "0.14.0"
+
+
+def test_signed_in_phones_read_the_app_release_from_the_server():
+    from routers.app_release import router
+
+    app = FastAPI()
+    app.state.app_release_checker = updates.AppReleaseChecker(
+        fetch=lambda _repo, _etag: (_github_release(), None), enabled=True
+    )
+    app.include_router(router)
+    body = TestClient(app).get("/api/app/latest-release").json()
+    assert body == {"version": "0.14.0", "apk_url": "https://example.com/iris.apk"}
+
+    app.state.app_release_checker = updates.AppReleaseChecker(enabled=False)
+    assert TestClient(app).get("/api/app/latest-release").json() == {"version": None, "apk_url": None}

@@ -25,6 +25,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib import error as urlerror
 from urllib import request as urlrequest
 
 logger = logging.getLogger("iris.updates")
@@ -209,3 +210,106 @@ def request_update(data_dir: Path, *, requested_by: str, clock: Callable[[], flo
 def info_dict(checker: UpdateChecker, data_dir: Path) -> dict:
     state = updater_state(data_dir)
     return {**asdict(checker.info()), "updater": asdict(state)}
+
+
+# -- the newest Android app, for the phones of this server -----------------------
+#
+# Each phone asking GitHub itself shares GitHub's limit of 60 unauthenticated
+# requests an hour per address with everyone behind the same IP (a home
+# network, a carrier's NAT). The server asks once for all of them.
+
+APP_RELEASE_EVERY_SECONDS = 15 * 60
+_APP_RELEASE_TIMEOUT_SECONDS = 5
+
+
+@dataclass(frozen=True)
+class AppRelease:
+    version: str
+    apk_url: str
+
+
+def parse_app_release(payload: object) -> AppRelease | None:
+    """The installable APK of GitHub's latest release, or None.
+
+    A draft, a pre-release, a tag other than ``vX.Y.Z``, or a release whose APK is
+    missing (the signing workflow attaches it minutes later) or not on HTTPS is
+    not offered.
+    """
+    if not isinstance(payload, dict) or payload.get("draft") or payload.get("prerelease"):
+        return None
+    tag = str(payload.get("tag_name") or "")
+    if parse_version(tag) is None:
+        return None
+    for asset in payload.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        name, url = str(asset.get("name") or ""), str(asset.get("browser_download_url") or "")
+        if name.endswith(".apk") and url.startswith("https://"):
+            return AppRelease(version=tag.removeprefix("v"), apk_url=url)
+    return None
+
+
+def fetch_latest_release(
+    repository: str, etag: str | None, *, opener: Callable[..., object] = urlrequest.urlopen
+) -> tuple[object | None, str | None]:
+    """GitHub's latest release and its ETag; ``(None, etag)`` when unchanged (304)."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "iris-update-check"}
+    if etag:
+        headers["If-None-Match"] = etag
+    req = urlrequest.Request(f"https://api.github.com/repos/{repository}/releases/latest", headers=headers)
+    try:
+        with opener(req, timeout=_APP_RELEASE_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
+            return json.loads(response.read().decode("utf-8")), response.headers.get("ETag")
+    except urlerror.HTTPError as exc:
+        if exc.code == 304:
+            return None, etag
+        raise
+
+
+class AppReleaseChecker:
+    """The newest app release, asked of GitHub when a phone wants it and the
+    last answer is older than :data:`APP_RELEASE_EVERY_SECONDS`.
+
+    A repeated question carries the last ETag: GitHub answers 304 without
+    counting it. A failure keeps the previous answer.
+    """
+
+    def __init__(
+        self,
+        *,
+        repository: str | None = None,
+        fetch: Callable[[str, str | None], tuple[object | None, str | None]] = fetch_latest_release,
+        clock: Callable[[], float] = time.monotonic,
+        enabled: bool | None = None,
+        every: float = APP_RELEASE_EVERY_SECONDS,
+    ) -> None:
+        self.repository = repository or os.environ.get("IRIS_UPDATE_REPOSITORY", DEFAULT_REPOSITORY)
+        self.enabled = checks_enabled() if enabled is None else enabled
+        self._fetch, self._clock, self._every = fetch, clock, every
+        self._lock = threading.Lock()
+        self._release: AppRelease | None = None
+        self._etag: str | None = None
+        self._checked_at: float | None = None
+
+    def latest(self) -> AppRelease | None:
+        if not self.enabled:
+            return None
+        with self._lock:
+            now = self._clock()
+            if self._checked_at is not None and now - self._checked_at < self._every:
+                return self._release
+            self._checked_at = now
+            try:
+                payload, etag = self._fetch(self.repository, self._etag)
+            except Exception as exc:  # network down, rate limit, bad JSON: keep the last answer
+                logger.info("app_release_check_failed error_type=%s", type(exc).__name__)
+                return self._release
+            if payload is not None:
+                release = parse_app_release(payload)
+                if release is not None:
+                    self._release = release
+                    self._etag = etag
+                else:
+                    # No APK yet: keep no ETag, so the next question sees it once attached.
+                    self._etag = None
+            return self._release

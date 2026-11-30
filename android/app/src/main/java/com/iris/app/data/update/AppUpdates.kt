@@ -91,7 +91,26 @@ fun fetchLatestRelease(client: OkHttpClient, url: String, etag: String?): Latest
 }.getOrDefault(LatestRelease.Unavailable)
 
 /**
- * Checks GitHub for a newer app each time the app comes to the foreground, at most
+ * The newest app as this phone's Iris server knows it (`GET /api/app/latest-release`).
+ * The server asks GitHub once for all its phones; asking GitHub from each phone
+ * shares GitHub's per-address limit with everyone behind the same IP.
+ * [LatestRelease.Unavailable] when the server is unreachable, older, signed out
+ * of, or knows no release: the caller then asks GitHub itself.
+ */
+fun fetchServerRelease(client: OkHttpClient, baseUrl: String): LatestRelease = runCatching {
+    val request = Request.Builder().url("${baseUrl.removeSuffix("/")}/api/app/latest-release").build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) return@use LatestRelease.Unavailable
+        val body = Json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
+        val version = body.text("version")?.takeIf { parseVersion(it) != null }
+        val apkUrl = body.text("apk_url")?.takeIf { it.startsWith("https://") }
+        if (version != null && apkUrl != null) LatestRelease.Found(AppRelease(version, apkUrl), etag = null)
+        else LatestRelease.Unavailable
+    }
+}.getOrDefault(LatestRelease.Unavailable)
+
+/**
+ * Checks for a newer app (its server first, GitHub otherwise) each time the app comes to the foreground, at most
  * every [interval] ms, and remembers the answer,
  * so a launch without network still shows a release found earlier. Only release
  * builds check: lab and debug builds have another id or signing key, and the
@@ -107,6 +126,8 @@ class AppUpdates(
     // to If-None-Match does not count, so frequent checks cost nothing.
     private val interval: Long = 15 * 60 * 1000L,
     private val latestUrl: String = LATEST_RELEASE_URL,
+    /** Asks this phone's Iris server; see [fetchServerRelease]. */
+    private val askServer: () -> LatestRelease = { LatestRelease.Unavailable },
 ) {
     private val prefs = context.getSharedPreferences("app_updates", Context.MODE_PRIVATE)
     private val _available = MutableStateFlow(remembered())
@@ -127,7 +148,8 @@ class AppUpdates(
         val last = prefs.getLong(KEY_CHECKED_AT, 0L)
         if (!force && clock() - last < interval) return
         val answer = withContext(Dispatchers.IO) {
-            fetchLatestRelease(client, latestUrl, prefs.getString(KEY_ETAG, null))
+            askServer().takeIf { it is LatestRelease.Found }
+                ?: fetchLatestRelease(client, latestUrl, prefs.getString(KEY_ETAG, null))
         }
         val release = when (answer) {
             // Unchanged since the last answer: the remembered release still holds.
@@ -137,7 +159,8 @@ class AppUpdates(
             }
             LatestRelease.Unavailable -> return // offline or rate-limited: try again later
             is LatestRelease.Found -> answer.release.also {
-                prefs.edit().putString(KEY_ETAG, answer.etag).apply()
+                // The server's answer carries none; GitHub's ETag stays for the next fallback.
+                answer.etag?.let { prefs.edit().putString(KEY_ETAG, it).apply() }
             }
         }
         prefs.edit()

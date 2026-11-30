@@ -90,4 +90,28 @@ class AppUpdatesTest {
             github.shutdown()
         }
     }
+
+    @Test
+    fun `the server's answer names the release, and anything else sends the app to GitHub`() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""{"version": "0.14.0", "apk_url": "https://example.com/iris.apk"}"""))
+            server.enqueue(MockResponse().setBody("""{"version": null, "apk_url": null}"""))
+            server.enqueue(MockResponse().setResponseCode(401))
+            server.enqueue(MockResponse().setResponseCode(404)) // a server older than the route
+            server.enqueue(MockResponse().setBody("""{"version": "0.14.0", "apk_url": "http://example.com/iris.apk"}"""))
+            val base = server.url("/").toString()
+            val client = OkHttpClient()
+
+            assertEquals(
+                LatestRelease.Found(AppRelease("0.14.0", "https://example.com/iris.apk"), etag = null),
+                fetchServerRelease(client, base),
+            )
+            repeat(4) { assertEquals(LatestRelease.Unavailable, fetchServerRelease(client, base)) }
+            assertEquals("/api/app/latest-release", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
