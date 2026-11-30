@@ -76,11 +76,8 @@ from core.api_models import (
     ImportStatusOut,
     ImportSuggestionsOut,
     OkOut,
-    SearchResponseOut,
     ServerInfoOut,
-    SourceSearchResponseOut,
     TrashOut,
-    UploadSearchResponseOut,
 )
 from core.auth import load_or_create_secret
 from core.backend import create_backend
@@ -106,7 +103,7 @@ from core.search_engine import (
     media_kind,
     media_type_extensions,
 )
-from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
+from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
 from core.updates import AppReleaseChecker, UpdateChecker
@@ -153,6 +150,8 @@ from routers.persons import router as persons_router
 from routers.records import RecordRouteOperations
 from routers.records import filter_ids as _filter_ids
 from routers.records import router as records_router
+from routers.search import SearchRouteOperations
+from routers.search import router as search_router
 from routers.setup import router as setup_router
 from routers.spaces import router as spaces_router
 from routers.sync import router as sync_router
@@ -191,12 +190,6 @@ _SYNC_AI_PROCESSING = os.environ.get("IRIS_SYNC_AI_PROCESSING", "0").lower() not
     "off",
 }
 _USERS_DB = _DATA_DIR / "users.db"
-
-
-def _require_search_model() -> None:
-    """Return a clear API error when semantic features were intentionally disabled."""
-    if not _LOAD_MODEL:
-        raise HTTPException(409, "Semantic search is disabled because IRIS_LOAD_MODEL=0")
 
 
 def _positive_env_int(name: str, default: int) -> int:
@@ -599,12 +592,6 @@ def _require_admin() -> IrisUser | None:
     if user is None or not user.is_admin:
         raise HTTPException(403, "Apenas administradores podem executar esta ação")
     return user
-
-
-async def _run_search(callable_: Any, *args: Any) -> Any:
-    """Run blocking model/FAISS work away from FastAPI's event-loop thread."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_search_executor, callable_, *args)
 
 
 def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
@@ -1181,6 +1168,7 @@ app.include_router(ai_settings_router)
 app.include_router(collections_router)
 app.include_router(concepts_router)
 app.include_router(persons_router)
+app.include_router(search_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -1536,55 +1524,6 @@ def _guess_mime(path: str) -> str:
         ".webp": "image/webp",
         ".gif": "image/gif",
     }.get(ext, "application/octet-stream")
-
-
-def _group_search_results(
-    results: list[SearchResult],
-    similarity_threshold: float,
-) -> list[list[SearchResult]]:
-    if not results:
-        return []
-    backend = _get_backend()
-    embeddings: list[np.ndarray] = []
-    valid_results: list[SearchResult] = []
-    for result in results:
-        record = backend.get_record(result.index)
-        if record is None or record.embedding is None:
-            continue
-        vector = np.asarray(record.embedding, dtype=np.float32).reshape(-1)
-        norm = float(np.linalg.norm(vector))
-        if norm <= 0:
-            continue
-        embeddings.append(vector / norm)
-        valid_results.append(result)
-    if not valid_results:
-        return [[result] for result in results]
-
-    parents = list(range(len(valid_results)))
-
-    def find(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    def union(left: int, right: int) -> None:
-        root_left = find(left)
-        root_right = find(right)
-        if root_left != root_right:
-            parents[root_right] = root_left
-
-    matrix = np.stack(embeddings)
-    similarities = matrix @ matrix.T
-    for left in range(len(valid_results)):
-        for right in range(left + 1, len(valid_results)):
-            if float(similarities[left, right]) >= similarity_threshold:
-                union(left, right)
-
-    grouped: dict[int, list[SearchResult]] = {}
-    for position, result in enumerate(valid_results):
-        grouped.setdefault(find(position), []).append(result)
-    return list(grouped.values())
 
 
 def _set_import_progress(done: int, total: int, current: str) -> None:
@@ -2673,279 +2612,16 @@ app.state.person_route_operations = PersonRouteOperations(
     results_to_json=_results_to_json,
     import_db=_import_db,
 )
-
-
-# ── Search ────────────────────────────────────────────────────────────────────
-
-
-def _filename_match_score(record: IndexRecord, query: str) -> float:
-    normalized_query = normalize_text(query)
-    normalized_name = normalize_text(Path(record.arquivo).name)
-    normalized_stem = normalize_text(Path(record.arquivo).stem)
-    if not normalized_query:
-        return 0.0
-    if normalized_name == normalized_query or normalized_stem == normalized_query:
-        return 1.0
-    if normalized_query in normalized_name:
-        return 0.85
-    words = [word for word in normalized_query.split() if word]
-    if not words:
-        return 0.0
-    matched = sum(1 for word in words if word in normalized_name)
-    return (matched / len(words)) * 0.7
-
-
-def _record_to_search_result(record: IndexRecord, score: float, kind: str) -> SearchResult:
-    return SearchResult(
-        score=score,
-        index=record.index,
-        arquivo=record.arquivo,
-        caminho=record.caminho,
-        resolved_path=record.resolved_path,
-        texto_extraido=record.texto_extraido,
-        descricao_ia=record.descricao_ia,
-        tags=record.tags,
-        embedding=record.embedding,
-        score_details={"filename": score, "kind": kind},
-    )
-
-
-@app.get("/api/search", response_model=SearchResponseOut)
-async def search_text(
-    q: str = Query(...),
-    top_k: int = Query(50),
-    threshold: float = Query(0.15),
-    balance: float = Query(0.5),
-    text_bonus: float = Query(1.0),
-    lexical_weight: float = Query(0.25),
-    translate: bool = Query(True),
-    media_type: str = Query("all"),
-    collection_ids: str = Query(""),
-    concept_ids: str = Query(""),
-    date_from: str = Query("", description="YYYY-MM-DD, inclusive"),
-    date_to: str = Query("", description="YYYY-MM-DD, inclusive"),
-    location: str = Query(""),
-    source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
-    person_id: int = Query(0),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.text"):
-        allowed = await _filter_ids(backend, date_from, date_to, location, source, person_id)
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            translate=translate,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        options.allowed_db_ids = allowed
-        results = await _run_search(backend.search_text, q.strip(), options)
-        return {
-            "query": q,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/filename", response_model=SearchResponseOut)
-async def search_filename(
-    q: str = Query(...),
-    top_k: int = Query(50, ge=1, le=500),
-    media_type: str = Query("all"),
-    collection_ids: str = Query(""),
-    concept_ids: str = Query(""),
-    date_from: str = Query(""),
-    date_to: str = Query(""),
-    location: str = Query(""),
-    source: str = Query(""),
-    person_id: int = Query(0),
-):
-    backend = _get_backend()
-    with trace("api.search.filename"):
-        allowed_ids = await _filter_ids(backend, date_from, date_to, location, source, person_id)
-        query = q.strip()
-        options = _options_from_params(
-            top_k=top_k,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        # Filename search necessarily inspects every filename.  Keep this
-        # separate from gallery filtering, whose compact cache stores positions
-        # rather than records.
-        records = list(backend.get_all_records())
-        allowed_extensions = media_type_extensions(options.media_type)
-        if allowed_extensions is not None:
-            records = [
-                record
-                for record in records
-                if os.path.splitext(record.arquivo)[1].lower() in allowed_extensions
-            ]
-        if options.collection_ids:
-            allowed = backend.get_collection_db_ids(options.collection_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if options.concept_ids:
-            allowed = backend.get_concept_db_ids(options.concept_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if allowed_ids is not None:
-            records = [record for record in records if record.db_id in allowed_ids]
-        scored = [
-            (score, record)
-            for record in records
-            if (score := _filename_match_score(record, query)) > 0
-        ]
-        scored.sort(key=lambda item: (-item[0], item[1].arquivo.lower(), item[1].db_id))
-        results = [
-            _record_to_search_result(record, score, "filename")
-            for score, record in scored[: options.top_k]
-        ]
-        return {
-            "query": q,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.post("/api/search/image", response_model=UploadSearchResponseOut)
-async def search_image(
-    file: Annotated[UploadFile, File()],
-    top_k: int = Form(50),
-    threshold: float = Form(0.15),
-    balance: float = Form(0.5),
-    text_bonus: float = Form(1.0),
-    lexical_weight: float = Form(0.25),
-    media_type: str = Form("all"),
-    collection_ids: str = Form(""),
-    concept_ids: str = Form(""),
-    group_results: bool = Form(False),
-    group_threshold: float = Form(0.90),
-    show_singletons: bool = Form(True),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.image"):
-        img = await run_in_threadpool(_open_uploaded_image, file)
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        results = await _run_search(backend.search_image, img, options)
-        response = {
-            "filename": file.filename,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-        if group_results:
-            groups = _group_search_results(results, max(-1.0, min(group_threshold, 1.0)))
-            if not show_singletons:
-                groups = [group for group in groups if len(group) > 1]
-            response["groups"] = [await _results_to_json(group) for group in groups]
-        return response
-
-
-@app.post("/api/search/face", response_model=UploadSearchResponseOut)
-async def search_face(
-    file: Annotated[UploadFile, File()],
-    top_k: int = Form(50),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face"):
-        img = await run_in_threadpool(_open_uploaded_image, file)
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = await run_in_threadpool(
-            backend.search_face, img, max(1, min(top_k, _MAX_SEARCH_TOP_K))
-        )
-        if results is None:
-            raise HTTPException(422, "Nenhum rosto detectado na imagem enviada.")
-        return {
-            "filename": file.filename,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/face/by-record/{idx}", response_model=SourceSearchResponseOut)
-async def search_face_by_record(idx: int, top_k: int = Query(50)):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face.by_record"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_record(idx, max(1, min(top_k, _MAX_SEARCH_TOP_K)))
-        if results is None:
-            raise HTTPException(422, "Nenhum rosto detectado nesta mídia.")
-        return {
-            "source_index": idx,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/face/by-face/{face_id}", response_model=SourceSearchResponseOut)
-async def search_face_by_face(face_id: int, top_k: int = Query(50)):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face.by_face"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_face(face_id, max(1, min(top_k, _MAX_SEARCH_TOP_K)))
-        return {
-            "source_face": face_id,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/similar/{idx}", response_model=SourceSearchResponseOut)
-async def search_similar(
-    idx: int,
-    top_k: int = Query(50),
-    threshold: float = Query(0.15),
-    balance: float = Query(0.5),
-    text_bonus: float = Query(1.0),
-    lexical_weight: float = Query(0.25),
-    media_type: str = Query("all"),
-):
-    backend = _get_backend()
-    with trace("api.search.similar"):
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            media_type=media_type,
-        )
-        results = await _run_search(backend.search_similar, idx, options)
-        return {
-            "source_index": idx,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/random", response_model=SearchResponseOut)
-async def search_random(n: int = Query(20, ge=1, le=100)):
-    backend = _get_backend()
-    with trace("api.search.random"):
-        results = backend.random_results(n)
-        return {
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
+app.state.search_route_operations = SearchRouteOperations(
+    get_backend=_get_backend,
+    load_model=_LOAD_MODEL,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+    open_uploaded_image=_open_uploaded_image,
+    options_from_params=_options_from_params,
+    results_to_json=_results_to_json,
+    filter_ids=_filter_ids,
+    search_executor=_search_executor,
+)
 
 
 # ── Web enrichment ───────────────────────────────────────────────────────────
