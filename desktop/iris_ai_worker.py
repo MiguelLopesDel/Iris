@@ -59,6 +59,7 @@ PAUSED = {
     "computer": "Este computador está pausado no servidor: nenhuma foto nova até ser retomado.",
     "not_accepted": "O administrador deste servidor não aceita resultados de computadores das próprias pessoas.",
     "consent_off": "A análise por IA está desligada na sua conta: ligue em Privacidade e IA para processar suas fotos.",
+    "hours": "Fora do horário escolhido no Iris para este computador: volta sozinho no horário.",
 }
 
 BATCH = 16
@@ -326,11 +327,15 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
               only: str = "",
               process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch,
               process_faces_only: Callable[[list[Path], Path], dict[str, dict]] = process_faces,
+              progress: Callable[..., None] | None = None,
               ) -> dict[str, int]:
     """Claim and process batches until the queue is empty or ``limit`` items were handled.
 
     ``only`` narrows a trial during a model change: "new" takes items with no
     AI at all, "processed" items that already have it (comparable side by side).
+
+    ``progress(state=..., done=..., failed=..., queue=..., paused=...)`` follows
+    it, for the Iris page ("working", then "idle" or "paused").
 
     The models run here, on the calling thread; talking to the server does not
     wait for them. While a batch is processed, the next one is claimed and
@@ -437,6 +442,9 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 fail(job, body.get("detail") or f"HTTP {status}")
         with lock:
             handled = totals["done"] + totals["failed"]
+        if progress is not None:
+            progress(state="working", done=totals["done"], failed=totals["failed"],
+                     queue=max(0, current.queue - len(current.jobs)), paused="")
         goal = f"/{limit}" if limit else ""
         log(f"{len(current.jobs)} item(ns): baixar {current.seconds:.0f}s · IA {ai_seconds:.0f}s"
             f" · enviar {time.monotonic() - started:.0f}s · {handled}{goal} nesta execução"
@@ -501,6 +509,10 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             _apply_server_options(current.body.get("options") or {})
             if not current.jobs and current.body.get("paused"):
                 log(PAUSED.get(current.body["paused"], "Processamento pausado no servidor."))
+            if progress is not None:
+                progress(state="paused" if current.body.get("paused") else "idle",
+                         done=totals["done"], failed=totals["failed"],
+                         queue=int(current.body.get("pending", 0)), paused=current.body.get("paused") or "")
             settle()
             if flushing is not None:
                 flushing.result()
@@ -515,11 +527,18 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 # ── Commands ────────────────────────────────────────────────────────────────
 
 
+def worker_version() -> str:
+    """The worker runs from a copy of Iris: its version is that copy's (pyproject.toml)."""
+    from core.instance_backup import iris_version
+
+    return iris_version() or "0"
+
+
 def _client() -> Client:
     config = WorkerConfig.load()
     if not (config.server and config.device_id and config.refresh_token):
         raise SyncError("Entre primeiro: iris_ai_worker.py login URL")
-    return Client(config)
+    return Client(config, kind="ai-worker", version=worker_version())
 
 
 def cmd_login(args) -> None:
@@ -576,10 +595,53 @@ def cmd_once(args) -> None:
     print(f"Pronto: {totals['done']} processados, {totals['failed']} com falha.")
 
 
+class CheckIn:
+    """Tells the Iris page, every few seconds, what this worker is doing (see iris_sync.Control).
+
+    It shares the computer's card with iris-sync there; pausing and the hours
+    are decided on the server, so nothing comes back to apply here.
+    """
+
+    EVERY = 15
+
+    def __init__(self, client: Client):
+        # The work loop's client: a second one would rotate the refresh token
+        # on its own, and the server revokes a device that reuses one.
+        self.client = client
+        self.status = iris_sync.Status()
+        self.status.update(state="starting", done=0, failed=0, queue=0, paused="", version=worker_version())
+        self.stopping = threading.Event()
+        self._wake = threading.Event()
+
+    def update(self, **fields) -> None:
+        self.status.update(**fields)
+        if fields.get("state") in ("idle", "paused"):
+            self.wake()
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    def loop(self) -> None:
+        while not self.stopping.is_set():
+            report = {"os": "windows" if iris_sync.WINDOWS else sys.platform,
+                      "machine": iris_sync.machine_id(), "utc_offset": iris_sync.utc_offset_minutes(),
+                      "status": self.status.snapshot()}
+            try:
+                code, _body = self.client.request("POST", "/api/sync/desktop/check-in", json_body=report)
+                if code == 404:
+                    return  # an older server
+            except SyncError:
+                pass
+            self._wake.wait(self.EVERY)
+            self._wake.clear()
+
+
 def cmd_run(args) -> None:
     _apply_options(args)
     client = _client()
     stopping = False
+    checkin = CheckIn(client)
+    threading.Thread(target=checkin.loop, name="iris-ai-checkin", daemon=True).start()
 
     def stop(*_):
         nonlocal stopping
@@ -590,13 +652,18 @@ def cmd_run(args) -> None:
     failures = 0
     while not stopping:
         try:
-            totals = work_once(client, batch=args.batch)
+            totals = work_once(client, batch=args.batch, progress=checkin.update)
             if totals["done"] or totals["failed"]:
                 print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
             failures = 0
         except SyncError as exc:
             failures += 1
             print(str(exc), file=sys.stderr, flush=True)
+            if isinstance(exc, iris_sync.TooOld):
+                # Nothing works until this copy of Iris is updated: say it once an hour, not every 15 s.
+                print("Atualize esta cópia do Iris (git pull) e reinicie o worker.", file=sys.stderr, flush=True)
+                failures = max(failures, 99)
+            checkin.update(state="error", error=str(exc))
         # work_once returns once the queue is empty: wait the interval for more.
         wait = retry_delay(failures, args.interval) if failures else args.interval
         deadline = time.monotonic() + wait

@@ -493,18 +493,20 @@ def _merge_faces(conn: sqlite3.Connection, media_id: int, faces: list[tuple], no
     faces are grouped into people on the next flush, the named ones included.
     Returns how many faces were added.
     """
-    from core.faces import SAME_FACE_COSINE
+    from core.faces import SAME_FACE_COSINE, create_face_tables
 
+    create_face_tables(conn)  # the "confirmed" column, on a library opened before it existed
     kept = [
         np.frombuffer(row[0], dtype=np.float32)
         for row in conn.execute(
             """SELECT f.embedding FROM faces f JOIN persons p ON p.id = f.person_id
-               WHERE f.meme_id = ? AND COALESCE(p.name, '') != ''""",
+               WHERE f.meme_id = ? AND (COALESCE(p.name, '') != '' OR f.confirmed = 1)""",
             (media_id,),
         )
     ]
+    # A face the owner confirmed by hand stays, as one of a named person does.
     conn.execute(
-        """DELETE FROM faces WHERE meme_id = ? AND (person_id IS NULL OR person_id NOT IN
+        """DELETE FROM faces WHERE meme_id = ? AND confirmed = 0 AND (person_id IS NULL OR person_id NOT IN
                (SELECT id FROM persons WHERE COALESCE(name, '') != ''))""",
         (media_id,),
     )

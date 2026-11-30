@@ -148,6 +148,12 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
   `X.Y.Z`, `X.Y` e `latest` (CPU e `-cuda`).
 - O app tem a mesma versão: `versionName` vem do `pyproject.toml` e `versionCode`
   é `maior·10000 + menor·100 + patch` (`0.7.0` → `700`).
+- O iris-sync também: `VERSION` em `desktop/iris_sync.py` sobe junto (o teste
+  `tests/test_compat.py` falha se esquecer). Os computadores se atualizam sozinhos
+  a partir da cópia que o servidor novo distribui.
+- Mudou a API de um jeito que um cliente antigo não entende? Siga
+  [compatibility.md](compatibility.md): suba o protocolo, e só deixe de atender
+  clientes antigos de propósito.
 - O APK de release é assinado com a **chave fixa do projeto**, que nunca entra no
   git (`.release-keys/` e `*.jks` são ignorados). Quem assina é o workflow
   **Release APK** (`.github/workflows/android-release.yml`), disparado pela tag:

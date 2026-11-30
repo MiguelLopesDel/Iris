@@ -67,3 +67,26 @@ fun AppUpdateBanner(release: AppRelease, updates: AppUpdates, modifier: Modifier
         }
     }
 }
+
+/**
+ * This app and the server no longer understand each other: the app is older than
+ * the server serves (its message says what to do), or the server is older than
+ * this app needs. Shown instead of features failing in odd ways.
+ */
+@Composable
+fun CompatBanner(state: com.iris.app.data.remote.ServerCompat.State, modifier: Modifier = Modifier) {
+    Card(modifier = modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                stringResource(if (state.appTooOld != null) R.string.compat_app_too_old_title else R.string.compat_server_too_old_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                state.appTooOld ?: stringResource(R.string.compat_server_too_old_message),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

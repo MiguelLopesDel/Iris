@@ -14,7 +14,7 @@ async function apiGet(path, params = {}) {
   return res.json();
 }
 
-async function apiPost(path, body) {
+async function apiPost(path, body = {}) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(body)) {
     if (v !== undefined && v !== null) fd.append(k, v);
@@ -435,6 +435,10 @@ export async function deletePerson(id) {
   return apiPost(`/api/persons/${id}/delete`, {});
 }
 
+export async function createPerson(name) {
+  return apiPost('/api/persons', { name });
+}
+
 export async function clusterFaces(recluster = false) {
   return apiPost('/api/persons/cluster', { recluster: recluster ? 'true' : 'false' });
 }
@@ -444,6 +448,21 @@ export async function assignFacePerson(faceId, { personId = null, name = '' } = 
   if (personId != null) payload.person_id = String(personId);
   if (name) payload.name = name;
   return apiPost(`/api/faces/${faceId}/person`, payload);
+}
+
+// "Not this person": the face leaves its person, and grouping never puts it back.
+export async function rejectFace(faceId) {
+  return apiPost(`/api/faces/${faceId}/reject`);
+}
+
+// Mark a person on media by hand (also where no face was detected); ids are db ids.
+export async function addPersonMedia(personId, mediaIds) {
+  return apiJson('POST', `/api/persons/${personId}/media/add`, { media_ids: mediaIds });
+}
+
+// "Not this person" for whole media: their faces are refused, marks removed.
+export async function removePersonMedia(personId, mediaIds) {
+  return apiJson('POST', `/api/persons/${personId}/media/remove`, { media_ids: mediaIds });
 }
 
 export async function getRecordFaces(idx) {

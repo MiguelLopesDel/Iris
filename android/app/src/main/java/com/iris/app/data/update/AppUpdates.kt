@@ -120,7 +120,8 @@ class AppUpdates(
     private val context: Context,
     private val currentVersion: String,
     private val enabled: Boolean,
-    private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build(),
+    private val client: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS)
+        .addInterceptor(com.iris.app.data.remote.ServerCompat.interceptor).build(),
     private val clock: () -> Long = System::currentTimeMillis,
     // GitHub allows 60 unauthenticated requests an hour per address; a 304 answer
     // to If-None-Match does not count, so frequent checks cost nothing.

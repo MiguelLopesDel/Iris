@@ -43,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material3.TextButton
+import com.iris.app.ui.components.MediaPeopleDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +84,7 @@ fun MediaDetailsSheet(
     onPersonClick: (Int, String) -> Unit,
     onMediaClick: (Int) -> Unit,
     onSearchText: (String) -> Unit,
+    onPeopleChanged: () -> Unit = {},
 ) {
     val origins = rememberMediaOrigins()
     val record = state.record ?: return
@@ -105,18 +108,31 @@ fun MediaDetailsSheet(
             modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
         )
 
-        if (record.persons.isNotEmpty()) {
+        // Who appears, and a way to correct it: also where nobody was found,
+        // to mark someone the AI missed.
+        if (record.persons.isNotEmpty() || record.dbId != null) {
+            var editingPeople by remember(record.index) { mutableStateOf(false) }
             Section(stringResource(R.string.detail_who_appears)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    record.persons.forEach { person ->
-                        PersonFace(person, onPersonClick)
+                if (record.persons.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        record.persons.forEach { person ->
+                            PersonFace(person, onPersonClick)
+                        }
                     }
                 }
+                if (record.dbId != null) {
+                    TextButton(onClick = { editingPeople = true }) {
+                        Text(stringResource(if (record.persons.isEmpty()) R.string.people_mark else R.string.people_edit))
+                    }
+                }
+            }
+            if (editingPeople) {
+                MediaPeopleDialog(record = record, onDismiss = { editingPeople = false }, onChanged = onPeopleChanged)
             }
         }
 

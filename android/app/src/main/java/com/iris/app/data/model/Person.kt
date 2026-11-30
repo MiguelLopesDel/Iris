@@ -11,12 +11,41 @@ data class Person(
     // decode of the entire persons response.
     @SerialName("name") val name: String = "",
     @SerialName("cover_face_id") val coverFaceId: Int? = null,
-    @SerialName("media_count") val mediaCount: Int = 0
+    @SerialName("media_count") val mediaCount: Int = 0,
+    /** For someone marked only by hand: one of their media, as they have no face to show. */
+    @SerialName("cover_thumbnail_url") val coverThumbnailUrl: String = ""
 )
 
 @Serializable
 data class PersonsResponse(
     @SerialName("persons") val persons: List<Person> = emptyList()
+)
+
+/** One face found on a media, and who it is. */
+@Serializable
+data class DetectedFace(
+    @SerialName("id") val id: Int,
+    @SerialName("person_id") val personId: Int? = null,
+    /** Put on its person by hand: grouping never moves it. */
+    @SerialName("confirmed") val confirmed: Boolean = false
+)
+
+@Serializable
+data class RecordFacesResponse(
+    @SerialName("faces") val faces: List<DetectedFace> = emptyList()
+)
+
+@Serializable
+data class PersonMediaIdsRequest(
+    @SerialName("media_ids") val mediaIds: List<Int>
+)
+
+/** What a change to people answers: the person it made, or how many items it changed. */
+@Serializable
+data class PersonChangeResponse(
+    @SerialName("ok") val ok: Boolean = false,
+    @SerialName("person_id") val personId: Int? = null,
+    @SerialName("count") val count: Int = 0
 )
 
 @Serializable

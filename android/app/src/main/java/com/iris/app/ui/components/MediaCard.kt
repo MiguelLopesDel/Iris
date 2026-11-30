@@ -115,7 +115,7 @@ fun MediaCard(
             )
             when (previewState) {
                 PreviewState.Ready -> Unit
-                PreviewState.Error -> PreviewError(isVideo = record.isVideo)
+                PreviewState.Error -> PreviewError(isVideo = record.isVideo, isAudio = record.isAudio)
                 PreviewState.Loading -> if (placeholder != null) {
                     // Upscaled from a 6x6 grid, so the default bilinear filter
                     // renders it as a soft colour field rather than blocks.
@@ -126,7 +126,7 @@ fun MediaCard(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    PreviewPlaceholder(isVideo = record.isVideo)
+                    PreviewPlaceholder(isVideo = record.isVideo, isAudio = record.isAudio)
                 }
             }
 
@@ -232,7 +232,7 @@ private fun OriginBadge(origin: MediaOrigin, modifier: Modifier = Modifier) {
 private enum class PreviewState { Loading, Ready, Error }
 
 @Composable
-private fun PreviewPlaceholder(isVideo: Boolean) {
+private fun PreviewPlaceholder(isVideo: Boolean, isAudio: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -240,7 +240,11 @@ private fun PreviewPlaceholder(isVideo: Boolean) {
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = if (isVideo) Icons.Default.PlayArrow else Icons.Outlined.HourglassEmpty,
+            imageVector = when {
+                isAudio -> Icons.Default.MusicNote
+                isVideo -> Icons.Default.PlayArrow
+                else -> Icons.Outlined.HourglassEmpty
+            },
             contentDescription = stringResource(R.string.viewer_preview_loading),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             modifier = Modifier.size(30.dp)
@@ -249,7 +253,7 @@ private fun PreviewPlaceholder(isVideo: Boolean) {
 }
 
 @Composable
-private fun PreviewError(isVideo: Boolean) {
+private fun PreviewError(isVideo: Boolean, isAudio: Boolean) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -257,7 +261,12 @@ private fun PreviewError(isVideo: Boolean) {
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = if (isVideo) Icons.Default.PlayArrow else Icons.Outlined.BrokenImage,
+            // An audio has no picture: its note, not a broken image.
+            imageVector = when {
+                isAudio -> Icons.Default.MusicNote
+                isVideo -> Icons.Default.PlayArrow
+                else -> Icons.Outlined.BrokenImage
+            },
             contentDescription = stringResource(R.string.viewer_preview_unavailable),
             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             modifier = Modifier.size(32.dp)

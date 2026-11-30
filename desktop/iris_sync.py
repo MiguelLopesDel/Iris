@@ -9,7 +9,9 @@ The server answers files it already holds at reservation, so nothing is sent
 twice; a local record of what was sent spares re-hashing unchanged files.
 
 Standard library only, so it runs without installing
-anything (Python 3.11+). Commands:
+anything (Python 3.11+), on Linux, macOS and Windows. While it runs, the
+folders can also be chosen and watched from the Iris web page (Sistema →
+Computadores): it checks in with the server every few seconds. Commands:
 
   iris-sync login https://iris.example     sign in (asks user and password)
   iris-sync add ~/Imagens                  choose a folder to keep in sync
@@ -17,7 +19,8 @@ anything (Python 3.11+). Commands:
   iris-sync status                         server, folders and last results
   iris-sync once                           one pass over the folders
   iris-sync run [--interval 300]           pass after pass, as a service does
-  iris-sync install-service [--enable]     systemd --user unit for `run`
+  iris-sync install-service [--enable]     start `run` with the session
+                                           (systemd --user; a logon task on Windows)
   iris-sync logout                         forget this device's session
 """
 from __future__ import annotations
@@ -30,6 +33,7 @@ import http.client
 import io
 import json
 import os
+import re
 import signal
 import socket
 import sqlite3
@@ -45,7 +49,9 @@ from pathlib import Path
 
 MEDIA_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".avif", ".bmp",
-    ".tif", ".tiff", ".dng", ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".3gp",
+    ".tif", ".tiff", ".dng", ".svg", ".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".3gp",
+    # Iris indexes audio too (speech, music search).
+    ".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus", ".wma",
 }
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".3gp"}
 RESERVE_BATCH = 16
@@ -57,13 +63,71 @@ MAX_ATTEMPTS = 5
 ALREADY_THERE = {"duplicate", "ready", "pending_processing", "processing"}
 
 
+# This program's version, the same as the Iris it ships with (tests check
+# pyproject.toml), and the API protocol it speaks (core/compat.py).
+VERSION = "0.15.0"
+PROTOCOL = 2
+CLIENT_HEADER = "X-Iris-Client"
+SERVER_HEADER = "X-Iris-Server"
+
+WINDOWS = os.name == "nt"
+# How often a running iris-sync checks in with the server (the web's folder
+# choices, browsing and "sync now" reach it this fast).
+CHECK_IN_SECONDS = 3
+
+
+def machine_id() -> str:
+    """The same for every Iris program on this computer, so the web shows them as one.
+
+    Derived from the system's own id (hashed: the raw one never leaves), else
+    from one kept in the user's config.
+    """
+    raw = ""
+    if WINDOWS:
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as key:
+                raw = str(winreg.QueryValueEx(key, "MachineGuid")[0])
+        except OSError:
+            raw = ""
+    else:
+        for candidate in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+            try:
+                raw = Path(candidate).read_text(encoding="utf-8").strip()
+                break
+            except OSError:
+                continue
+    if not raw:
+        kept = config_dir("iris") / "machine-id"
+        try:
+            raw = kept.read_text(encoding="utf-8").strip()
+        except OSError:
+            import secrets
+
+            raw = secrets.token_hex(16)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(raw, encoding="utf-8")
+    return hashlib.sha256(f"iris:{raw}".encode()).hexdigest()[:32]
+
+
+def utc_offset_minutes() -> int:
+    """This computer's clock against UTC, for "only at night" on the server."""
+    offset = dt.datetime.now().astimezone().utcoffset()
+    return int(offset.total_seconds() // 60) if offset else 0
+
+
 def config_dir(app: str = "iris-sync") -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    base = os.environ.get("XDG_CONFIG_HOME") or (
+        os.environ.get("APPDATA") if WINDOWS else None
+    ) or str(Path.home() / ".config")
     return Path(base) / app
 
 
 def state_dir() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    base = os.environ.get("XDG_STATE_HOME") or (
+        os.environ.get("LOCALAPPDATA") if WINDOWS else None
+    ) or str(Path.home() / ".local" / "state")
     return Path(base) / "iris-sync"
 
 
@@ -116,6 +180,23 @@ class SyncError(Exception):
     """A failure that stops the pass (server unreachable, session revoked)."""
 
 
+class TooOld(SyncError):
+    """The server no longer serves this version (HTTP 426): it says what to update."""
+
+
+def server_protocol(header: str | None) -> int:
+    """The protocol in an ``X-Iris-Server`` header; 1 for a server from before it existed."""
+    for part in (header or "").split(";"):
+        key, _, value = part.strip().partition("=")
+        if key == "protocol" and value.isdigit():
+            return int(value)
+    return 1
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
+
+
 class _Response:
     """A response on a kept-alive connection; leaving it frees the connection."""
 
@@ -144,8 +225,14 @@ class _Response:
 
 
 class Client:
-    def __init__(self, config: Config, *, sleep=time.sleep):
+    def __init__(self, config: Config, *, sleep=time.sleep, kind: str = "", version: str = ""):
         self.config = config
+        # Said on every request, so the server can refuse a version it no
+        # longer serves with a plain message instead of failing oddly.
+        kind = kind or ("ai-worker" if config.APP == "iris-ai-worker" else "iris-sync")
+        self.client_header = f"{kind}/{version or VERSION}; protocol={PROTOCOL}"
+        # The server's protocol, from its last answer (X-Iris-Server).
+        self.server_protocol = 0
         self.access_token = ""
         self.sleep = sleep
         # The AI worker talks to the server from several threads; the refresh
@@ -185,8 +272,9 @@ class Client:
         while True:
             conn, reused = self._connection()
             try:
-                conn.request(method, target, body=body, headers=headers)
+                conn.request(method, target, body=body, headers={**headers, CLIENT_HEADER: self.client_header})
                 response = conn.getresponse()
+                self.server_protocol = server_protocol(response.getheader(SERVER_HEADER))
                 break
             except (OSError, http.client.HTTPException) as exc:
                 self._drop_connection()
@@ -212,6 +300,12 @@ class Client:
             except (OSError, http.client.HTTPException):
                 content, reusable = b"", False
             release(reusable)
+            if response.status == 426:
+                try:
+                    detail = json.loads(content).get("detail", "")
+                except ValueError:
+                    detail = ""
+                raise TooOld(detail or "Esta versão do Iris Sync é antiga demais para o servidor: atualize-a.")
             raise urllib.error.HTTPError(
                 self.config.server.rstrip("/") + path, response.status, response.reason,
                 response.headers, io.BytesIO(content),
@@ -361,14 +455,31 @@ def trust_server(server: str, store_dir: Path, confirm) -> str:
 def login(server: str, username: str, password: str, device_name: str,
           config_class: type[Config] = Config, confirm=lambda _code: False,
           platform: str = "desktop") -> Config:
-    ca_file = trust_server(server, config_dir(config_class.APP), confirm) if server.startswith("https") else ""
-    body = urllib.parse.urlencode({
+    return _sign_in(server, "/api/auth/devices/login", {
         "username": username, "password": password,
         "device_name": device_name, "platform": platform,
-    }).encode()
+    }, config_class, confirm)
+
+
+def setup(server: str, code: str, identity: str, device_name: str) -> Config:
+    """Sign in with the one-time code an installer carries (no password typed here).
+
+    The server is recognised by its identity code, also from the installer, so
+    a server with its own certificate authority is trusted without a question.
+    """
+    return _sign_in(server, "/api/auth/devices/claim-desktop", {
+        "code": code, "device_name": device_name,
+    }, Config, lambda shown: bool(identity) and shown == identity)
+
+
+def _sign_in(server: str, route: str, fields: dict, config_class: type[Config], confirm) -> Config:
+    ca_file = trust_server(server, config_dir(config_class.APP), confirm) if server.startswith("https") else ""
+    body = urllib.parse.urlencode(fields).encode()
+    kind = "ai-worker" if config_class.APP == "iris-ai-worker" else "iris-sync"
     request = urllib.request.Request(
-        server.rstrip("/") + "/api/auth/devices/login", data=body, method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        server.rstrip("/") + route, data=body, method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded",
+                 CLIENT_HEADER: f"{kind}/{VERSION}; protocol={PROTOCOL}"},
     )
     try:
         with urllib.request.urlopen(request, timeout=30, context=tls_context(ca_file)) as response:
@@ -378,6 +489,8 @@ def login(server: str, username: str, password: str, device_name: str,
             detail = json.load(exc).get("detail", "")
         except ValueError:
             detail = ""
+        if exc.code == 426:
+            raise TooOld(detail or "Esta versão é antiga demais para o servidor: atualize-a.") from exc
         raise SyncError(detail or f"Login recusado: HTTP {exc.code}") from exc
     except OSError as exc:
         raise SyncError(f"Servidor inacessível: {exc}") from exc
@@ -571,7 +684,8 @@ def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chun
     return body["state"]
 
 
-def sync_once(client: Client, config: Config, state: State, *, log=print) -> Summary:
+def sync_once(client: Client, config: Config, state: State, *, log=print, progress=None) -> Summary:
+    """One pass. ``progress(done, total, current_path)`` follows it, for the web."""
     summary = Summary()
     folders = [f for f in config.folders if Path(f).is_dir()]
     for missing in set(config.folders) - set(folders):
@@ -579,12 +693,20 @@ def sync_once(client: Client, config: Config, state: State, *, log=print) -> Sum
     candidates, summary.waiting = scan(folders, state)
     if candidates:
         log(f"{len(candidates)} arquivo(s) novo(s) ou alterado(s) para conferir")
+    total = len(candidates)
+
+    def report(current: Path | None = None) -> None:
+        if progress is not None:
+            progress(summary.sent + summary.already + summary.failed, total, str(current or ""))
+
+    report()
 
     def fail(candidate: Candidate, error: str) -> None:
         summary.failed += 1
         state.record(str(candidate.path), candidate.size, candidate.mtime_ns,
                      candidate.sha256, "failed", error)
         log(f"Falha: {candidate.path}: {error}")
+        report()
 
     def done(candidate: Candidate, sent: bool) -> None:
         if sent:
@@ -593,6 +715,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print) -> Sum
             summary.already += 1
         state.record(str(candidate.path), candidate.size, candidate.mtime_ns,
                      candidate.sha256, "done")
+        report()
 
     queue = list(candidates)
     while queue:
@@ -623,6 +746,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print) -> Sum
             if not answer or answer.get("error_code"):
                 fail(candidate, (answer or {}).get("error_message") or "Resposta incompleta do servidor")
             elif answer.get("state") == "uploading":
+                report(candidate.path)
                 try:
                     send(client, candidate, answer["upload_id"], int(answer.get("offset", 0)),
                          int(answer.get("chunk_size") or 8 << 20))
@@ -641,6 +765,302 @@ def sync_once(client: Client, config: Config, state: State, *, log=print) -> Sum
                 fail(candidate, f"Estado inesperado do servidor: {answer.get('state')}")
     state.record_pass(summary.text())
     return summary
+
+
+# ── Driven from the web: folder listing and the check-in ────────────────────
+
+# Not worth offering: system and program folders, where no one keeps photos.
+_SKIP_DIRS = {"$recycle.bin", "system volume information", "windows", "program files",
+              "program files (x86)", "programdata", "appdata", "proc", "sys", "dev", "run",
+              "boot", "lost+found", "snap", "node_modules", "__pycache__"}
+# Counting stops here: enough to tell an empty folder from a full one.
+_COUNT_CAP = 200
+
+
+def browse_roots() -> list[str]:
+    """Where browsing starts: the home folder and the disks (drives on Windows)."""
+    roots = [str(Path.home())]
+    if WINDOWS:
+        import string
+
+        roots += [f"{letter}:\\" for letter in string.ascii_uppercase if os.path.isdir(f"{letter}:\\")]
+    else:
+        user = os.environ.get("USER") or Path.home().name
+        for mounts in (Path("/media") / user, Path("/run/media") / user, Path("/mnt")):
+            try:
+                roots += [str(p) for p in sorted(mounts.iterdir()) if p.is_dir()]
+            except OSError:
+                pass
+        roots.append("/")
+    return list(dict.fromkeys(roots))
+
+
+def _root_name(root: str) -> str:
+    """What a person calls it: "Sua pasta pessoal", "Disco C:", a drive's name."""
+    if root == str(Path.home()):
+        return "Sua pasta pessoal"
+    if WINDOWS and len(root) <= 3:
+        return f"Disco {root[:2]}"
+    if root == "/":
+        return "Todo o computador (/)"
+    return Path(root).name or root
+
+
+def _media_count(folder: Path) -> int:
+    count = 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False) and Path(entry.name).suffix.lower() in MEDIA_EXTENSIONS:
+                    count += 1
+                    if count >= _COUNT_CAP:
+                        break
+    except OSError:
+        pass
+    return count
+
+
+def list_folder(path: str) -> dict:
+    """The subfolders of ``path`` ("" lists the roots), each with its media count."""
+    if not path:
+        return {"path": "", "parent": None, "entries": [
+            {"name": _root_name(root), "path": root, "media": _media_count(Path(root)), "home": root == str(Path.home())}
+            for root in browse_roots()
+        ]}
+    folder = Path(path)
+    try:
+        names = sorted(
+            (entry.name for entry in os.scandir(folder) if entry.is_dir(follow_symlinks=False)),
+            key=str.lower,
+        )
+    except OSError as exc:
+        return {"path": path, "parent": None, "entries": [], "error": f"Não foi possível abrir: {exc.strerror or exc}"}
+    entries = [
+        {"name": name, "path": str(folder / name), "media": _media_count(folder / name)}
+        for name in names
+        if not name.startswith((".", "$")) and name.lower() not in _SKIP_DIRS
+    ][:1000]
+    parent = str(folder.parent) if folder.parent != folder else ""
+    return {"path": str(folder), "parent": parent, "entries": entries}
+
+
+# A listing asked for with this "path" means: open the computer's own folder
+# window, for the person sitting at it, and answer with what they chose.
+PICK_REQUEST = "::pick::"
+PICK_TITLE = "Escolha a pasta que vai para o Iris"
+
+
+def _graphical_env() -> dict:
+    """The environment with the desktop session's display, also from a service.
+
+    A systemd --user service often starts without DISPLAY/WAYLAND_DISPLAY; the
+    session's sockets are found where they always are.
+    """
+    env = dict(os.environ)
+    if WINDOWS or env.get("WAYLAND_DISPLAY") or env.get("DISPLAY"):
+        return env
+    runtime = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    sockets = sorted(runtime.glob("wayland-[0-9]")) if runtime.is_dir() else []
+    if sockets:
+        env["XDG_RUNTIME_DIR"] = str(runtime)
+        env["WAYLAND_DISPLAY"] = sockets[0].name
+    elif Path("/tmp/.X11-unix/X0").exists():
+        env["DISPLAY"] = ":0"
+    return env
+
+
+def _picker_command() -> list[str] | None:
+    """The command that shows this computer's folder window, or None when there is none."""
+    import shutil
+
+    if WINDOWS:
+        script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+            f"$d.Description='{PICK_TITLE}';$d.ShowNewFolderButton=$false;"
+            "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true};"
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+            "if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}"
+        )
+        return ["powershell", "-NoProfile", "-STA", "-Command", script]
+    env = _graphical_env()
+    if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
+        return None
+    if shutil.which("zenity"):
+        return ["zenity", "--file-selection", "--directory", f"--title={PICK_TITLE}", f"--filename={Path.home()}/"]
+    if shutil.which("kdialog"):
+        return ["kdialog", "--getexistingdirectory", str(Path.home()), "--title", PICK_TITLE]
+    return None
+
+
+def native_picker_available() -> bool:
+    return _picker_command() is not None
+
+
+def pick_folder_natively(timeout: int = 300) -> dict:
+    """Opens the computer's folder window; the answer a listing request gets back."""
+    import subprocess
+
+    command = _picker_command()
+    if command is None:
+        return {"path": "", "entries": [], "error": "unavailable"}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8",
+                              timeout=timeout, env=_graphical_env(), creationflags=flags)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"path": "", "entries": [], "error": "unavailable"}
+    chosen = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    if not chosen or not Path(chosen).is_dir():
+        return {"path": "", "entries": [], "error": "cancelled"}
+    return {"path": chosen, "entries": [], "error": ""}
+
+
+class Status:
+    """How the sync goes, for the web: shared by the sync loop and the check-in."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._data: dict = {"state": "idle", "done": 0, "total": 0, "current": ""}
+
+    def update(self, **fields) -> None:
+        with self._lock:
+            self._data.update(fields)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return dict(self._data)
+
+
+class Control:
+    """Checks in with the server while `run` runs: reports, and applies what the web asked.
+
+    Folders chosen on the web are written to this computer's config; a folder
+    listing asked for is answered on the next check-in, at once; "sync now" and
+    a change of folders wake the sync loop. A server without this (older)
+    is left alone.
+    """
+
+    def __init__(self, config: Config, status: Status, wake: threading.Event, *, log=print,
+                 client: Client | None = None):
+        # The sync loop's own client: one per thread would each rotate the
+        # refresh token, and the server revokes a device that reuses one.
+        # A Client keeps a connection per thread and refreshes under a lock.
+        self.client = client or Client(config)
+        self.status = status
+        self.wake = wake
+        self.log = log
+        self.stopping = threading.Event()
+        self._answer: dict | None = None
+        self._picked_request = ""  # the folder-window request already being shown
+        # The web offers "open the computer's folder window" only when there is one.
+        status.update(native_picker=native_picker_available())
+
+    def check_in(self) -> bool:
+        """One check-in; True when there is more to say at once (a listing to send)."""
+        config = Config.load()
+        report = {
+            "os": "windows" if WINDOWS else sys.platform,
+            "machine": machine_id(),
+            "utc_offset": utc_offset_minutes(),
+            "roots": browse_roots(),
+            "folders": config.folders,
+            "status": self.status.snapshot(),
+        }
+        sent = self._answer
+        if sent is not None:
+            report["browse"] = sent
+        code, body = self.client.request("POST", "/api/sync/desktop/check-in", json_body=report)
+        if code == 404:
+            raise LookupError("server without folder control")
+        if code != 200:
+            return False
+        if self._answer is sent:  # one that arrived meanwhile goes next time
+            self._answer = None
+        folders = body.get("folders")
+        if isinstance(folders, list) and folders != config.folders:
+            config.folders = [str(f) for f in folders]
+            config.save()
+            self.log(f"{_now()} Pastas escolhidas no Iris: {', '.join(config.folders) or 'nenhuma'}")
+            self.wake.set()
+        if body.get("sync_now"):
+            self.wake.set()
+        request = body.get("browse")
+        if isinstance(request, dict) and request.get("id"):
+            if request.get("path") == PICK_REQUEST:
+                # The window waits for the person: check-ins go on meanwhile.
+                if request["id"] != self._picked_request:
+                    self._picked_request = request["id"]
+
+                    def pick(request_id=request["id"]):
+                        self._answer = {"id": request_id, **pick_folder_natively()}
+
+                    threading.Thread(target=pick, name="iris-sync-pick", daemon=True).start()
+                return False
+            self._answer = {"id": request["id"], **list_folder(str(request.get("path") or ""))}
+            return True
+        return False
+
+    def loop(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                more = self.check_in()
+            except LookupError:
+                return
+            except SyncError:
+                more = False
+            if not more:
+                self.stopping.wait(CHECK_IN_SECONDS)
+
+
+# ── Updating itself from the server ─────────────────────────────────────────
+
+# How often a running iris-sync asks whether the server hands out a newer one.
+UPDATE_EVERY = 6 * 3600
+
+
+def _from_checkout() -> bool:
+    """Run from a copy of the Iris repository: updated with it, never by itself."""
+    return (Path(__file__).resolve().parents[1] / ".git").exists()
+
+
+def self_update(client: Client, *, log=print, script: Path | None = None) -> bool:
+    """Replace this file with the newer iris-sync the server serves; True when it did.
+
+    The installer left a copy of iris-sync on the computer; the server carries
+    the one of its own version. A newer one is downloaded, checked (it compiles
+    and says the version the server announced) and put in place in one step,
+    so a failure leaves the running version as it was.
+    """
+    script = script or Path(__file__).resolve()
+    if script == Path(__file__).resolve() and _from_checkout():
+        return False
+    code, body = client.request("GET", "/api/version")
+    served = ((body or {}).get("iris_sync") or {}).get("version") if code == 200 else None
+    if not served or _version_tuple(served) <= _version_tuple(VERSION):
+        return False
+    temporary = script.with_name(script.name + ".new")
+    try:
+        client.download("/api/sync/desktop/iris-sync.py", temporary)
+        text = temporary.read_text(encoding="utf-8")
+        compile(text, str(temporary), "exec")
+        if f'VERSION = "{served}"' not in text:
+            raise ValueError("versão inesperada no arquivo baixado")
+        os.replace(temporary, script)
+    except (OSError, SyntaxError, ValueError, RuntimeError) as exc:
+        temporary.unlink(missing_ok=True)
+        log(f"{_now()} Não foi possível atualizar o Iris Sync para {served}: {exc}")
+        return False
+    log(f"{_now()} Iris Sync atualizado: {VERSION} → {served}. Reiniciando.")
+    return True
+
+
+def _restart() -> None:
+    """Start this (updated) file again in this process."""
+    args = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+    if WINDOWS:  # Windows rebuilds the command line from these: quote what has spaces
+        args = [f'"{a}"' if " " in a else a for a in args]
+    os.execv(sys.executable, args)
 
 
 # ── Commands ────────────────────────────────────────────────────────────────
@@ -663,7 +1083,83 @@ def cmd_login(args) -> None:
     password = getpass.getpass("Senha: ")
     name = args.device_name or f"{socket.gethostname()} (PC)"
     config = login(args.server, username, password, name, confirm=confirm_identity)
-    print(f"Conectado a {config.server} como “{name}”. Agora escolha pastas com `iris-sync add PASTA`.")
+    print(f"Conectado a {config.server} como “{name}”.")
+    print("Escolha as pastas no Iris (Sistema → Computadores) com `iris-sync run` rodando,")
+    print("ou aqui com `iris-sync add PASTA`.")
+
+
+def _desktop_dir() -> Path | None:
+    """The person's desktop folder, wherever the system keeps it (OneDrive, a translated name)."""
+    if WINDOWS:
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                folder = Path(os.path.expandvars(winreg.QueryValueEx(key, "Desktop")[0]))
+                return folder if folder.is_dir() else None
+        except OSError:
+            pass
+    else:
+        import shutil
+        import subprocess
+
+        if shutil.which("xdg-user-dir"):
+            try:
+                found = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
+                if found and Path(found).is_dir() and Path(found) != Path.home():
+                    return Path(found)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    for name in ("Desktop", "Área de Trabalho", "Área de trabalho"):
+        if (Path.home() / name).is_dir():
+            return Path.home() / name
+    return None
+
+
+def create_shortcuts(server: str) -> list[Path]:
+    """"Iris" on the desktop and in the menu: opens this computer's card on the Iris page."""
+    url = server.rstrip("/") + "/#computadores"
+    made: list[Path] = []
+    if WINDOWS:
+        content = f"[InternetShortcut]\r\nURL={url}\r\n"
+        places = [_desktop_dir()]
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            places.append(Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+        for place in places:
+            if place and place.is_dir():
+                (place / "Iris.url").write_text(content, encoding="utf-8")
+                made.append(place / "Iris.url")
+        return made
+    entry = (
+        "[Desktop Entry]\nType=Application\nName=Iris\nComment=Seus computadores no Iris: pastas e IA\n"
+        f"Exec=xdg-open {url}\nIcon=folder-pictures\nTerminal=false\nCategories=Graphics;Photography;\n"
+    )
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    places = [data / "applications", _desktop_dir()]
+    for place in places:
+        if place is None:
+            continue
+        place.mkdir(parents=True, exist_ok=True)
+        target = place / "iris.desktop"
+        target.write_text(entry, encoding="utf-8")
+        target.chmod(0o755)
+        made.append(target)
+    return made
+
+
+def cmd_shortcut(args) -> None:
+    config = Config.load()
+    _require_login(config)
+    for path in create_shortcuts(config.server):
+        print(f"  Atalho criado: {path}")
+
+
+def cmd_setup(args) -> None:
+    name = args.device_name or socket.gethostname()
+    config = setup(args.server, args.code, args.identity, name)
+    print(f"  Este computador entrou no Iris ({config.server}) como “{name}”.")
 
 
 def cmd_logout(args) -> None:
@@ -724,16 +1220,50 @@ def cmd_run(args) -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     client, state = Client(config), State()
-    while not stopping:
-        config.folders = Config.load().folders  # `add` takes effect without a restart
-        try:
-            summary = sync_once(client, config, state)
-            print(f"{_now()} {summary.text()}", flush=True)
-        except SyncError as exc:
-            print(f"{_now()} {exc}", file=sys.stderr, flush=True)
-        deadline = time.monotonic() + args.interval
-        while not stopping and time.monotonic() < deadline:
-            time.sleep(1)
+    status, wake = Status(), threading.Event()
+    status.update(version=VERSION)
+    control = Control(config, status, wake, log=lambda m: print(m, flush=True), client=client)
+    threading.Thread(target=control.loop, name="iris-sync-control", daemon=True).start()
+
+    def progress(done: int, total: int, current: str) -> None:
+        status.update(state="syncing", done=done, total=total, current=current)
+
+    next_update_check = 0.0
+    try:
+        while not stopping:
+            if time.monotonic() >= next_update_check:
+                next_update_check = time.monotonic() + UPDATE_EVERY
+                try:
+                    if self_update(client, log=lambda m: print(m, flush=True)):
+                        control.stopping.set()
+                        _restart()
+                except SyncError as exc:
+                    print(f"{_now()} {exc}", file=sys.stderr, flush=True)
+            # `add` and the web's choices take effect without a restart.
+            config.folders = Config.load().folders
+            wake.clear()
+            try:
+                summary = sync_once(client, config, state, progress=progress)
+                print(f"{_now()} {summary.text()}", flush=True)
+                status.update(last_pass_at=_now(), last_summary=summary.text(), error="")
+            except TooOld as exc:
+                # Nothing works until updated: say so where the person looks (the Iris page
+                # cannot hear from it), and try to update again in an hour.
+                print(f"{_now()} {exc}", file=sys.stderr, flush=True)
+                status.update(error=str(exc), too_old=True)
+                next_update_check = min(next_update_check, time.monotonic() + 3600)
+            except SyncError as exc:
+                print(f"{_now()} {exc}", file=sys.stderr, flush=True)
+                status.update(error=str(exc))
+            status.update(
+                state="idle", current="",
+                failures=[{"path": p, "error": e} for p, e in state.failures()],
+            )
+            deadline = time.monotonic() + args.interval
+            while not stopping and time.monotonic() < deadline and not wake.is_set():
+                wake.wait(1)
+    finally:
+        control.stopping.set()
 
 
 SERVICE = """[Unit]
@@ -754,7 +1284,30 @@ WantedBy=default.target
 """
 
 
+def _install_windows_task(args) -> None:
+    """A task that starts `run` at logon, windowless (pythonw), as this user."""
+    import subprocess
+
+    python = Path(sys.executable)
+    windowless = python.with_name("pythonw.exe")
+    command = f'"{windowless if windowless.exists() else python}" "{Path(__file__).resolve()}" run --interval {args.interval}'
+    subprocess.run(
+        ["schtasks", "/Create", "/TN", "Iris Sync", "/SC", "ONLOGON", "/RL", "LIMITED", "/TR", command, "/F"],
+        check=True,
+    )
+    print("Tarefa “Iris Sync” criada: começa sozinha quando você entra no Windows.")
+    print(f"Registro em: {state_dir() / 'iris-sync.log'}")
+    if args.enable:
+        subprocess.run(["schtasks", "/Run", "/TN", "Iris Sync"], check=True)
+        print("Iniciada agora.")
+    else:
+        print('Para iniciar agora: schtasks /Run /TN "Iris Sync"')
+
+
 def cmd_install_service(args) -> None:
+    if WINDOWS:
+        _install_windows_task(args)
+        return
     unit_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
     unit_dir.mkdir(parents=True, exist_ok=True)
     unit = unit_dir / "iris-sync.service"
@@ -780,6 +1333,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--username")
     p.add_argument("--device-name")
     p.set_defaults(func=cmd_login)
+    commands.add_parser("shortcut", help="atalho \"Iris\" na área de trabalho e no menu").set_defaults(func=cmd_shortcut)
+    p = commands.add_parser("setup", help="entrar com o código de um instalador (sem senha)")
+    p.add_argument("server")
+    p.add_argument("code")
+    p.add_argument("--identity", default="", help="código de identidade do servidor")
+    p.add_argument("--device-name")
+    p.set_defaults(func=cmd_setup)
     commands.add_parser("logout", help="esquecer a sessão deste computador").set_defaults(func=cmd_logout)
     for name, func, text in (("add", cmd_add, "sincronizar uma pasta"),
                              ("remove", cmd_remove, "parar de sincronizar uma pasta")):
@@ -796,6 +1356,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--enable", action="store_true", help="também ativar e iniciar agora")
     p.set_defaults(func=cmd_install_service)
     args = parser.parse_args(argv)
+    if sys.stdout is None or sys.stderr is None:
+        # Started windowless (pythonw, the Windows logon task): no console to
+        # print to, so the messages go to a log file.
+        state_dir().mkdir(parents=True, exist_ok=True)
+        log = open(state_dir() / "iris-sync.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
     try:
         args.func(args)
     except SyncError as exc:

@@ -40,6 +40,8 @@ jobs:
         run: python -m compileall -q core routers scripts tests desktop server.py
       - name: Lint
         run: python -m ruff check core routers scripts tests desktop server.py
+      - name: Architecture (docs/architecture.md)
+        run: python scripts/check_architecture.py
       - name: Browser for end-to-end tests
         run: python -m playwright install --with-deps chromium
       - name: Test

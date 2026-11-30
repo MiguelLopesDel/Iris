@@ -1,6 +1,8 @@
 {
   "status": "ok",
   "mode": "legacy",
+  "protocol": 2,
+  "min_protocol": 1,
   "instance_id": "<masked>",
   "identity_code": null
 }

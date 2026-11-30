@@ -35,6 +35,8 @@ class MediaPersonRefOut(_Out):
     id: int
     name: str | None = None
     face_id: int | None = None
+    # Marked on this media by hand, where no face of theirs was detected.
+    marked: bool = False
 
 
 class MediaConceptRefOut(_Out):
@@ -92,6 +94,8 @@ class SearchResultOut(RecordOut):
 class HealthOut(_Out):
     status: str
     mode: str
+    protocol: int = 0
+    min_protocol: int = 0
 
 
 class CapabilitiesOut(_Out):
@@ -218,6 +222,8 @@ class PersonOut(_Out):
     cover_face_id: int | None = None
     media_count: int = 0
     face_count: int = 0
+    # A person marked only by hand has no face: one of their media shows instead.
+    cover_thumbnail_url: str = ""
 
 
 class PersonsOut(_Out):
@@ -241,6 +247,8 @@ class FaceOut(_Out):
     bbox: str = ""
     det_score: float = 0.0
     frame_time: float | None = None
+    # Put on its person by hand: grouping never moves it.
+    confirmed: bool = False
 
 
 class RecordFacesOut(_Out):

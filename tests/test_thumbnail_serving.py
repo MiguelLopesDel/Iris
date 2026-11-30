@@ -172,3 +172,34 @@ def _get(path: str):
             return await client.get(path)
 
     return asyncio.run(run())
+
+
+def test_an_audio_has_no_thumbnail_url(tmp_path, thumb_dir):
+    """An audio has no picture: clients show their audio icon, not a broken preview."""
+    source = tmp_path / "AUD_0001.mp3"
+    source.write_bytes(b"ID3" + b"\0" * 64)
+
+    assert server._thumbnail_url(_index_record(0, 1, "AUD_0001.mp3", str(source))) == ""
+
+
+@pytest.mark.parametrize("name, body", [
+    ("AUD_0001.mp3", b"ID3" + b"\0" * 64),
+    # Named as a photo but unreadable: no thumbnail, not a server error.
+    ("broken.jpg", b"not an image"),
+])
+def test_a_file_without_a_picture_is_404_not_500(tmp_path, thumb_dir, name, body):
+    source = tmp_path / name
+    source.write_bytes(body)
+    record = _index_record(0, 1, name, str(source))
+    url = f"/thumbs/0/{server._thumbnail_key(str(source))}.jpg"
+
+    import server as module
+
+    module._backend = type("Backend", (), {"get_record": staticmethod(lambda idx: record)})()
+    try:
+        response = _get(url)
+    finally:
+        module._backend = None
+
+    assert response.status_code == 404
+    assert list(thumb_dir.iterdir()) == []

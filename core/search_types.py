@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import string
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -212,14 +213,8 @@ class IndexRecord:
         if self._text_store is not None and self._text is None:
             return self._text_store.fetch_normalized(self.db_id)
         if self._normal is None:
-            from core.record_text import normalize_fields
-
             self._normal = normalize_fields(self._text_values())
         return self._normal
-
-    def text_fields(self) -> tuple[str, ...]:
-        """Every text column at once, for callers that need more than one."""
-        return self._text_values()
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return f"IndexRecord(index={self.index}, db_id={self.db_id}, arquivo={self.arquivo!r})"
@@ -250,6 +245,17 @@ def normalize_text(text: str | None) -> str:
     if not text:
         return ""
     return unicodedata.normalize("NFD", text.lower()).translate(_NORMALIZATION_TRANSLATION).strip()
+
+
+def normalize_fields(values: Sequence[str]) -> tuple[tuple[str, ...], str]:
+    """Fold each field for matching and join them.
+
+    Joining the folded fields is the same text as folding the joined fields:
+    normalisation is per character and the fields are already separated by a
+    space. Doing it this way means the join costs nothing extra.
+    """
+    folded = tuple(normalize_text(value) for value in values)
+    return folded, " ".join(field for field in folded if field)
 
 
 def parse_query_terms(query: str) -> tuple[str, list[str]]:

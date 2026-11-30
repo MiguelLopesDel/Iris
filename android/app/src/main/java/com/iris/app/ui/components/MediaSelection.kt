@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoAlbum
@@ -153,6 +154,7 @@ fun RowScope.LibrarySelectionActions(
     val dbIds = records.mapNotNull { record -> record.dbId.takeIf { record.deviceUri == null } }
     var pickingSpace by remember { mutableStateOf(false) }
     var pickingAlbum by remember { mutableStateOf(false) }
+    var pickingPerson by remember { mutableStateOf(false) }
     var confirmingTrash by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -179,6 +181,11 @@ fun RowScope.LibrarySelectionActions(
                 text = { Text(stringResource(R.string.selection_add_to_album)) },
                 leadingIcon = { Icon(Icons.Outlined.PhotoAlbum, contentDescription = null) },
                 onClick = { menuOpen = false; pickingAlbum = true },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.people_mark)) },
+                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                onClick = { menuOpen = false; pickingPerson = true },
             )
             menu { menuOpen = false }
         }
@@ -216,6 +223,23 @@ fun RowScope.LibrarySelectionActions(
                     repository.addToCollection(album.id, dbIds)
                         .onSuccess { toast(appPlural(R.plurals.selection_added_to_album, dbIds.size, dbIds.size, album.name)) }
                         .onFailure { toast(appString(R.string.selection_error_album)) }
+                }
+            },
+        )
+    }
+
+    if (pickingPerson) {
+        // Who appears in these: also where the AI found no face of theirs.
+        PersonPickerDialog(
+            title = stringResource(R.string.people_who_appears),
+            onDismiss = { pickingPerson = false },
+            onPicked = { personId ->
+                pickingPerson = false
+                onFinished()
+                scope.launch {
+                    repository.addPersonMedia(personId, dbIds)
+                        .onSuccess { toast(appString(R.string.people_marked_count, it)) }
+                        .onFailure { toast(appString(R.string.people_error)) }
                 }
             },
         )

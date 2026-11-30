@@ -9,9 +9,6 @@ import com.iris.app.data.model.MediaStoreKey
 import com.iris.app.data.model.RecognizedMedia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
@@ -29,6 +26,8 @@ import kotlinx.coroutines.withContext
  * Hashing reads every file once, so a run is long the first time and short
  * after: unchanged files keep their hash, and only those the server did not
  * hold are asked about again, since another device may have sent them since.
+ * A file whose size no content of the library has cannot be held there, so
+ * it is not read at all ([knownSizes]); it is asked about again next run.
  */
 internal class MediaRecognizer(
     private val contentResolver: ContentResolver,
@@ -36,6 +35,13 @@ internal class MediaRecognizer(
     private val payloadSource: MediaPayloadSource,
     /** The hashes, among those given, the account's library holds. */
     private val lookup: suspend (List<String>) -> Set<String>,
+    /**
+     * The sizes, among those given, some content of the library has; null when
+     * the server cannot tell, and then every file is hashed.
+     */
+    private val knownSizes: suspend (List<Long>) -> Set<Long>? = { null },
+    /** Files read side by side. */
+    private val parallelism: Int = HASH_PARALLELISM,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
 
@@ -79,15 +85,16 @@ internal class MediaRecognizer(
             dbHelper.saveRecognizedMedia(accountKey, nowOnServer.map { it.copy(onServer = true, checkedAt = now()) })
         }
 
-        var done = 0
-        onProgress(0, toHash.size)
-        for (batch in toHash.chunked(LOOKUP_BATCH)) {
+        // Only a file of a size the library holds can be there: the others are not read.
+        val held = sizesHeld(toHash.map { it.fingerprint.size }.distinct(), isSessionCurrent)
+        val worthHashing = if (held == null) toHash else toHash.filter { it.fingerprint.size in held }
+        // A changed file now ruled out by size must not keep its old answer.
+        val ruledOut = (toHash.map { it.key }.toSet() - worthHashing.map { it.key }.toSet()) intersect known.keys
+        if (ruledOut.isNotEmpty()) dbHelper.forgetRecognizedMedia(accountKey, ruledOut)
+
+        onProgress(0, worthHashing.size)
+        runInPool(worthHashing, parallelism, LOOKUP_BATCH, work = { item -> hash(item) }) { done, hashed ->
             ensureCurrent(isSessionCurrent)
-            val hashed = coroutineScope {
-                batch.chunked((batch.size + HASH_PARALLELISM - 1) / HASH_PARALLELISM).map { slice ->
-                    async { slice.mapNotNull { item -> hash(item) } }
-                }.awaitAll().flatten()
-            }
             if (hashed.isNotEmpty()) {
                 val found = lookup(hashed.map { it.second }.distinct())
                 ensureCurrent(isSessionCurrent)
@@ -95,10 +102,20 @@ internal class MediaRecognizer(
                     RecognizedMedia(item.key, sha256, item.fingerprint, onServer = sha256 in found, checkedAt = now())
                 })
             }
-            done += batch.size
-            onProgress(done, toHash.size)
+            onProgress(done, worthHashing.size)
         }
-        toHash.size
+        worthHashing.size
+    }
+
+    /** Which of [sizes] the library holds, or null when the server cannot tell. */
+    private suspend fun sizesHeld(sizes: List<Long>, isSessionCurrent: () -> Boolean): Set<Long>? {
+        if (sizes.isEmpty()) return emptySet()
+        val held = mutableSetOf<Long>()
+        for (batch in sizes.chunked(SIZES_BATCH)) {
+            ensureCurrent(isSessionCurrent)
+            held += knownSizes(batch) ?: return null
+        }
+        return held
     }
 
     private fun unchanged(sha256: String, stored: MediaFingerprint?, item: Item): Boolean {
@@ -169,7 +186,13 @@ internal class MediaRecognizer(
         /** Hashes per question to the server, and per write. */
         const val LOOKUP_BATCH = 200
 
+        /** Sizes per question to the server; it takes up to 20000. */
+        const val SIZES_BATCH = 5000
+
         /** Files read side by side: fewer than the backup, as this runs on its own. */
         const val HASH_PARALLELISM = 2
+
+        /** Files read side by side while the phone charges, when battery use matters less. */
+        const val HASH_PARALLELISM_CHARGING = 4
     }
 }

@@ -702,6 +702,39 @@ class TestPersonAssignment:
             server._backend.has_face_tables.return_value = False
             server._backend.set_face_person.side_effect = None
 
+    def test_corrections_reach_the_backend(self, client):
+        import server
+
+        backend = server._backend
+        backend.has_face_tables.return_value = True
+        backend.add_person_media.return_value = 2
+        backend.remove_person_media.return_value = 1
+        try:
+            # "Not this person" on one face.
+            r = client.post("/api/faces/3/reject")
+            assert r.status_code == 200, r.text
+            backend.set_face_person.assert_called_with(3, None)
+
+            # Mark a person on media where no face was found, and take media away.
+            r = client.post("/api/persons/7/media/add", json={"media_ids": [11, 12]})
+            assert r.status_code == 200 and r.json()["count"] == 2
+            backend.add_person_media.assert_called_with(7, [11, 12])
+            r = client.post("/api/persons/7/media/remove", json={"media_ids": [11]})
+            assert r.status_code == 200 and r.json()["count"] == 1
+            backend.remove_person_media.assert_called_with(7, [11])
+
+            backend.add_person_media.side_effect = ValueError("person 9 not found")
+            assert client.post("/api/persons/9/media/add", json={"media_ids": [1]}).status_code == 404
+            assert client.post("/api/persons/7/media/add", json={"ids": [1]}).status_code == 422
+        finally:
+            backend.has_face_tables.return_value = False
+            backend.add_person_media.side_effect = None
+
+    def test_corrections_409_without_face_tables(self, client):
+        assert client.post("/api/faces/3/reject").status_code == 409
+        assert client.post("/api/persons/7/media/add", json={"media_ids": [1]}).status_code == 409
+        assert client.post("/api/persons/7/media/remove", json={"media_ids": [1]}).status_code == 409
+
     def test_records_include_persons_key(self, client):
         r = client.get("/api/records?page=1&per_page=12")
         assert r.status_code == 200

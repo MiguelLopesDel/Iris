@@ -20,13 +20,14 @@ import {
   startImport,
   updateSettings,
   escapeHtml,
-} from './api.js?v=57';
-import { confirmModal } from './ui.js?v=11';
-import { loadDevices } from './devices.js?v=8';
-import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=10';
+} from './api.js?v=59';
+import { confirmModal } from './ui.js?v=12';
+import { loadDevices } from './devices.js?v=9';
+import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=10';
+import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=11';
 import { uploadFiles } from './web_upload.js?v=1';
-import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=6';
-import { loadUpdates } from './updates.js?v=6';
+import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=7';
+import { loadUpdates } from './updates.js?v=7';
 
 let initialized = false;
 let importPoll = null;
@@ -39,10 +40,15 @@ export function initSystem() {
     if (!info) return;
     systemInfo = info;
     document.getElementById('devices-panel').hidden = !info.multiuser;
+    document.getElementById('desktop-folders-panel').hidden = !info.multiuser;
     document.querySelectorAll('[data-account-import]').forEach((element) => {
       element.hidden = !info.multiuser;
     });
-    if (info.multiuser) loadDevices();
+    if (info.multiuser) {
+      loadDevices();
+      bindDesktopFolders();
+      loadDesktopFolders();
+    }
     if (info.capabilities?.host_administration) {
       loadBackupSection();
       browseFolder(document.getElementById('import-folder').value);

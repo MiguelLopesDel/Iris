@@ -1,6 +1,7 @@
 package com.iris.app.data.sync
 
 import android.content.Context
+import android.os.BatteryManager
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -13,6 +14,7 @@ import androidx.work.workDataOf
 import com.iris.app.IrisApplication
 import com.iris.app.data.local.DeviceGalleryReader
 import com.iris.app.data.model.KnownHashesRequest
+import com.iris.app.data.model.KnownSizesRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -50,6 +52,15 @@ class MediaRecognitionWorker(
             dbHelper = app.dbHelper,
             payloadSource = MediaPayloadSource(app.contentResolver) { MediaLocationAccess.granted(app) },
             lookup = { hashes -> api.knownHashes(KnownHashesRequest(hashes)).known.map(String::lowercase).toSet() },
+            knownSizes = { sizes ->
+                // A server without the route, or one that cannot tell, rules nothing out.
+                try {
+                    api.knownSizes(KnownSizesRequest(sizes)).takeIf { it.complete }?.known?.toSet()
+                } catch (old: retrofit2.HttpException) {
+                    if (old.code() == 404 || old.code() == 405) null else throw old
+                }
+            },
+            parallelism = if (isCharging(app)) MediaRecognizer.HASH_PARALLELISM_CHARGING else MediaRecognizer.HASH_PARALLELISM,
         )
         return try {
             recognizer.run(
@@ -65,6 +76,9 @@ class MediaRecognitionWorker(
             Result.retry()
         }
     }
+
+    private fun isCharging(context: Context): Boolean =
+        context.getSystemService(BatteryManager::class.java)?.isCharging == true
 
     /** How far a run is: items hashed out of those to hash. */
     data class Progress(val done: Int, val total: Int)

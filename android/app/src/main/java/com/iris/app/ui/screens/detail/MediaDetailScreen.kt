@@ -294,6 +294,7 @@ internal fun MediaDetailScreen(
                         onMediaClick(index)
                     },
                     onSearchText = onSearchText,
+                    onPeopleChanged = { viewModel?.loadDetail() },
                 )
                 details != null -> DeviceMediaSheet(details, deviceBackup, notInBackup)
             }
@@ -322,6 +323,7 @@ internal fun MediaDetailScreen(
                         val target = (pagerState.currentPage + step).coerceIn(0, sequence.size - 1)
                         scope.launch { pagerState.animateScrollToPage(target) }
                     },
+                    onPlayerControls = { shown -> if (isCurrent && !showDetails) chromeVisible = shown },
                 )
                 when (val item = sequence[page]) {
                     is ViewerItem.Server -> {
@@ -407,6 +409,8 @@ private class PageGestures(
     val onZoomChanged: (Boolean) -> Unit,
     val onSwipe: (ViewerGestures.Swipe) -> Unit,
     val onTurnPage: (Int) -> Unit,
+    /** The player showed or hid its controls; the viewer's bars follow. */
+    val onPlayerControls: (Boolean) -> Unit,
 )
 
 /** An item of Iris: its loading and error states, and the media itself. */
@@ -439,7 +443,7 @@ private fun ServerPage(
             onZoomChanged = gestures.onZoomChanged,
             onSwipe = gestures.onSwipe,
             onTurnPage = gestures.onTurnPage,
-            video = { LocalVideoPlayer(localUri, audio = record?.isAudio ?: localIsAudio ?: false) },
+            video = { LocalVideoPlayer(localUri, audio = record?.isAudio ?: localIsAudio ?: false, onControlsShown = gestures.onPlayerControls) },
         )
         record != null -> {
             val mediaUrl = apiClient.resolveMediaUrl(record.resolvedPath ?: record.caminho)
@@ -462,7 +466,14 @@ private fun ServerPage(
                 onZoomChanged = gestures.onZoomChanged,
                 onSwipe = gestures.onSwipe,
                 onTurnPage = gestures.onTurnPage,
-                video = { VideoStage(mediaUrl = mediaUrl, okHttpClient = apiClient.authenticatedOkHttpClient, audio = record.isAudio) },
+                video = {
+                    VideoStage(
+                        mediaUrl = mediaUrl,
+                        okHttpClient = apiClient.authenticatedOkHttpClient,
+                        audio = record.isAudio,
+                        onControlsShown = gestures.onPlayerControls,
+                    )
+                },
             )
         }
         state.error != null -> EmptyState(
@@ -492,7 +503,7 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
         onZoomChanged = gestures.onZoomChanged,
         onSwipe = gestures.onSwipe,
         onTurnPage = gestures.onTurnPage,
-        video = { LocalVideoPlayer(uri, audio = audio) },
+        video = { LocalVideoPlayer(uri, audio = audio, onControlsShown = gestures.onPlayerControls) },
     )
 }
 
@@ -503,9 +514,11 @@ private fun VideoStage(
     mediaUrl: String,
     okHttpClient: okhttp3.OkHttpClient,
     audio: Boolean = false,
+    onControlsShown: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val controlsBottomPx = playerControlsBottomPx()
 
     val exoPlayer = remember(mediaUrl) {
         ExoPlayer.Builder(context)
@@ -541,7 +554,7 @@ private fun VideoStage(
                 player = exoPlayer
                 useController = true
                 setShutterBackgroundColor(AndroidColor.TRANSPARENT)
-                keepControlsFor(audio)
+                followViewerChrome(audio, controlsBottomPx, onControlsShown)
             }
         },
         modifier = Modifier.fillMaxSize()

@@ -53,12 +53,14 @@
         {
           "id": 2,
           "name": "Fulano de Tal",
-          "face_id": 2
+          "face_id": 2,
+          "marked": false
         },
         {
           "id": 1,
           "name": "",
-          "face_id": 1
+          "face_id": 1,
+          "marked": false
         }
       ]
     }

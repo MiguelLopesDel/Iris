@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,7 +34,7 @@ from typing import Annotated, Any
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
@@ -46,6 +47,7 @@ from core import (
     ai_jobs,
     ai_policy,
     app_config,
+    compat,
     compute_device,
     equivalence_graph,
     favorites,
@@ -64,16 +66,6 @@ from core import (
 from core import backup as backup_mod
 from core.api_models import (
     CollectionFromSuggestionOut,
-    CollectionMembersAddedOut,
-    CollectionMembersOut,
-    CollectionsOut,
-    ConceptAssociationsOut,
-    ConceptCreatedOut,
-    ConceptMatchesOut,
-    ConceptReferencesOut,
-    ConceptsOut,
-    ConceptWithReferencesOut,
-    DbIdsOut,
     DuplicatesOut,
     EnrichmentJobStartedOut,
     EnrichmentSuggestionsOut,
@@ -84,9 +76,6 @@ from core.api_models import (
     ImportStatusOut,
     ImportSuggestionsOut,
     OkOut,
-    PersonMediaOut,
-    PersonsOut,
-    RecordFacesOut,
     SearchResponseOut,
     ServerInfoOut,
     SourceSearchResponseOut,
@@ -94,7 +83,7 @@ from core.api_models import (
     UploadSearchResponseOut,
 )
 from core.auth import load_or_create_secret
-from core.backend import SearchBackend, create_backend
+from core.backend import create_backend
 from core.backend_registry import BackendRegistry
 from core.backup_scheduler import BackupService
 from core.device_tokens import read_access_token
@@ -109,6 +98,7 @@ from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate
 from core.record_catalog import RecordCatalog
+from core.search_backend import SearchBackend
 from core.search_engine import (
     DEFAULT_MODEL,
     LOW_RESOURCE_MODEL,
@@ -153,7 +143,13 @@ from routers.app_release import router as app_release_router
 from routers.auth import router as auth_router
 from routers.backup import BackupRouteOperations
 from routers.backup import router as backup_router
+from routers.collections import CollectionRouteOperations
+from routers.collections import router as collections_router
+from routers.concepts import ConceptRouteOperations
+from routers.concepts import router as concepts_router
 from routers.pairing import router as pairing_router
+from routers.persons import PersonRouteOperations
+from routers.persons import router as persons_router
 from routers.records import RecordRouteOperations
 from routers.records import filter_ids as _filter_ids
 from routers.records import router as records_router
@@ -938,10 +934,13 @@ async def authenticate_library_request(request: Request, call_next):
         "/setup",
         "/api/setup",
         "/healthz",
+        "/api/version",
         "/favicon.ico",
         "/api/auth/login",
         "/api/auth/devices/login",
         "/api/auth/devices/refresh",
+        # A computer's installer, with the one-time code made on the web.
+        "/api/auth/devices/claim-desktop",
         "/api/pairing/ca.pem",
         "/api/tls/ca.crt",
         # A device proves who it is talking to before it signs in.
@@ -1119,6 +1118,34 @@ async def log_request(request: Request, call_next):
 
 # Compress JSON/HTML responses (records pages can be sizeable). Skips small bodies
 # and is a no-op for already-compressed media/thumbnails (own content types).
+# The version every answer carries (X-Iris-Server); read once, from pyproject.toml.
+_IRIS_VERSION = iris_version()
+
+# Paths an outdated client still reaches: to learn that it is outdated, and
+# where its update is (the app's own update check).
+_ALWAYS_SERVED = ("/healthz", "/api/version", "/api/app/latest-release", "/static/", "/login", "/favicon.ico")
+
+
+@app.middleware("http")
+async def check_client_version(request: Request, call_next):
+    """Refuse a client too old for this server with 426 and a plain message (core/compat.py).
+
+    Every answer says which server this is, so a client can tell in turn when
+    the server is too old for it.
+    """
+    client = compat.parse_client(request.headers.get(compat.CLIENT_HEADER))
+    refused = compat.refusal(client) if client else None
+    path = request.url.path
+    if refused and not (path in _ALWAYS_SERVED or path.startswith("/static/")):
+        # Outside log_request (outermost, see scripts/perf_lab): logged here.
+        logger.info("client_too_old kind=%s protocol=%s path=%s", client.kind, client.protocol, path)
+        response = JSONResponse(refused, status_code=426)
+    else:
+        response = await call_next(request)
+    response.headers[compat.SERVER_HEADER] = compat.server_header(_IRIS_VERSION)
+    return response
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 if app.state.multiuser_enabled:
     _cookie_mode = session_cookie.https_only_mode(os.environ)
@@ -1151,6 +1178,9 @@ app.include_router(records_router)
 app.include_router(setup_router)
 app.include_router(ai_jobs_router)
 app.include_router(ai_settings_router)
+app.include_router(collections_router)
+app.include_router(concepts_router)
+app.include_router(persons_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -1305,6 +1335,10 @@ def _thumbnail_url(r: IndexRecord) -> str:
     recoverable from the URL alone; the key still identifies the content, so a
     stale index cannot serve the wrong image.
     """
+    # An audio has no picture: no URL, so clients show their audio icon instead
+    # of requesting a preview that cannot exist.
+    if media_kind(r.resolved_path or r.arquivo or "") == "audio":
+        return ""
     key = _thumbnail_key(r.resolved_path)
     if not key:
         return ""
@@ -1447,10 +1481,19 @@ def _build_thumbnail(source_path: str, thumb_path: Path) -> None:
     temporary = thumb_path.with_name(f".{thumb_path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         ext = os.path.splitext(source_path)[1].lower()
+        if media_kind(source_path) == "audio":
+            # Nothing to draw: the caller answers "no thumbnail" (404), not 500.
+            return
         if ext in VIDEO_EXTENSIONS:
             _generate_video_thumbnail(source_path, temporary)
         else:
-            _generate_image_thumbnail(source_path, temporary)
+            try:
+                _generate_image_thumbnail(source_path, temporary)
+            except (OSError, ValueError) as exc:
+                # An unreadable or unsupported file has no thumbnail; it is
+                # not a server error (Pillow raises OSError subclasses).
+                logger.info("thumbnail_skipped path_kind=%s error=%s", ext, type(exc).__name__)
+                return
         if temporary.exists():
             os.replace(temporary, thumb_path)
     finally:
@@ -1542,31 +1585,6 @@ def _group_search_results(
     for position, result in enumerate(valid_results):
         grouped.setdefault(find(position), []).append(result)
     return list(grouped.values())
-
-
-def _concept_reference_to_json(reference: dict[str, Any]) -> dict[str, Any]:
-    import base64
-
-    thumbnail = reference.get("thumbnail")
-    return {
-        "id": reference.get("id"),
-        "label": reference.get("label", ""),
-        "added_at": reference.get("added_at"),
-        "thumbnail": base64.b64encode(thumbnail).decode("ascii") if thumbnail else "",
-    }
-
-
-def _store_concept_reference(
-    backend: SearchBackend,
-    concept_id: int,
-    upload: UploadFile,
-) -> None:
-    from core.concepts import make_thumbnail
-
-    image = _open_uploaded_image(upload)
-    thumbnail = make_thumbnail(image)
-    embedding = np.asarray(backend.encode_image(image), dtype=np.float32).reshape(-1).tobytes()
-    backend.add_reference(concept_id, embedding, thumbnail, upload.filename or "")
 
 
 def _set_import_progress(done: int, total: int, current: str) -> None:
@@ -1805,7 +1823,33 @@ async def healthz():
         # The short code of the key paired devices verify, for `server.sh status`
         # and for comparing with the app. Public: the TLS certificate carries the key.
         "identity_code": getattr(app.state, "identity_code", None),
+        # Which clients this server serves (core/compat.py): readable before signing in.
+        **compat.describe(),
     }
+
+
+@app.get("/api/version")
+async def api_version():
+    """This server's version and protocol, and the versions of the programs it hands out.
+
+    Public, like /healthz: a client checks it before anything else, and an
+    outdated one must still be able to read it.
+    """
+    return {
+        "version": _IRIS_VERSION,
+        **compat.describe(),
+        # iris-sync updates itself from the copy this server serves.
+        "iris_sync": {"version": _iris_sync_version()},
+    }
+
+
+def _iris_sync_version() -> str | None:
+    script = Path(__file__).resolve().parent / "desktop" / "iris_sync.py"
+    try:
+        match = re.search(r'^VERSION = "([^"]+)"', script.read_text(encoding="utf-8"), re.MULTILINE)
+    except OSError:
+        return None
+    return match.group(1) if match else None
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -2610,6 +2654,25 @@ app.state.record_route_operations = RecordRouteOperations(
     invalidate_view_caches=_invalidate_view_caches,
     refresh_backend_metadata=_refresh_backend_metadata,
 )
+app.state.collection_route_operations = CollectionRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    thumbnail_url=_thumbnail_url,
+)
+app.state.concept_route_operations = ConceptRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    open_uploaded_image=_open_uploaded_image,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+)
+app.state.person_route_operations = PersonRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url=_thumbnail_url,
+    results_to_json=_results_to_json,
+    import_db=_import_db,
+)
 
 
 # ── Search ────────────────────────────────────────────────────────────────────
@@ -2883,448 +2946,6 @@ async def search_random(n: int = Query(20, ge=1, le=100)):
             "total": len(results),
             "results": await _results_to_json(results),
         }
-
-
-# ── Collections ───────────────────────────────────────────────────────────────
-
-
-@app.get("/api/collections", response_model=CollectionsOut)
-async def list_collections():
-    backend = _get_backend()
-    with trace("api.collections.list"):
-        collections = backend.list_collections()
-        for collection in collections:
-            record = _record_for_db_id(collection.pop("cover_db_id", None) or 0)
-            collection["cover_url"] = _thumbnail_url(record) if record is not None else ""
-        return {"collections": collections}
-
-
-@app.post("/api/collections", response_model=OkOut)
-async def create_collection(name: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.create"):
-        collection_id = backend.create_collection(name)
-        if not isinstance(collection_id, int):
-            collection_id = None
-        return {"ok": True, "collection_id": collection_id}
-
-
-@app.post("/api/collections/{col_id}/rename", response_model=OkOut)
-async def rename_collection(col_id: int, name: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.rename"):
-        backend.rename_collection(col_id, name)
-        return {"ok": True}
-
-
-@app.post("/api/collections/{col_id}/cover", response_model=OkOut)
-async def set_collection_cover(col_id: int, db_id: int = Form(0)):
-    """Make an item of the album its cover; ``db_id=0`` goes back to the newest item."""
-    backend = _get_backend()
-    with trace("api.collections.cover"):
-        if not backend.set_collection_cover(col_id, db_id or None):
-            raise HTTPException(status_code=400, detail="O item não está neste álbum")
-        return {"ok": True}
-
-
-@app.post("/api/collections/{col_id}/delete", response_model=OkOut)
-async def delete_collection(col_id: int):
-    backend = _get_backend()
-    with trace("api.collections.delete"):
-        backend.delete_collection(col_id)
-        return {"ok": True}
-
-
-@app.get("/api/collections/{col_id}/members", response_model=CollectionMembersOut)
-async def get_collection_members(col_id: int):
-    backend = _get_backend()
-    with trace("api.collections.members"):
-        db_ids = backend.get_collection_members(col_id)
-
-        def _build() -> list[dict[str, Any]]:
-            records_by_id = {
-                record.db_id: record
-                for record in backend.get_all_records()
-                if record.db_id is not None
-            }
-            return [
-                _record_to_json(records_by_id[db_id]) for db_id in db_ids if db_id in records_by_id
-            ]
-
-        records = await run_in_threadpool(_build)
-        return {"db_ids": db_ids, "records": records}
-
-
-@app.post("/api/collections/{col_id}/members", response_model=CollectionMembersAddedOut)
-async def add_collection_members(col_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.add_members"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        n = backend.add_records_to_collection(ids, col_id)
-        return {"added": n}
-
-
-@app.post("/api/collections/{col_id}/members/remove", response_model=OkOut)
-async def remove_collection_members(col_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.remove_members"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.remove_records_from_collection(ids, col_id)
-        return {"ok": True}
-
-
-@app.get("/api/collections/filter", response_model=DbIdsOut)
-async def get_collection_filter(ids: str = Query("")):
-    backend = _get_backend()
-    with trace("api.collections.filter"):
-        if not ids.strip():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_collection_db_ids(parsed))}
-
-
-# ── Concepts ──────────────────────────────────────────────────────────────────
-
-
-@app.get("/api/concepts", response_model=ConceptsOut)
-async def list_concepts():
-    backend = _get_backend()
-    with trace("api.concepts.list"):
-        if not backend.has_concept_tables():
-            return {"concepts": []}
-        return {"concepts": backend.list_concepts()}
-
-
-@app.get("/api/concepts/filter", response_model=DbIdsOut)
-async def get_concept_filter(ids: str = Query("")):
-    backend = _get_backend()
-    with trace("api.concepts.filter"):
-        if not ids.strip() or not backend.has_concept_tables():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_concept_db_ids(parsed))}
-
-
-@app.get("/api/concepts/{concept_id}/matches", response_model=ConceptMatchesOut)
-async def find_concept_matches(
-    concept_id: int,
-    top_k: int = Query(80),
-    min_score: float = Query(0.65),
-):
-    backend = _get_backend()
-    with trace("api.concepts.matches"):
-        matches = backend.find_concept_matches(
-            concept_id,
-            max(1, min(top_k, _MAX_SEARCH_TOP_K)),
-            max(-1.0, min(min_score, 1.0)),
-        )
-        records = []
-        for idx, score in matches:
-            r = backend.get_record(idx)
-            if r:
-                d = _record_to_json(r)
-                d["score"] = round(score, 4)
-                records.append(d)
-        return {"matches": records}
-
-
-@app.get("/api/concepts/{concept_id}/references", response_model=ConceptReferencesOut)
-async def get_concept_references(concept_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.references"):
-        return {
-            "references": [
-                _concept_reference_to_json(reference)
-                for reference in backend.get_references(concept_id)
-            ]
-        }
-
-
-@app.get("/api/concepts/{concept_id}/associations", response_model=ConceptAssociationsOut)
-async def get_concept_associations(
-    concept_id: int,
-    page: int = Query(1, ge=1),
-    per_page: int = Query(30, ge=1, le=100),
-):
-    backend = _get_backend()
-    confirmed_ids = sorted(backend.get_confirmed_meme_ids(concept_id))
-    total = len(confirmed_ids)
-    start = (page - 1) * per_page
-    page_ids = confirmed_ids[start : start + per_page]
-    records = [
-        _record_to_json(record)
-        for db_id in page_ids
-        if (record := _record_for_db_id(db_id)) is not None
-    ]
-    return {
-        "page": page,
-        "per_page": per_page,
-        "total": total,
-        "total_pages": max(1, (total + per_page - 1) // per_page),
-        "records": records,
-    }
-
-
-@app.post("/api/concepts", response_model=ConceptCreatedOut)
-async def create_concept(
-    name: str = Form(...),
-    category: str = Form("outro"),
-    description: str = Form(""),
-    search_terms: str = Form(""),
-    auto_threshold: float = Form(0.65),
-):
-    backend = _get_backend()
-    with trace("api.concepts.create"):
-        cid = backend.create_concept(
-            name=name,
-            category=category,
-            description=description,
-            search_terms=search_terms,
-            auto_threshold=auto_threshold,
-        )
-        return {"id": cid}
-
-
-@app.post("/api/concepts/with-references", response_model=ConceptWithReferencesOut)
-async def create_concept_with_references(
-    files: Annotated[list[UploadFile], File()],
-    name: str = Form(...),
-    category: str = Form("outro"),
-    description: str = Form(""),
-    search_terms: str = Form(""),
-    auto_threshold: float = Form(0.65),
-):
-    if not files:
-        raise HTTPException(400, "Adicione pelo menos uma imagem de referência")
-    backend = _get_backend()
-    concept_id = backend.create_concept(
-        name=name,
-        category=category,
-        description=description,
-        search_terms=search_terms,
-        auto_threshold=auto_threshold,
-    )
-    try:
-        for upload in files:
-            await run_in_threadpool(_store_concept_reference, backend, concept_id, upload)
-    except Exception:
-        backend.delete_concept(concept_id)
-        raise
-    return {"id": concept_id, "references": len(files)}
-
-
-@app.post("/api/concepts/{concept_id}/update", response_model=OkOut)
-async def update_concept(
-    concept_id: int,
-    name: str | None = Form(None),
-    category: str | None = Form(None),
-    description: str | None = Form(None),
-    search_terms: str | None = Form(None),
-    auto_threshold: float | None = Form(None),
-):
-    backend = _get_backend()
-    with trace("api.concepts.update"):
-        kwargs = {}
-        if name is not None:
-            kwargs["name"] = name
-        if category is not None:
-            kwargs["category"] = category
-        if description is not None:
-            kwargs["description"] = description
-        if search_terms is not None:
-            kwargs["search_terms"] = search_terms
-        if auto_threshold is not None:
-            kwargs["auto_threshold"] = auto_threshold
-        backend.update_concept(concept_id, **kwargs)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/delete", response_model=OkOut)
-async def delete_concept(concept_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.delete"):
-        backend.delete_concept(concept_id)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/references", response_model=OkOut)
-async def add_concept_reference(
-    concept_id: int,
-    file: Annotated[UploadFile, File()],
-):
-    backend = _get_backend()
-    with trace("api.concepts.add_reference"):
-        await run_in_threadpool(_store_concept_reference, backend, concept_id, file)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/references/batch", response_model=OkOut)
-async def add_concept_references(
-    concept_id: int,
-    files: Annotated[list[UploadFile], File()],
-):
-    backend = _get_backend()
-    added = 0
-    for file in files:
-        await run_in_threadpool(_store_concept_reference, backend, concept_id, file)
-        added += 1
-    return {"ok": True, "added": added}
-
-
-@app.post("/api/concepts/{concept_id}/references/{ref_id}/delete", response_model=OkOut)
-async def delete_concept_reference(concept_id: int, ref_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.delete_reference"):
-        backend.delete_reference(ref_id)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/confirm", response_model=OkOut)
-async def confirm_concept_media(concept_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.concepts.confirm"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.set_media_confirmed(concept_id, ids)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/reject", response_model=OkOut)
-async def reject_concept_media(concept_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.concepts.reject"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.set_media_rejected(concept_id, ids)
-        return {"ok": True}
-
-
-# ── Pessoas (rostos) ──────────────────────────────────────────────────────────
-
-
-@app.get("/api/persons", response_model=PersonsOut)
-async def list_persons(include_single: bool = False):
-    backend = _get_backend()
-    with trace("api.persons.list"):
-        enabled = _faces_enabled()
-        if not backend.has_face_tables():
-            return {"persons": [], "faces_enabled": enabled}
-        everyone = backend.list_persons()
-        if include_single:
-            return {"persons": everyone, "faces_enabled": enabled}
-        shown = backend.list_persons(include_single=False)
-        return {"persons": shown, "hidden_single": len(everyone) - len(shown), "faces_enabled": enabled}
-
-
-def _faces_enabled() -> bool:
-    from core.faces import faces_allowed
-
-    try:
-        with closing(_import_db()) as conn:
-            return faces_allowed(conn)
-    except sqlite3.Error:
-        return True
-
-
-@app.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)
-async def person_media(person_id: int):
-    backend = _get_backend()
-    with trace("api.persons.media"):
-        results = backend.get_person_media(person_id)
-        try:
-            person = next((p for p in backend.list_persons() if p["id"] == person_id), None)
-        except Exception:
-            person = None
-        return {
-            "person_id": person_id,
-            "person_name": (person or {}).get("name") or "",
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.post("/api/persons/{person_id}/rename", response_model=OkOut)
-async def rename_person(person_id: int, name: str = Form("")):
-    backend = _get_backend()
-    with trace("api.persons.rename"):
-        backend.rename_person(person_id, name)
-        return {"ok": True}
-
-
-@app.post("/api/persons/merge", response_model=OkOut)
-async def merge_persons(source_id: int = Form(...), target_id: int = Form(...)):
-    backend = _get_backend()
-    with trace("api.persons.merge"):
-        backend.merge_persons(source_id, target_id)
-        return {"ok": True}
-
-
-@app.post("/api/persons/{person_id}/delete", response_model=OkOut)
-async def delete_person(person_id: int):
-    backend = _get_backend()
-    with trace("api.persons.delete"):
-        backend.delete_person(person_id)
-        return {"ok": True}
-
-
-@app.post("/api/persons", response_model=OkOut)
-async def create_person(name: str = Form("")):
-    backend = _get_backend()
-    with trace("api.persons.create"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        person_id = backend.create_person(name)
-        return {"ok": True, "person_id": person_id}
-
-
-@app.post("/api/faces/{face_id}/person", response_model=OkOut)
-async def assign_face_person(
-    face_id: int,
-    person_id: int | None = Form(None),
-    name: str = Form(""),
-):
-    """Assign a face to a person. ``name`` creates the person first; neither → unassign."""
-    backend = _get_backend()
-    with trace("api.faces.assign"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        try:
-            if name.strip():
-                person_id = backend.create_person(name)
-            backend.set_face_person(face_id, person_id)
-        except ValueError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        return {"ok": True, "person_id": person_id}
-
-
-@app.post("/api/persons/cluster", response_model=OkOut)
-async def cluster_persons(recluster: bool = Form(False)):
-    backend = _get_backend()
-    with trace("api.persons.cluster"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        stats = await run_in_threadpool(backend.cluster_faces, recluster)
-        return {"ok": True, **stats}
-
-
-@app.get("/api/records/{idx}/faces", response_model=RecordFacesOut)
-async def record_faces(idx: int):
-    backend = _get_backend()
-    with trace("api.records.faces"):
-        record = backend.get_record(idx)
-        if record is None or not record.db_id:
-            return {"faces": []}
-        if not backend.has_face_tables():
-            return {"faces": []}
-        return {"faces": backend.get_media_faces(record.db_id)}
-
-
-@app.get("/api/faces/{face_id}/thumb")
-async def face_thumb(face_id: int):
-    backend = _get_backend()
-    with trace("api.faces.thumb"):
-        blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None
-        if not blob:
-            raise HTTPException(404, "Rosto não encontrado.")
-        return Response(content=blob, media_type="image/jpeg")
 
 
 # ── Web enrichment ───────────────────────────────────────────────────────────

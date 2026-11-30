@@ -1,0 +1,221 @@
+"""HTTP adapter for people: faces grouped into persons, and the fixes to it."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Awaitable, Callable
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+from core.api_models import OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
+from core.perf import trace
+
+router = APIRouter(tags=["persons"])
+
+
+@dataclass(frozen=True)
+class PersonRouteOperations:
+    """What the person endpoints need from the running server."""
+
+    get_backend: Callable[[], Any]
+    thumbnail_url: Callable[[Any], str]
+    results_to_json: Callable[[list[Any]], Awaitable[list[dict[str, Any]]]]
+    import_db: Callable[[], sqlite3.Connection]
+
+
+def _ops(request: Request) -> PersonRouteOperations:
+    return request.app.state.person_route_operations
+
+
+_OPS = Depends(_ops)
+
+
+_NO_FACES = "Reconhecimento facial indisponível neste catálogo."
+
+
+def _face_backend(ops: PersonRouteOperations) -> Any:
+    """The backend, or 409 when this catalogue has no face tables."""
+    backend = ops.get_backend()
+    if not backend.has_face_tables():
+        raise HTTPException(409, _NO_FACES)
+    return backend
+
+
+@router.get("/api/persons", response_model=PersonsOut)
+async def list_persons(include_single: bool = False, ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.persons.list"):
+        enabled = _faces_enabled(ops)
+        if not backend.has_face_tables():
+            return {"persons": [], "faces_enabled": enabled}
+        everyone = backend.list_persons()
+        if include_single:
+            return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
+        shown = backend.list_persons(include_single=False)
+        return {
+            "persons": _with_covers(ops, backend, shown),
+            "hidden_single": len(everyone) - len(shown),
+            "faces_enabled": enabled,
+        }
+
+
+def _with_covers(ops: PersonRouteOperations, backend, persons: list[dict]) -> list[dict]:
+    """A person marked only by hand has no face to show: use one of their media."""
+    for person in persons:
+        media_id = person.get("cover_media_id")
+        if person.get("cover_face_id") is None and media_id is not None:
+            index = backend.index_of_db_id(media_id)
+            record = backend.get_record(index) if index is not None else None
+            person["cover_thumbnail_url"] = ops.thumbnail_url(record) if record else ""
+    return persons
+
+
+def _faces_enabled(ops: PersonRouteOperations) -> bool:
+    from core.faces import faces_allowed
+
+    try:
+        with closing(ops.import_db()) as conn:
+            return faces_allowed(conn)
+    except sqlite3.Error:
+        return True
+
+
+@router.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)
+async def person_media(person_id: int, ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.persons.media"):
+        results = backend.get_person_media(person_id)
+        try:
+            person = next((p for p in backend.list_persons() if p["id"] == person_id), None)
+        except Exception:
+            person = None
+        return {
+            "person_id": person_id,
+            "person_name": (person or {}).get("name") or "",
+            "total": len(results),
+            "results": await ops.results_to_json(results),
+        }
+
+
+@router.post("/api/persons/{person_id}/rename", response_model=OkOut)
+async def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.persons.rename"):
+        backend.rename_person(person_id, name)
+        return {"ok": True}
+
+
+@router.post("/api/persons/merge", response_model=OkOut)
+async def merge_persons(source_id: int = Form(...), target_id: int = Form(...), ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.persons.merge"):
+        backend.merge_persons(source_id, target_id)
+        return {"ok": True}
+
+
+@router.post("/api/persons/{person_id}/delete", response_model=OkOut)
+async def delete_person(person_id: int, ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.persons.delete"):
+        backend.delete_person(person_id)
+        return {"ok": True}
+
+
+@router.post("/api/persons", response_model=OkOut)
+async def create_person(name: str = Form(""), ops: PersonRouteOperations = _OPS):
+    backend = _face_backend(ops)
+    with trace("api.persons.create"):
+        person_id = backend.create_person(name)
+        return {"ok": True, "person_id": person_id}
+
+
+@router.post("/api/faces/{face_id}/person", response_model=OkOut)
+async def assign_face_person(
+    face_id: int,
+    person_id: int | None = Form(None),
+    name: str = Form(""),
+    ops: PersonRouteOperations = _OPS,
+):
+    """Assign a face to a person. ``name`` creates the person first; neither → unassign."""
+    backend = _face_backend(ops)
+    with trace("api.faces.assign"):
+        try:
+            if name.strip():
+                person_id = backend.create_person(name)
+            backend.set_face_person(face_id, person_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True, "person_id": person_id}
+
+
+class PersonMediaIn(BaseModel):
+    media_ids: list[int]
+
+
+@router.post("/api/faces/{face_id}/reject", response_model=OkOut)
+async def reject_face(face_id: int, ops: PersonRouteOperations = _OPS):
+    """"Not this person": the face leaves its person, and grouping never puts it back there."""
+    backend = _face_backend(ops)
+    with trace("api.faces.reject"):
+        try:
+            backend.set_face_person(face_id, None)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True}
+
+
+@router.post("/api/persons/{person_id}/media/add", response_model=OkOut)
+async def add_person_media(person_id: int, payload: PersonMediaIn, ops: PersonRouteOperations = _OPS):
+    """Mark a person on media by hand, also where no face of theirs was detected."""
+    backend = _face_backend(ops)
+    with trace("api.persons.media.add"):
+        try:
+            added = await run_in_threadpool(backend.add_person_media, person_id, payload.media_ids)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return {"ok": True, "count": added}
+
+
+@router.post("/api/persons/{person_id}/media/remove", response_model=OkOut)
+async def remove_person_media(person_id: int, payload: PersonMediaIn, ops: PersonRouteOperations = _OPS):
+    """"Not this person" for whole media: their faces leave the person for good, marks go."""
+    backend = _face_backend(ops)
+    with trace("api.persons.media.remove"):
+        removed = await run_in_threadpool(backend.remove_person_media, person_id, payload.media_ids)
+        return {"ok": True, "count": removed}
+
+
+@router.post("/api/persons/cluster", response_model=OkOut)
+async def cluster_persons(recluster: bool = Form(False), ops: PersonRouteOperations = _OPS):
+    backend = _face_backend(ops)
+    with trace("api.persons.cluster"):
+        stats = await run_in_threadpool(backend.cluster_faces, recluster)
+        return {"ok": True, **stats}
+
+
+@router.get("/api/records/{idx}/faces", response_model=RecordFacesOut)
+async def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.records.faces"):
+        record = backend.get_record(idx)
+        if record is None or not record.db_id:
+            return {"faces": []}
+        if not backend.has_face_tables():
+            return {"faces": []}
+        return {"faces": backend.get_media_faces(record.db_id)}
+
+
+@router.get("/api/faces/{face_id}/thumb")
+async def face_thumb(face_id: int, ops: PersonRouteOperations = _OPS):
+    backend = ops.get_backend()
+    with trace("api.faces.thumb"):
+        blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None
+        if not blob:
+            raise HTTPException(404, "Rosto não encontrado.")
+        return Response(content=blob, media_type="image/jpeg")

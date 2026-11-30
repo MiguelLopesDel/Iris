@@ -142,6 +142,7 @@ class PairingConnector(
     }
 
     private fun baseBuilder() = OkHttpClient.Builder()
+        .addInterceptor(com.iris.app.data.remote.ServerCompat.interceptor)
         .connectTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
         .followRedirects(false)

@@ -9,7 +9,9 @@ import kotlinx.serialization.Serializable
 data class MediaPersonRef(
     @SerialName("id") val id: Int = 0,
     @SerialName("name") val name: String = "",
-    @SerialName("face_id") val faceId: Int? = null
+    @SerialName("face_id") val faceId: Int? = null,
+    /** Marked on this media by hand, where no face of theirs was detected. */
+    @SerialName("marked") val marked: Boolean = false
 )
 
 @Serializable

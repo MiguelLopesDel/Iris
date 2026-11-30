@@ -373,6 +373,56 @@ class IrisRepository(
         apiClient.apiService.getPersonMedia(personId)
     }
 
+    /** Everyone, people seen in a single photo included: picking who is who needs them all. */
+    suspend fun getAllPersons(): Result<List<Person>> = runCatchingCancellable {
+        apiClient.apiService.getPersons(includeSingle = true).persons
+    }
+
+    /** Creates a person with [name] and returns their id. */
+    suspend fun createPerson(name: String): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.createPerson(name.trim()).personId ?: error("no person id")
+    }
+
+    suspend fun renamePerson(personId: Int, name: String): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.renamePerson(personId, name.trim())
+        Unit
+    }
+
+    /** Moves everything of [sourceId] into [targetId]; [sourceId] stops existing. */
+    suspend fun mergePersons(sourceId: Int, targetId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.mergePersons(sourceId, targetId)
+        Unit
+    }
+
+    suspend fun deletePerson(personId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.deletePerson(personId)
+        Unit
+    }
+
+    suspend fun getRecordFaces(idx: Int): Result<List<com.iris.app.data.model.DetectedFace>> = runCatchingCancellable {
+        apiClient.apiService.getRecordFaces(idx).faces
+    }
+
+    suspend fun assignFace(faceId: Int, personId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.assignFace(faceId, personId)
+        Unit
+    }
+
+    suspend fun rejectFace(faceId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.rejectFace(faceId)
+        Unit
+    }
+
+    /** Returns how many media got the mark. */
+    suspend fun addPersonMedia(personId: Int, dbIds: List<Int>): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.addPersonMedia(personId, com.iris.app.data.model.PersonMediaIdsRequest(dbIds)).count
+    }
+
+    /** Returns how many media left the person. */
+    suspend fun removePersonMedia(personId: Int, dbIds: List<Int>): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.removePersonMedia(personId, com.iris.app.data.model.PersonMediaIdsRequest(dbIds)).count
+    }
+
     suspend fun getCollections(): Result<List<IrisCollection>> = runCatchingCancellable {
         apiClient.apiService.getCollections().collections
     }
