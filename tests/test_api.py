@@ -65,9 +65,14 @@ def client():
     mock.find_duplicate_groups.return_value = []
     mock.get_record.return_value = None
 
+    # Module-scoped, so monkeypatch is unavailable: restore by hand, or the mock
+    # outlives this module and later tests open str(mock.engine.db_path) as a file.
+    previous = server._backend
     server._backend = mock
-
-    yield ASGITestClient(server.app)
+    try:
+        yield ASGITestClient(server.app)
+    finally:
+        server._backend = previous
 
 
 # ── Smoke tests ──────────────────────────────────────────────────────────────
