@@ -192,3 +192,76 @@ def test_a_flush_does_not_hold_up_the_models(monkeypatch):
     assert answered_after_models == [True], "the models waited for the flush"
     # The flush covers the results sent before it.
     assert server.events.index("flush") > server.events.index("result:1.0")
+
+
+def _keepalive_server(close_after_first: bool = False):
+    """A local HTTP/1.1 server that counts the connections it accepts."""
+    import json as _json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    connections: list[int] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            super().setup()
+            connections.append(1)
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path == "/missing":
+                body = _json.dumps({"detail": "gone"}).encode()
+                self.send_response(404)
+            else:
+                body = _json.dumps({"ok": True}).encode()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            if close_after_first:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, connections
+
+
+def test_requests_share_one_connection_instead_of_resolving_the_server_each_time(monkeypatch):
+    """A new connection per request meant a DNS lookup per request: thousands an
+    hour made the network's resolver refuse this computer every name."""
+    server, connections = _keepalive_server()
+    try:
+        config = iris_sync.Config(server=f"http://127.0.0.1:{server.server_port}", device_id="pc-1")
+        client = iris_sync.Client(config)
+        client.access_token = "t"
+        for _ in range(20):
+            assert client.request("GET", "/api/x") == (200, {"ok": True})
+        status, body = client.request("GET", "/missing")  # an error answer keeps it too
+        assert (status, body) == (404, {"detail": "gone"})
+        assert client.request("GET", "/api/x")[0] == 200
+        assert len(connections) == 1
+    finally:
+        server.shutdown()
+
+
+def test_a_connection_the_server_closed_is_replaced_without_failing_the_request():
+    server, connections = _keepalive_server(close_after_first=True)
+    try:
+        config = iris_sync.Config(server=f"http://127.0.0.1:{server.server_port}", device_id="pc-1")
+        client = iris_sync.Client(config, sleep=lambda _s: None)
+        client.access_token = "t"
+        for _ in range(3):
+            assert client.request("GET", "/api/x") == (200, {"ok": True})
+        assert len(connections) == 3
+    finally:
+        server.shutdown()
+
+
+def test_a_network_error_is_retried_in_seconds_not_after_the_idle_interval():
+    delays = [iris_ai_worker.retry_delay(n, 600) for n in range(1, 8)]
+    assert delays == [15, 30, 60, 120, 240, 480, 600]
