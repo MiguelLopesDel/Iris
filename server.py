@@ -67,8 +67,6 @@ from core import backup as backup_mod
 from core.api_models import (
     CollectionFromSuggestionOut,
     DuplicatesOut,
-    EnrichmentJobStartedOut,
-    EnrichmentSuggestionsOut,
     FilesystemOut,
     HealthOut,
     ImportReviewOut,
@@ -117,20 +115,7 @@ from core.users_db import (
     resolve_device_session,
 )
 from core.web_enrichment import (
-    EnrichmentSuggestion,
-    WebEnrichmentService,
-    apply_suggestion,
-    count_cached_ids,
-    create_job,
     create_web_enrichment_tables,
-    find_existing_suggestion,
-    gather_vocabulary,
-    get_job,
-    insert_suggestion,
-    list_suggestions,
-    load_existing_sources,
-    reject_suggestion,
-    update_job,
 )
 from core.web_sessions import web_session_device
 from routers.admin import router as admin_router
@@ -144,6 +129,8 @@ from routers.collections import CollectionRouteOperations
 from routers.collections import router as collections_router
 from routers.concepts import ConceptRouteOperations
 from routers.concepts import router as concepts_router
+from routers.enrichment import EnrichmentRouteOperations
+from routers.enrichment import router as enrichment_router
 from routers.pairing import router as pairing_router
 from routers.persons import PersonRouteOperations
 from routers.persons import router as persons_router
@@ -647,12 +634,6 @@ def _ensure_web_enrichment_tables(backend: SearchBackend | None = None) -> None:
     engine = getattr(backend or _get_backend(), "engine", None)
     if engine is not None:
         engine.db.invalidate_table_cache()
-
-
-def _create_web_enrichment_service(
-    backend_overrides: dict[str, str] | None = None,
-) -> WebEnrichmentService:
-    return WebEnrichmentService(backend_overrides=backend_overrides)
 
 
 def _refresh_backend_metadata() -> None:
@@ -1169,6 +1150,7 @@ app.include_router(collections_router)
 app.include_router(concepts_router)
 app.include_router(persons_router)
 app.include_router(search_router)
+app.include_router(enrichment_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -2612,6 +2594,12 @@ app.state.person_route_operations = PersonRouteOperations(
     results_to_json=_results_to_json,
     import_db=_import_db,
 )
+app.state.enrichment_route_operations = EnrichmentRouteOperations(
+    backend_connection=_backend_connection,
+    multiuser_enabled=_multiuser_enabled,
+    record_for_db_id=_record_for_db_id,
+    refresh_backend_metadata=_refresh_backend_metadata,
+)
 app.state.search_route_operations = SearchRouteOperations(
     get_backend=_get_backend,
     load_model=_LOAD_MODEL,
@@ -2622,155 +2610,6 @@ app.state.search_route_operations = SearchRouteOperations(
     filter_ids=_filter_ids,
     search_executor=_search_executor,
 )
-
-
-# ── Web enrichment ───────────────────────────────────────────────────────────
-
-
-def _run_web_enrichment_job(
-    job_id: str,
-    db_ids: list[int],
-    force: bool = False,
-    backend_overrides: dict[str, str] | None = None,
-    research: bool = False,
-) -> None:
-    conn = _backend_connection()
-    try:
-        service = _create_web_enrichment_service(backend_overrides)
-        # Existing tags/categories, so the AI reuses them instead of inventing new ones.
-        vocabulary = gather_vocabulary(conn)
-        update_job(conn, job_id, status="running", message="Iniciando busca web")
-        done = 0
-        for db_id in db_ids:
-            record = _record_for_db_id(db_id)
-            label = record.arquivo if record else f"DB {db_id}"
-            if not force and find_existing_suggestion(conn, db_id) is not None:
-                done += 1
-                update_job(conn, job_id, done=done, message=f"{label}: reaproveitado (cache)")
-                continue
-            # Reuse the previous Lens sources (just re-run the AI) unless the user
-            # explicitly asked for a fresh search. Avoids re-opening the browser.
-            cached_sources = [] if research else load_existing_sources(conn, db_id)
-            try:
-                if cached_sources:
-                    update_job(conn, job_id, done=done, message=f"Re-enviando {label} para a IA")
-                    suggestion = service.redistill(cached_sources, vocabulary)
-                else:
-                    update_job(conn, job_id, done=done, message=f"Pesquisando {label}")
-                    if record is None or not record.resolved_path:
-                        raise RuntimeError("Registro sem arquivo resolvido")
-                    path = Path(record.resolved_path)
-                    if not path.exists() or not path.is_file():
-                        raise RuntimeError("Arquivo não encontrado")
-                    suggestion = service.enrich_path(path, vocabulary)
-            except Exception as exc:
-                suggestion = EnrichmentSuggestion(
-                    provider="web_enrichment",
-                    summary="Falha ao enriquecer esta imagem.",
-                    confidence=0,
-                    error_message=str(exc),
-                )
-            insert_suggestion(conn, job_id, db_id, suggestion)
-            done += 1
-            update_job(conn, job_id, done=done, message=f"{done}/{len(db_ids)} concluído")
-        update_job(conn, job_id, status="completed", done=done, message="Enriquecimento concluído")
-    except Exception as exc:
-        update_job(
-            conn,
-            job_id,
-            status="failed",
-            message="Falha no enriquecimento",
-            error_message=str(exc),
-        )
-
-
-@app.post("/api/enrichment/jobs", response_model=EnrichmentJobStartedOut)
-async def create_enrichment_job(
-    db_ids: str = Form(...),
-    force: str = Form(""),
-    llm_backend: str = Form(""),
-    llm_model: str = Form(""),
-    webchat_target: str = Form(""),
-    webchat_temporary: str = Form(""),
-    research: str = Form(""),
-):
-    conn = _backend_connection()
-    ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-    if not ids:
-        raise HTTPException(400, "Selecione pelo menos uma imagem")
-    # Backend overrides from the UI selector (API keys stay in env for safety).
-    overrides = {
-        k: v
-        for k, v in {
-            "backend": llm_backend.strip(),
-            "model": llm_model.strip(),
-            "target": webchat_target.strip(),
-            "temporary": webchat_temporary.strip(),
-        }.items()
-        if v
-    }
-    effective_llm_backend = llm_backend.strip() or os.environ.get("IRIS_LLM_BACKEND", "")
-    if _multiuser_enabled() and effective_llm_backend.lower() in {"webchat", "web", "browser"}:
-        raise HTTPException(403, "Web-chat é desativado em bibliotecas privadas")
-    force_flag = force.strip().lower() in {"1", "true", "yes", "on"}
-    research_flag = research.strip().lower() in {"1", "true", "yes", "on"}
-    service = _create_web_enrichment_service(overrides)
-    # The Lens provider config is only required when a fresh search will run; a
-    # pure re-distill of already-found sources needs no provider config.
-    needs_search = research_flag or any(not load_existing_sources(conn, i) for i in ids)
-    if needs_search:
-        missing = service.missing_config()
-        if missing:
-            raise HTTPException(400, "Configuração ausente: " + ", ".join(missing))
-    cached = 0 if force_flag else count_cached_ids(conn, ids)
-    job_id = create_job(conn, ids)
-    context = contextvars.copy_context()
-    thread = threading.Thread(
-        target=context.run,
-        args=(_run_web_enrichment_job, job_id, ids, force_flag, overrides, research_flag),
-        daemon=True,
-    )
-    thread.start()
-    return {
-        "job_id": job_id,
-        "total": len(ids),
-        "cached": cached,
-        "force": force_flag,
-        "research": research_flag,
-    }
-
-
-@app.get("/api/enrichment/jobs/{job_id}", response_model=dict[str, Any])
-async def get_enrichment_job(job_id: str):
-    job = get_job(_backend_connection(), job_id)
-    if not job:
-        raise HTTPException(404, "Job não encontrado")
-    return job
-
-
-@app.get("/api/enrichment/suggestions", response_model=EnrichmentSuggestionsOut)
-async def get_enrichment_suggestions(status: str = Query("pending")):
-    return {"suggestions": list_suggestions(_backend_connection(), status=status)}
-
-
-@app.post("/api/enrichment/suggestions/{suggestion_id}/apply", response_model=dict[str, Any])
-async def apply_enrichment_suggestion(
-    suggestion_id: int,
-    fields: str = Form(""),
-):
-    selected = [field.strip() for field in fields.split(",") if field.strip()]
-    try:
-        result = apply_suggestion(_backend_connection(), suggestion_id, selected)
-        _refresh_backend_metadata()
-        return result
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.post("/api/enrichment/suggestions/{suggestion_id}/reject", response_model=OkOut)
-async def reject_enrichment_suggestion(suggestion_id: int):
-    reject_suggestion(_backend_connection(), suggestion_id)
-    return {"ok": True}
 
 
 # ── Duplicates ────────────────────────────────────────────────────────────────

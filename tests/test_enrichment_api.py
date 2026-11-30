@@ -18,6 +18,7 @@ from conftest import make_enrichment_conn
 
 import server
 from core.web_enrichment import EnrichmentSuggestion, WebSource, insert_suggestion
+from routers import enrichment
 
 
 class ASGITestClient:
@@ -57,10 +58,10 @@ def ctx(monkeypatch):
 
     # No missing config and no real job execution.
     monkeypatch.setattr(
-        server, "_create_web_enrichment_service",
+        enrichment, "_create_web_enrichment_service",
         lambda *a, **k: SimpleNamespace(missing_config=lambda: []),
     )
-    monkeypatch.setattr(server, "_run_web_enrichment_job", capture_job)
+    monkeypatch.setattr(enrichment, "_run_web_enrichment_job", capture_job)
 
     return SimpleNamespace(client=ASGITestClient(server.app), conn=conn,
                            captured=captured, done=done)
@@ -73,7 +74,7 @@ def test_create_job_rejects_when_no_valid_ids(ctx) -> None:
 
 def test_create_job_rejects_when_provider_config_missing(ctx, monkeypatch) -> None:
     monkeypatch.setattr(
-        server, "_create_web_enrichment_service",
+        enrichment, "_create_web_enrichment_service",
         lambda *a, **k: SimpleNamespace(missing_config=lambda: ["SERPAPI_KEY"]),
     )
     r = ctx.client.post("/api/enrichment/jobs", data={"db_ids": "1"})
@@ -92,7 +93,7 @@ def test_create_job_returns_shape_and_passes_flags(ctx) -> None:
     assert body["total"] == 1 and body["force"] is True and body["research"] is True
 
     assert ctx.done.wait(timeout=5)
-    job_id, ids, force, overrides, research = ctx.captured["args"]
+    _ops, job_id, ids, force, overrides, research = ctx.captured["args"]
     assert ids == [1] and force is True and research is True
 
 
@@ -107,7 +108,7 @@ def test_create_job_skips_provider_config_for_pure_redistill(ctx, monkeypatch) -
         ),
     )
     monkeypatch.setattr(
-        server, "_create_web_enrichment_service",
+        enrichment, "_create_web_enrichment_service",
         lambda *a, **k: SimpleNamespace(missing_config=lambda: ["SERPAPI_KEY"]),
     )
     r = ctx.client.post(
