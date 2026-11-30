@@ -26,6 +26,8 @@ import argparse
 import datetime as dt
 import getpass
 import hashlib
+import http.client
+import io
 import json
 import os
 import signal
@@ -114,6 +116,33 @@ class SyncError(Exception):
     """A failure that stops the pass (server unreachable, session revoked)."""
 
 
+class _Response:
+    """A response on a kept-alive connection; leaving it frees the connection."""
+
+    def __init__(self, response: http.client.HTTPResponse, release):
+        self._response = response
+        self._release = release
+        self.status = response.status
+
+    def read(self, *args) -> bytes:
+        try:
+            return self._response.read(*args)
+        except http.client.HTTPException as exc:  # a body cut short, say: a network error
+            raise ConnectionError(str(exc)) from exc
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, *_):
+        try:
+            # The rest of the body must be read before the connection serves another request.
+            reusable = exc_type is None and not self._response.read() and not self._response.will_close
+        except (OSError, http.client.HTTPException):
+            reusable = False
+        self._release(reusable)
+        return False
+
+
 class Client:
     def __init__(self, config: Config, *, sleep=time.sleep):
         self.config = config
@@ -122,12 +151,72 @@ class Client:
         # The AI worker talks to the server from several threads; the refresh
         # token rotates, so only one of them may trade it at a time.
         self._refresh_lock = threading.Lock()
+        # One kept-alive connection per thread. A new connection for every
+        # request meant a DNS lookup (A and AAAA) and a TLS handshake each time:
+        # the AI worker's thousands an hour made the network's resolver rate-limit
+        # this computer, and then every name failed to resolve for half a minute.
+        self._local = threading.local()
+        self._tls: ssl.SSLContext | None = None
+
+    def _connection(self) -> tuple[http.client.HTTPConnection, bool]:
+        """This thread's connection and whether it served a request before."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            return conn, True
+        url = urllib.parse.urlsplit(self.config.server)
+        if url.scheme == "https":
+            if self._tls is None:
+                self._tls = tls_context(self.config.ca_file)
+            conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=120, context=self._tls)
+        else:
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=120)
+        self._local.conn = conn
+        return conn, False
+
+    def _drop_connection(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if conn is not None:
+            conn.close()
 
     def _open(self, method: str, path: str, body: bytes | None, headers: dict[str, str]):
-        request = urllib.request.Request(
-            self.config.server.rstrip("/") + path, data=body, method=method, headers=headers
-        )
-        return urllib.request.urlopen(request, timeout=120, context=tls_context(self.config.ca_file))
+        """Send one request; a status of 400 or more raises urllib's HTTPError, as urlopen did."""
+        target = urllib.parse.urlsplit(self.config.server).path.rstrip("/") + path
+        while True:
+            conn, reused = self._connection()
+            try:
+                conn.request(method, target, body=body, headers=headers)
+                response = conn.getresponse()
+                break
+            except (OSError, http.client.HTTPException) as exc:
+                self._drop_connection()
+                # The server closes a connection left idle; the request never reached
+                # it, so it goes again on a new one.
+                if reused and isinstance(
+                    exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError,
+                          http.client.CannotSendRequest)
+                ):
+                    continue
+                if isinstance(exc, OSError):
+                    raise
+                raise ConnectionError(str(exc)) from exc
+
+        def release(reusable: bool) -> None:
+            if not reusable:
+                self._drop_connection()
+
+        if response.status >= 400:
+            try:
+                content = response.read()
+                reusable = not response.will_close
+            except (OSError, http.client.HTTPException):
+                content, reusable = b"", False
+            release(reusable)
+            raise urllib.error.HTTPError(
+                self.config.server.rstrip("/") + path, response.status, response.reason,
+                response.headers, io.BytesIO(content),
+            )
+        return _Response(response, release)
 
     def _renew(self, stale: str) -> None:
         """Refresh unless another thread already replaced the ``stale`` access token."""

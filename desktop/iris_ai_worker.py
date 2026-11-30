@@ -63,6 +63,9 @@ PAUSED = {
 
 BATCH = 16
 FLUSH_EVERY = 300  # seconds
+# After a network error the worker tries again soon, doubling the wait up to the
+# idle interval: a resolver hiccup used to cost a whole interval of idle GPU.
+RETRY_FIRST_SECONDS = 15
 # The indexer and the model libraries print a lot; a run shows one line per batch.
 VERBOSE = False
 
@@ -584,16 +587,26 @@ def cmd_run(args) -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    failures = 0
     while not stopping:
         try:
             totals = work_once(client, batch=args.batch)
             if totals["done"] or totals["failed"]:
                 print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
+            failures = 0
         except SyncError as exc:
+            failures += 1
             print(str(exc), file=sys.stderr, flush=True)
-        deadline = time.monotonic() + args.interval
+        # work_once returns once the queue is empty: wait the interval for more.
+        wait = retry_delay(failures, args.interval) if failures else args.interval
+        deadline = time.monotonic() + wait
         while not stopping and time.monotonic() < deadline:
             time.sleep(1)
+
+
+def retry_delay(failures: int, interval: float) -> float:
+    """15 s after the first network error, doubling up to ``interval``."""
+    return min(interval, RETRY_FIRST_SECONDS * 2 ** (failures - 1))
 
 
 SERVICE = """[Unit]
