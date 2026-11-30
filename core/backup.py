@@ -227,14 +227,6 @@ def _safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
             tar.extract(member, path=dest)
 
 
-def read_snapshot_manifest(snapshot_path: Path | str) -> dict:
-    with tarfile.open(snapshot_path, "r:gz") as tar:
-        member = tar.extractfile("manifest.json")
-        if member is None:
-            raise ValueError("Snapshot sem manifest.json")
-        return json.loads(member.read().decode("utf-8"))
-
-
 def restore_snapshot(
     snapshot_path: Path | str,
     *,

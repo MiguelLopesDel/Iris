@@ -5,10 +5,6 @@ from pathlib import Path
 from shutil import which
 
 
-def to_file_uri(path: str) -> str:
-    return Path(path).resolve().as_uri()
-
-
 def move_to_trash(paths: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
     send2trash_fn = None
     try:

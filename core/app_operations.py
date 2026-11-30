@@ -69,11 +69,6 @@ def create_backup_zip(data_dir: Path, include_library: bool = True) -> bytes:
     return output.getvalue()
 
 
-def create_backup_file(data_dir: Path, output_path: Path, include_library: bool = True) -> None:
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_backup(output_path, data_dir, include_library)
-
-
 def _zip_input(source: bytes | Path) -> io.BytesIO | Path:
     return io.BytesIO(source) if isinstance(source, bytes) else source
 

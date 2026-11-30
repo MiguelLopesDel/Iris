@@ -156,10 +156,6 @@ def kind_titles() -> list[tuple[str, str]]:
     return [(kind.key, kind.title) for kind in KINDS]
 
 
-def title_of(key: str) -> str:
-    return _BY_KEY[key].title
-
-
 def _plain(text: str) -> str:
     """Upper case without accents, which is how OCR text is compared."""
     decomposed = unicodedata.normalize("NFD", text.upper())

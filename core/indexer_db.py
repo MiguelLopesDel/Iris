@@ -288,10 +288,6 @@ def existing_hashes(conn: sqlite3.Connection) -> set[str]:
     }
 
 
-def sanitize_storage_name(relative_path: str) -> str:
-    return relative_path.replace("/", "_").replace(" ", "_")
-
-
 def ensure_unique_destination(
     library_root: Path,
     relative_path: str,
