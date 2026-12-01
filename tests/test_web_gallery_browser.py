@@ -101,7 +101,7 @@ def _signed_in_gallery(playwright, base: str):
         if REQUIRED:
             raise
         pytest.skip(f"Chromium unavailable: {exc}")
-    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="pt-BR")
     page.goto(base + "/login")
     page.fill("input[name=username]", "ana")
     page.fill("input[name=password]", PASSWORD)
@@ -189,8 +189,10 @@ def test_the_gallery_scrolls_through_the_library_with_days_side_by_side(server) 
         sync_api.expect(page.locator("#detail-aside .detail-meta")).to_contain_text("IMG_0000.jpg")
         page.keyboard.press("Escape")
 
-        # Adding photos is one click from the gallery, not hidden in Organizar.
+        # Adding photos starts from the gallery: a window offers the ways in,
+        # and sending files now leads to Importar.
         page.get_by_role("button", name="+ Adicionar fotos").click()
+        page.get_by_role("button", name="Enviar fotos agora").click()
         sync_api.expect(page.locator("#import-section")).to_be_in_viewport()
         browser.close()
 
@@ -269,7 +271,7 @@ def test_the_home_page_shows_this_day_in_earlier_years(server) -> None:
             if REQUIRED:
                 raise
             pytest.skip(f"Chromium unavailable: {exc}")
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="pt-BR")
         taken = dt.datetime.fromtimestamp(1.7e9 + 29)
         page.clock.set_fixed_time(taken.replace(year=taken.year + 2, hour=12))
         page.goto(base + "/login")
