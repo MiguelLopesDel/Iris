@@ -39,6 +39,7 @@ def server(tmp_path: Path, request):
     options = getattr(request, "param", {})
     items = options.get("items", ITEMS)
     spacing = options.get("spacing", 1)
+    computer = options.get("computer", "")
     env = dict(
         os.environ, PYTHONPATH=str(ROOT), IRIS_SERVER_MODE="private",
         IRIS_SESSION_HTTPS_ONLY="false", IRIS_LOAD_MODEL="0", IRIS_THUMBNAIL_WARMUP="0", IRIS_BACKEND_PRELOAD="0",
@@ -59,6 +60,7 @@ def server(tmp_path: Path, request):
             "    device = create_device(Path('data/users.db'), ana.id, name, 'android', name)\n"
             "    with sqlite3.connect('data/users.db') as conn:\n"
             "        conn.execute(\"UPDATE devices SET last_seen_at = '2020-01-01T00:00:00+00:00' WHERE id = ?\", (device.id,))\n"
+            f"if {computer!r}: create_device(Path('data/users.db'), ana.id, {computer!r}, 'desktop', {computer!r})\n"
             "ana.media_root.mkdir(parents=True, exist_ok=True)\n"
             "with sqlite3.connect(ana.db_path) as conn:\n"
             f"    for i in range({items}):\n"
@@ -438,4 +440,23 @@ def test_the_interface_follows_the_chosen_language(server) -> None:
         sync_api.expect(page.locator("#gallery-filterbar").get_by_role("button", name="Videos")).to_be_visible()
         sync_api.expect(page.locator("#gallery-page-info")).to_have_text(f"{ITEMS} items")
         assert page.evaluate("document.documentElement.lang") == "en"
+        browser.close()
+
+
+@pytest.mark.parametrize("server", [{"computer": "Notebook"}], indirect=True)
+def test_a_computer_card_says_in_one_line_what_each_job_is_doing(server) -> None:
+    """One card per computer: its state, then a short row per job, folded details."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.evaluate("window.location.hash = 'computadores'")
+        card = page.locator(".desktop-agent").filter(has_text="Notebook")
+        sync_api.expect(card.locator(".desktop-agent-state")).to_contain_text("Desligado")
+        folders = card.locator("[data-agent]")
+        sync_api.expect(folders).to_contain_text("Continua sozinho quando o computador ligar")
+        sync_api.expect(folders.locator("[data-add-folder]")).to_be_disabled()
+        # Never set up for the AI: a quiet row that points to how, not a form.
+        ai = card.locator(".desktop-row.muted")
+        sync_api.expect(ai).to_contain_text("IA das fotos")
+        sync_api.expect(ai.get_by_role("link", name="Ver como")).to_be_visible()
         browser.close()
