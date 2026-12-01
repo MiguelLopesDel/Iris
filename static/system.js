@@ -20,14 +20,16 @@ import {
   startImport,
   updateSettings,
   escapeHtml,
-} from './api.js?v=59';
-import { confirmModal } from './ui.js?v=12';
-import { loadDevices } from './devices.js?v=9';
-import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=10';
-import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=11';
-import { uploadFiles } from './web_upload.js?v=1';
-import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=7';
-import { loadUpdates } from './updates.js?v=7';
+} from './api.js?v=60';
+import { confirmModal } from './ui.js?v=13';
+import { loadDevices } from './devices.js?v=10';
+import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=11';
+import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=12';
+import { uploadFiles } from './web_upload.js?v=2';
+import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=8';
+import { loadUpdates } from './updates.js?v=8';
+const { t, tn } = window.irisI18n;
+const label = (map, value) => (map[value] ? t(map[value]) : value);
 
 let initialized = false;
 let importPoll = null;
@@ -119,15 +121,15 @@ async function loadSystemInfo() {
     document.getElementById('ai-settings').hidden = !administrator;
     const privateHealth = document.getElementById('private-library-health');
     privateHealth.hidden = hostAdministration;
-    privateHealth.innerHTML = `<strong>${info.total_records}</strong> itens na sua biblioteca`
-      + (info.capabilities?.semantic_search ? '' : ' · busca por IA indisponível neste servidor');
+    privateHealth.innerHTML = tn('system.library_items_html', info.total_records, { count: `<strong>${info.total_records}</strong>` })
+      + (info.capabilities?.semantic_search ? '' : ` · ${t('system.no_ai_search')}`);
     if (hostAdministration) {
-      health.innerHTML = `<strong>${info.total_records}</strong> itens indexados`
-        + (info.missing_count ? ` · <span class="danger-text">${info.missing_count} ausentes</span>` : ' · arquivos disponíveis');
+      health.innerHTML = tn('system.indexed_html', info.total_records, { count: `<strong>${info.total_records}</strong>` })
+        + (info.missing_count ? ` · <span class="danger-text">${tn('system.missing', info.missing_count)}</span>` : ` · ${t('system.files_available')}`);
     }
     return info;
   } catch (error) {
-    health.textContent = `Erro: ${error.message}`;
+    health.textContent = t('common.error', { message: error.message });
     return null;
   }
 }
@@ -142,10 +144,10 @@ async function createAccount() {
       display_name: document.getElementById('account-display-name').value,
       password: document.getElementById('account-password').value,
     });
-    status.textContent = `Conta de ${result.user.display_name || result.user.username} criada.`;
+    status.textContent = t('system.account_created', { name: result.user.display_name || result.user.username });
     document.getElementById('account-password').value = '';
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   } finally {
     button.disabled = false;
   }
@@ -155,17 +157,17 @@ async function saveSettings() {
   const button = document.getElementById('system-save');
   const health = document.getElementById('system-health');
   button.disabled = true;
-  health.textContent = 'Recarregando banco e modelo...';
+  health.textContent = t('system.reloading');
   try {
     const result = await updateSettings({
       db_path: document.getElementById('system-db').value,
       media_root: document.getElementById('system-media-root').value,
       model_name: document.getElementById('system-model').value,
     });
-    health.textContent = `${result.total_records} itens carregados.`;
+    health.textContent = tn('system.loaded', result.total_records);
     window.location.reload();
   } catch (error) {
-    health.textContent = `Erro: ${error.message}`;
+    health.textContent = t('common.error', { message: error.message });
   } finally {
     button.disabled = false;
   }
@@ -173,7 +175,7 @@ async function saveSettings() {
 
 async function browseFolder(path) {
   const list = document.getElementById('folder-list');
-  list.innerHTML = '<span class="filter-empty">Carregando pastas...</span>';
+  list.innerHTML = `<span class="filter-empty">${t('system.loading_folders')}</span>`;
   try {
     const data = await browseFilesystem(path || '');
     document.getElementById('import-folder').value = data.path;
@@ -181,12 +183,12 @@ async function browseFolder(path) {
       ? data.directories.map(directory =>
           `<button class="folder-entry" type="button" data-path="${escapeHtml(directory.path)}">${escapeHtml(directory.name)}</button>`
         ).join('')
-      : '<span class="filter-empty">Sem subpastas.</span>';
+      : `<span class="filter-empty">${t('system.no_subfolders')}</span>`;
     list.querySelectorAll('.folder-entry').forEach(button => {
       button.addEventListener('click', () => browseFolder(button.dataset.path));
     });
   } catch (error) {
-    list.textContent = `Erro: ${error.message}`;
+    list.textContent = t('common.error', { message: error.message });
   }
 }
 
@@ -216,12 +218,12 @@ async function runImport() {
   form.append('low_resource', document.getElementById('import-low-resource').checked);
 
   button.disabled = true;
-  status.textContent = 'Enviando importação...';
+  status.textContent = t('system.import_sending');
   try {
     await startImport(form);
     pollImportStatus(true);
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
     button.disabled = false;
   }
 }
@@ -236,10 +238,10 @@ async function pollImportStatus(immediate = false) {
     const button = document.getElementById('import-start');
     const progress = job.total ? ` ${Math.min(job.done + 1, job.total)}/${job.total}` : '';
     const reviewHint = (['completed', 'interrupted'].includes(job.status) && job.quarantined)
-      ? ' — veja “Revisão de importação” abaixo.'
+      ? ` — ${t('system.see_review')}`
       : '';
     status.textContent = job.status === 'idle'
-      ? 'Nenhuma importação em andamento.'
+      ? t('system.no_import')
       : `${job.message || job.status}${progress}${job.current ? ` · ${job.current}` : ''}${reviewHint}`;
     button.disabled = ['queued', 'running'].includes(job.status);
     // Don't reload on "import anyway" jobs from the review panel — that would
@@ -252,18 +254,18 @@ async function pollImportStatus(immediate = false) {
       importPoll = setTimeout(pollImportStatus, immediate ? 250 : 1200);
     }
   } catch (error) {
-    document.getElementById('import-status').textContent = `Erro: ${error.message}`;
+    document.getElementById('import-status').textContent = t('common.error', { message: error.message });
   }
 }
 
-const number = new Intl.NumberFormat('pt-BR');
+const number = new Intl.NumberFormat(window.irisI18n.locale());
 
 function formatSize(bytes) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
-  return `${value.toLocaleString('pt-BR', { maximumFractionDigits: unit > 1 ? 1 : 0 })} ${units[unit]}`;
+  return `${value.toLocaleString(window.irisI18n.locale(), { maximumFractionDigits: unit > 1 ? 1 : 0 })} ${units[unit]}`;
 }
 
 function warnBeforeLeaving(event) {
@@ -274,20 +276,20 @@ function warnBeforeLeaving(event) {
 function renderUploadProgress(stats) {
   const parts = [];
   if (stats.done < stats.total && stats.sentBytes === 0 && stats.hashedBytes < stats.totalBytes) {
-    parts.push(`Lendo arquivos… ${formatSize(stats.hashedBytes)} de ${formatSize(stats.totalBytes)}`);
+    parts.push(t('system.upload_reading', { done: formatSize(stats.hashedBytes), total: formatSize(stats.totalBytes) }));
   } else {
-    parts.push(`${number.format(stats.done)} de ${number.format(stats.total)} arquivos`);
+    parts.push(t('system.upload_files', { done: number.format(stats.done), total: number.format(stats.total) }));
   }
   if (stats.bytesPerSecond > 0 && stats.done < stats.total) parts.push(`${formatSize(stats.bytesPerSecond)}/s`);
-  if (stats.duplicates) parts.push(`${number.format(stats.duplicates)} já estavam na biblioteca`);
-  if (stats.resumedBytes) parts.push(`${formatSize(stats.resumedBytes)} retomados`);
-  if (stats.failed.length) parts.push(`${number.format(stats.failed.length)} com falha`);
+  if (stats.duplicates) parts.push(t('system.upload_duplicates', { count: number.format(stats.duplicates) }));
+  if (stats.resumedBytes) parts.push(t('system.upload_resumed', { size: formatSize(stats.resumedBytes) }));
+  if (stats.failed.length) parts.push(t('ai.failed_count', { count: number.format(stats.failed.length) }));
   document.getElementById('import-status').textContent = parts.join(' · ');
 
   const failures = document.getElementById('import-failures');
   failures.hidden = !stats.failed.length;
   if (stats.failed.length) {
-    failures.querySelector('summary').textContent = `Ver ${number.format(stats.failed.length)} arquivo(s) com falha`;
+    failures.querySelector('summary').textContent = tn('system.see_failed', stats.failed.length, { count: number.format(stats.failed.length) });
     failures.querySelector('ul').innerHTML = stats.failed
       .map((item) => `<li>${escapeHtml(item.name)}: ${escapeHtml(item.message)}</li>`).join('');
   }
@@ -316,7 +318,7 @@ async function runAccountUpload() {
     ...document.getElementById('import-folder-files').files,
   ];
   if (!files.length) {
-    status.textContent = 'Escolha arquivos ou uma pasta para enviar.';
+    status.textContent = t('system.choose_files');
     return;
   }
   accountUpload = new AbortController();
@@ -326,23 +328,23 @@ async function runAccountUpload() {
   try {
     const result = await uploadFiles(files, { onProgress: renderUploadProgress, signal: accountUpload.signal });
     renderUploadProgress(result);
-    const summary = `Enviados ${number.format(result.sent)}`
-      + (result.duplicates ? ` · ${number.format(result.duplicates)} já estavam na biblioteca` : '')
-      + (result.resumedBytes ? ` · ${formatSize(result.resumedBytes)} retomados` : '')
-      + (result.failed.length ? ` · ${number.format(result.failed.length)} com falha` : '');
+    const summary = t('system.upload_sent', { count: number.format(result.sent) })
+      + (result.duplicates ? ` · ${t('system.upload_duplicates', { count: number.format(result.duplicates) })}` : '')
+      + (result.resumedBytes ? ` · ${t('system.upload_resumed', { size: formatSize(result.resumedBytes) })}` : '')
+      + (result.failed.length ? ` · ${t('ai.failed_count', { count: number.format(result.failed.length) })}` : '');
     status.textContent = result.stoppedReason
-      ? `${result.stoppedReason} ${summary}. Escolha os mesmos arquivos para continuar de onde parou.`
-      : `Concluído. ${summary}.`;
+      ? t('system.upload_stopped', { reason: result.stoppedReason, summary })
+      : t('system.upload_done', { summary });
     if (result.sent) {
       const reload = document.createElement('button');
       reload.className = 'btn btn-subtle';
       reload.type = 'button';
-      reload.textContent = 'Atualizar galeria';
+      reload.textContent = t('system.refresh_gallery');
       reload.addEventListener('click', () => window.location.reload());
       status.append(' ', reload);
     }
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   } finally {
     window.removeEventListener('beforeunload', warnBeforeLeaving);
     accountUpload = null;
@@ -370,7 +372,7 @@ async function handleImportComplete(job) {
 }
 
 const DIMENSION_LABELS = {
-  date: 'Data', source_app: 'App', location: 'Local', device: 'Dispositivo',
+  date: 'system.dim_date', source_app: 'system.dim_app', location: 'detail.md_place', device: 'detail.md_device',
 };
 
 function showSuggestionModal(suggestions) {
@@ -379,15 +381,15 @@ function showSuggestionModal(suggestions) {
   overlay.innerHTML = `
     <div class="suggest-card">
       <header>
-        <h3>Organizar em álbuns?</h3>
-        <p>Detectamos grupos pelos metadados das mídias importadas. Escolha e edite os nomes.</p>
+        <h3>${t('system.suggest_title')}</h3>
+        <p>${t('system.suggest_lead')}</p>
       </header>
       <div class="suggest-list"></div>
       <footer>
         <span class="suggest-status"></span>
         <div class="suggest-actions">
-          <button class="btn btn-subtle" data-act="skip">Agora não</button>
-          <button class="btn btn-primary" data-act="create">Criar selecionadas</button>
+          <button class="btn btn-subtle" data-act="skip">${t('system.not_now')}</button>
+          <button class="btn btn-primary" data-act="create">${t('system.create_selected')}</button>
         </div>
       </footer>
     </div>`;
@@ -398,9 +400,9 @@ function showSuggestionModal(suggestions) {
     row.className = 'suggest-row';
     row.innerHTML = `
       <input type="checkbox" class="suggest-check" data-i="${i}" checked>
-      <span class="suggest-badge">${DIMENSION_LABELS[sug.dimension] || sug.dimension}</span>
+      <span class="suggest-badge">${label(DIMENSION_LABELS, sug.dimension)}</span>
       <input type="text" class="suggest-name" data-i="${i}" value="${escapeHtml(sug.name)}">
-      <span class="suggest-count">${sug.count} itens</span>`;
+      <span class="suggest-count">${tn('common.items', sug.count)}</span>`;
     list.appendChild(row);
   });
 
@@ -416,15 +418,15 @@ function showSuggestionModal(suggestions) {
       if (!check.checked) continue;
       const name = overlay.querySelector(`.suggest-name[data-i="${i}"]`).value.trim();
       if (!name) continue;
-      statusEl.textContent = `Criando “${name}”…`;
+      statusEl.textContent = t('system.creating', { name });
       try {
         await createCollectionFromSuggestion(name, suggestions[i].db_ids);
         created += 1;
       } catch (err) {
-        statusEl.textContent = `Erro em “${name}”: ${err.message}`;
+        statusEl.textContent = t('system.create_failed', { name, message: err.message });
       }
     }
-    statusEl.textContent = `${created} álbum(ns) criado(s). Atualizando…`;
+    statusEl.textContent = tn('system.albums_created', created);
     setTimeout(close, 700);
   });
 
@@ -444,31 +446,31 @@ async function loadBackupSection() {
     document.getElementById('backup-keep').value = cfg.backup_keep_last || 10;
     const status = document.getElementById('backup-config-status');
     if (!cfg.backup_dir) {
-      status.textContent = 'Destino não configurado — configure um caminho externo para ativar os snapshots.';
+      status.textContent = t('system.backup_no_dest');
     } else if (!cfg.dir_ok) {
-      status.textContent = `⚠ ${cfg.error || 'Destino indisponível.'}`;
+      status.textContent = `⚠ ${cfg.error || t('system.backup_dest_down')}`;
     } else {
-      status.textContent = (cfg.warnings && cfg.warnings.length) ? `⚠ ${cfg.warnings[0]}` : 'Destino pronto. ✓';
+      status.textContent = (cfg.warnings && cfg.warnings.length) ? `⚠ ${cfg.warnings[0]}` : t('system.backup_dest_ok');
     }
   } catch (error) {
-    document.getElementById('backup-config-status').textContent = `Erro: ${error.message}`;
+    document.getElementById('backup-config-status').textContent = t('common.error', { message: error.message });
   }
   await loadSnapshots();
 }
 
 async function saveBackupSettings() {
   const status = document.getElementById('backup-config-status');
-  status.textContent = 'Salvando...';
+  status.textContent = t('common.saving');
   try {
     const res = await saveBackupConfig({
       backupDir: document.getElementById('backup-dir').value.trim(),
       backupAuto: document.getElementById('backup-auto').checked,
       keepLast: Number(document.getElementById('backup-keep').value) || 10,
     });
-    status.textContent = (res.warnings && res.warnings.length) ? `Salvo. ⚠ ${res.warnings[0]}` : 'Salvo. ✓';
+    status.textContent = (res.warnings && res.warnings.length) ? t('system.saved_warning', { warning: res.warnings[0] }) : t('system.saved_ok');
     await loadSnapshots();
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
@@ -477,11 +479,11 @@ async function loadSnapshots() {
   try {
     const data = await listSnapshots();
     if (!data.configured) {
-      list.innerHTML = '<span class="filter-empty">Configure um destino para ver o histórico.</span>';
+      list.innerHTML = `<span class="filter-empty">${t('system.backup_need_dest')}</span>`;
       return;
     }
     if (!data.snapshots.length) {
-      list.innerHTML = '<span class="filter-empty">Nenhum snapshot ainda.</span>';
+      list.innerHTML = `<span class="filter-empty">${t('system.no_snapshots')}</span>`;
       return;
     }
     list.innerHTML = data.snapshots.map(snapshotRow).join('');
@@ -489,15 +491,15 @@ async function loadSnapshots() {
       btn.addEventListener('click', () => runRestoreSnapshot(btn.dataset.restore, btn.dataset.mode));
     });
   } catch (error) {
-    list.innerHTML = `<span class="filter-empty">Erro: ${escapeHtml(error.message)}</span>`;
+    list.innerHTML = `<span class="filter-empty">${escapeHtml(t('common.error', { message: error.message }))}</span>`;
   }
 }
 
 function snapshotRow(s) {
   const when = (s.created_at || '').replace('T', ' ').replace(/(\+.*|Z)$/, '');
   const reason = s.reason ? ` · ${escapeHtml(s.reason)}` : '';
-  const count = (s.meme_count != null) ? ` · ${s.meme_count} memes` : '';
-  const corrupt = s.corrupt ? ' · ⚠ corrompido' : '';
+  const count = (s.meme_count != null) ? ` · ${tn('common.items', s.meme_count)}` : '';
+  const corrupt = s.corrupt ? ` · ⚠ ${t('system.corrupt')}` : '';
   return `
     <div class="snapshot-row">
       <div class="snapshot-meta">
@@ -505,62 +507,62 @@ function snapshotRow(s) {
         <span>${escapeHtml(formatBytes(s.size_bytes))}${reason}${count}${corrupt}</span>
       </div>
       <div class="snapshot-actions">
-        <button class="btn btn-subtle" data-restore="${escapeHtml(s.id)}" data-mode="overlay">Restaurar</button>
-        <button class="btn btn-danger" data-restore="${escapeHtml(s.id)}" data-mode="mirror">Restaurar (espelho)</button>
+        <button class="btn btn-subtle" data-restore="${escapeHtml(s.id)}" data-mode="overlay">${t('trash.restore')}</button>
+        <button class="btn btn-danger" data-restore="${escapeHtml(s.id)}" data-mode="mirror">${t('system.restore_mirror')}</button>
       </div>
     </div>`;
 }
 
 async function runSnapshot() {
   const status = document.getElementById('snapshot-status');
-  status.textContent = 'Criando snapshot...';
+  status.textContent = t('system.snapshot_creating');
   try {
     const res = await createSnapshot('manual');
-    status.textContent = `Snapshot criado (${formatBytes(res.snapshot.size_bytes)}). ✓`;
+    status.textContent = t('system.snapshot_created', { size: formatBytes(res.snapshot.size_bytes) });
     await loadSnapshots();
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
 async function runRestoreSnapshot(id, mode) {
   const label = mode === 'mirror'
-    ? 'Restaurar em modo ESPELHO apaga bancos/índices órfãos. Continuar?'
-    : 'Restaurar este snapshot por cima do estado atual? (um snapshot de segurança será criado antes)';
-  const ok = await confirmModal(label, { kicker: 'Sistema', title: 'Confirmar operação?', confirmLabel: 'Continuar', danger: true });
+    ? t('system.restore_mirror_confirm')
+    : t('system.restore_confirm');
+  const ok = await confirmModal(label, { kicker: t('system.kicker'), title: t('system.confirm_title'), confirmLabel: t('common.continue'), danger: true });
   if (!ok) return;
   const status = document.getElementById('snapshot-status');
-  status.textContent = 'Restaurando...';
+  status.textContent = t('system.restoring');
   try {
     await restoreSnapshot(id, mode);
-    status.textContent = 'Restaurado. Recarregando...';
+    status.textContent = t('system.restored');
     setTimeout(() => window.location.reload(), 800);
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
 async function runReconcile() {
   const status = document.getElementById('media-status');
-  status.textContent = 'Reconciliando mídia...';
+  status.textContent = t('system.reconciling');
   try {
     const res = await reconcileMedia();
-    status.textContent = `Mídia: ${res.present}/${res.total} presentes · ${res.relinked.length} relinkadas · ${res.missing.length} faltando.`;
+    status.textContent = t('system.reconciled', { present: res.present, total: res.total, relinked: res.relinked.length, missing: res.missing.length });
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
 async function runExport() {
   const status = document.getElementById('media-status');
-  const okExport = await confirmModal('Exportar a biblioteca inteira para o disco externo? Pode ser grande e demorado.', { kicker: 'Sistema', title: 'Exportar biblioteca?', confirmLabel: 'Exportar' });
+  const okExport = await confirmModal(t('system.export_confirm'), { kicker: t('system.kicker'), title: t('system.export_title'), confirmLabel: t('system.export') });
   if (!okExport) return;
-  status.textContent = 'Exportando biblioteca (streaming)...';
+  status.textContent = t('system.exporting');
   try {
     const res = await exportMedia();
-    status.textContent = `Exportado: ${res.files} arquivos (${formatBytes(res.bytes)}) → ${res.path}`;
+    status.textContent = t('system.exported', { files: res.files, size: formatBytes(res.bytes), path: res.path });
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
@@ -569,8 +571,8 @@ async function runExport() {
 // display scale (data-scale, e.g. bytes shown as GiB). Saving a section sends
 // only the fields that changed, so untouched ones keep following .env.
 
-const SOURCE_LABELS = { interface: 'definido aqui', env: 'do arquivo .env', default: 'padrão' };
-const STRATEGY_LABELS = { reflink: 'reflink', hardlink: 'hard link', copy: 'cópia comum', auto: 'automático' };
+const SOURCE_LABELS = { interface: 'system.source_interface', env: 'system.source_env', default: 'system.source_default' };
+const STRATEGY_LABELS = { reflink: 'system.strategy_reflink', hardlink: 'system.strategy_hardlink', copy: 'system.strategy_copy', auto: 'system.strategy_auto' };
 
 let instanceState = null;
 let backupPoll = null;
@@ -588,33 +590,29 @@ function displayValue(input, value) {
 }
 
 const GPU_REASONS = {
-  cpu_image: 'Esta instalação usa a imagem sem suporte a CUDA. Para usar uma GPU NVIDIA, rode '
-    + './scripts/server.sh install numa máquina com o driver NVIDIA e o NVIDIA Container Toolkit: '
-    + 'o instalador detecta a GPU e escolhe a imagem certa.',
-  not_visible: 'A imagem tem suporte a CUDA, mas nenhuma GPU chegou ao container. Confira o driver NVIDIA '
-    + 'e o NVIDIA Container Toolkit e rode ./scripts/server.sh install de novo.',
+  cpu_image: 'system.gpu_cpu_image',
+  not_visible: 'system.gpu_not_visible',
 };
 
 function renderGpuStatus(gpu) {
   const report = document.getElementById('instance-gpu-report');
   if (!report || !gpu) return;
   report.textContent = gpu.available
-    ? `GPU detectada: ${gpu.name || 'NVIDIA'} · ${gpu.in_use ? 'em uso agora' : 'não está sendo usada'}`
-    : (GPU_REASONS[gpu.reason] || 'Nenhuma GPU NVIDIA disponível nesta instalação.');
+    ? `${t('system.gpu_found', { name: gpu.name || 'NVIDIA' })} · ${t(gpu.in_use ? 'system.gpu_in_use' : 'system.gpu_idle')}`
+    : t(GPU_REASONS[gpu.reason] || 'system.gpu_none');
 }
 
 function renderInstanceSettings(state) {
   instanceState = state;
   const { settings, storage } = state;
   renderGpuStatus(state.gpu);
-  const yes = (flag) => (flag ? 'sim' : 'não');
+  const yes = (flag) => t(flag ? 'common.yes' : 'common.no');
   document.getElementById('instance-storage-report').textContent =
-    `Disco dos dados: ${storage.filesystem} · reflink: ${yes(storage.reflink)}`
-    + ` · hard link: ${yes(storage.hardlink)} · em uso agora: ${STRATEGY_LABELS[storage.strategy] || storage.strategy}`;
+    t('system.storage_report', { fs: storage.filesystem, reflink: yes(storage.reflink), hardlink: yes(storage.hardlink), strategy: label(STRATEGY_LABELS, storage.strategy) });
   const warning = document.getElementById('instance-storage-warning');
   warning.hidden = !storage.warning;
   warning.textContent = storage.warning
-    ? `A opção salva não funciona neste disco e o modo automático foi usado: ${storage.warning}`
+    ? t('system.storage_fallback', { warning: storage.warning })
     : '';
   // Offer only what this disk can actually do (the server re-checks anyway).
   const select = document.getElementById('instance-space-storage');
@@ -630,8 +628,8 @@ function renderInstanceSettings(state) {
     const key = element.dataset.sourceFor;
     const setting = settings[key];
     if (!setting) return;
-    const fallback = setting.env_value !== null ? 'Usar valor do .env' : 'Usar padrão';
-    element.innerHTML = escapeHtml(SOURCE_LABELS[setting.source] || setting.source)
+    const fallback = t(setting.env_value !== null ? 'system.use_env' : 'system.use_default');
+    element.innerHTML = escapeHtml(label(SOURCE_LABELS, setting.source))
       + (setting.source === 'interface'
         ? ` · <button type="button" class="link-button" data-reset-setting="${escapeHtml(key)}">${fallback}</button>`
         : '');
@@ -643,7 +641,7 @@ async function loadInstanceSettings() {
     renderInstanceSettings(await getInstanceSettings());
   } catch (error) {
     document.querySelectorAll('[data-settings-status]').forEach((status) => {
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     });
   }
   loadBackupStatus();
@@ -656,7 +654,7 @@ function changedSettings(section) {
     let value = input.value.trim();
     if (input.tagName === 'TEXTAREA') value = value.split(/\s+/).filter(Boolean).join(' ');
     if (input.type === 'number') {
-      if (value === '' || Number.isNaN(Number(value))) throw new Error('Preencha os campos numéricos.');
+      if (value === '' || Number.isNaN(Number(value))) throw new Error(t('system.fill_numbers'));
       value = Math.round(Number(value) * scaleOf(input));
     }
     if (String(instanceState?.settings[key]?.value) !== String(value)) changed[key] = value;
@@ -675,18 +673,18 @@ async function saveSettingsSection(section) {
     return;
   }
   if (!Object.keys(changed).length) {
-    status.textContent = 'Nada mudou.';
+    status.textContent = t('system.nothing_changed');
     return;
   }
   button.disabled = true;
-  status.textContent = 'Salvando...';
+  status.textContent = t('common.saving');
   try {
     renderInstanceSettings(await saveInstanceSettings(changed));
-    status.textContent = 'Configurações salvas. Valem a partir de agora, sem reiniciar.';
+    status.textContent = t('system.settings_saved');
     loadBackupStatus();
     if (section.id === 'ai-settings') loadAdminAi();
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   } finally {
     button.disabled = false;
   }
@@ -696,10 +694,10 @@ async function resetSetting(section, key) {
   const status = section.querySelector('[data-settings-status]');
   try {
     renderInstanceSettings(await resetInstanceSetting(key));
-    status.textContent = 'Voltou ao valor do instalador.';
+    status.textContent = t('system.setting_reset');
     loadBackupStatus();
   } catch (error) {
-    status.textContent = `Erro: ${error.message}`;
+    status.textContent = t('common.error', { message: error.message });
   }
 }
 
@@ -716,7 +714,7 @@ function bindSettingsSections() {
 
 // ── Backups (administrators) ──────────────────────────────────────────────
 
-const RUN_STATUS = { ok: 'concluído', failed: 'falhou', running: 'em andamento' };
+const RUN_STATUS = { ok: 'system.run_ok', failed: 'system.run_failed', running: 'system.run_running' };
 
 function formatWhen(iso) {
   if (!iso) return '—';
@@ -724,36 +722,36 @@ function formatWhen(iso) {
   const timeZone = instanceState?.settings.backup_timezone?.value;
   const options = { dateStyle: 'short', timeStyle: 'short' };
   try {
-    return new Date(iso).toLocaleString('pt-BR', timeZone ? { ...options, timeZone } : options);
+    return new Date(iso).toLocaleString(window.irisI18n.locale(), timeZone ? { ...options, timeZone } : options);
   } catch {
-    return new Date(iso).toLocaleString('pt-BR', options);
+    return new Date(iso).toLocaleString(window.irisI18n.locale(), options);
   }
 }
 
 function renderBackupStatus(state) {
   document.getElementById('backup-destination').textContent =
-    `Destino: ${state.destination}`
-    + (!state.enabled
-      ? ' · backup automático desligado'
+    t('system.backup_destination', { path: state.destination })
+    + ' · ' + (!state.enabled
+      ? t('system.backup_auto_off')
       : state.catching_up
-        ? ` · o backup das ${formatWhen(state.next_run).split(' ').pop()} de hoje ainda não rodou: roda nos próximos minutos`
-        : ` · próximo backup: ${formatWhen(state.next_run)}`);
+        ? t('system.backup_catching_up', { time: formatWhen(state.next_run).split(' ').pop() })
+        : t('system.backup_next', { when: formatWhen(state.next_run) }));
   document.getElementById('backup-same-disk').hidden = !state.same_disk_as_data;
 
   const last = state.runs[0];
   const lastLine = document.getElementById('backup-last');
   lastLine.classList.toggle('danger-text', last?.status === 'failed');
   lastLine.textContent = state.running
-    ? 'Backup em andamento...'
+    ? t('system.backup_running')
     : last
-      ? `Último: ${formatWhen(last.finished_at || last.started_at)} · ${RUN_STATUS[last.status] || last.status}`
-        + (last.pruned ? ` · ${last.pruned} antigo(s) apagado(s) pela política` : '')
+      ? `${t('system.backup_last', { when: formatWhen(last.finished_at || last.started_at) })} · ${label(RUN_STATUS, last.status)}`
+        + (last.pruned ? ` · ${tn('system.backup_pruned', last.pruned)}` : '')
         + (last.message ? ` · ${last.message}` : '')
-      : 'Nenhum backup feito ainda.';
+      : t('system.backup_none');
   document.getElementById('backup-run').disabled = state.running;
 
   document.getElementById('backup-list').innerHTML = state.snapshots.length
-    ? `<table class="backup-table"><thead><tr><th>Data</th><th>Versão do Iris</th><th>Tamanho</th><th>Retenção</th></tr></thead><tbody>`
+    ? `<table class="backup-table"><thead><tr><th>${t('system.dim_date')}</th><th>${t('system.col_version')}</th><th>${t('system.col_size')}</th><th>${t('system.col_retention')}</th></tr></thead><tbody>`
       + state.snapshots.map((item) => `<tr>
           <td>${escapeHtml(formatWhen(item.created_at))}</td>
           <td>${escapeHtml(item.iris_version || '?')} <small>${escapeHtml(item.iris_commit || '')}</small></td>
@@ -772,7 +770,7 @@ async function loadBackupStatus() {
     clearTimeout(backupPoll);
     if (state.running) backupPoll = setTimeout(loadBackupStatus, 3000);
   } catch (error) {
-    document.getElementById('backup-last').textContent = `Erro: ${error.message}`;
+    document.getElementById('backup-last').textContent = t('common.error', { message: error.message });
   }
 }
 
@@ -783,7 +781,7 @@ async function runBackupNow() {
     await startBackup({ pin: document.getElementById('backup-pin').checked });
     document.getElementById('backup-pin').checked = false;
   } catch (error) {
-    document.getElementById('backup-last').textContent = `Erro: ${error.message}`;
+    document.getElementById('backup-last').textContent = t('common.error', { message: error.message });
   }
   loadBackupStatus();
 }

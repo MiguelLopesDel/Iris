@@ -1,12 +1,13 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=59';
+import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=60';
+const { t, tn } = window.irisI18n;
 
 var viewMode = 'groups'; // 'groups' | 'flat'
 var duplicateLevels = {
-  exact: { threshold: 0.995, help: 'Prioriza cópias praticamente iguais.' },
-  close: { threshold: 0.985, help: 'Bom para cópias redimensionadas ou recomprimidas.' },
-  explore: { threshold: 0.94, help: 'Inclui variações visuais que precisam de revisão.' },
+  exact: { threshold: 0.995, help: 'duplicates.mode_exact' },
+  close: { threshold: 0.985, help: 'duplicates.mode_close' },
+  explore: { threshold: 0.94, help: 'duplicates.mode_explore' },
 };
 
 export function initDuplicates() {
@@ -14,7 +15,7 @@ export function initDuplicates() {
   level.onchange = function() {
     var preset = duplicateLevels[this.value] || duplicateLevels.close;
     document.getElementById('dup-threshold').value = preset.threshold;
-    document.getElementById('dup-level-help').textContent = preset.help;
+    document.getElementById('dup-level-help').textContent = t(preset.help);
   };
   document.getElementById('btn-find-duplicates').onclick = loadDuplicates;
   document.getElementById('dup-view-mode').onchange = function() {
@@ -29,8 +30,8 @@ export function initDuplicates() {
     var path = btn.dataset.path;
     if (path) {
       navigator.clipboard.writeText(path).catch(function() {});
-      btn.textContent = '✓ Copiado!';
-      setTimeout(function() { btn.textContent = '📎 Path'; }, 1500);
+      btn.textContent = '✓ ' + t('common.copied');
+      setTimeout(function() { btn.textContent = '📎 ' + t('duplicates.path'); }, 1500);
     }
   };
 }
@@ -41,23 +42,23 @@ async function loadDuplicates() {
   var minGroup = parseInt(document.getElementById('dup-min-group')?.value) || 2;
   var neighbors = parseInt(document.getElementById('dup-neighbors')?.value) || 12;
   var sortMode = document.getElementById('dup-sort')?.value || 'similarity';
-  container.innerHTML = '<p style="color:var(--text-muted);">Buscando duplicatas...</p>';
+  container.innerHTML = '<p style="color:var(--text-muted);">' + t('duplicates.searching') + '</p>';
   try {
     var data = await fetchDuplicates(threshold, neighbors, minGroup);
     var groups = sortDuplicateGroups(data.groups, sortMode);
     if (!groups.length) {
-      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">≋</span><p>Nenhuma duplicata encontrada.</p><small>' + (window.__irisCapabilities && window.__irisCapabilities.image_search === false
-        ? 'A IA está desligada neste servidor: só cópias idênticas do mesmo arquivo são encontradas, não fotos parecidas.'
-        : 'Tente uma comparação mais abrangente se quiser explorar possíveis variações.') + '</small></div>';
+      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">≋</span><p>' + t('duplicates.none') + '</p><small>' + (window.__irisCapabilities && window.__irisCapabilities.image_search === false
+        ? t('duplicates.none_no_ai')
+        : t('duplicates.none_hint')) + '</small></div>';
       return;
     }
     await hydrateMissingThumbnails(groups);
     var totalItems = groups.reduce(function(s, g) { return s + g.items.length; }, 0);
-    container.innerHTML = '<p style="margin-bottom:10px;">' + groups.length + ' grupo(s), ' + totalItems + ' item(ns) para revisar</p>'
+    container.innerHTML = '<p style="margin-bottom:10px;">' + tn('duplicates.summary_groups', groups.length) + ', ' + tn('duplicates.summary_items', totalItems) + '</p>'
       + (viewMode === 'flat' ? renderFlat(groups) : renderGroups(groups));
     installThumbnailFallbacks(container);
   } catch (err) {
-    container.innerHTML = '<p style="color:var(--accent);">Erro: ' + err.message + '</p>';
+    container.innerHTML = '<p style="color:var(--accent);">' + escapeHtml(t('common.error', { message: err.message })) + '</p>';
   }
 }
 
@@ -112,7 +113,7 @@ function installThumbnailFallbacks(container) {
     function showPlaceholder() {
       var fallback = document.createElement('div');
       fallback.className = 'duplicate-thumb-fallback';
-      fallback.textContent = 'Imagem indisponivel';
+      fallback.textContent = t('duplicates.image_unavailable');
       image.replaceWith(fallback);
     }
     function handleError() {
@@ -140,7 +141,7 @@ function mediaUrlFromPath(path) {
 function renderGroups(groups) {
   return groups.map(function(g) {
     return '<details class="detail-panel" style="margin-bottom:8px;" ' + (g.group_id <= 5 ? 'open' : '') + '>'
-      + '<summary>Grupo #' + g.group_id + ' — ' + g.items.length + ' itens parecidos</summary>'
+      + '<summary>' + t('duplicates.group', { id: g.group_id }) + ' — ' + tn('duplicates.similar_items', g.items.length) + '</summary>'
       + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px;">'
       + g.items.map(renderItem).join('')
       + '</div></details>';
@@ -150,7 +151,7 @@ function renderGroups(groups) {
 function renderFlat(groups) {
   var html = '';
   groups.forEach(function(g) {
-    html += '<div style="margin:8px 0;padding:4px 0;border-bottom:1px solid var(--border);"><strong>Grupo #' + g.group_id + '</strong> · ' + g.items.length + ' itens parecidos</div>';
+    html += '<div style="margin:8px 0;padding:4px 0;border-bottom:1px solid var(--border);"><strong>' + t('duplicates.group', { id: g.group_id }) + '</strong> · ' + tn('duplicates.similar_items', g.items.length) + '</div>';
     html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;">';
     html += g.items.map(renderItem).join('');
     html += '</div>';
@@ -172,25 +173,25 @@ function renderItem(item) {
       + ' data-lightbox-title="' + escapeHtml(item.arquivo || '') + '"'
       + ' style="width:100%;height:100%;object-fit:cover;">';
   } else {
-    thumbHtml = '<div class="duplicate-thumb-fallback">Imagem indisponivel</div>';
+    thumbHtml = '<div class="duplicate-thumb-fallback">' + t('duplicates.image_unavailable') + '</div>';
   }
   // Build path-copy button via DOM to avoid onclick escaping hazards
   var pathId = 'dup-path-' + item.index;
   var safeScore = (item.score_to_anchor != null) ? item.score_to_anchor.toFixed(4) : '?';
-  var safeArquivo = item.arquivo || '(sem nome)';
+  var safeArquivo = item.arquivo || t('common.unnamed');
   var dateText = item.file_mtime
-    ? new Date(item.file_mtime * 1000).toLocaleString()
-    : 'data desconhecida';
+    ? new Date(item.file_mtime * 1000).toLocaleString(window.irisI18n.locale())
+    : t('duplicates.unknown_date');
   return '<div class="media-card" style="font-size:10px;text-align:center;">'
     + '<div class="media-card-img" style="overflow:hidden;">'
     + thumbHtml
     + '</div>'
     + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px;" title="' + escapeHtml(safeArquivo) + '">' + escapeHtml(safeArquivo.slice(0, 35)) + '</div>'
-    + '<div style="color:var(--text-muted);">Score: ' + safeScore + '</div>'
+    + '<div style="color:var(--text-muted);">' + t('duplicates.score', { score: safeScore }) + '</div>'
     + '<div style="color:var(--text-muted);">' + escapeHtml(dateText) + '</div>'
     + '<div style="margin-top:2px;display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:similar\',{detail:{index:' + item.index + '}}))">🔍 Similares</button>'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + '}}))">📋 Detalhes</button>'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" id="' + pathId + '" data-path="' + escapeHtml(item.resolved_path || '') + '">📎 Path</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:similar\',{detail:{index:' + item.index + '}}))">🔍 ' + t('duplicates.similar') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + '}}))">📋 ' + t('duplicates.details') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" id="' + pathId + '" data-path="' + escapeHtml(item.resolved_path || '') + '">📎 ' + t('duplicates.path') + '</button>'
     + '</div></div>';
 }

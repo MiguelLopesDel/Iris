@@ -1,3 +1,4 @@
+const { t, tn } = window.irisI18n;
 // Browser uploads over the same resumable protocol the phone uses
 // (/api/sync/uploads/*): hash, reserve in batches, send in chunks, complete.
 // Files the library already has are answered at reservation and never sent;
@@ -17,15 +18,15 @@ const ALREADY_THERE = new Set(['duplicate', 'ready', 'pending_processing', 'proc
 const STATE_FAILURES = {
   // The server kept the original but could not catalog it; sending it again
   // would not help (the contract says not to), so it is reported.
-  failed_processing: 'O servidor recebeu o arquivo antes, mas não conseguiu processá-lo',
+  failed_processing: 'upload.failed_processing',
   // A transfer whose bytes did not match the hash. Recoverable: the reservation
   // stays failed for good, so it is retried once under a new client id.
-  failed: 'O arquivo chegou corrompido ao servidor',
+  failed: 'upload.failed_corrupt',
 };
 
 class StateFailure extends Error {
   constructor(state) {
-    super(STATE_FAILURES[state] || `Estado inesperado do servidor: ${state}`);
+    super(STATE_FAILURES[state] ? t(STATE_FAILURES[state]) : t('upload.unexpected_state', { state }));
     this.state = state;
   }
 }
@@ -136,7 +137,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
   };
   let stopped = null;
   const stop = (reason) => { if (!stopped) stopped = reason; };
-  signal?.addEventListener('abort', () => stop('Envio interrompido.'));
+  signal?.addEventListener('abort', () => stop(t('upload.interrupted')));
   const check = () => { if (stopped) throw new UploadStopped(stopped); };
 
   const fail = (entry, message) => {
@@ -163,7 +164,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
         const sha256 = await pool.hash(file, workerIndex);
         hashed.push({ file, sha256 });
       } catch (error) {
-        fail({ file }, `Não foi possível ler o arquivo: ${error.message}`);
+        fail({ file }, t('upload.read_failed', { message: error.message }));
       }
     }
   }
@@ -195,7 +196,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
       for (const entry of batch) {
         const answer = byClient.get(entry.clientId);
         if (!answer || answer.error_code) {
-          fail(entry, answer ? answer.error_message : 'Resposta incompleta do servidor');
+          fail(entry, answer ? answer.error_message : t('upload.incomplete_answer'));
         } else if (answer.state === 'uploading') {
           Object.assign(entry, { uploadId: answer.upload_id, offset: answer.offset, chunkSize: answer.chunk_size });
           stats.resumedBytes += answer.offset; // already on the server from an earlier run
@@ -227,7 +228,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
         continue;
       }
       if (response.status === 401) {
-        stop('A sessão terminou (saiu ou este navegador foi desconectado). Entre de novo para continuar.');
+        stop(t('upload.session_ended'));
         check();
       }
       if (response.status >= 500 && response.status !== 507 && attempt < MAX_ATTEMPTS) {
@@ -289,7 +290,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
   const hashing = Promise.all(Array.from({ length: HASH_WORKERS }, (_, i) => hashLoop(i)))
     .finally(() => { hashed.close(); pool.close(); });
   const reserving = reserveLoop().catch((error) => {
-    if (!(error instanceof UploadStopped)) stop(`Falha ao reservar envios: ${error.message}`);
+    if (!(error instanceof UploadStopped)) stop(t('upload.reserve_failed', { message: error.message }));
     reserved.close();
   });
   await Promise.all([hashing, reserving, ...Array.from({ length: PARALLEL_FILES }, sendLoop)]);

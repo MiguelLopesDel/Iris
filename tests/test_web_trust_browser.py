@@ -90,7 +90,7 @@ def browser():
 
 
 def _open_system(browser, base: str, username: str):
-    page = browser.new_page(viewport={"width": 1280, "height": 1400})
+    page = browser.new_page(viewport={"width": 1280, "height": 1400}, locale="pt-BR")
     return _sign_in(page, base, username)
 
 
@@ -142,7 +142,7 @@ def test_an_address_missing_from_the_certificate_is_pointed_out(browser, tmp_pat
     base, process = _serve(tmp_path, "self")
     try:
         other = base.replace("127.0.0.1", "iris.test")
-        page = _sign_in(browser.new_page(viewport={"width": 1280, "height": 1400}), other, "bob")
+        page = _sign_in(browser.new_page(viewport={"width": 1280, "height": 1400}, locale="pt-BR"), other, "bob")
         warning = page.locator("#computer-trust-address")
         # Trusting the authority would not silence the browser on this address.
         sync_api.expect(warning).to_be_visible(timeout=15_000)

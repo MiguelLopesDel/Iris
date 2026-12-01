@@ -21,9 +21,10 @@ import {
   redoMyItem,
   setFavorite,
   trashRecords,
-} from './api.js?v=59';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=12';
-import { choosePersonToMark, pickPersonModal } from './persons.js?v=17';
+} from './api.js?v=60';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=13';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=18';
+const { t, tn } = window.irisI18n;
 
 const modal = document.getElementById('detail-modal');
 const stageMedia = document.getElementById('detail-media');
@@ -167,21 +168,21 @@ async function render() {
 
   if (stub.media_type) renderStage(stub);
   else teardownVideo();
-  asideEl.innerHTML = '<div class="detail-loading">Carregando…</div>';
+  asideEl.innerHTML = `<div class="detail-loading">${t('common.loading')}</div>`;
 
   let r;
   try {
     const res = await fetch('/api/records/' + stub.index);
-    if (!res.ok) throw new Error('Registro não encontrado');
+    if (!res.ok) throw new Error(t('detail.not_found'));
     r = await res.json();
     // The library changed under the viewer (a photo left on another tab, say):
     // the position now holds another photo, which must not be shown as this one.
     if (stub.db_id && r.db_id && r.db_id !== stub.db_id) {
-      throw new Error('a biblioteca mudou; feche e abra a foto de novo');
+      throw new Error(t('detail.library_changed'));
     }
   } catch (err) {
     if (token !== state.token) return;
-    asideEl.innerHTML = `<div class="detail-loading">Erro: ${escapeHtml(err.message)}</div>`;
+    asideEl.innerHTML = `<div class="detail-loading">${escapeHtml(t('common.error', { message: err.message }))}</div>`;
     return;
   }
   if (token !== state.token) return;
@@ -204,56 +205,56 @@ function section(label, contentHtml, { id = '', open = true } = {}) {
   return `<details class="detail-section"${idAttr}><summary>${label}</summary>${contentHtml}</details>`;
 }
 
-// "Sex., 9 de out. de 2026 · 15:39", as the app titles a photo.
+// "Fri, 9 Oct 2026 · 15:39" in the interface language, as the app titles a photo.
 function formatWhen(date) {
   if (!date || Number.isNaN(date.getTime())) return '';
-  const day = date.toLocaleDateString('pt-BR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
-  const time = date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const day = date.toLocaleDateString(window.irisI18n.locale(), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const time = date.toLocaleTimeString(window.irisI18n.locale(), { hour: '2-digit', minute: '2-digit' });
   return `${day.charAt(0).toUpperCase()}${day.slice(1)} · ${time}`;
 }
 
 function renderAside(r, token) {
   const sizeKb = r.file_size != null ? `${Math.round(r.file_size / 1024)} KB` : '';
-  const typeLabel = { video: 'Vídeo', audio: 'Áudio' }[r.media_type] || 'Imagem';
+  const typeLabel = t({ video: 'detail.type_video', audio: 'detail.type_audio' }[r.media_type] || 'detail.type_image');
   const metaBits = [r.arquivo, typeLabel, sizeKb].filter(Boolean).join(' · ');
   const fallbackWhen = r.file_mtime ? formatWhen(new Date(r.file_mtime * 1000)) : '';
 
   const classif = [
-    r.style && `<span>Estilo <strong>${escapeHtml(r.style)}</strong></span>`,
-    r.source_work && `<span>Obra <strong>${escapeHtml(r.source_work)}</strong></span>`,
-    r.context && `<span>Contexto <strong>${escapeHtml(r.context)}</strong></span>`,
-    r.humor && `<span>Humor <strong>${escapeHtml(r.humor)}</strong></span>`,
+    r.style && `<span>${t('detail.style')} <strong>${escapeHtml(r.style)}</strong></span>`,
+    r.source_work && `<span>${t('detail.work')} <strong>${escapeHtml(r.source_work)}</strong></span>`,
+    r.context && `<span>${t('detail.context')} <strong>${escapeHtml(r.context)}</strong></span>`,
+    r.humor && `<span>${t('detail.humor')} <strong>${escapeHtml(r.humor)}</strong></span>`,
   ].filter(Boolean).join('');
 
   asideEl.innerHTML = `
     <header class="detail-head">
-      <h3 class="detail-title" id="detail-when">${escapeHtml(fallbackWhen || r.arquivo || '(sem nome)')}</h3>
+      <h3 class="detail-title" id="detail-when">${escapeHtml(fallbackWhen || r.arquivo || t('common.unnamed'))}</h3>
       <p class="detail-where" id="detail-where" hidden></p>
       <p class="detail-meta" title="${escapeHtml(r.arquivo || '')}">${escapeHtml(metaBits)}</p>
     </header>
     <div class="detail-actions">
       ${r.db_id ? `<button class="btn btn-subtle detail-favorite" type="button" data-detail-action="favorite"
-           aria-pressed="${r.favorite ? 'true' : 'false'}">${r.favorite ? '♥ Favorita' : '♡ Favoritar'}</button>` : ''}
+           aria-pressed="${r.favorite ? 'true' : 'false'}">${r.favorite ? `♥ ${t('detail.favorite_on')}` : `♡ ${t('detail.favorite')}`}</button>` : ''}
       ${hasFile(r) ? `<a class="btn btn-subtle" href="${escapeHtml(mediaUrl(r.resolved_path))}"
-           download="${escapeHtml(r.arquivo || '')}">Baixar</a>` : ''}
-      ${hasFile(r) ? '<button class="btn btn-subtle" type="button" data-detail-action="rename">Renomear</button>' : ''}
-      ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="space">Adicionar a um grupo</button>' : ''}
-      ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="redo" title="A IA analisa esta foto de novo: descrição, texto e rostos. Os nomes das pessoas ficam.">Analisar de novo</button>' : ''}
+           download="${escapeHtml(r.arquivo || '')}">${t('detail.download')}</a>` : ''}
+      ${hasFile(r) ? '<button class="btn btn-subtle" type="button" data-detail-action="rename">' + t('common.rename') + '</button>' : ''}
+      ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="space">' + t('detail.add_to_group') + '</button>' : ''}
+      ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="redo" title="' + t('detail.redo_hint') + '">' + t('detail.redo') + '</button>' : ''}
       ${r.media_type !== 'audio' && window.__irisCapabilities?.image_search !== false
-        ? '<button class="btn btn-subtle" type="button" data-detail-action="similar">Fotos parecidas</button>' : ''}
-      ${hasFile(r) && canOpenHostFolder() ? `<button class="btn btn-subtle" data-open-folder="${escapeHtml(r.resolved_path)}">Abrir pasta</button>` : ''}
-      ${r.db_id ? '<button class="btn btn-subtle btn-danger" type="button" data-detail-action="trash">Mover para a lixeira</button>' : ''}
+        ? '<button class="btn btn-subtle" type="button" data-detail-action="similar">' + t('gallery.similar') + '</button>' : ''}
+      ${hasFile(r) && canOpenHostFolder() ? `<button class="btn btn-subtle" data-open-folder="${escapeHtml(r.resolved_path)}">${t('detail.open_folder')}</button>` : ''}
+      ${r.db_id ? '<button class="btn btn-subtle btn-danger" type="button" data-detail-action="trash">' + t('detail.trash') + '</button>' : ''}
     </div>
-    ${section('Pessoas', '<div class="detail-faces" id="detail-faces">…</div>')}
-    ${section('Álbuns', '<div class="detail-chips" id="detail-cols">Carregando…</div>')}
-    ${section('Texto extraído', r.texto_extraido ? `<pre class="detail-pre">${escapeHtml(r.texto_extraido)}</pre>` : '', { open: false })}
-    ${section('Descrição da IA', r.descricao_ia ? `<pre class="detail-pre">${escapeHtml(r.descricao_ia)}</pre>` : '', { open: false })}
-    ${r.tags ? section('Tags', `<p class="detail-text">${escapeHtml(r.tags)}</p>`) : ''}
-    ${classif ? section('Classificação', `<div class="detail-classif">${classif}</div>`) : ''}
-    ${section('Ensinados ao Iris', '<div class="detail-chips" id="detail-concs">Carregando…</div>')}
+    ${section(t('persons.kicker'), '<div class="detail-faces" id="detail-faces">…</div>')}
+    ${section(t('albums.title'), `<div class="detail-chips" id="detail-cols">${t('common.loading')}</div>`)}
+    ${section(t('detail.extracted_text'), r.texto_extraido ? `<pre class="detail-pre">${escapeHtml(r.texto_extraido)}</pre>` : '', { open: false })}
+    ${section(t('detail.ai_description'), r.descricao_ia ? `<pre class="detail-pre">${escapeHtml(r.descricao_ia)}</pre>` : '', { open: false })}
+    ${r.tags ? section(t('detail.tags'), `<p class="detail-text">${escapeHtml(r.tags)}</p>`) : ''}
+    ${classif ? section(t('detail.classification'), `<div class="detail-classif">${classif}</div>`) : ''}
+    ${section(t('concepts.kicker'), `<div class="detail-chips" id="detail-concs">${t('common.loading')}</div>`)}
     <section class="detail-section" id="detail-metadata-section">
-      <h4>Metadados</h4>
-      <button class="btn btn-subtle" data-detail-action="metadata">Exibir metadados</button>
+      <h4>${t('detail.metadata')}</h4>
+      <button class="btn btn-subtle" data-detail-action="metadata">${t('detail.show_metadata')}</button>
       <div id="detail-metadata"></div>
     </section>
   `;
@@ -281,7 +282,7 @@ async function loadWhenWhere(r, token) {
   if (Number.isFinite(lat) && Number.isFinite(lon) && where) {
     const label = curated.location_label || `${lat}, ${lon}`;
     where.innerHTML = `${escapeHtml(label)} · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}"
-      target="_blank" rel="noopener">Ver no mapa</a>`;
+      target="_blank" rel="noopener">${t('detail.see_on_map')}</a>`;
     where.hidden = false;
   }
 }
@@ -292,7 +293,7 @@ async function toggleFavorite(r) {
   const button = asideEl.querySelector('[data-detail-action="favorite"]');
   const paint = (on) => {
     if (!button) return;
-    button.textContent = on ? '♥ Favorita' : '♡ Favoritar';
+    button.textContent = on ? `♥ ${t('detail.favorite_on')}` : `♡ ${t('detail.favorite')}`;
     button.setAttribute('aria-pressed', on ? 'true' : 'false');
   };
   const wanted = !r.favorite;
@@ -303,7 +304,7 @@ async function toggleFavorite(r) {
   } catch (err) {
     r.favorite = !wanted;
     paint(!wanted);
-    toast('Não foi possível atualizar os favoritos');
+    toast(t('detail.favorite_failed'));
   }
 }
 
@@ -311,17 +312,17 @@ async function renameCurrent(r) {
   const dot = (r.arquivo || '').lastIndexOf('.');
   const stem = dot > 0 ? r.arquivo.slice(0, dot) : (r.arquivo || '');
   const name = await promptModal({
-    kicker: 'Renomear', title: 'Novo nome do arquivo', value: stem,
-    label: 'A extensão do arquivo é mantida.', confirmLabel: 'Renomear',
+    kicker: t('common.rename'), title: t('detail.rename_title'), value: stem,
+    label: t('detail.rename_label'), confirmLabel: t('common.rename'),
   });
   if (name == null || !name.trim() || name.trim() === stem) return;
   const res = await fetch(`/api/records/${r.index}/rename`, { method: 'POST', body: new URLSearchParams({ name: name.trim() }) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    toast(body.detail || 'Não foi possível renomear', 'error');
+    toast(body.detail || t('detail.rename_failed'), 'error');
     return;
   }
-  toast('Renomeado', 'success');
+  toast(t('detail.renamed'), 'success');
   window.dispatchEvent(new CustomEvent('iris:library-changed'));
   render();
 }
@@ -331,15 +332,15 @@ async function addCurrentToSpace(r) {
   try {
     spaces = (await listSpaces()).spaces || [];
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
     return;
   }
   const body = document.createElement('div');
   body.className = 'detail-space-list';
   if (!spaces.length) {
-    body.innerHTML = '<p>Você ainda não participa de nenhum grupo. Crie um na aba Grupos.</p>';
+    body.innerHTML = `<p>${t('detail.no_groups')}</p>`;
   }
-  const modal = openModal({ kicker: 'Compartilhar', title: 'Adicionar a um grupo', body });
+  const modal = openModal({ kicker: t('detail.share'), title: t('detail.add_to_group'), body });
   for (const space of spaces) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -349,9 +350,9 @@ async function addCurrentToSpace(r) {
       modal.close();
       try {
         const result = await addSpaceItem(space.id, r.db_id);
-        toast(result.created ? `Enviada para ${space.name}` : `Já estava em ${space.name}`, 'success');
+        toast(t(result.created ? 'detail.sent_to' : 'detail.already_in', { name: space.name }), 'success');
       } catch (err) {
-        toast('Erro: ' + err.message, 'error');
+        toast(t('common.error', { message: err.message }), 'error');
       }
     });
     body.appendChild(button);
@@ -360,17 +361,17 @@ async function addCurrentToSpace(r) {
 
 async function trashCurrent(r) {
   const confirmed = await confirmModal(
-    'Ela sai da biblioteca e fica na lixeira por um tempo, de onde pode ser restaurada.',
-    { kicker: 'Lixeira', title: 'Mover para a lixeira?', confirmLabel: 'Mover para a lixeira', danger: true },
+    t('detail.trash_confirm'),
+    { kicker: t('trash.title'), title: t('detail.trash_title'), confirmLabel: t('detail.trash'), danger: true },
   );
   if (!confirmed) return;
   try {
     await trashRecords([r.db_id]);
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
     return;
   }
-  toast('Movida para a lixeira', 'success');
+  toast(t('detail.trashed'), 'success');
   window.dispatchEvent(new CustomEvent('iris:library-changed'));
   // Records are addressed by their position in the catalogue, which is in id
   // order: every one after the photo that left moves up a place.
@@ -408,9 +409,9 @@ function wireAsideActions(r) {
 async function redoCurrent(r) {
   try {
     await redoMyItem(r.db_id);
-    toast('Vai ser analisada de novo, antes do resto da fila', 'success');
+    toast(t('detail.redo_queued'), 'success');
   } catch (error) {
-    toast(`Não foi possível: ${error.message}`, 'error');
+    toast(t('detail.failed', { message: error.message }), 'error');
   }
 }
 
@@ -432,7 +433,7 @@ async function loadToggles(r, token) {
       async (id, add) => {
         const url = add ? `/api/collections/${id}/members` : `/api/collections/${id}/members/remove`;
         await fetch(url, { method: 'POST', body: new URLSearchParams({ db_ids: String(r.db_id) }) });
-        toast(add ? 'Adicionado ao álbum' : 'Removido do álbum', 'success');
+        toast(t(add ? 'detail.album_added' : 'detail.album_removed'), 'success');
       },
     );
     renderToggleChips(
@@ -440,7 +441,7 @@ async function loadToggles(r, token) {
       async (id, add) => {
         const url = add ? `/api/concepts/${id}/confirm` : `/api/concepts/${id}/reject`;
         await fetch(url, { method: 'POST', body: new URLSearchParams({ db_ids: String(r.db_id) }) });
-        toast(add ? 'Reconhecimento confirmado' : 'Reconhecimento descartado', 'success');
+        toast(t(add ? 'detail.concept_confirmed' : 'detail.concept_rejected'), 'success');
       },
     );
   } catch (err) {
@@ -452,7 +453,7 @@ function renderToggleChips(container, items, activeSet, apply) {
   if (!container) return;
   container.innerHTML = '';
   if (!items.length) {
-    container.innerHTML = '<span class="detail-empty">(nenhum)</span>';
+    container.innerHTML = `<span class="detail-empty">${t('detail.none')}</span>`;
     return;
   }
   for (const item of items) {
@@ -467,7 +468,7 @@ function renderToggleChips(container, items, activeSet, apply) {
         await apply(item.id, adding);
         btn.classList.toggle('active', adding);
       } catch (err) {
-        toast('Erro: ' + err.message, 'error');
+        toast(t('common.error', { message: err.message }), 'error');
       } finally {
         btn.disabled = false;
       }
@@ -493,23 +494,23 @@ async function loadFaces(r, token) {
   const personNames = new Map((r.persons || []).map((p) => [p.id, p.name]));
   container.innerHTML = '';
   if (!faces.length) {
-    container.insertAdjacentHTML('beforeend', '<span class="detail-empty">Nenhum rosto detectado.</span>');
+    container.insertAdjacentHTML('beforeend', `<span class="detail-empty">${t('detail.no_faces')}</span>`);
   }
   for (const face of faces) {
     const item = document.createElement('div');
     item.className = 'detail-face';
     const name = face.person_id != null ? (personNames.get(face.person_id) || '') : '';
     const confirmed = face.confirmed
-      ? ' <span class="detail-face-confirmed" title="Você confirmou: a IA não muda este rosto de pessoa">✓</span>'
+      ? ` <span class="detail-face-confirmed" title="${t('detail.face_confirmed')}">✓</span>`
       : '';
     item.innerHTML = `
-      <img src="${escapeHtml(faceThumbUrl(face.id))}" alt="rosto">
+      <img src="${escapeHtml(faceThumbUrl(face.id))}" alt="${t('detail.face')}">
       <div class="detail-face-info">
-        <span class="detail-face-name">${name ? escapeHtml(name) : (face.person_id != null ? '<em>Sem nome</em>' : '<em>Ninguém</em>')}${confirmed}</span>
+        <span class="detail-face-name">${name ? escapeHtml(name) : `<em>${t(face.person_id != null ? 'persons.unnamed' : 'detail.nobody')}</em>`}${confirmed}</span>
         <span class="detail-face-actions">
-          <button class="btn-link" data-face-action="search">Buscar mídias</button>
-          <button class="btn-link" data-face-action="assign">${face.person_id != null ? 'É outra pessoa' : 'Atribuir a pessoa'}</button>
-          ${face.person_id != null ? `<button class="btn-link" data-face-action="reject">Não é ${name ? escapeHtml(name) : 'essa pessoa'}</button>` : ''}
+          <button class="btn-link" data-face-action="search">${t('detail.find_media')}</button>
+          <button class="btn-link" data-face-action="assign">${t(face.person_id != null ? 'detail.other_person' : 'detail.assign_person')}</button>
+          ${face.person_id != null ? `<button class="btn-link" data-face-action="reject">${name ? t('detail.not_named', { name: escapeHtml(name) }) : t('detail.not_this_person')}</button>` : ''}
         </span>
       </div>`;
     item.querySelector('[data-face-action="search"]').addEventListener('click', () => {
@@ -524,10 +525,10 @@ async function loadFaces(r, token) {
     item.querySelector('[data-face-action="reject"]')?.addEventListener('click', async () => {
       try {
         await rejectFace(face.id);
-        toast(`Anotado: não é ${name || 'essa pessoa'}. A IA não volta a juntar este rosto a ela.`, 'success');
+        toast(t('detail.rejected_noted', { name: name || t('detail.this_person') }), 'success');
         await refreshAside(r);
       } catch (err) {
-        toast('Erro: ' + err.message, 'error');
+        toast(t('common.error', { message: err.message }), 'error');
       }
     });
     container.appendChild(item);
@@ -540,11 +541,11 @@ async function loadFaces(r, token) {
     item.innerHTML = `
       <span class="detail-face-mark" aria-hidden="true">☺</span>
       <div class="detail-face-info">
-        <span class="detail-face-name">${person.name ? escapeHtml(person.name) : '<em>Sem nome</em>'}
-          <small>marcada por você</small></span>
+        <span class="detail-face-name">${person.name ? escapeHtml(person.name) : `<em>${t('persons.unnamed')}</em>`}
+          <small>${t('detail.marked_by_you')}</small></span>
         <span class="detail-face-actions">
-          <button class="btn-link" data-face-action="search">Buscar mídias</button>
-          <button class="btn-link" data-face-action="unmark">Tirar marcação</button>
+          <button class="btn-link" data-face-action="search">${t('detail.find_media')}</button>
+          <button class="btn-link" data-face-action="unmark">${t('detail.unmark')}</button>
         </span>
       </div>`;
     item.querySelector('[data-face-action="search"]').addEventListener('click', () => {
@@ -556,7 +557,7 @@ async function loadFaces(r, token) {
         await removePersonMedia(person.id, [r.db_id]);
         await refreshAside(r);
       } catch (err) {
-        toast('Erro: ' + err.message, 'error');
+        toast(t('common.error', { message: err.message }), 'error');
       }
     });
     container.appendChild(item);
@@ -566,17 +567,17 @@ async function loadFaces(r, token) {
     const mark = document.createElement('button');
     mark.className = 'btn btn-subtle detail-mark-person';
     mark.type = 'button';
-    mark.textContent = '+ Marcar pessoa';
-    mark.title = 'Para quem aparece aqui mas a IA não achou o rosto (de lado, de longe, de costas)';
+    mark.textContent = '+ ' + t('detail.mark_person');
+    mark.title = t('detail.mark_person_hint');
     mark.addEventListener('click', async () => {
       try {
         const personId = await choosePersonToMark();
         if (personId == null) return;
         await addPersonMedia(personId, [r.db_id]);
-        toast('Pessoa marcada nesta foto.', 'success');
+        toast(t('detail.person_marked'), 'success');
         await refreshAside(r);
       } catch (err) {
-        toast('Erro: ' + err.message, 'error');
+        toast(t('common.error', { message: err.message }), 'error');
       }
     });
     container.appendChild(mark);
@@ -598,21 +599,21 @@ async function assignFace(r, face) {
     const data = await listPersons();
     persons = data.persons || [];
   } catch (err) {
-    toast('Erro ao listar pessoas: ' + err.message, 'error');
+    toast(t('persons.list_failed', { message: err.message }), 'error');
     return;
   }
   const choice = await pickPersonModal({
     persons: persons.filter((p) => p.id !== face.person_id),
-    title: 'Atribuir rosto a…',
+    title: t('detail.assign_face'),
     allowCreate: true,
   });
   if (!choice) return;
   try {
     await assignFacePerson(face.id, choice.createName ? { name: choice.createName } : { personId: choice.personId });
-    toast(choice.createName ? `Pessoa criada: ${choice.createName}` : 'Rosto atribuído', 'success');
+    toast(choice.createName ? t('detail.person_created', { name: choice.createName }) : t('detail.face_assigned'), 'success');
     await refreshAside(r);
   } catch (err) {
-    toast('Erro ao atribuir: ' + err.message, 'error');
+    toast(t('detail.assign_failed', { message: err.message }), 'error');
   }
 }
 
@@ -633,7 +634,7 @@ function fullMetadataTable(entries) {
 
 async function loadMetadata(r, btn) {
   btn.disabled = true;
-  btn.textContent = 'Carregando…';
+  btn.textContent = t('common.loading');
   const target = document.getElementById('detail-metadata');
   try {
     const data = await getRecordMetadata(r.index);
@@ -644,51 +645,51 @@ async function loadMetadata(r, btn) {
       ? `<a href="https://www.openstreetmap.org/?mlat=${c.gps.lat}&mlon=${c.gps.lon}#map=16/${c.gps.lat}/${c.gps.lon}" target="_blank" rel="noopener">${escapeHtml(c.location_label || `${c.gps.lat}, ${c.gps.lon}`)}</a>`
       : '';
     const curatedRows = [
-      metadataRow('Capturada em', c.captured_at ? c.captured_at.replace('T', ' ') : ''),
-      metadataRow('Dispositivo', c.device),
-      metadataRow('App de origem', c.source_app),
-      gps ? `<div class="detail-md-row"><span>Local</span><strong>${gps}</strong></div>` : '',
+      metadataRow(t('detail.md_captured'), c.captured_at ? c.captured_at.replace('T', ' ') : ''),
+      metadataRow(t('detail.md_device'), c.device),
+      metadataRow(t('detail.md_source_app'), c.source_app),
+      gps ? `<div class="detail-md-row"><span>${t('detail.md_place')}</span><strong>${gps}</strong></div>` : '',
     ].filter(Boolean).join('');
-    html += curatedRows || '<span class="detail-empty">Sem metadados curados para este arquivo.</span>';
+    html += curatedRows || `<span class="detail-empty">${t('detail.md_none')}</span>`;
 
     const full = data.full || {};
     let fullHtml = '';
     if (full.kind === 'image') {
       const base = fullMetadataTable([
-        ['Formato', full.format], ['Dimensões', full.width && full.height ? `${full.width} × ${full.height}` : ''], ['Modo', full.mode],
+        [t('detail.md_format'), full.format], [t('detail.md_dimensions'), full.width && full.height ? `${full.width} × ${full.height}` : ''], [t('detail.md_mode'), full.mode],
       ]);
       const exif = full.exif ? fullMetadataTable(Object.entries(full.exif)) : '';
       fullHtml = base + exif;
     } else if (full.kind === 'video') {
       const fmt = full.format || {};
       const parts = [fullMetadataTable([
-        ['Contêiner', fmt.format_long_name || fmt.format_name],
-        ['Duração', fmt.duration ? `${Number(fmt.duration).toFixed(1)} s` : ''],
-        ['Bitrate', fmt.bit_rate ? `${Math.round(fmt.bit_rate / 1000)} kb/s` : ''],
+        [t('detail.md_container'), fmt.format_long_name || fmt.format_name],
+        [t('detail.md_duration'), fmt.duration ? `${Number(fmt.duration).toFixed(1)} s` : ''],
+        [t('detail.md_bitrate'), fmt.bit_rate ? `${Math.round(fmt.bit_rate / 1000)} kb/s` : ''],
       ])];
       for (const s of full.streams || []) {
         parts.push(`<p class="detail-md-stream">${escapeHtml(s.codec_type || 'stream')}</p>`);
         parts.push(fullMetadataTable([
-          ['Codec', s.codec_long_name || s.codec_name],
-          ['Dimensões', s.width && s.height ? `${s.width} × ${s.height}` : ''],
+          [t('detail.md_codec'), s.codec_long_name || s.codec_name],
+          [t('detail.md_dimensions'), s.width && s.height ? `${s.width} × ${s.height}` : ''],
           ['FPS', s.avg_frame_rate && s.avg_frame_rate !== '0/0' ? s.avg_frame_rate : ''],
-          ['Canais', s.channels], ['Amostragem', s.sample_rate ? `${s.sample_rate} Hz` : ''],
+          [t('detail.md_channels'), s.channels], [t('detail.md_sample_rate'), s.sample_rate ? `${s.sample_rate} Hz` : ''],
         ]));
       }
       fullHtml = parts.join('');
     }
     if (!data.path_exists) {
-      fullHtml = '<span class="detail-empty">Arquivo original indisponível — exibindo apenas o que está no catálogo.</span>';
+      fullHtml = `<span class="detail-empty">${t('detail.md_no_original')}</span>`;
     }
     if (fullHtml) {
-      html += `<details class="detail-md-full"><summary>Ver tudo (EXIF/ffprobe)</summary>${fullHtml}</details>`;
+      html += `<details class="detail-md-full"><summary>${t('detail.md_all')}</summary>${fullHtml}</details>`;
     }
     target.innerHTML = html;
     btn.remove();
   } catch (err) {
     btn.disabled = false;
-    btn.textContent = 'Exibir metadados';
-    toast('Erro ao ler metadados: ' + err.message, 'error');
+    btn.textContent = t('detail.show_metadata');
+    toast(t('detail.md_failed', { message: err.message }), 'error');
   }
 }
 

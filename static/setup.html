@@ -3,32 +3,36 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Configuração inicial — Iris</title>
+  <title data-i18n="setup.page_title">Configuração inicial — Iris</title>
   <link rel="stylesheet" href="/static/style.css?v=85">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <script src="/static/locales/pt.js?v=1"></script>
+  <script src="/static/locales/en.js?v=1"></script>
+  <script src="/static/i18n.js?v=1"></script>
 </head>
 <body class="login-page">
   <main class="login-card">
     <div class="brand-mark login-brand-mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="32" cy="32" r="27.0"/><path d="M32.00 22.50L58.38 37.73"/><path d="M40.23 27.25L40.23 57.72"/><path d="M40.23 36.75L13.84 51.98"/><path d="M32.00 41.50L5.62 26.27"/><path d="M23.77 36.75L23.77 6.28"/><path d="M23.77 27.25L50.16 12.02"/></g><circle cx="35.2" cy="28.8" r="3.1" fill="currentColor"/></svg></div>
     <p class="eyebrow">IRIS</p>
-    <h1>Bem-vindo ao Iris</h1>
-    <p>Crie a conta de administrador deste servidor. Ela gerencia as outras contas e as configurações da instalação.</p>
-    <p id="setup-legacy" class="setup-note" hidden>Uma biblioteca de antes das contas foi encontrada. Ela será movida para esta conta, com fotos, vídeos e índices.<span id="setup-legacy-summary"></span></p>
+    <h1 data-i18n="setup.headline">Bem-vindo ao Iris</h1>
+    <p data-i18n="setup.lead">Crie a conta de administrador deste servidor. Ela gerencia as outras contas e as configurações da instalação.</p>
+    <p id="setup-legacy" class="setup-note" hidden><span data-i18n="setup.legacy">Uma biblioteca de antes das contas foi encontrada. Ela será movida para esta conta, com fotos, vídeos e índices.</span><span id="setup-legacy-summary"></span></p>
     <form id="setup-form" class="login-form" autocomplete="off">
-      <label>Código de instalação
+      <label><span data-i18n="setup.code">Código de instalação</span>
         <input name="code" required autofocus autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
-        <small class="setup-hint">Mostrado ao final da instalação e no log do servidor. Para ver de novo: <code>./scripts/server.sh setup-code</code></small>
+        <small class="setup-hint" data-i18n-html="setup.code_hint_html">Mostrado ao final da instalação e no log do servidor. Para ver de novo: <code>./scripts/server.sh setup-code</code></small>
       </label>
-      <label>Usuário <input name="username" autocomplete="username" required minlength="2" maxlength="63"></label>
-      <label>Seu nome <input name="display_name" autocomplete="name"></label>
-      <label>Senha <input name="password" type="password" autocomplete="new-password" required minlength="8">
-        <small class="setup-hint" id="setup-password-hint">Pelo menos 8 caracteres. Recomendamos 12 ou mais: uma frase curta é fácil de lembrar e difícil de adivinhar.</small>
+      <label><span data-i18n="common.username">Usuário</span> <input name="username" autocomplete="username" required minlength="2" maxlength="63"></label>
+      <label><span data-i18n="setup.display_name">Seu nome</span> <input name="display_name" autocomplete="name"></label>
+      <label><span data-i18n="common.password">Senha</span> <input name="password" type="password" autocomplete="new-password" required minlength="8">
+        <small class="setup-hint" id="setup-password-hint" data-i18n="setup.password_hint">Pelo menos 8 caracteres. Recomendamos 12 ou mais: uma frase curta é fácil de lembrar e difícil de adivinhar.</small>
       </label>
-      <label>Repita a senha <input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label><span data-i18n="setup.confirm">Repita a senha</span> <input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
       <p id="setup-error" class="form-error" hidden></p>
-      <button type="submit">Criar administrador</button>
+      <button type="submit" data-i18n="setup.submit">Criar administrador</button>
     </form>
   </main>
-  <script src="/static/setup.js"></script>
+  <script>irisI18n.apply();</script>
+  <script src="/static/setup.js?v=2"></script>
 </body>
 </html>

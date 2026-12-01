@@ -6,8 +6,9 @@
 import {
   escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
   setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=59';
-import { confirmModal, toast } from './ui.js?v=12';
+} from './api.js?v=60';
+import { confirmModal, toast } from './ui.js?v=13';
+const { t, tn } = window.irisI18n;
 
 // ── Navigation ────────────────────────────────────────────────────────────
 
@@ -71,23 +72,23 @@ function setCurrent(id) {
 // ── The account's choice ──────────────────────────────────────────────────
 
 const WHERE = {
-  server: 'As fotos são analisadas no próprio servidor, assim que chegam.',
-  worker: 'As fotos são analisadas no computador de processamento que o administrador configurou e o resultado volta para o servidor.',
-  off: 'O administrador desligou a análise por IA neste servidor: nenhuma foto está sendo analisada agora.',
+  server: 'ai.where_server',
+  worker: 'ai.where_worker',
+  off: 'ai.where_off',
 };
 
 function number(value) {
-  return Number(value || 0).toLocaleString('pt-BR');
+  return Number(value || 0).toLocaleString(window.irisI18n.locale());
 }
 
 function renderMyAi(state) {
   document.getElementById('my-ai-enabled').checked = !!state.enabled;
   document.getElementById('my-ai-where').textContent = state.enabled
-    ? WHERE[state.mode] || ''
-    : 'Desligado: nenhuma foto nova sua é analisada, nem aqui nem em outro computador.';
+    ? (WHERE[state.mode] ? t(WHERE[state.mode]) : '')
+    : t('ai.my_off');
   const analysed = Math.max(0, (state.items || 0) - (state.without_ai || 0));
   document.getElementById('my-ai-counts').textContent = state.items
-    ? `${number(analysed)} de ${number(state.items)} fotos e vídeos já analisados.`
+    ? t('ai.analysed', { done: number(analysed), total: number(state.items) })
     : '';
   const faces = document.getElementById('my-ai-faces');
   faces.checked = state.faces !== false;
@@ -100,8 +101,8 @@ function renderMyAi(state) {
   const waiting = number(state.without_ai);
   note.hidden = !(state.enabled && (state.paused || state.instance_paused));
   note.textContent = state.paused
-    ? `Pausado: ${waiting} fotos e vídeos esperam. Ao retomar, a análise continua de onde parou.`
-    : `O administrador pausou a análise neste servidor: ${waiting} fotos e vídeos esperam.`;
+    ? t('ai.paused_waiting', { count: waiting })
+    : t('ai.admin_paused_waiting', { count: waiting });
 }
 
 async function renderMyWorkers() {
@@ -116,19 +117,19 @@ async function renderMyWorkers() {
   }
   document.getElementById('my-ai-workers-box').hidden = false;
   document.getElementById('my-ai-worker-login').textContent =
-    `python desktop/iris_ai_worker.py login ${window.location.origin}`;
+    `python desktop/iris_ai_worker.py login ${window.location.origin}`; // i18n-ignore: a shell command
   document.getElementById('my-ai-workers-steps').hidden = !state.accepted;
   note.textContent = state.accepted
-    ? 'Um computador seu com GPU pode analisar as suas fotos e devolver o resultado. Ele trabalha só na sua biblioteca, e o que ele calcula não entra nos grupos compartilhados.'
-    : 'O administrador deste servidor não aceita resultados de computadores das próprias pessoas.';
+    ? t('ai.own_worker_note')
+    : t('ai.own_worker_refused');
   list.innerHTML = state.workers.map((worker) => `
     <li class="device-row">
       <span class="device-name">${escapeHtml(worker.name)}
-        <span class="device-badge">${worker.paused ? 'pausado' : worker.active ? 'trabalhando' : 'parado'}</span></span>
-      <span class="device-meta">visto ${escapeHtml(when(worker.last_seen_at))}
-        ${worker.done ? ` · ${number(worker.done)} feitos desde que o servidor ligou` : ''}</span>
+        <span class="device-badge">${t(worker.paused ? 'ai.worker_paused' : worker.active ? 'ai.worker_working' : 'ai.worker_idle')}</span></span>
+      <span class="device-meta">${escapeHtml(t('devices.seen', { when: when(worker.last_seen_at) }))}
+        ${worker.done ? ` · ${t('ai.done_since_start', { count: number(worker.done) })}` : ''}</span>
       <button type="button" class="btn btn-subtle" data-my-worker="${escapeHtml(worker.id)}"
-        data-paused="${worker.paused ? '1' : ''}">${worker.paused ? 'Retomar' : 'Pausar'}</button>
+        data-paused="${worker.paused ? '1' : ''}">${t(worker.paused ? 'ai.resume' : 'ai.pause')}</button>
     </li>`).join('');
 }
 
@@ -150,13 +151,13 @@ export async function loadMyAi() {
   const status = document.getElementById('my-ai-status');
   document.getElementById('my-ai-enabled').addEventListener('change', async (event) => {
     const enabled = event.target.checked;
-    status.textContent = 'Salvando...';
+    status.textContent = t('common.saving');
     try {
       renderMyAi(await setMyAi(enabled));
-      status.textContent = enabled ? 'Análise ligada.' : 'Análise desligada. O que já foi extraído continua guardado.';
+      status.textContent = t(enabled ? 'ai.on_saved' : 'ai.off_saved');
     } catch (error) {
       event.target.checked = !enabled;
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
   document.getElementById('my-ai-workers').addEventListener('click', async (event) => {
@@ -168,7 +169,7 @@ export async function loadMyAi() {
       await renderMyWorkers();
     } catch (error) {
       button.disabled = false;
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
   document.getElementById('my-ai-faces').addEventListener('change', async (event) => {
@@ -176,56 +177,56 @@ export async function loadMyAi() {
     let erase = false;
     if (!enabled) {
       erase = await confirmModal(
-        'Daqui em diante nenhum rosto seu é procurado nem agrupado. Quer apagar também os rostos e as pessoas já encontrados, inclusive os nomes que você deu? Se não apagar, eles ficam guardados e voltam a ser usados se você ligar de novo.',
-        { kicker: 'Privacidade', title: 'Desligar o agrupamento de rostos', confirmLabel: 'Apagar também', cancelLabel: 'Só desligar', danger: true },
+        t('ai.faces_off_confirm'),
+        { kicker: t('ai.privacy'), title: t('ai.faces_off_title'), confirmLabel: t('ai.erase_too'), cancelLabel: t('ai.only_turn_off'), danger: true },
       );
     }
-    status.textContent = 'Salvando...';
+    status.textContent = t('common.saving');
     try {
       const state = await setMyFaces(enabled, erase);
       renderMyAi(state);
       status.textContent = enabled
-        ? 'Agrupamento de rostos ligado. As fotos ainda não verificadas entram na fila.'
-        : erase ? `Desligado. ${number(state.erased)} rostos apagados.` : 'Desligado. Os rostos já encontrados continuam guardados.';
+        ? t('ai.faces_on_saved')
+        : erase ? t('ai.faces_erased', { count: number(state.erased) }) : t('ai.faces_off_kept');
     } catch (error) {
       event.target.checked = !enabled;
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
   document.getElementById('my-ai-paused').addEventListener('change', async (event) => {
     const paused = event.target.checked;
-    status.textContent = 'Salvando...';
+    status.textContent = t('common.saving');
     try {
       renderMyAi(await setMyAiPaused(paused));
-      status.textContent = paused ? 'Pausado. Nada foi apagado.' : 'Retomado.';
+      status.textContent = t(paused ? 'ai.paused_saved' : 'ai.resumed');
     } catch (error) {
       event.target.checked = !paused;
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
   document.getElementById('my-ai-faces-redo').addEventListener('click', async () => {
-    status.textContent = 'Pedindo...';
+    status.textContent = t('ai.requesting');
     try {
       const { items } = await redoMyFaces();
-      status.textContent = `Os rostos de ${number(items)} fotos e vídeos serão procurados de novo, depois do resto da fila. Os nomes que você deu às pessoas ficam.`;
+      status.textContent = t('ai.faces_redo', { count: number(items) });
     } catch (error) {
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
   document.getElementById('my-ai-forget').addEventListener('click', async () => {
     const ok = await confirmModal(
-      'As fotos ficam. Some o que a IA calculou delas: busca pelo conteúdo, texto lido, categorias, rostos e pessoas (inclusive os nomes que você deu).',
-      { kicker: 'Privacidade', title: 'Apagar os dados de IA das suas fotos?', confirmLabel: 'Apagar', danger: true },
+      t('ai.forget_confirm'),
+      { kicker: t('ai.privacy'), title: t('ai.forget_title'), confirmLabel: t('common.erase'), danger: true },
     );
     if (!ok) return;
-    status.textContent = 'Apagando...';
+    status.textContent = t('ai.erasing');
     try {
       const state = await forgetMyAi();
       renderMyAi(state);
-      status.textContent = `Pronto: dados de IA de ${number(state.forgotten)} itens apagados.`;
-      toast('Dados de IA apagados', 'success');
+      status.textContent = t('ai.forgotten', { count: number(state.forgotten) });
+      toast(t('ai.forgotten_toast'), 'success');
     } catch (error) {
-      status.textContent = `Erro: ${error.message}`;
+      status.textContent = t('common.error', { message: error.message });
     }
   });
 }
@@ -254,27 +255,27 @@ function bindModeCards() {
 }
 
 function when(iso) {
-  if (!iso) return 'nunca';
-  return new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  if (!iso) return t('ai.never');
+  return new Date(iso).toLocaleString(window.irisI18n.locale(), { dateStyle: 'short', timeStyle: 'short' });
 }
 
 function renderWorkers(workers) {
   const list = document.getElementById('ai-workers');
   if (!workers.length) {
-    list.innerHTML = '<li class="device-meta">Nenhum computador de processamento conectado ainda.</li>';
+    list.innerHTML = `<li class="device-meta">${t('ai.no_workers')}</li>`;
     return;
   }
   list.innerHTML = workers.map((worker) => `
     <li class="device-row">
       <span class="device-name">${escapeHtml(worker.name)}
-        <span class="device-badge">${worker.paused ? 'pausado' : worker.active ? 'trabalhando' : 'parado'}</span></span>
-      <span class="device-meta">conta ${escapeHtml(worker.account)} · visto ${escapeHtml(when(worker.last_seen_at))}
-        ${worker.done ? ` · ${number(worker.done)} feitos desde que o servidor ligou (${number(worker.per_hour)}/h)` : ''}
-        ${worker.failed ? ` · ${number(worker.failed)} com falha` : ''}</span>
+        <span class="device-badge">${t(worker.paused ? 'ai.worker_paused' : worker.active ? 'ai.worker_working' : 'ai.worker_idle')}</span></span>
+      <span class="device-meta">${escapeHtml(t('ai.worker_account', { account: worker.account }))} · ${escapeHtml(t('devices.seen', { when: when(worker.last_seen_at) }))}
+        ${worker.done ? ` · ${t('ai.done_since_start_rate', { count: number(worker.done), rate: number(worker.per_hour) })}` : ''}
+        ${worker.failed ? ` · ${t('ai.failed_count', { count: number(worker.failed) })}` : ''}</span>
       <button type="button" class="btn btn-subtle" data-pause-worker="${escapeHtml(worker.id)}"
-        data-paused="${worker.paused ? '1' : ''}">${worker.paused ? 'Retomar' : 'Pausar'}</button>
+        data-paused="${worker.paused ? '1' : ''}">${t(worker.paused ? 'ai.resume' : 'ai.pause')}</button>
       <button type="button" class="btn btn-subtle btn-danger" data-forget-worker="${escapeHtml(worker.id)}"
-        data-worker-name="${escapeHtml(worker.name)}">Apagar o que processou</button>
+        data-worker-name="${escapeHtml(worker.name)}">${t('ai.forget_worker')}</button>
     </li>`).join('');
 }
 
@@ -291,27 +292,25 @@ function bindWorkerActions() {
         await loadAdminAi();
       } catch (error) {
         pause.disabled = false;
-        toast(`Erro: ${error.message}`, 'error');
+        toast(t('common.error', { message: error.message }), 'error');
       }
       return;
     }
     const button = event.target.closest('[data-forget-worker]');
     if (!button) return;
     const ok = await confirmModal(
-      `As fotos ficam. Some o que "${button.dataset.workerName}" calculou delas, em todas as contas: `
-        + 'busca pelo conteúdo, texto lido, descrições e rostos. Elas voltam para a fila e são processadas de novo. '
-        + 'Para o computador parar de trabalhar, remova-o também da lista de dispositivos.',
-      { kicker: 'Processamento por IA', title: 'Apagar o que este computador processou?', confirmLabel: 'Apagar', danger: true },
+      t('ai.forget_worker_confirm', { name: button.dataset.workerName }),
+      { kicker: t('ai.processing'), title: t('ai.forget_worker_title'), confirmLabel: t('common.erase'), danger: true },
     );
     if (!ok) return;
     button.disabled = true;
     try {
       const { cleared } = await forgetWorkerResults(button.dataset.forgetWorker);
-      toast(`Dados de IA de ${number(cleared)} itens apagados`, 'success');
+      toast(t('ai.worker_forgotten', { count: number(cleared) }), 'success');
       await loadAdminAi();
     } catch (error) {
       button.disabled = false;
-      toast(`Erro: ${error.message}`, 'error');
+      toast(t('common.error', { message: error.message }), 'error');
     }
   });
 }
@@ -320,13 +319,13 @@ function renderAccounts(accounts) {
   const rows = accounts.map((account) => `
     <tr>
       <td>${escapeHtml(account.display_name || account.username)}</td>
-      <td>${account.ai_enabled ? 'ligada' : '<span class="danger-text">desligada pela pessoa</span>'}</td>
+      <td>${account.ai_enabled ? t('ai.account_on') : `<span class="danger-text">${t('ai.account_off')}</span>`}</td>
       <td>${number(account.items)}</td>
       <td>${number(account.without_ai)}</td>
     </tr>`).join('');
   document.getElementById('ai-accounts').innerHTML = `
     <table class="ai-accounts-table">
-      <thead><tr><th>Conta</th><th>Análise</th><th>Itens</th><th>Sem IA</th></tr></thead>
+      <thead><tr><th>${t('ai.col_account')}</th><th>${t('ai.col_analysis')}</th><th>${t('ai.col_items')}</th><th>${t('ai.col_without_ai')}</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
 }
@@ -343,16 +342,14 @@ function renderMigration(state) {
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
   box.hidden = false;
   box.innerHTML = `
-    <p class="system-hint">Trocando o modelo de busca: ${number(done)} de ${number(total)} itens com o modelo novo
-      (${percent}%)${switched ? ` · ${switched} conta(s) já trocaram` : ''}. A busca continua no modelo atual até
-      cada biblioteca terminar.</p>
+    <p class="system-hint">${t('ai.migration', { done: number(done), total: number(total), percent })}${switched ? ` · ${tn('ai.migration_switched', switched)}` : ''}. ${t('ai.migration_note')}</p>
     <div class="ai-progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100">
       <span style="width:${percent}%"></span>
     </div>`;
 }
 
 async function renderWorkerInstructions() {
-  const command = `python desktop/iris_ai_worker.py login ${window.location.origin}`;
+  const command = `python desktop/iris_ai_worker.py login ${window.location.origin}`; // i18n-ignore: a shell command
   document.getElementById('ai-worker-login').textContent = command;
   try {
     const health = await fetch('/healthz').then((response) => response.json());

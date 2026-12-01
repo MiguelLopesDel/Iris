@@ -4,8 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
-  <title>Iris — Biblioteca visual inteligente</title>
-  <script src="/static/theme.js?v=1"></script>
+  <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
+  <script src="/static/locales/pt.js?v=1"></script>
+  <script src="/static/locales/en.js?v=1"></script>
+  <script src="/static/i18n.js?v=1"></script>
+  <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
   <link rel="stylesheet" href="/static/style.css?v=85">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
@@ -14,7 +17,7 @@
 
 <div class="ambient-glow ambient-glow-one"></div>
 <div class="ambient-glow ambient-glow-two"></div>
-<button id="sidebar-scrim" aria-label="Fechar filtros"></button>
+<button id="sidebar-scrim" aria-label="Fechar filtros" data-i18n-attr="aria-label:page.close_filters"></button>
 
 <!-- Sidebar -->
 <aside id="sidebar">
@@ -23,79 +26,79 @@
       <div class="brand-mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="32" cy="32" r="27.0"/><path d="M32.00 22.50L58.38 37.73"/><path d="M40.23 27.25L40.23 57.72"/><path d="M40.23 36.75L13.84 51.98"/><path d="M32.00 41.50L5.62 26.27"/><path d="M23.77 36.75L23.77 6.28"/><path d="M23.77 27.25L50.16 12.02"/></g><circle cx="35.2" cy="28.8" r="3.1" fill="currentColor"/></svg></div>
       <div>
         <h1>Iris</h1>
-        <p>Media intelligence</p>
+        <p data-i18n="page.media_intelligence">Media intelligence</p>
       </div>
     </div>
-    <span id="status-badge" class="badge"><i></i> carregando</span>
+    <span id="status-badge" class="badge" data-i18n-html="page.loading"><i></i> carregando</span>
   </div>
 
   <div id="sidebar-filters">
     <div class="sidebar-intro" data-scope="gallery">
-      <span class="eyebrow">Refine a biblioteca</span>
-      <p>Combine filtros e estratégia para encontrar a mídia certa.</p>
+      <span class="eyebrow" data-i18n="page.refine_the_library">Refine a biblioteca</span>
+      <p data-i18n="page.combine_filters_and_strategy_to">Combine filtros e estratégia para encontrar a mídia certa.</p>
     </div>
 
     <section class="filter-group" data-scope="gallery">
       <div class="filter-heading">
         <span class="filter-step">01</span>
-        <label class="filter-label" for="filtro-media-type">Formato</label>
+        <label class="filter-label" for="filtro-media-type" data-i18n="detail.md_format">Formato</label>
       </div>
       <select id="filtro-media-type">
-        <option value="all">Todos os formatos</option>
-        <option value="image">Somente imagens</option>
-        <option value="video">Somente vídeos</option>
-        <option value="favorites">Só favoritas</option>
+        <option value="all" data-i18n="page.all_formats">Todos os formatos</option>
+        <option value="image" data-i18n="page.images_only">Somente imagens</option>
+        <option value="video" data-i18n="page.videos_only">Somente vídeos</option>
+        <option value="favorites" data-i18n="page.favourites_only">Só favoritas</option>
       </select>
     </section>
 
     <section class="filter-group" id="collections-group" data-scope="gallery">
       <div class="filter-heading">
         <span class="filter-step">02</span>
-        <label class="filter-label">Álbuns</label>
+        <label class="filter-label" data-i18n="view.collections_title">Álbuns</label>
       </div>
       <div id="collections-list" class="filter-list">
-        <span class="filter-empty">Nenhum álbum criado</span>
+        <span class="filter-empty" data-i18n="app.no_albums">Nenhum álbum criado</span>
       </div>
     </section>
 
     <section class="filter-group" id="concepts-group" data-scope="gallery" data-advanced-control>
       <div class="filter-heading">
         <span class="filter-step">03</span>
-        <label class="filter-label">Ensinados ao Iris</label>
+        <label class="filter-label" data-i18n="view.concepts_title">Ensinados ao Iris</label>
       </div>
       <div id="concepts-list" class="filter-list">
-        <span class="filter-empty">Nenhum reconhecimento ensinado</span>
+        <span class="filter-empty" data-i18n="page.nothing_taught_yet">Nenhum reconhecimento ensinado</span>
       </div>
     </section>
 
     <section class="filter-group" data-scope="gallery" data-advanced-control>
       <div class="filter-heading">
         <span class="filter-step">04</span>
-        <label class="filter-label" for="search-mode">Como procurar</label>
+        <label class="filter-label" for="search-mode" data-i18n="page.how_to_search">Como procurar</label>
       </div>
       <select id="search-mode">
-        <option value="hybrid" data-requires-semantic>Tudo que o Iris entende</option>
-        <option value="text" data-requires-semantic>Texto e descrições</option>
-        <option value="filename">Nome do arquivo</option>
-        <option value="visual" data-requires-semantic>Aparência da imagem</option>
+        <option value="hybrid" data-requires-semantic data-i18n="page.everything_iris_understands">Tudo que o Iris entende</option>
+        <option value="text" data-requires-semantic data-i18n="page.text_and_descriptions">Texto e descrições</option>
+        <option value="filename" data-i18n="gallery.filename">Nome do arquivo</option>
+        <option value="visual" data-requires-semantic data-i18n="page.how_the_image_looks">Aparência da imagem</option>
       </select>
     </section>
 
     <section class="filter-group filter-group-compact" data-scope="gallery" data-advanced-control>
-      <label class="filter-label" for="search-scope">Abrangência</label>
+      <label class="filter-label" for="search-scope" data-i18n="page.breadth">Abrangência</label>
       <select id="search-scope">
-        <option value="precise">Mais precisa</option>
-        <option value="balanced" selected>Equilibrada</option>
-        <option value="broad">Mais abrangente</option>
+        <option value="precise" data-i18n="page.more_precise">Mais precisa</option>
+        <option value="balanced" selected data-i18n="page.balanced">Equilibrada</option>
+        <option value="broad" data-i18n="page.broader">Mais abrangente</option>
       </select>
-      <p id="search-scope-help" class="filter-help">Equilibra qualidade e variedade dos resultados.</p>
+      <p id="search-scope-help" class="filter-help" data-i18n="search.scope_balanced">Equilibra qualidade e variedade dos resultados.</p>
       <input type="hidden" id="search-threshold" value="0.15">
       <input type="hidden" id="search-topk" value="50">
       <label class="filter-check" for="search-translate" data-advanced-control>
         <input type="checkbox" id="search-translate" checked>
-        Traduzir a busca para inglês
+        <span data-i18n="page.translate_the_search_into_english">Traduzir a busca para inglês</span>
       </label>
-      <p class="filter-help" data-advanced-control>
+      <p class="filter-help" data-advanced-control data-i18n="page.improves_results_in_portuguese_but">
         Melhora resultados em português, mas envia o texto digitado a um
         tradutor externo. Suas mídias não saem daqui; a consulta sai.
       </p>
@@ -103,11 +106,11 @@
 
     <section class="filter-group sidebar-actions" data-scope="gallery">
       <button id="btn-surprise" class="btn btn-primary">
-        <span>Explorar aleatoriamente</span><b aria-hidden="true">↗</b>
+        <span data-i18n="page.explore_at_random">Explorar aleatoriamente</span><b aria-hidden="true">↗</b>
       </button>
       <div class="sidebar-action-grid">
-        <button id="btn-refresh" class="btn btn-subtle">Atualizar</button>
-        <button id="btn-stats" class="btn btn-subtle" onclick="window.__showStats()">Estatísticas</button>
+        <button id="btn-refresh" class="btn btn-subtle" data-i18n="page.refresh">Atualizar</button>
+        <button id="btn-stats" class="btn btn-subtle" onclick="window.__showStats()" data-i18n="page.statistics">Estatísticas</button>
       </div>
     </section>
     <div id="stats-container" class="stats-container" style="display:none;" data-scope="gallery"></div>
@@ -117,11 +120,11 @@
   <div id="sidebar-selection">
     <div id="selection-summary" style="display:none;">
       <div>
-        <span class="eyebrow">Seleção</span>
-        <strong><span id="selection-count">0</span> itens</strong>
+        <span class="eyebrow" data-i18n="app.selection">Seleção</span>
+        <strong><span id="selection-count">0</span> <span data-i18n="page.items">itens</span></strong>
       </div>
     </div>
-    <p id="selection-empty">Selecione cards para organizar em lote.</p>
+    <p id="selection-empty" data-i18n="page.select_cards_to_organise_them">Selecione cards para organizar em lote.</p>
   </div>
 </aside>
 
@@ -129,25 +132,25 @@
 <main id="main-content">
   <header id="top-bar">
     <div class="topbar-title">
-      <button id="sidebar-toggle" class="icon-btn" aria-label="Abrir filtros" aria-expanded="false">
+      <button id="sidebar-toggle" class="icon-btn" aria-label="Abrir filtros" aria-expanded="false" data-i18n-attr="aria-label:page.open_filters">
         <span></span><span></span><span></span>
       </button>
       <div>
         <span id="view-kicker" class="eyebrow">Iris</span>
-        <h2 id="view-title">Início</h2>
-        <p id="view-description">Encontre, organize e cuide da sua biblioteca.</p>
+        <h2 id="view-title" data-i18n="view.home_title">Início</h2>
+        <p id="view-description" data-i18n="view.home_description">Encontre, organize e cuide da sua biblioteca.</p>
       </div>
     </div>
 
-    <nav id="tabs" aria-label="Navegação principal">
-      <button class="tab-btn active" data-primary-tab="home"><span class="tab-icon">⌂</span><span>Início</span></button>
-      <button class="tab-btn" data-primary-tab="gallery"><span class="tab-icon">▦</span><span>Fotos</span></button>
-      <button class="tab-btn" data-primary-tab="search"><span class="tab-icon">⌕</span><span>Buscar</span></button>
-      <button class="tab-btn" data-primary-tab="spaces" data-requires-accounts hidden><span class="tab-icon">◎</span><span>Grupos</span></button>
-      <button class="tab-btn" data-primary-tab="organize"><span class="tab-icon">◇</span><span>Organizar</span></button>
+    <nav id="tabs" aria-label="Navegação principal" data-i18n-attr="aria-label:page.main_navigation">
+      <button class="tab-btn active" data-primary-tab="home"><span class="tab-icon">⌂</span><span data-i18n="view.home_title">Início</span></button>
+      <button class="tab-btn" data-primary-tab="gallery"><span class="tab-icon">▦</span><span data-i18n="view.gallery_title">Fotos</span></button>
+      <button class="tab-btn" data-primary-tab="search"><span class="tab-icon">⌕</span><span data-i18n="view.search_title">Buscar</span></button>
+      <button class="tab-btn" data-primary-tab="spaces" data-requires-accounts hidden><span class="tab-icon">◎</span><span data-i18n="view.spaces_title">Grupos</span></button>
+      <button class="tab-btn" data-primary-tab="organize"><span class="tab-icon">◇</span><span data-i18n="view.organize_title">Organizar</span></button>
     </nav>
-    <button class="icon-btn settings-shortcut" type="button" data-go-tab="system" aria-label="Abrir configurações" title="Configurações">⚙</button>
-    <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema"></button>
+    <button class="icon-btn settings-shortcut" type="button" data-go-tab="system" aria-label="Abrir configurações" title="Configurações" data-i18n-attr="title:page.settings;aria-label:page.open_settings">⚙</button>
+    <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema" data-i18n-attr="aria-label:page.toggle_theme"></button>
     <button id="account-button" class="btn btn-subtle account-button" type="button" hidden></button>
   </header>
 
@@ -155,36 +158,36 @@
     <!-- Home: simple, task-oriented entry point. -->
     <section id="tab-home" class="tab-pane active home-pane">
       <div class="home-welcome">
-        <span class="eyebrow">INÍCIO</span>
-        <h1>Suas fotos, fáceis de encontrar.</h1>
-        <p>Descreva uma lembrança, uma cena ou algo escrito na imagem.</p>
+        <span class="eyebrow" data-i18n="page.home">INÍCIO</span>
+        <h1 data-i18n="page.your_photos_easy_to_find">Suas fotos, fáceis de encontrar.</h1>
+        <p data-i18n="page.describe_a_memory_a_scene">Descreva uma lembrança, uma cena ou algo escrito na imagem.</p>
       </div>
       <form id="home-search-form" class="home-search">
         <span aria-hidden="true">⌕</span>
-        <input id="home-search-input" type="search" placeholder="Ex.: viagem à praia com Ana" autocomplete="off">
-        <button class="btn btn-primary" type="submit">Buscar</button>
-        <button id="home-image-search" class="btn btn-subtle" type="button" data-requires-image>Usar imagem</button>
+        <input id="home-search-input" type="search" placeholder="Ex.: viagem à praia com Ana" autocomplete="off" data-i18n-attr="placeholder:page.e_g_beach_trip_with">
+        <button class="btn btn-primary" type="submit" data-i18n="view.search_title">Buscar</button>
+        <button id="home-image-search" class="btn btn-subtle" type="button" data-requires-image data-i18n="page.use_an_image">Usar imagem</button>
       </form>
       <section class="home-section" id="home-memories-section" hidden>
         <div class="home-section-title">
-          <div><span class="eyebrow">LEMBRANÇAS</span><h3>Neste dia</h3></div>
+          <div><span class="eyebrow" data-i18n="page.memories">LEMBRANÇAS</span><h3 data-i18n="page.on_this_day">Neste dia</h3></div>
         </div>
         <div id="home-memories"></div>
       </section>
       <section class="home-section">
         <div class="home-section-title">
-          <div><span class="eyebrow">FOTOS</span><h3>Adicionadas recentemente</h3></div>
-          <button class="btn btn-subtle" type="button" data-go-tab="gallery">Ver todas</button>
+          <div><span class="eyebrow" data-i18n="page.photos">FOTOS</span><h3 data-i18n="page.recently_added">Adicionadas recentemente</h3></div>
+          <button class="btn btn-subtle" type="button" data-go-tab="gallery" data-i18n="page.see_all">Ver todas</button>
         </div>
-        <div id="home-recent" class="home-recent-grid"><p class="filter-empty">Carregando biblioteca…</p></div>
+        <div id="home-recent" class="home-recent-grid"><p class="filter-empty" data-i18n="page.loading_library">Carregando biblioteca…</p></div>
       </section>
       <section class="home-section">
-        <div class="home-section-title"><div><h3>Organize e cuide da biblioteca</h3><p>As ferramentas avançadas aparecem somente quando você precisar.</p></div></div>
+        <div class="home-section-title"><div><h3 data-i18n="page.organise_and_look_after_the">Organize e cuide da biblioteca</h3><p data-i18n="page.the_advanced_tools_show_up">As ferramentas avançadas aparecem somente quando você precisar.</p></div></div>
         <div class="home-task-grid">
-          <button class="home-task featured" type="button" data-add-media><i>+</i><span><b>Adicionar fotos e vídeos</b><small>Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="collections"><i>◇</i><span><b>Álbuns</b><small>Separe viagens, projetos e momentos.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="persons"><i>☺</i><span><b>Pessoas</b><small>Encontre fotos por quem aparece nelas.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="duplicates"><i>✓</i><span><b>Revisar e liberar espaço</b><small>Encontre duplicatas com segurança.</small></span><em>→</em></button>
+          <button class="home-task featured" type="button" data-add-media><i>+</i><span><b data-i18n="page.add_photos_and_videos">Adicionar fotos e vídeos</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
+          <button class="home-task" type="button" data-go-tab="collections"><i>◇</i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.separate_trips_projects_and_moments">Separe viagens, projetos e momentos.</small></span><em>→</em></button>
+          <button class="home-task" type="button" data-go-tab="persons"><i>☺</i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.find_photos_by_who_is">Encontre fotos por quem aparece nelas.</small></span><em>→</em></button>
+          <button class="home-task" type="button" data-go-tab="duplicates"><i>✓</i><span><b data-i18n="page.review_and_free_up_space">Revisar e liberar espaço</b><small data-i18n="page.find_duplicates_safely">Encontre duplicatas com segurança.</small></span><em>→</em></button>
         </div>
       </section>
     </section>
@@ -194,63 +197,63 @@
       <div class="gallery-search-hero">
         <div class="search-input-wrap">
           <span aria-hidden="true">⌕</span>
-          <input type="text" id="gallery-search" placeholder="Descreva uma ideia, cole texto ou contexto…" autocomplete="off">
+          <input type="text" id="gallery-search" placeholder="Descreva uma ideia, cole texto ou contexto…" autocomplete="off" data-i18n-attr="placeholder:app.search_placeholder_semantic">
         </div>
-        <label class="btn btn-primary" for="gallery-image-search" data-requires-image>Usar imagem</label>
+        <label class="btn btn-primary" for="gallery-image-search" data-requires-image data-i18n="page.use_an_image">Usar imagem</label>
         <input type="file" id="gallery-image-search" accept="image/*" hidden>
-        <label class="btn btn-subtle" for="gallery-face-search" title="Encontrar mídias com a pessoa da foto" data-requires-face>Buscar pessoa</label>
+        <label class="btn btn-subtle" for="gallery-face-search" title="Encontrar mídias com a pessoa da foto" data-requires-face data-i18n-attr="title:page.find_items_with_the_person" data-i18n="page.find_a_person">Buscar pessoa</label>
         <input type="file" id="gallery-face-search" accept="image/*" hidden>
-        <button id="gallery-random" class="btn btn-subtle" type="button">Aleatório</button>
-        <button id="gallery-clear-search" class="btn btn-subtle" hidden>Limpar busca</button>
-        <button id="gallery-search-advanced" class="btn btn-subtle" type="button" aria-expanded="false" data-requires-image>Agrupar ▾</button>
+        <button id="gallery-random" class="btn btn-subtle" type="button" data-i18n="page.random">Aleatório</button>
+        <button id="gallery-clear-search" class="btn btn-subtle" hidden data-i18n="page.clear_search">Limpar busca</button>
+        <button id="gallery-search-advanced" class="btn btn-subtle" type="button" aria-expanded="false" data-requires-image data-i18n="page.group">Agrupar ▾</button>
         <div id="gallery-group-controls" class="image-group-controls" hidden data-requires-image>
           <label class="switch-row">
             <input type="checkbox" id="image-group-enabled" checked>
             <span class="switch-control"></span>
-            <span>Agrupar resultados visualmente parecidos (busca por imagem)</span>
+            <span data-i18n="page.group_visually_similar_results_image">Agrupar resultados visualmente parecidos (busca por imagem)</span>
           </label>
-          <details class="advanced-disclosure"><summary>Ajuste avançado</summary>
-            <label>Grau mínimo <output id="image-group-threshold-val">0.90</output>
+          <details class="advanced-disclosure"><summary data-i18n="page.advanced_tuning">Ajuste avançado</summary>
+            <label><span data-i18n="page.minimum_score">Grau mínimo</span> <output id="image-group-threshold-val">0.90</output>
               <input type="range" id="image-group-threshold" min="0.75" max="0.99" step="0.01" value="0.90">
             </label>
           </details>
           <label class="switch-row">
             <input type="checkbox" id="image-group-singletons">
             <span class="switch-control"></span>
-            <span>Mostrar grupos com um item</span>
+            <span data-i18n="page.show_groups_with_one_item">Mostrar grupos com um item</span>
           </label>
         </div>
       </div>
       <div class="gallery-toolbar">
         <strong id="gallery-page-info" class="gallery-toolbar-info">—</strong>
-        <button class="btn btn-primary" type="button" data-add-media>+ Adicionar fotos</button>
+        <button class="btn btn-primary" type="button" data-add-media data-i18n="page.add_photos">+ Adicionar fotos</button>
       </div>
 
       <details id="gallery-controls-disclosure" class="gallery-controls-disclosure">
-        <summary>Organizar visualização</summary>
+        <summary data-i18n="page.arrange_the_view">Organizar visualização</summary>
         <div id="gallery-controls" class="control-surface">
         <div class="control-field">
-          <label for="gallery-sort">Ordenar por</label>
+          <label for="gallery-sort" data-i18n="page.sort_by">Ordenar por</label>
           <select id="gallery-sort">
-            <option value="data" selected>Data</option>
-            <option value="importacao">Importação</option>
-            <option value="nome">Nome</option>
-            <option value="tamanho">Tamanho</option>
-            <option value="tipo">Tipo</option>
+            <option value="data" selected data-i18n="system.dim_date">Data</option>
+            <option value="importacao" data-i18n="page.import">Importação</option>
+            <option value="nome" data-i18n="albums.name">Nome</option>
+            <option value="tamanho" data-i18n="system.col_size">Tamanho</option>
+            <option value="tipo" data-i18n="concepts.kind">Tipo</option>
           </select>
         </div>
         <label class="sort-direction">
           <input type="checkbox" id="gallery-sort-asc">
-          <span>Ordem crescente</span>
+          <span data-i18n="page.ascending_order">Ordem crescente</span>
         </label>
         </div>
       </details>
       <div id="gallery-context" class="gallery-context" hidden>
         <span class="gallery-context-icon" aria-hidden="true">⌕</span>
         <span id="gallery-context-label"></span>
-        <button id="gallery-context-clear" class="btn btn-subtle" type="button">Limpar</button>
+        <button id="gallery-context-clear" class="btn btn-subtle" type="button" data-i18n="page.clear">Limpar</button>
       </div>
-      <button id="gallery-new-media" class="btn btn-subtle gallery-new-media" type="button" hidden>Fotos novas chegaram · ver</button>
+      <button id="gallery-new-media" class="btn btn-subtle gallery-new-media" type="button" hidden data-i18n="page.new_photos_arrived_see">Fotos novas chegaram · ver</button>
       <div id="gallery-grid" class="media-grid timeline"></div>
       <div id="gallery-sentinel" class="gallery-sentinel" aria-live="polite"></div>
     </section>
@@ -260,9 +263,9 @@
       <div id="collections-tab-content">
         <div class="section-lead section-lead-compact">
           <div>
-            <span class="eyebrow">Curadoria manual</span>
+            <span class="eyebrow" data-i18n="page.hand_picked">Curadoria manual</span>
           </div>
-          <button id="btn-new-collection" class="btn btn-primary">+ Novo álbum</button>
+          <button id="btn-new-collection" class="btn btn-primary" data-i18n="page.new_album">+ Novo álbum</button>
         </div>
         <div id="collections-tab-list" class="entity-list"></div>
       </div>
@@ -272,13 +275,13 @@
     <section id="tab-trash" class="tab-pane">
       <div class="section-lead section-lead-compact">
         <div>
-          <span class="eyebrow">Recuperável</span>
+          <span class="eyebrow" data-i18n="page.recoverable">Recuperável</span>
         </div>
-        <button id="trash-restore-selected" class="btn btn-primary" type="button" disabled>Restaurar selecionados</button>
+        <button id="trash-restore-selected" class="btn btn-primary" type="button" disabled data-i18n="trash.restore_selected">Restaurar selecionados</button>
       </div>
       <p id="trash-hint" class="section-hint"></p>
       <div id="trash-items" class="media-grid"></div>
-      <button id="trash-more" class="btn btn-subtle" type="button" hidden>Carregar mais</button>
+      <button id="trash-more" class="btn btn-subtle" type="button" hidden data-i18n="page.load_more">Carregar mais</button>
     </section>
 
     <!-- Shared spaces: galleries of their own, shared with other accounts. -->
@@ -286,11 +289,11 @@
       <div id="spaces-list-view">
         <div class="section-lead section-lead-compact">
           <div>
-            <span class="eyebrow">Com outras contas</span>
+            <span class="eyebrow" data-i18n="page.with_other_accounts">Com outras contas</span>
           </div>
-          <button id="btn-new-space" class="btn btn-primary" type="button">+ Novo grupo</button>
+          <button id="btn-new-space" class="btn btn-primary" type="button" data-i18n="page.new_group">+ Novo grupo</button>
         </div>
-        <p class="section-hint">Um grupo é uma galeria própria, compartilhada com contas deste servidor.
+        <p class="section-hint" data-i18n="page.a_group_is_a_gallery">Um grupo é uma galeria própria, compartilhada com contas deste servidor.
           Uma foto só entra nele quando alguém a envia: nada da sua biblioteca aparece aqui sozinho, e apagar
           a sua cópia não apaga a do grupo.</p>
         <div id="spaces-list" class="space-list"></div>
@@ -298,69 +301,69 @@
 
       <div id="space-view" hidden>
         <div class="space-header">
-          <button id="space-back" class="btn btn-subtle" type="button">← Grupos</button>
+          <button id="space-back" class="btn btn-subtle" type="button" data-i18n="page.groups">← Grupos</button>
           <div>
             <h3 id="space-name"></h3>
             <p id="space-meta" class="section-hint"></p>
           </div>
         </div>
-        <nav class="space-tabs" aria-label="Seções do grupo">
-          <button type="button" class="active" data-space-view="items">Fotos</button>
-          <button type="button" data-space-view="albums">Álbuns</button>
-          <button type="button" data-space-view="members">Membros</button>
-          <button type="button" data-space-view="trash" hidden>Lixeira</button>
+        <nav class="space-tabs" aria-label="Seções do grupo" data-i18n-attr="aria-label:page.group_sections">
+          <button type="button" class="active" data-space-view="items" data-i18n="view.gallery_title">Fotos</button>
+          <button type="button" data-space-view="albums" data-i18n="view.collections_title">Álbuns</button>
+          <button type="button" data-space-view="members" data-i18n="page.members">Membros</button>
+          <button type="button" data-space-view="trash" hidden data-i18n="view.trash_title">Lixeira</button>
         </nav>
 
         <div data-space-panel="items">
           <form id="space-search" class="space-search" role="search">
-            <input id="space-search-input" type="search" placeholder="Buscar neste grupo: praia, aniversário, nome do arquivo…" autocomplete="off">
-            <button class="btn btn-subtle" type="submit">Buscar</button>
-            <button id="space-search-clear" class="btn btn-subtle" type="button" hidden>Limpar</button>
+            <input id="space-search-input" type="search" placeholder="Buscar neste grupo: praia, aniversário, nome do arquivo…" autocomplete="off" data-i18n-attr="placeholder:page.search_this_group_beach_birthday">
+            <button class="btn btn-subtle" type="submit" data-i18n="view.search_title">Buscar</button>
+            <button id="space-search-clear" class="btn btn-subtle" type="button" hidden data-i18n="page.clear">Limpar</button>
           </form>
           <p id="space-items-hint" class="section-hint"></p>
           <div id="space-items" class="media-grid"></div>
-          <button id="space-more" class="btn btn-subtle" type="button" hidden>Carregar mais</button>
+          <button id="space-more" class="btn btn-subtle" type="button" hidden data-i18n="page.load_more">Carregar mais</button>
         </div>
 
         <div data-space-panel="albums" hidden>
           <div id="space-albums-list-view">
             <div class="space-albums-head">
-              <p class="section-hint">Álbuns organizam as fotos do grupo; apagar um álbum não apaga fotos.</p>
-              <button id="space-album-new" class="btn btn-primary" type="button" hidden>+ Novo álbum</button>
+              <p class="section-hint" data-i18n="page.albums_organise_the_group_s">Álbuns organizam as fotos do grupo; apagar um álbum não apaga fotos.</p>
+              <button id="space-album-new" class="btn btn-primary" type="button" hidden data-i18n="page.new_album">+ Novo álbum</button>
             </div>
             <div id="space-albums" class="space-list"></div>
           </div>
           <div id="space-album-view" hidden>
             <div class="space-header">
-              <button id="space-album-back" class="btn btn-subtle" type="button">← Álbuns</button>
+              <button id="space-album-back" class="btn btn-subtle" type="button" data-i18n="page.albums">← Álbuns</button>
               <h4 id="space-album-name"></h4>
-              <button id="space-album-rename" class="btn btn-subtle" type="button" hidden>Renomear</button>
-              <button id="space-album-delete" class="btn btn-subtle" type="button" hidden>Apagar álbum</button>
+              <button id="space-album-rename" class="btn btn-subtle" type="button" hidden data-i18n="common.rename">Renomear</button>
+              <button id="space-album-delete" class="btn btn-subtle" type="button" hidden data-i18n="page.delete_album">Apagar álbum</button>
             </div>
             <div id="space-album-items" class="media-grid"></div>
-            <button id="space-album-more" class="btn btn-subtle" type="button" hidden>Carregar mais</button>
+            <button id="space-album-more" class="btn btn-subtle" type="button" hidden data-i18n="page.load_more">Carregar mais</button>
           </div>
         </div>
 
         <div data-space-panel="members" hidden>
           <div id="space-members" class="space-rows"></div>
           <form id="space-invite" class="space-invite" hidden>
-            <h4>Convidar uma conta deste servidor</h4>
-            <input id="space-invite-username" type="text" placeholder="nome de usuário" autocomplete="off" required>
+            <h4 data-i18n="page.invite_an_account_from_this">Convidar uma conta deste servidor</h4>
+            <input id="space-invite-username" type="text" placeholder="nome de usuário" autocomplete="off" required data-i18n-attr="placeholder:page.username_2">
             <select id="space-invite-role">
-              <option value="viewer">Visualizador — vê e baixa</option>
-              <option value="contributor">Colaborador — também adiciona fotos</option>
-              <option value="manager">Gestor — também convida e remove qualquer foto</option>
+              <option value="viewer" data-i18n="page.viewer_sees_and_downloads">Visualizador — vê e baixa</option>
+              <option value="contributor" data-i18n="page.contributor_also_adds_photos">Colaborador — também adiciona fotos</option>
+              <option value="manager" data-i18n="page.manager_also_invites_and_removes">Gestor — também convida e remove qualquer foto</option>
             </select>
-            <button class="btn btn-primary" type="submit">Convidar</button>
+            <button class="btn btn-primary" type="submit" data-i18n="page.invite">Convidar</button>
           </form>
-          <button id="space-leave" class="btn btn-subtle space-leave" type="button">Sair do grupo</button>
+          <button id="space-leave" class="btn btn-subtle space-leave" type="button" data-i18n="page.leave_the_group">Sair do grupo</button>
         </div>
 
         <div data-space-panel="trash" hidden>
           <p id="space-trash-hint" class="section-hint"></p>
           <div id="space-trash" class="space-rows"></div>
-          <button id="space-trash-more" class="btn btn-subtle" type="button" hidden>Carregar mais</button>
+          <button id="space-trash-more" class="btn btn-subtle" type="button" hidden data-i18n="page.load_more">Carregar mais</button>
         </div>
       </div>
     </section>
@@ -368,20 +371,20 @@
     <!-- Friendly hub for features that are not everyday navigation. -->
     <section id="tab-organize" class="tab-pane organize-pane">
       <div class="organize-intro">
-        <span class="eyebrow">ORGANIZAR</span>
-        <h1>Tudo no lugar, sem complicação.</h1>
-        <p>Escolha o que você quer organizar ou revisar.</p>
+        <span class="eyebrow" data-i18n="page.organise">ORGANIZAR</span>
+        <h1 data-i18n="page.everything_in_its_place_no">Tudo no lugar, sem complicação.</h1>
+        <p data-i18n="page.choose_what_you_want_to">Escolha o que você quer organizar ou revisar.</p>
       </div>
       <div class="organize-grid">
-        <button class="organize-card" type="button" data-go-tab="collections"><i>◇</i><span><b>Álbuns</b><small>Agrupe fotos e vídeos importantes.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="spaces" data-requires-accounts hidden><i>◎</i><span><b>Grupos</b><small>Galerias com a família ou a equipe.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="persons"><i>☺</i><span><b>Pessoas</b><small>Nomeie e encontre pessoas reconhecidas.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="trash"><i>↺</i><span><b>Lixeira</b><small>Recupere o que foi apagado há pouco.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="duplicates"><i>✓</i><span><b>Revisar duplicatas</b><small>Libere espaço sem apagar o arquivo errado.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="concepts"><i>✦</i><span><b>Ensinar o Iris</b><small>Mostre exemplos de personagens, objetos e ideias.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-add-media><i>+</i><span><b>Adicionar mídia</b><small>Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b>Computadores</b><small>Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="system"><i>⚙</i><span><b>Configurações e backup</b><small>Desempenho, armazenamento e proteção.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="collections"><i>◇</i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.group_important_photos_and_videos">Agrupe fotos e vídeos importantes.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="spaces" data-requires-accounts hidden><i>◎</i><span><b data-i18n="view.spaces_title">Grupos</b><small data-i18n="page.galleries_with_family_or_the">Galerias com a família ou a equipe.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="persons"><i>☺</i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.name_and_find_recognised_people">Nomeie e encontre pessoas reconhecidas.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="trash"><i>↺</i><span><b data-i18n="view.trash_title">Lixeira</b><small data-i18n="page.recover_what_was_deleted_recently">Recupere o que foi apagado há pouco.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="duplicates"><i>✓</i><span><b data-i18n="page.review_duplicates">Revisar duplicatas</b><small data-i18n="page.free_up_space_without_deleting">Libere espaço sem apagar o arquivo errado.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="concepts"><i>✦</i><span><b data-i18n="page.teach_iris">Ensinar o Iris</b><small data-i18n="page.show_examples_of_characters_objects">Mostre exemplos de personagens, objetos e ideias.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-add-media><i>+</i><span><b data-i18n="page.add_media">Adicionar mídia</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b data-i18n="desktop.kicker">Computadores</b><small data-i18n="page.folders_that_send_themselves_and">Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="system"><i>⚙</i><span><b data-i18n="page.settings_and_backup">Configurações e backup</b><small data-i18n="page.performance_storage_and_protection">Desempenho, armazenamento e proteção.</small></span><em>→</em></button>
       </div>
     </section>
 
@@ -390,9 +393,9 @@
       <div id="concepts-tab-content">
         <div class="section-lead section-lead-compact">
           <div>
-            <span class="eyebrow">Inteligência semântica</span>
+            <span class="eyebrow" data-i18n="page.semantic_intelligence">Inteligência semântica</span>
           </div>
-          <button id="btn-new-concept" class="btn btn-primary">Ensinar algo ao Iris</button>
+          <button id="btn-new-concept" class="btn btn-primary" data-i18n="page.teach_iris_something">Ensinar algo ao Iris</button>
         </div>
         <div id="concept-wizard" class="wizard-panel" style="display:none;"></div>
         <div id="concepts-tab-list" class="entity-list"></div>
@@ -404,11 +407,11 @@
       <div id="persons-tab-content">
         <div class="section-lead section-lead-compact">
           <div>
-            <span class="eyebrow">Reconhecimento facial</span>
+            <span class="eyebrow" data-i18n="page.face_recognition">Reconhecimento facial</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button id="persons-cluster" class="btn btn-primary" type="button">Agrupar rostos</button>
-            <button id="persons-recluster" class="btn btn-subtle" type="button">Reagrupar do zero</button>
+            <button id="persons-cluster" class="btn btn-primary" type="button" data-i18n="page.group_faces">Agrupar rostos</button>
+            <button id="persons-recluster" class="btn btn-subtle" type="button" data-i18n="page.regroup_from_scratch">Reagrupar do zero</button>
           </div>
         </div>
         <p id="persons-status" class="section-hint"></p>
@@ -421,37 +424,37 @@
       <div id="duplicates-tab-content">
         <div class="section-lead section-lead-compact">
           <div>
-            <span class="eyebrow">Limpeza inteligente</span>
+            <span class="eyebrow" data-i18n="page.smart_clean_up">Limpeza inteligente</span>
           </div>
         </div>
         <div class="control-surface duplicates-controls">
-          <label class="duplicate-similarity-control">O que comparar
+          <label class="duplicate-similarity-control"><span data-i18n="page.what_to_compare">O que comparar</span>
             <select id="dup-level">
-              <option value="exact">Quase idênticos</option>
-              <option value="close" selected>Muito parecidos</option>
-              <option value="explore">Explorar parecidos</option>
+              <option value="exact" data-i18n="page.nearly_identical">Quase idênticos</option>
+              <option value="close" selected data-i18n="page.very_similar">Muito parecidos</option>
+              <option value="explore" data-i18n="page.explore_similar">Explorar parecidos</option>
             </select>
-            <small id="dup-level-help">Bom para cópias redimensionadas ou recomprimidas.</small>
+            <small id="dup-level-help" data-i18n="duplicates.mode_close">Bom para cópias redimensionadas ou recomprimidas.</small>
           </label>
           <input type="hidden" id="dup-threshold" value="0.985">
-          <label>Ordenação
+          <label><span data-i18n="page.ordering">Ordenação</span>
             <select id="dup-sort">
-              <option value="similarity">Similaridade</option>
-              <option value="newest">Mais novas</option>
-              <option value="oldest">Mais antigas</option>
+              <option value="similarity" data-i18n="page.similarity">Similaridade</option>
+              <option value="newest" data-i18n="page.newest">Mais novas</option>
+              <option value="oldest" data-i18n="page.oldest">Mais antigas</option>
             </select>
           </label>
-          <label>Visualização
+          <label><span data-i18n="page.view">Visualização</span>
             <select id="dup-view-mode">
-              <option value="groups">Por grupos</option>
-              <option value="flat">Lista única</option>
+              <option value="groups" data-i18n="page.by_groups">Por grupos</option>
+              <option value="flat" data-i18n="page.single_list">Lista única</option>
             </select>
           </label>
-          <button id="btn-find-duplicates" class="btn btn-primary">Analisar biblioteca</button>
-          <details class="advanced-disclosure duplicate-advanced"><summary>Ajustes avançados</summary>
+          <button id="btn-find-duplicates" class="btn btn-primary" data-i18n="page.analyse_library">Analisar biblioteca</button>
+          <details class="advanced-disclosure duplicate-advanced"><summary data-i18n="page.advanced_settings">Ajustes avançados</summary>
             <div class="form-grid">
-              <label>Vizinhos<input type="number" id="dup-neighbors" value="12" min="2" max="50"></label>
-              <label>Grupo mínimo<input type="number" id="dup-min-group" value="2" min="2" max="500"></label>
+              <label><span data-i18n="page.neighbours">Vizinhos</span><input type="number" id="dup-neighbors" value="12" min="2" max="50"></label>
+              <label><span data-i18n="page.minimum_group">Grupo mínimo</span><input type="number" id="dup-min-group" value="2" min="2" max="500"></label>
             </div>
           </details>
         </div>
@@ -462,489 +465,492 @@
     <!-- System tab -->
     <section id="tab-system" class="tab-pane">
       <div class="settings-layout">
-        <nav class="settings-nav" aria-label="Seções da configuração">
-          <p class="settings-nav-group">Minha conta</p>
-          <a href="#my-ai" data-nav-for="my-ai">Privacidade e IA</a>
-          <a href="#devices-panel" data-nav-for="devices-panel">Dispositivos</a>
-          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel">Computadores</a>
-          <a href="#computer-trust" data-nav-for="computer-trust">Este computador</a>
-          <a href="#appearance-card" data-nav-for="appearance-card">Aparência</a>
-          <p class="settings-nav-group">Biblioteca</p>
-          <a href="#import-section" data-nav-for="import-section">Importar</a>
-          <a href="#review-card" data-nav-for="review-card">Revisão de importação</a>
-          <a href="#host-config" data-nav-for="host-config">Banco e modelos</a>
-          <a href="#portability-card" data-nav-for="portability-card">Portabilidade</a>
-          <p class="settings-nav-group" data-nav-group="admin">Administração</p>
-          <a href="#ai-settings" data-nav-for="ai-settings">Processamento por IA</a>
-          <a href="#account-management" data-nav-for="account-management">Contas</a>
-          <a href="#pairing-settings" data-nav-for="pairing-settings">Celulares</a>
-          <a href="#instance-settings" data-nav-for="instance-settings">Grupos e lixeira</a>
-          <a href="#backup-settings" data-nav-for="backup-settings">Backup do servidor</a>
-          <a href="#update-settings" data-nav-for="update-settings">Atualizações</a>
+        <nav class="settings-nav" aria-label="Seções da configuração" data-i18n-attr="aria-label:page.settings_sections">
+          <p class="settings-nav-group" data-i18n="page.my_account">Minha conta</p>
+          <a href="#my-ai" data-nav-for="my-ai" data-i18n="page.privacy_and_ai">Privacidade e IA</a>
+          <a href="#devices-panel" data-nav-for="devices-panel" data-i18n="page.devices">Dispositivos</a>
+          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel" data-i18n="desktop.kicker">Computadores</a>
+          <a href="#computer-trust" data-nav-for="computer-trust" data-i18n="desktop.this_computer">Este computador</a>
+          <a href="#appearance-card" data-nav-for="appearance-card" data-i18n="page.appearance">Aparência</a>
+          <p class="settings-nav-group" data-i18n="view.trash_kicker">Biblioteca</p>
+          <a href="#import-section" data-nav-for="import-section" data-i18n="page.import_2">Importar</a>
+          <a href="#review-card" data-nav-for="review-card" data-i18n="review.kicker">Revisão de importação</a>
+          <a href="#host-config" data-nav-for="host-config" data-i18n="page.database_and_models">Banco e modelos</a>
+          <a href="#portability-card" data-nav-for="portability-card" data-i18n="page.portability">Portabilidade</a>
+          <p class="settings-nav-group" data-nav-group="admin" data-i18n="page.administration">Administração</p>
+          <a href="#ai-settings" data-nav-for="ai-settings" data-i18n="ai.processing">Processamento por IA</a>
+          <a href="#account-management" data-nav-for="account-management" data-i18n="page.accounts">Contas</a>
+          <a href="#pairing-settings" data-nav-for="pairing-settings" data-i18n="page.phones">Celulares</a>
+          <a href="#instance-settings" data-nav-for="instance-settings" data-i18n="page.groups_and_trash">Grupos e lixeira</a>
+          <a href="#backup-settings" data-nav-for="backup-settings" data-i18n="page.server_backup">Backup do servidor</a>
+          <a href="#update-settings" data-nav-for="update-settings" data-i18n="page.updates">Atualizações</a>
         </nav>
         <div class="settings-content">
-          <h2 class="settings-group-title">Minha conta</h2>
+          <h2 class="settings-group-title" data-i18n="page.my_account">Minha conta</h2>
       <section id="my-ai" class="detail-panel system-card" hidden>
-        <span class="eyebrow">PRIVACIDADE</span>
-        <h4>Análise das suas fotos por IA</h4>
-        <p class="system-hint">A IA analisa cada foto para você poder buscar pelo conteúdo ("cachorro na praia"),
+        <span class="eyebrow" data-i18n="page.privacy">PRIVACIDADE</span>
+        <h4 data-i18n="page.ai_analysis_of_your_photos">Análise das suas fotos por IA</h4>
+        <p class="system-hint" data-i18n="page.the_ai_analyses_each_photo">A IA analisa cada foto para você poder buscar pelo conteúdo ("cachorro na praia"),
           achar o texto que aparece nas imagens, separar documentos e reconhecer pessoas.</p>
-        <label class="switch-row"><input type="checkbox" id="my-ai-enabled"><span class="switch-control"></span><span>Analisar minhas fotos com IA</span></label>
-        <label class="switch-row"><input type="checkbox" id="my-ai-paused"><span class="switch-control"></span><span>Pausar por enquanto</span></label>
-        <label class="switch-row"><input type="checkbox" id="my-ai-faces"><span class="switch-control"></span><span>Agrupar rostos</span></label>
-        <p class="system-hint">Reconhece as pessoas das suas fotos para você buscar por elas e ver "Quem aparece". Rosto
+        <label class="switch-row"><input type="checkbox" id="my-ai-enabled"><span class="switch-control"></span><span data-i18n="page.analyse_my_photos_with_ai">Analisar minhas fotos com IA</span></label>
+        <label class="switch-row"><input type="checkbox" id="my-ai-paused"><span class="switch-control"></span><span data-i18n="page.pause_for_now">Pausar por enquanto</span></label>
+        <label class="switch-row"><input type="checkbox" id="my-ai-faces"><span class="switch-control"></span><span data-i18n="page.group_faces">Agrupar rostos</span></label>
+        <p class="system-hint" data-i18n="page.recognises_the_people_in_your">Reconhece as pessoas das suas fotos para você buscar por elas e ver "Quem aparece". Rosto
           é um dado biométrico: desligado, nenhum rosto seu é procurado nem agrupado.</p>
         <p id="my-ai-pause-note" class="system-hint" hidden></p>
         <p id="my-ai-where" class="system-hint"></p>
         <p id="my-ai-counts" class="system-hint"></p>
         <details class="settings-more" id="my-ai-workers-box">
-          <summary>Analisar no meu computador</summary>
+          <summary data-i18n="page.analyse_on_my_computer">Analisar no meu computador</summary>
           <p id="my-ai-workers-note" class="system-hint"></p>
           <ul id="my-ai-workers" class="devices-list"></ul>
           <ol id="my-ai-workers-steps" class="ai-worker-steps">
-            <li>No computador com GPU, tenha uma cópia do Iris e o ambiente Python com PyTorch.</li>
-            <li>Entre com a sua conta: <pre><code id="my-ai-worker-login"></code></pre></li>
-            <li>Deixe rodando: <pre><code>python desktop/iris_ai_worker.py install-service --enable</code></pre></li>
+            <li data-i18n="page.on_the_computer_with_a">No computador com GPU, tenha uma cópia do Iris e o ambiente Python com PyTorch.</li>
+            <li><span data-i18n="page.sign_in_with_your_account">Entre com a sua conta:</span> <pre><code id="my-ai-worker-login"></code></pre></li>
+            <li><span data-i18n="page.leave_it_running">Deixe rodando:</span> <pre><code>python desktop/iris_ai_worker.py install-service --enable</code></pre></li>
           </ol>
         </details>
         <details class="settings-more">
-          <summary>Procurar rostos de novo</summary>
-          <p class="system-hint">Faltou alguém em "Quem aparece"? A IA procura os rostos de novo em todas as suas fotos e
+          <summary data-i18n="page.look_for_faces_again">Procurar rostos de novo</summary>
+          <p class="system-hint" data-i18n="page.someone_missing_from_who_is">Faltou alguém em "Quem aparece"? A IA procura os rostos de novo em todas as suas fotos e
             vídeos, depois do que já está na fila. Os nomes que você deu às pessoas ficam.</p>
-          <button id="my-ai-faces-redo" class="btn btn-subtle" type="button">Procurar rostos de novo</button>
+          <button id="my-ai-faces-redo" class="btn btn-subtle" type="button" data-i18n="page.look_for_faces_again">Procurar rostos de novo</button>
         </details>
         <details class="settings-more">
-          <summary>Apagar o que a IA já extraiu</summary>
-          <p class="system-hint">Apaga, só da sua biblioteca, o que a IA calculou: a "impressão" de cada foto usada na
+          <summary data-i18n="page.erase_what_the_ai_already">Apagar o que a IA já extraiu</summary>
+          <p class="system-hint" data-i18n="page.erases_only_from_your_library">Apaga, só da sua biblioteca, o que a IA calculou: a "impressão" de cada foto usada na
             busca, o texto lido das imagens, as categorias e os rostos e pessoas. As fotos continuam intactas.
             Com a análise ligada, tudo é calculado de novo aos poucos.</p>
-          <button id="my-ai-forget" class="btn btn-subtle btn-danger-text" type="button">Apagar dados de IA das minhas fotos</button>
+          <button id="my-ai-forget" class="btn btn-subtle btn-danger-text" type="button" data-i18n="page.erase_the_ai_data_of">Apagar dados de IA das minhas fotos</button>
         </details>
         <span id="my-ai-status" class="system-status"></span>
       </section>
 
       <section id="devices-panel" class="detail-panel system-card" hidden>
-        <span class="eyebrow">SEGURANÇA</span>
-        <h4>Dispositivos conectados</h4>
-        <p class="system-hint">Celulares e navegadores com acesso à sua conta. Desconectar encerra a sessão daquele dispositivo na hora.</p>
+        <span class="eyebrow" data-i18n="page.security">SEGURANÇA</span>
+        <h4 data-i18n="page.connected_devices">Dispositivos conectados</h4>
+        <p class="system-hint" data-i18n="page.phones_and_browsers_with_access">Celulares e navegadores com acesso à sua conta. Desconectar encerra a sessão daquele dispositivo na hora.</p>
         <ul id="devices-list" class="devices-list"></ul>
-        <button id="pairing-open" class="btn btn-primary" type="button">Conectar um celular</button>
+        <button id="pairing-open" class="btn btn-primary" type="button" data-i18n="pairing.title">Conectar um celular</button>
       </section>
 
       <section id="desktop-folders-panel" class="detail-panel system-card" hidden>
-        <span class="eyebrow">SEUS COMPUTADORES</span>
-        <h4>Computadores</h4>
-        <p class="system-hint">O que cada computador faz pelo Iris: as pastas que ele envia sozinho, como o backup do
+        <span class="eyebrow" data-i18n="page.your_computers">SEUS COMPUTADORES</span>
+        <h4 data-i18n="desktop.kicker">Computadores</h4>
+        <p class="system-hint" data-i18n="page.what_each_computer_does_for">O que cada computador faz pelo Iris: as pastas que ele envia sozinho, como o backup do
           celular, e, se tiver placa de vídeo, a IA das suas fotos. Nada é apagado do computador, e nada é enviado
           duas vezes.</p>
         <div id="desktop-agents" class="desktop-agents"></div>
       </section>
 
       <section id="computer-trust" class="detail-panel system-card" hidden>
-        <span class="eyebrow">COMPUTADORES</span>
-        <h4>Abrir com HTTPS sem aviso</h4>
-        <p class="system-hint">Este servidor usa um certificado próprio, que o navegador não conhece e por isso
+        <span class="eyebrow" data-i18n="page.computers">COMPUTADORES</span>
+        <h4 data-i18n="page.open_over_https_without_a">Abrir com HTTPS sem aviso</h4>
+        <p class="system-hint" data-i18n="page.this_server_uses_its_own">Este servidor usa um certificado próprio, que o navegador não conhece e por isso
           chama de "não seguro". Baixe a autoridade dele e confie nela uma vez em cada computador: ela só vale para os
           endereços deste servidor, nunca para outros sites.</p>
         <p id="computer-trust-status" class="system-hint"></p>
         <p id="computer-trust-address" class="system-warning" hidden></p>
-        <a id="computer-trust-download" class="btn btn-primary" href="/api/tls/ca.crt" download>Baixar certificado</a>
+        <a id="computer-trust-download" class="btn btn-primary" href="/api/tls/ca.crt" download data-i18n="page.download_certificate">Baixar certificado</a>
         <details class="settings-more">
-          <summary>Como confiar no certificado, passo a passo</summary>
+          <summary data-i18n="page.how_to_trust_the_certificate">Como confiar no certificado, passo a passo</summary>
           <details class="trust-steps">
-          <summary>Windows (Chrome, Edge)</summary>
+          <summary data-i18n="page.windows_chrome_edge">Windows (Chrome, Edge)</summary>
           <ol>
-            <li>Abra o arquivo baixado e clique em <strong>Instalar certificado</strong>.</li>
-            <li>Escolha <strong>Usuário atual</strong> e depois <strong>Colocar todos os certificados no repositório
+            <li data-i18n-html="page.open_the_downloaded_file_and">Abra o arquivo baixado e clique em <strong>Instalar certificado</strong>.</li>
+            <li data-i18n-html="page.choose_current_user_and_then">Escolha <strong>Usuário atual</strong> e depois <strong>Colocar todos os certificados no repositório
               a seguir</strong> → <strong>Autoridades de Certificação Raiz Confiáveis</strong>.</li>
-            <li>Conclua, confirme o aviso do Windows e abra o navegador de novo.</li>
+            <li data-i18n="page.finish_confirm_the_windows_warning">Conclua, confirme o aviso do Windows e abra o navegador de novo.</li>
           </ol>
         </details>
         <details class="trust-steps">
-          <summary>macOS (Safari, Chrome)</summary>
+          <summary data-i18n="page.macos_safari_chrome">macOS (Safari, Chrome)</summary>
           <ol>
-            <li>Abra o arquivo baixado: o Acesso às Chaves o adiciona ao chaveiro <strong>Sessão</strong>.</li>
-            <li>Dê dois cliques no certificado <strong>Iris … (autoridade local)</strong>, abra
+            <li data-i18n-html="page.open_the_downloaded_file_keychain">Abra o arquivo baixado: o Acesso às Chaves o adiciona ao chaveiro <strong>Sessão</strong>.</li>
+            <li data-i18n-html="page.double_click_the_certificate_iris">Dê dois cliques no certificado <strong>Iris … (autoridade local)</strong>, abra
               <strong>Confiar</strong> e escolha <strong>Sempre Confiar</strong>.</li>
-            <li>Feche a janela, confirme com a senha do Mac e recarregue a página.</li>
+            <li data-i18n="page.close_the_window_confirm_with">Feche a janela, confirme com a senha do Mac e recarregue a página.</li>
           </ol>
         </details>
         <details class="trust-steps">
-          <summary>Linux (Chrome, Chromium, Edge)</summary>
+          <summary data-i18n="page.linux_chrome_chromium_edge">Linux (Chrome, Chromium, Edge)</summary>
           <ol>
-            <li>Abra <code>chrome://certificate-manager</code> e vá em <strong>Instalados por você</strong>
+            <li data-i18n-html="page.open_chrome_certificate_manager_and">Abra <code>chrome://certificate-manager</code> e vá em <strong>Instalados por você</strong>
               (em versões antigas: <code>chrome://settings/certificates</code> → <strong>Autoridades</strong>).</li>
-            <li>Em <strong>Certificados confiáveis</strong>, clique em <strong>Importar</strong> e escolha o arquivo
+            <li data-i18n-html="page.in_trusted_certificates_click_import">Em <strong>Certificados confiáveis</strong>, clique em <strong>Importar</strong> e escolha o arquivo
               baixado; se perguntar, marque <strong>Confiar neste certificado para identificar sites</strong>.</li>
-            <li>Recarregue a página.</li>
+            <li data-i18n="page.reload_the_page">Recarregue a página.</li>
           </ol>
         </details>
         <details class="trust-steps">
-          <summary>Firefox (qualquer sistema)</summary>
+          <summary data-i18n="page.firefox_any_system">Firefox (qualquer sistema)</summary>
           <ol>
-            <li>Abra <strong>Configurações → Privacidade e segurança → Certificados → Ver certificados</strong>.</li>
-            <li>Na aba <strong>Autoridades</strong>, clique em <strong>Importar</strong>, escolha o arquivo e marque
+            <li data-i18n-html="page.open_settings_privacy_amp_security">Abra <strong>Configurações → Privacidade e segurança → Certificados → Ver certificados</strong>.</li>
+            <li data-i18n-html="page.in_the_authorities_tab_click">Na aba <strong>Autoridades</strong>, clique em <strong>Importar</strong>, escolha o arquivo e marque
               <strong>Confiar nesta CA para identificar sites</strong>.</li>
-            <li>Recarregue a página.</li>
+            <li data-i18n="page.reload_the_page">Recarregue a página.</li>
           </ol>
         </details>
         </details>
-        <p class="system-hint">Se os endereços do servidor mudarem, a autoridade é refeita: baixe e confie de novo.
+        <p class="system-hint" data-i18n="page.if_the_server_s_addresses">Se os endereços do servidor mudarem, a autoridade é refeita: baixe e confie de novo.
           Celulares não precisam disso; o app confere o servidor pelo código de pareamento.</p>
       </section>
 
       <section id="appearance-card" class="detail-panel system-card">
-          <span class="eyebrow">APARÊNCIA</span>
-          <h4>Organização da biblioteca</h4>
-          <p class="system-hint">Esta preferência fica neste dispositivo. Ela não muda as fotos nem as permissões da conta.</p>
-          <label for="ui-experience">Experiência
+          <span class="eyebrow" data-i18n="page.appearance_2">APARÊNCIA</span>
+          <h4 data-i18n="page.library_layout">Organização da biblioteca</h4>
+          <p class="system-hint" data-i18n="page.this_preference_stays_on_this">Esta preferência fica neste dispositivo. Ela não muda as fotos nem as permissões da conta.</p>
+          <label for="ui-experience"><span data-i18n="page.experience">Experiência</span>
             <select id="ui-experience">
-              <option value="photos">Fotos — simples e familiar</option>
-              <option value="workspace">Espaço de trabalho — controles avançados</option>
+              <option value="photos" data-i18n="page.photos_simple_and_familiar">Fotos — simples e familiar</option>
+              <option value="workspace" data-i18n="page.workspace_advanced_controls">Espaço de trabalho — controles avançados</option>
             </select>
           </label>
           <p id="ui-experience-help" class="system-hint"></p>
+          <label for="ui-language"><span data-i18n="settings.language">Idioma</span>
+            <select id="ui-language"></select>
+          </label>
         </section>
 
-          <h2 class="settings-group-title">Biblioteca</h2>
+          <h2 class="settings-group-title" data-i18n="view.trash_kicker">Biblioteca</h2>
       <section id="import-section" class="detail-panel system-card system-card-wide">
-          <span class="eyebrow">Entrada de mídia</span>
-          <h4>Importar e indexar</h4>
+          <span class="eyebrow" data-i18n="page.media_intake">Entrada de mídia</span>
+          <h4 data-i18n="page.import_and_index">Importar e indexar</h4>
           <p id="private-library-health" class="system-status" hidden></p>
           <div class="import-desktop-callout" data-requires-accounts hidden>
             <span aria-hidden="true">💻</span>
-            <p><strong>Quer que uma pasta do computador vá sempre para o Iris?</strong>
+            <p data-i18n-html="page.want_a_folder_on_the"><strong>Quer que uma pasta do computador vá sempre para o Iris?</strong>
               Conecte o computador uma vez e o que entrar na pasta vai sozinho.</p>
-            <button class="btn btn-subtle" type="button" data-desktop-open>Conectar meu computador</button>
+            <button class="btn btn-subtle" type="button" data-desktop-open data-i18n="page.connect_my_computer">Conectar meu computador</button>
           </div>
           <div class="folder-browser" data-host-import>
-            <label>Pasta
-              <input type="text" id="import-folder" placeholder="/caminho/da/pasta">
+            <label><span data-i18n="page.folder">Pasta</span>
+              <input type="text" id="import-folder" placeholder="/caminho/da/pasta" data-i18n-attr="placeholder:page.path_to_folder">
             </label>
             <div class="folder-actions">
-              <button id="folder-go" class="btn btn-subtle">Abrir</button>
-              <button id="folder-up" class="btn btn-subtle">Subir</button>
+              <button id="folder-go" class="btn btn-subtle" data-i18n="page.open">Abrir</button>
+              <button id="folder-up" class="btn btn-subtle" data-i18n="page.up">Subir</button>
             </div>
             <div id="folder-list" class="folder-list"></div>
           </div>
-          <label>Ou envie arquivos
+          <label><span data-i18n="page.or_send_files">Ou envie arquivos</span>
             <input type="file" id="import-files" accept="image/*,video/*,audio/*,.svg" multiple>
           </label>
-          <label data-account-import hidden>Ou uma pasta inteira
+          <label data-account-import hidden><span data-i18n="page.or_a_whole_folder">Ou uma pasta inteira</span>
             <input type="file" id="import-folder-files" webkitdirectory multiple>
           </label>
           <div class="form-grid" data-host-import>
-            <label>Biblioteca<input type="text" id="import-library" value="default"></label>
-            <label>Raiz gerenciada<input type="text" id="import-library-root" value="data/library"></label>
-            <label>Batch size<input type="number" id="import-batch" value="8" min="1" max="64"></label>
-            <label>Dispositivo
+            <label><span data-i18n="view.trash_kicker">Biblioteca</span><input type="text" id="import-library" value="default"></label>
+            <label><span data-i18n="page.managed_root">Raiz gerenciada</span><input type="text" id="import-library-root" value="data/library"></label>
+            <label><span data-i18n="page.batch_size">Batch size</span><input type="number" id="import-batch" value="8" min="1" max="64"></label>
+            <label><span data-i18n="detail.md_device">Dispositivo</span>
               <select id="import-device">
-                <option value="auto">Auto</option>
-                <option value="cuda">CUDA</option>
-                <option value="mps">MPS</option>
-                <option value="cpu">CPU</option>
+                <option value="auto" data-i18n="page.auto">Auto</option>
+                <option value="cuda" data-i18n="page.cuda">CUDA</option>
+                <option value="mps" data-i18n="page.mps">MPS</option>
+                <option value="cpu" data-i18n="page.cpu">CPU</option>
               </select>
             </label>
-            <label>Caption model<input type="text" id="import-caption" value="microsoft/Florence-2-large"></label>
-            <label>Whisper model<input type="text" id="import-whisper" value="tiny"></label>
+            <label><span data-i18n="page.caption_model">Caption model</span><input type="text" id="import-caption" value="microsoft/Florence-2-large"></label>
+            <label><span data-i18n="page.whisper_model">Whisper model</span><input type="text" id="import-whisper" value="tiny"></label>
           </div>
           <div class="inline-switches" data-host-import>
-            <label class="switch-row"><input type="checkbox" id="import-low-resource"><span class="switch-control"></span><span>Modo PC fraco (CPU, modelo menor; desativa recursos extras)</span></label>
-            <label class="switch-row"><input type="checkbox" id="import-use-folder"><span class="switch-control"></span><span>Importar a pasta exibida acima</span></label>
-            <label class="switch-row"><input type="checkbox" id="import-recursive" checked><span class="switch-control"></span><span>Incluir subpastas</span></label>
-            <label class="switch-row"><input type="checkbox" id="import-copy" checked><span class="switch-control"></span><span>Copiar para biblioteca gerenciada</span></label>
+            <label class="switch-row"><input type="checkbox" id="import-low-resource"><span class="switch-control"></span><span data-i18n="page.low_end_pc_mode_cpu">Modo PC fraco (CPU, modelo menor; desativa recursos extras)</span></label>
+            <label class="switch-row"><input type="checkbox" id="import-use-folder"><span class="switch-control"></span><span data-i18n="page.import_the_folder_shown_above">Importar a pasta exibida acima</span></label>
+            <label class="switch-row"><input type="checkbox" id="import-recursive" checked><span class="switch-control"></span><span data-i18n="page.include_subfolders">Incluir subpastas</span></label>
+            <label class="switch-row"><input type="checkbox" id="import-copy" checked><span class="switch-control"></span><span data-i18n="page.copy_to_the_managed_library">Copiar para biblioteca gerenciada</span></label>
           </div>
-          <button id="import-start" class="btn btn-primary">Importar e indexar</button>
-          <button id="import-stop" class="btn btn-subtle" type="button" hidden>Parar</button>
+          <button id="import-start" class="btn btn-primary" data-i18n="page.import_and_index">Importar e indexar</button>
+          <button id="import-stop" class="btn btn-subtle" type="button" hidden data-i18n="desktop.stop">Parar</button>
           <div id="import-status" class="system-status"></div>
           <details id="import-failures" class="import-failures" hidden><summary></summary><ul></ul></details>
         </section>
 
       <section id="review-card" class="detail-panel system-card system-card-wide">
-          <span class="eyebrow">Deduplicação</span>
-          <h4>Revisão de importação</h4>
-          <p class="system-hint">Arquivos detectados como possíveis duplicatas durante a importação ficam aqui, separados por tipo de detecção. As mídias sem problema já foram indexadas.</p>
+          <span class="eyebrow" data-i18n="page.deduplication">Deduplicação</span>
+          <h4 data-i18n="review.kicker">Revisão de importação</h4>
+          <p class="system-hint" data-i18n="page.files_detected_as_possible_duplicates">Arquivos detectados como possíveis duplicatas durante a importação ficam aqui, separados por tipo de detecção. As mídias sem problema já foram indexadas.</p>
           <div id="import-review" class="import-review"></div>
         </section>
 
       <section id="host-config" class="detail-panel system-card" data-host-only>
-          <span class="eyebrow">Configuração ativa</span>
-          <h4>Banco e modelos</h4>
-          <label>Banco de dados
+          <span class="eyebrow" data-i18n="page.active_configuration">Configuração ativa</span>
+          <h4 data-i18n="page.database_and_models">Banco e modelos</h4>
+          <label><span data-i18n="page.database">Banco de dados</span>
             <select id="system-db"></select>
           </label>
-          <label>Pasta de mídias
-            <input type="text" id="system-media-root" placeholder="/caminho/das/midias">
+          <label><span data-i18n="page.media_folder">Pasta de mídias</span>
+            <input type="text" id="system-media-root" placeholder="/caminho/das/midias" data-i18n-attr="placeholder:page.path_to_media">
           </label>
-          <label>Modelo CLIP
+          <label><span data-i18n="page.clip_model">Modelo CLIP</span>
             <input type="text" id="system-model">
           </label>
           <div id="system-health" class="system-status"></div>
-          <button id="system-save" class="btn btn-primary">Aplicar e recarregar</button>
+          <button id="system-save" class="btn btn-primary" data-i18n="page.apply_and_reload">Aplicar e recarregar</button>
         </section>
 
       <section id="portability-card" class="detail-panel system-card system-card-wide" data-host-only>
-          <span class="eyebrow">Portabilidade</span>
-          <h4>Backup do catálogo (snapshots)</h4>
-          <p class="backup-hint">Salva só o catálogo (banco + embeddings) num destino externo, fora da cota. FAISS é reconstruído na restauração; a mídia é tratada à parte.</p>
+          <span class="eyebrow" data-i18n="page.portability">Portabilidade</span>
+          <h4 data-i18n="page.catalogue_backup_snapshots">Backup do catálogo (snapshots)</h4>
+          <p class="backup-hint" data-i18n="page.saves_only_the_catalogue_database">Salva só o catálogo (banco + embeddings) num destino externo, fora da cota. FAISS é reconstruído na restauração; a mídia é tratada à parte.</p>
 
           <div class="backup-config">
-            <label>Destino externo dos snapshots
+            <label><span data-i18n="page.external_destination_for_snapshots">Destino externo dos snapshots</span>
               <span class="row-inline">
-                <input type="text" id="backup-dir" placeholder="/mnt/externo/iris_backups">
-                <button id="backup-config-save" class="btn btn-subtle">Salvar</button>
+                <input type="text" id="backup-dir" placeholder="/mnt/externo/iris_backups" data-i18n-attr="placeholder:page.mnt_external_iris_backups">
+                <button id="backup-config-save" class="btn btn-subtle" data-i18n="common.save">Salvar</button>
               </span>
             </label>
-            <label class="switch-row"><input type="checkbox" id="backup-auto" checked><span class="switch-control"></span><span>Snapshot automático antes de operações arriscadas (import / trash / restore)</span></label>
-            <label>Manter os últimos <input type="number" id="backup-keep" min="1" value="10"> snapshots</label>
+            <label class="switch-row"><input type="checkbox" id="backup-auto" checked><span class="switch-control"></span><span data-i18n="page.automatic_snapshot_before_risky_operations">Snapshot automático antes de operações arriscadas (import / trash / restore)</span></label>
+            <label><span data-i18n="page.keep_the_last">Manter os últimos</span> <input type="number" id="backup-keep" min="1" value="10"> <span data-i18n="page.snapshots">snapshots</span></label>
             <div id="backup-config-status" class="system-status"></div>
           </div>
           <hr>
 
           <div class="row-inline">
-            <button id="snapshot-now" class="btn btn-primary">Snapshot agora</button>
+            <button id="snapshot-now" class="btn btn-primary" data-i18n="page.snapshot_now">Snapshot agora</button>
             <span id="snapshot-status" class="system-status"></span>
           </div>
           <div id="snapshot-list" class="snapshot-list"></div>
           <hr>
 
-          <h4>Mídia</h4>
-          <p class="backup-hint">A mídia não entra no backup do catálogo. Reconcilie para relinkar arquivos faltantes a partir dos originais (por hash), ou exporte a biblioteca inteira para o disco externo.</p>
+          <h4 data-i18n="page.media">Mídia</h4>
+          <p class="backup-hint" data-i18n="page.media_is_not_part_of">A mídia não entra no backup do catálogo. Reconcilie para relinkar arquivos faltantes a partir dos originais (por hash), ou exporte a biblioteca inteira para o disco externo.</p>
           <div class="row-inline">
-            <button id="media-reconcile" class="btn btn-subtle">Verificar / reconciliar mídia</button>
-            <button id="media-export" class="btn btn-subtle">Exportar biblioteca p/ disco externo</button>
+            <button id="media-reconcile" class="btn btn-subtle" data-i18n="page.check_reconcile_media">Verificar / reconciliar mídia</button>
+            <button id="media-export" class="btn btn-subtle" data-i18n="page.export_library_to_external_disk">Exportar biblioteca p/ disco externo</button>
           </div>
           <div id="media-status" class="system-status"></div>
         </section>
 
-          <h2 class="settings-group-title" data-group-title="admin">Administração</h2>
+          <h2 class="settings-group-title" data-group-title="admin" data-i18n="page.administration">Administração</h2>
       <section id="ai-settings" class="detail-panel system-card system-card-wide" data-settings-section hidden>
-        <span class="eyebrow">ADMINISTRAÇÃO</span>
-        <h4>Processamento por IA</h4>
-        <p class="system-hint">Vale para todo o servidor. Cada pessoa ainda escolhe, na própria conta, se as fotos
+        <span class="eyebrow" data-i18n="page.administration_2">ADMINISTRAÇÃO</span>
+        <h4 data-i18n="ai.processing">Processamento por IA</h4>
+        <p class="system-hint" data-i18n="page.applies_to_the_whole_server">Vale para todo o servidor. Cada pessoa ainda escolhe, na própria conta, se as fotos
           dela são analisadas (ligado por padrão).</p>
         <fieldset class="choice-cards">
-          <legend>Onde processar</legend>
+          <legend data-i18n="page.where_to_process">Onde processar</legend>
           <input type="hidden" data-setting="ai_processing">
           <button type="button" class="choice-card" data-ai-mode="server" aria-pressed="false">
-            <strong>Neste servidor</strong>
-            <span>Cada foto é analisada assim que chega. Pede um servidor com bom processador ou GPU.</span>
+            <strong data-i18n="page.on_this_server">Neste servidor</strong>
+            <span data-i18n="page.each_photo_is_analysed_as">Cada foto é analisada assim que chega. Pede um servidor com bom processador ou GPU.</span>
           </button>
           <button type="button" class="choice-card" data-ai-mode="worker" aria-pressed="false">
-            <strong>Em computadores de processamento</strong>
-            <span>Um computador com GPU (o seu PC, por exemplo) busca as fotos que faltam e devolve o resultado.
+            <strong data-i18n="page.on_processing_computers">Em computadores de processamento</strong>
+            <span data-i18n="page.a_computer_with_a_gpu">Um computador com GPU (o seu PC, por exemplo) busca as fotos que faltam e devolve o resultado.
               Serve todas as contas que permitiram.</span>
           </button>
           <button type="button" class="choice-card" data-ai-mode="off" aria-pressed="false">
-            <strong>Desligado</strong>
-            <span>Nada é analisado. A galeria funciona; busca por conteúdo, documentos e pessoas, não.</span>
+            <strong data-i18n="desktop.off">Desligado</strong>
+            <span data-i18n="page.nothing_is_analysed_the_gallery">Nada é analisado. A galeria funciona; busca por conteúdo, documentos e pessoas, não.</span>
           </button>
         </fieldset>
         <small class="instance-source" data-source-for="ai_processing"></small>
-        <p id="ai-server-warning" class="system-warning" hidden>Este servidor está sem os modelos de IA carregados
+        <p id="ai-server-warning" class="system-warning" hidden data-i18n-html="page.this_server_runs_without_the">Este servidor está sem os modelos de IA carregados
           (<code>IRIS_LOAD_MODEL=0</code>): no modo "Neste servidor", nada seria analisado.</p>
         <div class="system-form-grid">
-          <label>Processamento
+          <label><span data-i18n="page.processing">Processamento</span>
             <select data-setting="ai_paused">
-              <option value="off">Em andamento</option>
-              <option value="on">Pausado — os computadores param de receber fotos; nada se perde</option>
+              <option value="off" data-i18n="page.running">Em andamento</option>
+              <option value="on" data-i18n="page.paused_the_computers_stop_receiving">Pausado — os computadores param de receber fotos; nada se perde</option>
             </select>
             <small class="instance-source" data-source-for="ai_paused"></small>
-            <small class="system-hint">Retomar continua de onde parou. Vale para os computadores de processamento; no modo
+            <small class="system-hint" data-i18n="page.resuming_continues_where_it_stopped">Retomar continua de onde parou. Vale para os computadores de processamento; no modo
               "Neste servidor" as fotos são analisadas ao chegar, e para parar é preciso escolher "Desligado".</small>
           </label>
-          <label>Computadores das próprias pessoas
+          <label><span data-i18n="page.people_s_own_computers">Computadores das próprias pessoas</span>
             <select data-setting="ai_member_workers">
-              <option value="on">Aceitar — cada pessoa pode analisar as próprias fotos no próprio computador</option>
-              <option value="off">Não aceitar — só os computadores da administração</option>
+              <option value="on" data-i18n="page.accept_each_person_can_analyse">Aceitar — cada pessoa pode analisar as próprias fotos no próprio computador</option>
+              <option value="off" data-i18n="page.do_not_accept_only_the">Não aceitar — só os computadores da administração</option>
             </select>
             <small class="instance-source" data-source-for="ai_member_workers"></small>
-            <small class="system-hint">Vale mesmo com o processamento "Neste servidor" ou "Desligado". O que vem desses
+            <small class="system-hint" data-i18n="page.applies_even_with_processing_on">Vale mesmo com o processamento "Neste servidor" ou "Desligado". O que vem desses
               computadores fica só na biblioteca da pessoa: não entra nos grupos compartilhados.</small>
           </label>
-          <label>Leitura do texto nas imagens
+          <label><span data-i18n="page.reading_text_in_images">Leitura do texto nas imagens</span>
             <select data-setting="ai_florence_ocr">
-              <option value="on">Reforçada — melhor em memes e prints</option>
-              <option value="off">Rápida — um leitor só, menos preciso</option>
+              <option value="on" data-i18n="page.reinforced_better_for_memes_and">Reforçada — melhor em memes e prints</option>
+              <option value="off" data-i18n="page.fast_a_single_reader_less">Rápida — um leitor só, menos preciso</option>
             </select>
             <small class="instance-source" data-source-for="ai_florence_ocr"></small>
           </label>
-          <label>Trocar o modelo de busca para
+          <label><span data-i18n="page.switch_the_search_model_to">Trocar o modelo de busca para</span>
             <select data-setting="ai_model_next">
-              <option value="">Não trocar</option>
-              <option value="google/siglip2-base-patch16-224">SigLIP 2 — busca melhor e entende português</option>
+              <option value="" data-i18n="page.do_not_switch">Não trocar</option>
+              <option value="google/siglip2-base-patch16-224" data-i18n="page.siglip_2_better_search_and">SigLIP 2 — busca melhor e entende português</option>
             </select>
             <small class="instance-source" data-source-for="ai_model_next"></small>
           </label>
-          <label id="gpu-settings">Usar GPU NVIDIA deste servidor
+          <label id="gpu-settings"><span data-i18n="page.use_this_server_s_nvidia">Usar GPU NVIDIA deste servidor</span>
             <select id="instance-gpu" data-setting="gpu">
-              <option value="on">Ligada — usar quando disponível</option>
-              <option value="off">Desligada — só o processador</option>
+              <option value="on" data-i18n="page.on_use_it_when_available">Ligada — usar quando disponível</option>
+              <option value="off" data-i18n="page.off_processor_only">Desligada — só o processador</option>
             </select>
             <small class="instance-source" data-source-for="gpu"></small>
           </label>
         </div>
         <p id="instance-gpu-report" class="system-hint"></p>
         <div id="ai-migration" class="ai-migration" hidden></div>
-        <button class="btn btn-primary" type="button" data-save-settings>Salvar</button>
+        <button class="btn btn-primary" type="button" data-save-settings data-i18n="common.save">Salvar</button>
         <span class="system-status" data-settings-status></span>
 
-        <h5 class="settings-subtitle">Computadores de processamento</h5>
+        <h5 class="settings-subtitle" data-i18n="page.processing_computers">Computadores de processamento</h5>
         <ul id="ai-workers" class="devices-list"></ul>
         <details class="settings-more">
-          <summary>Adicionar um computador de processamento</summary>
+          <summary data-i18n="page.add_a_processing_computer">Adicionar um computador de processamento</summary>
           <ol class="ai-worker-steps">
-            <li>No computador com GPU, tenha uma cópia deste projeto e o ambiente Python com PyTorch.</li>
-            <li>Entre com uma conta de administrador e confira o código de identidade
+            <li data-i18n="page.on_the_computer_with_a_2">No computador com GPU, tenha uma cópia deste projeto e o ambiente Python com PyTorch.</li>
+            <li><span data-i18n="page.sign_in_with_an_administrator">Entre com uma conta de administrador e confira o código de identidade</span>
               <strong id="ai-identity-code">—</strong>:
               <pre><code id="ai-worker-login"></code></pre></li>
-            <li>Deixe rodando como serviço: <pre><code>python desktop/iris_ai_worker.py install-service --enable</code></pre></li>
+            <li><span data-i18n="page.leave_it_running_as_a">Deixe rodando como serviço:</span> <pre><code>python desktop/iris_ai_worker.py install-service --enable</code></pre></li>
           </ol>
         </details>
 
-        <h5 class="settings-subtitle">Fila por conta</h5>
+        <h5 class="settings-subtitle" data-i18n="page.queue_per_account">Fila por conta</h5>
         <div id="ai-accounts" class="ai-accounts"></div>
       </section>
 
       <section id="account-management" class="detail-panel system-card" hidden>
-        <span class="eyebrow">CONTAS</span>
-        <h4>Criar conta</h4>
-        <p class="system-hint">Cada pessoa recebe uma biblioteca privada e separada.</p>
+        <span class="eyebrow" data-i18n="page.accounts_2">CONTAS</span>
+        <h4 data-i18n="page.create_account">Criar conta</h4>
+        <p class="system-hint" data-i18n="page.each_person_gets_a_private">Cada pessoa recebe uma biblioteca privada e separada.</p>
         <div class="system-form-grid">
-          <label>Nome de usuário<input id="account-username" type="text" autocomplete="off" placeholder="maria"></label>
-          <label>Nome exibido<input id="account-display-name" type="text" autocomplete="name" placeholder="Maria"></label>
-          <label>Senha temporária<input id="account-password" type="password" autocomplete="new-password" placeholder="mínimo 8 caracteres"></label>
+          <label><span data-i18n="page.username">Nome de usuário</span><input id="account-username" type="text" autocomplete="off" placeholder="maria" data-i18n-attr="placeholder:page.maria"></label>
+          <label><span data-i18n="page.display_name">Nome exibido</span><input id="account-display-name" type="text" autocomplete="name" placeholder="Maria" data-i18n-attr="placeholder:page.maria_2"></label>
+          <label><span data-i18n="page.temporary_password">Senha temporária</span><input id="account-password" type="password" autocomplete="new-password" placeholder="mínimo 8 caracteres" data-i18n-attr="placeholder:page.at_least_8_characters"></label>
         </div>
-        <button id="account-create" class="btn btn-primary" type="button">Criar conta</button>
+        <button id="account-create" class="btn btn-primary" type="button" data-i18n="page.create_account">Criar conta</button>
         <span id="account-status" class="system-status"></span>
       </section>
 
       <section id="pairing-settings" class="detail-panel system-card" data-settings-section hidden>
-        <span class="eyebrow">CELULARES</span>
-        <h4>Pareamento</h4>
-        <p class="system-hint">O código "Conectar um celular" oferece o endereço desta página e os endereços abaixo,
+        <span class="eyebrow" data-i18n="page.phones_2">CELULARES</span>
+        <h4 data-i18n="page.pairing">Pareamento</h4>
+        <p class="system-hint" data-i18n="page.the_connect_a_phone_code">O código "Conectar um celular" oferece o endereço desta página e os endereços abaixo,
           nessa ordem. Endereços locais (127.0.0.1) ficam de fora: um celular não os alcança.</p>
-        <label>Outros endereços de acesso (um por linha)
-          <textarea rows="3" spellcheck="false" placeholder="https://iris.exemplo&#10;http://100.64.0.10:8501" data-setting="pairing_addresses"></textarea>
+        <label><span data-i18n="page.other_access_addresses_one_per">Outros endereços de acesso (um por linha)</span>
+          <textarea rows="3" spellcheck="false" placeholder="https://iris.exemplo&#10;http://100.64.0.10:8501" data-setting="pairing_addresses" data-i18n-attr="placeholder:page.https_iris_example_http_100"></textarea>
           <small class="instance-source" data-source-for="pairing_addresses"></small>
         </label>
-        <button class="btn btn-primary" type="button" data-save-settings>Salvar endereços</button>
+        <button class="btn btn-primary" type="button" data-save-settings data-i18n="page.save_addresses">Salvar endereços</button>
         <span class="system-status" data-settings-status></span>
         <details class="settings-more">
-          <summary>Avançado: autoridade de certificado própria</summary>
-        <p class="system-hint">Autoridade de certificado: para servidores com certificado de uma CA privada
+          <summary data-i18n="page.advanced_own_certificate_authority">Avançado: autoridade de certificado própria</summary>
+        <p class="system-hint" data-i18n="page.certificate_authority_for_servers_with">Autoridade de certificado: para servidores com certificado de uma CA privada
           (a interna de um proxy, por exemplo). O código leva a impressão digital dela, e o app passa a confiar
           nela para este servidor depois de conferi-la.</p>
         <p id="pairing-ca-status" class="system-hint"></p>
-        <label class="btn btn-subtle file-button">Enviar certificado da CA (.crt / .pem)
+        <label class="btn btn-subtle file-button"><span data-i18n="page.upload_ca_certificate_crt_pem">Enviar certificado da CA (.crt / .pem)</span>
           <input id="pairing-ca-file" type="file" accept=".crt,.pem,.cer,application/x-x509-ca-cert,application/x-pem-file" hidden>
         </label>
-        <button id="pairing-ca-remove" class="btn btn-subtle" type="button" hidden>Remover certificado</button>
+        <button id="pairing-ca-remove" class="btn btn-subtle" type="button" hidden data-i18n="page.remove_certificate">Remover certificado</button>
       </details>
       </section>
 
       <section id="instance-settings" class="detail-panel system-card" data-settings-section hidden>
-        <span class="eyebrow">INSTALAÇÃO</span>
-        <h4>Grupos e lixeira</h4>
-        <p class="system-hint">Vale para todo o servidor. Alterar estas opções não dá acesso às fotos de ninguém.
+        <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
+        <h4 data-i18n="page.groups_and_trash">Grupos e lixeira</h4>
+        <p class="system-hint" data-i18n-html="page.applies_to_the_whole_server_2">Vale para todo o servidor. Alterar estas opções não dá acesso às fotos de ninguém.
           Um valor definido aqui tem prioridade sobre o arquivo <code>.env</code> do instalador.</p>
         <p id="instance-storage-report" class="system-hint"></p>
         <p id="instance-storage-warning" class="system-hint danger-text" hidden></p>
         <div class="system-form-grid">
-          <label>Como guardar a cópia de cada item
+          <label><span data-i18n="page.how_to_store_each_item">Como guardar a cópia de cada item</span>
             <select id="instance-space-storage" data-setting="space_storage">
-              <option value="auto">Automático — sem gastar espaço quando o disco permite (recomendado)</option>
-              <option value="reflink">Reflink — exigir cópia sem gasto de espaço</option>
-              <option value="hardlink">Hard link — sem gasto de espaço, mas editar um altera o outro</option>
-              <option value="copy">Cópia comum — sempre duplica os bytes</option>
+              <option value="auto" data-i18n="page.automatic_no_extra_space_when">Automático — sem gastar espaço quando o disco permite (recomendado)</option>
+              <option value="reflink" data-i18n="page.reflink_require_a_copy_that">Reflink — exigir cópia sem gasto de espaço</option>
+              <option value="hardlink" data-i18n="page.hard_link_no_extra_space">Hard link — sem gasto de espaço, mas editar um altera o outro</option>
+              <option value="copy" data-i18n="page.plain_copy_always_duplicates_the">Cópia comum — sempre duplica os bytes</option>
             </select>
             <small class="instance-source" data-source-for="space_storage"></small>
           </label>
-          <label>Limite por grupo (GiB)
+          <label><span data-i18n="page.limit_per_group_gib">Limite por grupo (GiB)</span>
             <input type="number" min="1" step="1" inputmode="numeric" data-setting="space_quota_bytes" data-scale="1073741824">
             <small class="instance-source" data-source-for="space_quota_bytes"></small>
           </label>
-          <label>Dias na lixeira dos grupos antes de apagar
+          <label><span data-i18n="page.days_in_the_groups_trash">Dias na lixeira dos grupos antes de apagar</span>
             <input type="number" min="1" max="3650" step="1" inputmode="numeric" data-setting="space_trash_days">
             <small class="instance-source" data-source-for="space_trash_days"></small>
           </label>
-          <label>Dias na lixeira das bibliotecas pessoais antes de apagar
+          <label><span data-i18n="page.days_in_personal_libraries_trash">Dias na lixeira das bibliotecas pessoais antes de apagar</span>
             <input type="number" min="1" max="3650" step="1" inputmode="numeric" data-setting="library_trash_days">
             <small class="instance-source" data-source-for="library_trash_days"></small>
           </label>
         </div>
-        <p class="system-hint">O modo de cópia vale para os próximos itens; os que já estão nos grupos não mudam.</p>
-        <button class="btn btn-primary" type="button" data-save-settings>Salvar</button>
+        <p class="system-hint" data-i18n="page.the_copy_mode_applies_to">O modo de cópia vale para os próximos itens; os que já estão nos grupos não mudam.</p>
+        <button class="btn btn-primary" type="button" data-save-settings data-i18n="common.save">Salvar</button>
         <span class="system-status" data-settings-status></span>
       </section>
 
       <section id="backup-settings" class="detail-panel system-card" data-settings-section hidden>
-        <span class="eyebrow">INSTALAÇÃO</span>
-        <h4>Backup</h4>
-        <p class="system-hint">Cópia completa do servidor: contas, bibliotecas, grupos e originais.
+        <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
+        <h4 data-i18n="page.backup">Backup</h4>
+        <p class="system-hint" data-i18n="page.full_copy_of_the_server">Cópia completa do servidor: contas, bibliotecas, grupos e originais.
           Cada backup é uma pasta completa; fotos que não mudaram ocupam espaço uma vez só.</p>
         <p id="backup-destination" class="system-hint"></p>
-        <p id="backup-same-disk" class="system-hint danger-text" hidden>O destino está no mesmo disco dos dados:
+        <p id="backup-same-disk" class="system-hint danger-text" hidden data-i18n-html="page.the_destination_is_on_the">O destino está no mesmo disco dos dados:
           protege contra exclusões por engano, mas não contra a perda do disco. Aponte <code>IRIS_BACKUP_DIR</code>
           para outro disco no <code>.env</code>.</p>
         <div class="system-form-grid">
-          <label>Backup automático
+          <label><span data-i18n="page.automatic_backup">Backup automático</span>
             <select data-setting="backup_schedule">
-              <option value="daily">Todo dia</option>
-              <option value="off">Desligado</option>
+              <option value="daily" data-i18n="page.every_day">Todo dia</option>
+              <option value="off" data-i18n="desktop.off">Desligado</option>
             </select>
             <small class="instance-source" data-source-for="backup_schedule"></small>
           </label>
-          <label>Horário
+          <label><span data-i18n="page.time">Horário</span>
             <input type="time" data-setting="backup_time">
             <small class="instance-source" data-source-for="backup_time"></small>
           </label>
-          <label>Fuso horário
-            <input type="text" data-setting="backup_timezone" placeholder="America/Sao_Paulo" autocomplete="off">
+          <label><span data-i18n="page.time_zone">Fuso horário</span>
+            <input type="text" data-setting="backup_timezone" placeholder="America/Sao_Paulo" autocomplete="off" data-i18n-attr="placeholder:page.america_sao_paulo">
             <small class="instance-source" data-source-for="backup_timezone"></small>
           </label>
-          <label>Guardar um por dia, dos últimos
+          <label><span data-i18n="page.keep_one_per_day_for">Guardar um por dia, dos últimos</span>
             <input type="number" min="0" max="1000" step="1" inputmode="numeric" data-setting="backup_keep_daily">
             <small class="instance-source" data-source-for="backup_keep_daily"></small>
           </label>
-          <label>Guardar um por semana, das últimas
+          <label><span data-i18n="page.keep_one_per_week_for">Guardar um por semana, das últimas</span>
             <input type="number" min="0" max="1000" step="1" inputmode="numeric" data-setting="backup_keep_weekly">
             <small class="instance-source" data-source-for="backup_keep_weekly"></small>
           </label>
-          <label>Guardar um por mês, dos últimos
+          <label><span data-i18n="page.keep_one_per_month_for">Guardar um por mês, dos últimos</span>
             <input type="number" min="0" max="1000" step="1" inputmode="numeric" data-setting="backup_keep_monthly">
             <small class="instance-source" data-source-for="backup_keep_monthly"></small>
           </label>
         </div>
-        <p class="system-hint">A limpeza só apaga backups feitos sob esta política. Os marcados para guardar
+        <p class="system-hint" data-i18n="page.clean_up_only_deletes_backups">A limpeza só apaga backups feitos sob esta política. Os marcados para guardar
           para sempre e os de antes dela nunca são apagados. Zero nos três campos guarda todos.</p>
-        <button class="btn btn-primary" type="button" data-save-settings>Salvar</button>
+        <button class="btn btn-primary" type="button" data-save-settings data-i18n="common.save">Salvar</button>
         <span class="system-status" data-settings-status></span>
         <hr>
-        <label class="backup-pin"><input type="checkbox" id="backup-pin"> Guardar este backup para sempre</label>
-        <button id="backup-run" class="btn btn-subtle" type="button">Fazer backup agora</button>
+        <label class="backup-pin"><input type="checkbox" id="backup-pin"> <span data-i18n="page.keep_this_backup_forever">Guardar este backup para sempre</span></label>
+        <button id="backup-run" class="btn btn-subtle" type="button" data-i18n="page.back_up_now">Fazer backup agora</button>
         <p id="backup-last" class="system-hint"></p>
         <div id="backup-list" class="backup-list"></div>
       </section>
 
       <section id="update-settings" class="detail-panel system-card" data-settings-section hidden>
-        <span class="eyebrow">INSTALAÇÃO</span>
-        <h4>Atualizações</h4>
-        <p class="system-hint">O Iris consulta as versões publicadas a cada poucas horas. Atualizar troca o servidor
+        <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
+        <h4 data-i18n="page.updates">Atualizações</h4>
+        <p class="system-hint" data-i18n="page.iris_checks_the_published_versions">O Iris consulta as versões publicadas a cada poucas horas. Atualizar troca o servidor
           para a versão nova e confere se ele voltou; suas fotos não são tocadas.</p>
         <dl class="update-versions">
-          <dt>Versão em uso</dt><dd id="update-current">—</dd>
-          <dt>Mais recente</dt><dd id="update-latest">—</dd>
+          <dt data-i18n="page.version_in_use">Versão em uso</dt><dd id="update-current">—</dd>
+          <dt data-i18n="page.latest">Mais recente</dt><dd id="update-latest">—</dd>
         </dl>
         <p id="update-checked" class="system-hint"></p>
         <p id="update-available" class="update-available" hidden></p>
-        <p id="update-agent-missing" class="system-hint" hidden>O agente de atualização não está ativo neste servidor.
+        <p id="update-agent-missing" class="system-hint" hidden data-i18n-html="page.the_update_agent_is_not">O agente de atualização não está ativo neste servidor.
           Rode uma vez no terminal do servidor <code>./scripts/server.sh update</code>, que o
           instala, ou só <code>sudo ./scripts/server.sh updater install</code>.</p>
         <p id="update-progress" class="system-hint" hidden></p>
         <div class="update-actions">
-          <button id="update-apply" class="btn btn-primary" type="button" hidden>Atualizar agora</button>
-          <button id="update-check" class="btn btn-subtle" type="button">Procurar agora</button>
+          <button id="update-apply" class="btn btn-primary" type="button" hidden data-i18n="page.update_now">Atualizar agora</button>
+          <button id="update-check" class="btn btn-subtle" type="button" data-i18n="page.check_now">Procurar agora</button>
         </div>
       </section>
         </div>
@@ -953,12 +959,12 @@
   </div>
 </main>
 
-<nav id="mobile-navigation" aria-label="Navegação principal móvel">
-  <button class="active" data-primary-tab="home"><span>⌂</span>Início</button>
-  <button data-primary-tab="gallery"><span>▦</span>Fotos</button>
-  <button data-primary-tab="search"><span>⌕</span>Buscar</button>
-  <button data-primary-tab="spaces" data-requires-accounts hidden><span>◎</span>Grupos</button>
-  <button data-primary-tab="organize"><span>◇</span>Organizar</button>
+<nav id="mobile-navigation" aria-label="Navegação principal móvel" data-i18n-attr="aria-label:page.mobile_main_navigation">
+  <button class="active" data-primary-tab="home"><span>⌂</span><span data-i18n="view.home_title">Início</span></button>
+  <button data-primary-tab="gallery"><span>▦</span><span data-i18n="view.gallery_title">Fotos</span></button>
+  <button data-primary-tab="search"><span>⌕</span><span data-i18n="view.search_title">Buscar</span></button>
+  <button data-primary-tab="spaces" data-requires-accounts hidden><span>◎</span><span data-i18n="view.spaces_title">Grupos</span></button>
+  <button data-primary-tab="organize"><span>◇</span><span data-i18n="view.organize_title">Organizar</span></button>
 </nav>
 
 <!-- Floating selection panel -->
@@ -966,48 +972,48 @@
   <div id="floating-thumbs"></div>
   <!-- Here, not in the sidebar: the sidebar is a drawer off screen, so the
        actions for the selection were out of reach. -->
-  <div class="selection-actions" role="toolbar" aria-label="Ações da seleção">
-    <button id="btn-enrich-selected" class="btn btn-subtle">Web</button>
-    <button id="btn-collection-selected" class="btn btn-subtle">Álbum</button>
-    <button id="btn-space-selected" class="btn btn-subtle" data-requires-accounts hidden>Grupo</button>
-    <button id="btn-person-selected" class="btn btn-subtle" title="Marcar quem aparece nestas fotos">Pessoa</button>
-    <button id="btn-not-person-selected" class="btn btn-subtle" hidden>Não é esta pessoa</button>
-    <button id="btn-trash-selected" class="btn btn-danger">Lixeira</button>
+  <div class="selection-actions" role="toolbar" aria-label="Ações da seleção" data-i18n-attr="aria-label:page.selection_actions">
+    <button id="btn-enrich-selected" class="btn btn-subtle" data-i18n="enrich.kicker">Web</button>
+    <button id="btn-collection-selected" class="btn btn-subtle" data-i18n="spaces.album">Álbum</button>
+    <button id="btn-space-selected" class="btn btn-subtle" data-requires-accounts hidden data-i18n="page.group_2">Grupo</button>
+    <button id="btn-person-selected" class="btn btn-subtle" title="Marcar quem aparece nestas fotos" data-i18n-attr="title:page.mark_who_is_in_these" data-i18n="gallery.person">Pessoa</button>
+    <button id="btn-not-person-selected" class="btn btn-subtle" hidden data-i18n="page.not_this_person">Não é esta pessoa</button>
+    <button id="btn-trash-selected" class="btn btn-danger" data-i18n="view.trash_title">Lixeira</button>
   </div>
   <button id="floating-badge" onclick="document.getElementById('floating-panel').classList.toggle('open')">
-    <span id="floating-count">0 selecionados</span><b aria-hidden="true">⌃</b>
+    <span id="floating-count" data-i18n="page.0_selected">0 selecionados</span><b aria-hidden="true">⌃</b>
   </button>
 </div>
 
 <section id="web-enrichment-panel" class="web-enrichment-panel" hidden>
   <div class="web-enrichment-header">
     <div>
-      <span class="eyebrow">Enriquecimento web</span>
-      <h3>Revisar sugestões</h3>
-      <p id="web-enrichment-status">Nenhuma busca em andamento.</p>
+      <span class="eyebrow" data-i18n="page.web_enrichment">Enriquecimento web</span>
+      <h3 data-i18n="page.review_suggestions">Revisar sugestões</h3>
+      <p id="web-enrichment-status" data-i18n="page.no_search_in_progress">Nenhuma busca em andamento.</p>
     </div>
     <div class="web-enrichment-actions">
-      <button id="web-enrichment-redistill" class="btn btn-subtle" type="button" hidden>Re-enviar pra IA</button>
-      <button id="web-enrichment-research" class="btn btn-subtle" type="button" hidden>Re-buscar no Lens</button>
-      <button id="web-enrichment-close" class="icon-btn" type="button" aria-label="Fechar painel">×</button>
+      <button id="web-enrichment-redistill" class="btn btn-subtle" type="button" hidden data-i18n="page.send_to_the_ai_again">Re-enviar pra IA</button>
+      <button id="web-enrichment-research" class="btn btn-subtle" type="button" hidden data-i18n="page.search_lens_again">Re-buscar no Lens</button>
+      <button id="web-enrichment-close" class="icon-btn" type="button" aria-label="Fechar painel" data-i18n-attr="aria-label:page.close_panel">×</button>
     </div>
   </div>
   <div class="web-enrichment-config">
-    <label>Identificação por IA:
+    <label><span data-i18n="page.identification_by_ai">Identificação por IA:</span>
       <select id="we-backend">
-        <option value="">Heurística (sem IA)</option>
-        <option value="openai">API ChatGPT (OpenAI)</option>
-        <option value="gemini">API Gemini</option>
-        <option value="webchat" data-webchat-option>Web-chat: ChatGPT (meu navegador)</option>
+        <option value="" data-i18n="page.heuristic_no_ai">Heurística (sem IA)</option>
+        <option value="openai" data-i18n="page.chatgpt_api_openai">API ChatGPT (OpenAI)</option>
+        <option value="gemini" data-i18n="page.gemini_api">API Gemini</option>
+        <option value="webchat" data-webchat-option data-i18n="page.web_chat_chatgpt_my_browser">Web-chat: ChatGPT (meu navegador)</option>
       </select>
     </label>
-    <label id="we-model-wrap" hidden>Modelo:
-      <input id="we-model" type="text" placeholder="gpt-4o-mini / gemini-2.0-flash" />
+    <label id="we-model-wrap" hidden><span data-i18n="page.model">Modelo:</span>
+      <input id="we-model" type="text" placeholder="gpt-4o-mini / gemini-2.0-flash"  data-i18n-attr="placeholder:page.gpt_4o_mini_gemini_2"/>
     </label>
     <label id="we-temporary-wrap" hidden>
-      <input id="we-temporary" type="checkbox" checked /> Conversa temporária
+      <input id="we-temporary" type="checkbox" checked /> <span data-i18n="page.temporary_chat">Conversa temporária</span>
     </label>
-    <span class="web-enrichment-hint">Chaves de API ficam no ambiente (env), não na interface. Web-chat usa um perfil dedicado do Iris (login uma vez).</span>
+    <span class="web-enrichment-hint" data-i18n="page.api_keys_live_in_the">Chaves de API ficam no ambiente (env), não na interface. Web-chat usa um perfil dedicado do Iris (login uma vez).</span>
   </div>
   <div id="web-enrichment-list" class="web-enrichment-list"></div>
 </section>
@@ -1015,8 +1021,8 @@
 <div id="image-lightbox" class="image-lightbox" role="dialog" aria-modal="true" aria-hidden="true">
   <div class="image-lightbox-toolbar">
     <span id="image-lightbox-title"></span>
-    <a id="image-lightbox-original" class="btn btn-subtle" target="_blank" rel="noopener">Abrir original</a>
-    <button id="image-lightbox-close" class="icon-btn" type="button" aria-label="Fechar imagem">×</button>
+    <a id="image-lightbox-original" class="btn btn-subtle" target="_blank" rel="noopener" data-i18n="page.open_original">Abrir original</a>
+    <button id="image-lightbox-close" class="icon-btn" type="button" aria-label="Fechar imagem" data-i18n-attr="aria-label:page.close_image">×</button>
   </div>
   <div class="image-lightbox-stage">
     <img id="image-lightbox-image" alt="">
@@ -1027,22 +1033,22 @@
   <div class="collection-modal-card">
     <header>
       <div>
-        <span class="eyebrow">Álbuns</span>
-        <h3>Adicionar seleção</h3>
-        <p><span id="collection-modal-count">0</span> item(ns) selecionado(s)</p>
+        <span class="eyebrow" data-i18n="view.collections_title">Álbuns</span>
+        <h3 data-i18n="page.add_selection">Adicionar seleção</h3>
+        <p><span id="collection-modal-count">0</span> <span data-i18n="page.item_s_selected">item(ns) selecionado(s)</span></p>
       </div>
-      <button id="collection-modal-close" class="icon-btn" type="button" aria-label="Fechar">×</button>
+      <button id="collection-modal-close" class="icon-btn" type="button" aria-label="Fechar" data-i18n-attr="aria-label:common.close">×</button>
     </header>
     <div id="collection-modal-status" class="collection-modal-status"></div>
     <section class="collection-modal-section">
-      <h4>Escolher álbum</h4>
+      <h4 data-i18n="page.choose_album">Escolher álbum</h4>
       <div id="collection-modal-list" class="collection-modal-list"></div>
     </section>
     <section class="collection-modal-section collection-modal-create">
-      <h4>Criar agora</h4>
+      <h4 data-i18n="page.create_now">Criar agora</h4>
       <form id="collection-modal-create-form">
-        <input id="collection-modal-name" type="text" placeholder="Nome do novo álbum" autocomplete="off">
-        <button class="btn btn-primary" type="submit">Criar álbum e adicionar</button>
+        <input id="collection-modal-name" type="text" placeholder="Nome do novo álbum" autocomplete="off" data-i18n-attr="placeholder:page.new_album_name">
+        <button class="btn btn-primary" type="submit" data-i18n="page.create_album_and_add">Criar álbum e adicionar</button>
       </form>
     </section>
   </div>
@@ -1050,12 +1056,12 @@
 
 <div id="detail-modal" class="detail-modal" role="dialog" aria-modal="true" hidden>
   <div class="detail-stage">
-    <button id="detail-close" class="icon-btn detail-close" type="button" aria-label="Fechar detalhes">×</button>
+    <button id="detail-close" class="icon-btn detail-close" type="button" aria-label="Fechar detalhes" data-i18n-attr="aria-label:page.close_details">×</button>
     <button class="icon-btn detail-info-toggle" type="button" data-info-toggle aria-pressed="true"
-            aria-label="Informações (I)" title="Informações (I)">i</button>
-    <button id="detail-prev" class="detail-nav detail-nav-prev" type="button" aria-label="Anterior">‹</button>
+            aria-label="Informações (I)" title="Informações (I)" data-i18n-attr="title:page.information_i;aria-label:page.information_i">i</button>
+    <button id="detail-prev" class="detail-nav detail-nav-prev" type="button" aria-label="Anterior" data-i18n-attr="aria-label:common.previous">‹</button>
     <div id="detail-media" class="detail-media"></div>
-    <button id="detail-next" class="detail-nav detail-nav-next" type="button" aria-label="Próxima">›</button>
+    <button id="detail-next" class="detail-nav detail-nav-next" type="button" aria-label="Próxima" data-i18n-attr="aria-label:common.next">›</button>
     <div id="detail-counter" class="detail-counter"></div>
   </div>
   <aside id="detail-aside" class="detail-aside"></aside>
@@ -1063,7 +1069,8 @@
 
 <div id="toast-container"></div>
 
-<script type="module" src="/static/app.js?v=115"></script>
+<script>irisI18n.apply();</script>
+<script type="module" src="/static/app.js?v=116"></script>
 
 </body>
 </html>

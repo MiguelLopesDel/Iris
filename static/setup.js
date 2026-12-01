@@ -1,4 +1,5 @@
 (() => {
+  const { t, tn } = irisI18n;
   const form = document.querySelector('#setup-form');
   const error = document.querySelector('#setup-error');
   const showError = (message) => {
@@ -13,10 +14,10 @@
       document.querySelector('#setup-legacy').hidden = !status.legacy_library;
       const summary = status.legacy_summary;
       if (summary) {
-        const parts = [` ${summary.with_file} de ${summary.items} itens serão movidos.`];
-        if (summary.missing) parts.push(` ${summary.missing} já não tinham arquivo.`);
+        const parts = [t('setup.legacy_moving', { with_file: summary.with_file, items: summary.items })];
+        if (summary.missing) parts.push(t('setup.legacy_missing', { count: summary.missing }));
         if (summary.outside) {
-          parts.push(` ${summary.outside} estão fora das pastas data/ e media/ e não serão movidos.`);
+          parts.push(t('setup.legacy_outside', { count: summary.outside }));
         }
         document.querySelector('#setup-legacy-summary').textContent = parts.join('');
       }
@@ -30,9 +31,9 @@
   password?.addEventListener('input', () => {
     const length = password.value.length;
     if (length === 0) hint.textContent = advice;
-    else if (length < 8) hint.textContent = `Faltam ${8 - length} caractere${8 - length === 1 ? '' : 's'} para o mínimo de 8.`;
-    else if (length < 12) hint.textContent = 'Aceita. Com 12 ou mais caracteres ela fica bem mais difícil de adivinhar.';
-    else hint.textContent = 'Boa senha.';
+    else if (length < 8) hint.textContent = tn('setup.password_missing', 8 - length);
+    else if (length < 12) hint.textContent = t('setup.password_ok');
+    else hint.textContent = t('setup.password_good');
   });
 
   form?.addEventListener('submit', async (event) => {
@@ -40,7 +41,7 @@
     error.hidden = true;
     const data = Object.fromEntries(new FormData(form));
     if (data.password !== data.confirm) {
-      showError('As senhas não conferem.');
+      showError(t('setup.password_mismatch'));
       return;
     }
     const button = form.querySelector('button');
@@ -61,9 +62,9 @@
         return;
       }
       const body = await response.json().catch(() => ({}));
-      showError(typeof body.detail === 'string' ? body.detail : 'Não foi possível concluir a configuração.');
+      showError(typeof body.detail === 'string' ? body.detail : t('setup.failed'));
     } catch {
-      showError('O servidor não respondeu. Tente de novo.');
+      showError(t('common.no_answer'));
     } finally {
       button.disabled = false;
     }
