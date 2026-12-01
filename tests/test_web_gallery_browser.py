@@ -488,3 +488,26 @@ def test_an_administrator_hears_of_a_new_release_from_any_page(server) -> None:
         sync_api.expect(page.locator(".settings-shortcut")).to_have_class(re.compile("has-update"))
         sync_api.expect(page.locator(".update-notice")).to_have_count(0)
         browser.close()
+
+
+def test_a_settings_link_followed_before_the_page_loads_stays_in_settings(server) -> None:
+    """A slow server used to leave the section links unbound: the browser followed
+    #update-settings, which no tab is called, and the app fell back to home."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        held = []
+        page.route("**/api/info", lambda route: held.append(route))
+        page.evaluate("window.location.hash = 'system'")
+        page.locator(".settings-nav").get_by_role("link", name="Atualizações").click()
+        sync_api.expect(page.locator("body")).to_have_attribute("data-view", "system")
+        assert held, "the test meant to click before /api/info answered"
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/info")
+
+        # The same address typed or bookmarked opens Settings at that section.
+        page.goto(base + "/#update-settings")
+        sync_api.expect(page.locator("body")).to_have_attribute("data-view", "system")
+        sync_api.expect(page.locator("#update-settings")).to_be_in_viewport()
+        browser.close()
