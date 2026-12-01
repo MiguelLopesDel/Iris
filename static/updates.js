@@ -4,6 +4,7 @@
 // so progress is polled until it answers again.
 
 import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=61';
+import { toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 let poll = null;
@@ -57,28 +58,109 @@ function render(state) {
   return busy;
 }
 
+// ── An update under way, followed from any tab ────────────────────────────
+// The host agent replaces the server, which goes quiet for a few minutes and
+// comes back with the new version. A bar on top says so wherever the
+// administrator is, and once the new server answers the page reloads, so it
+// runs the new interface instead of the one it was opened with.
+
+const UPDATED_KEY = 'iris-updated-to';
+let loadedVersion = null;
+let startedAt = null;
+
+function progressBar() {
+  let bar = document.getElementById('update-progress-bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'update-progress-bar';
+    bar.setAttribute('role', 'status');
+    document.body.prepend(bar);
+  }
+  return bar;
+}
+
+function minutesSince(start) {
+  return Math.max(0, Math.floor((Date.now() - start) / 60000));
+}
+
+function showUnderWay(state, unreachable) {
+  if (startedAt === null) {
+    const started = Date.parse(state?.updater?.status?.started_at || '');
+    startedAt = Number.isNaN(started) ? Date.now() : started;
+  }
+  const bar = progressBar();
+  bar.classList.remove('failed');
+  const minutes = minutesSince(startedAt);
+  bar.textContent = (unreachable ? t('updates.bar_restarting') : t('updates.bar_running'))
+    + (minutes ? ` · ${tn('updates.bar_minutes', minutes)}` : '');
+}
+
+function showFailed() {
+  const bar = progressBar();
+  bar.classList.add('failed');
+  bar.textContent = t('updates.failed');
+  startedAt = null;
+}
+
+function finished(state) {
+  const bar = document.getElementById('update-progress-bar');
+  if (state.current && loadedVersion && state.current !== loadedVersion) {
+    try { sessionStorage.setItem(UPDATED_KEY, state.current); } catch { /* the reload still happens */ }
+    window.location.reload();
+    return;
+  }
+  if (bar && state.updater?.status?.state === 'failed') showFailed();
+  else if (bar) { bar.remove(); startedAt = null; }
+}
+
 async function refresh(load = getUpdateStatus) {
   clearTimeout(poll);
+  let state;
   try {
-    if (render(await load())) poll = setTimeout(refresh, 5000);
+    state = await load();
   } catch (error) {
     // While the update restarts the server, requests fail: keep waiting.
-    if (document.getElementById('update-settings').dataset.busy) {
+    if (startedAt !== null) {
+      showUnderWay(null, true);
       poll = setTimeout(refresh, 5000);
     } else {
-      document.getElementById('update-checked').textContent = t('common.error', { message: error.message });
+      const checked = document.getElementById('update-checked');
+      if (checked) checked.textContent = t('common.error', { message: error.message });
     }
+    return;
   }
+  if (loadedVersion === null) loadedVersion = state.current || null;
+  const busy = document.getElementById('update-settings') ? render(state) : isBusy(state);
+  if (busy) {
+    showUnderWay(state, false);
+    poll = setTimeout(refresh, 5000);
+  } else {
+    finished(state);
+  }
+}
+
+function isBusy(state) {
+  const updater = state.updater || {};
+  return Boolean(updater.pending || updater.status?.state === 'running');
 }
 
 export function loadUpdates() {
   if (!bound) {
     bound = true;
     document.getElementById('update-check').addEventListener('click', () => refresh(checkForUpdate));
-    document.getElementById('update-apply').addEventListener('click', async () => {
+    const apply = document.getElementById('update-apply');
+    apply.addEventListener('click', async () => {
       const latest = document.getElementById('update-latest').textContent;
       if (!window.confirm(t('updates.confirm', { version: latest }))) return;
-      await refresh(applyUpdate);
+      apply.disabled = true;  // one request, even on a double click
+      try {
+        await applyUpdate();
+        startedAt = Date.now();
+      } catch (error) {
+        // Already under way (another tab, another administrator): follow that one.
+        toast(error.message, 'info');
+      }
+      refresh();
     });
   }
   refresh();
@@ -129,8 +211,16 @@ function showNotice(version) {
 /** For an administrator: mark the settings button and say once per version. */
 export async function announceUpdate(user) {
   if (!user || !user.is_admin) return;
+  let justUpdated = null;
+  try {
+    justUpdated = sessionStorage.getItem(UPDATED_KEY);
+    sessionStorage.removeItem(UPDATED_KEY);
+  } catch { /* nothing to say then */ }
+  if (justUpdated) toast(t('updates.updated_to', { version: justUpdated }), 'success');
   let state;
   try { state = await getUpdateStatus(); } catch { return; }
+  if (loadedVersion === null) loadedVersion = state.current || null;
+  if (isBusy(state)) { refresh(); return; }
   if (!state.available || !state.latest) return;
   document.querySelector('.settings-shortcut')?.classList.add('has-update');
   document.querySelector('[data-nav-for="update-settings"]')?.classList.add('has-update');

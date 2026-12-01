@@ -202,8 +202,17 @@ def request_update(data_dir: Path, *, requested_by: str, clock: Callable[[], flo
     }
     # Written beside and renamed, so the path unit never sees half a file.
     temporary = folder / f".{REQUEST_FILE}.tmp"
-    temporary.write_text(json.dumps(body), encoding="utf-8")
-    os.replace(temporary, folder / REQUEST_FILE)
+    try:
+        temporary.write_text(json.dumps(body), encoding="utf-8")
+        os.replace(temporary, folder / REQUEST_FILE)
+    except PermissionError as exc:
+        # The folder was left to root by an older agent: say what fixes it
+        # instead of failing with a bare server error.
+        logger.warning("update_request_not_writable folder=%s", folder)
+        raise UpdateRequestError(
+            "O servidor não tem permissão para pedir a atualização (pasta data/updater). "
+            "No servidor, rode ./scripts/server.sh updater install para corrigir."
+        ) from exc
     return body
 
 

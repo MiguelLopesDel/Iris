@@ -511,3 +511,51 @@ def test_a_settings_link_followed_before_the_page_loads_stays_in_settings(server
         sync_api.expect(page.locator("body")).to_have_attribute("data-view", "system")
         sync_api.expect(page.locator("#update-settings")).to_be_in_viewport()
         browser.close()
+
+
+def test_an_update_shows_on_every_tab_and_the_page_reloads_into_the_new_version(server) -> None:
+    """The host agent is simulated: requested, running, server away, back on 9.0.0."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        phase = {"now": "available", "applies": 0}
+
+        def status(route):
+            if phase["now"] == "away":
+                route.abort()
+                return
+            running = phase["now"] == "running"
+            back = phase["now"] == "back"
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "current": "9.0.0" if back else "0.15.0", "latest": "9.0.0", "available": not back,
+                "enabled": True, "checked_at": None, "error": None,
+                "updater": {"installed": True, "pending": running, "status":
+                            {"state": "done", "from": "0.15.0", "to": "9.0.0"} if back else None}}))
+
+        def apply(route):
+            phase["applies"] += 1
+            phase["now"] = "running"
+            route.fulfill(status=202, content_type="application/json", body="{}")
+
+        page.route("**/api/admin/update", status)
+        page.route("**/api/admin/update/apply", apply)
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.reload()
+        page.evaluate("window.location.hash = 'system'")
+        page.locator(".settings-nav").get_by_role("link", name="Atualizações").click()
+        button = page.get_by_role("button", name="Atualizar agora")
+        button.click()
+
+        bar = page.locator("#update-progress-bar")
+        sync_api.expect(bar).to_contain_text("Atualizando o Iris")
+        sync_api.expect(button).to_be_disabled()
+        page.evaluate("window.location.hash = 'gallery'")  # still told on another tab
+        sync_api.expect(bar).to_be_visible()
+
+        phase["now"] = "away"
+        sync_api.expect(bar).to_contain_text("reiniciando", timeout=15000)
+        phase["now"] = "back"
+        sync_api.expect(page.locator(".toast")).to_contain_text("Iris atualizado para 9.0.0", timeout=15000)
+        sync_api.expect(page.locator("#update-progress-bar")).to_have_count(0)
+        assert phase["applies"] == 1
+        browser.close()
