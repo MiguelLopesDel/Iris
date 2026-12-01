@@ -95,7 +95,7 @@ def test_a_folder_goes_up_resumes_after_a_failure_and_skips_what_is_known(server
             if REQUIRED:
                 raise
             pytest.skip(f"Chromium unavailable: {exc}")
-        page = browser.new_page()
+        page = browser.new_page(locale="pt-BR")
         page.goto(base + "/login")
         page.fill("input[name=username]", "ana")
         page.fill("input[name=password]", PASSWORD)
@@ -152,7 +152,7 @@ def _signed_in_system_tab(playwright, base: str):
         if REQUIRED:
             raise
         pytest.skip(f"Chromium unavailable: {exc}")
-    page = browser.new_page()
+    page = browser.new_page(locale="pt-BR")
     page.goto(base + "/login")
     page.fill("input[name=username]", "ana")
     page.fill("input[name=password]", PASSWORD)
