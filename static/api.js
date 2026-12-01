@@ -264,20 +264,26 @@ export async function setFavorite(idx, favorite) {
   return apiPost(`/api/records/${idx}/favorite`, { favorite: favorite ? 'true' : 'false' });
 }
 
-export async function fetchFavorites(page = 1, perPage = 60) {
-  return apiGet('/api/favorites', { page, per_page: perPage });
-}
-
 /** Earlier years' media from this date; `date` is the viewer's own day (YYYY-MM-DD). */
 export async function fetchOnThisDay(date, perYear = 12) {
   return apiGet('/api/records/on-this-day', { date, per_year: perYear });
 }
 
-export async function fetchRecords(page = 1, perPage = 24, sortBy = 'importacao', sortAsc = 0, mediaType = 'all', collectionIds = '', conceptIds = '') {
-  return apiGet('/api/records', {
-    page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc,
-    media_type: mediaType, collection_ids: collectionIds, concept_ids: conceptIds,
-  });
+/** A page of the library; ``filters`` takes the endpoint's own parameters
+ * (media_type, album, date_from, date_to, location, source, person_id,
+ * collection_ids, concept_ids). */
+export async function fetchRecords(page = 1, perPage = 24, sortBy = 'importacao', sortAsc = 0, filters = {}) {
+  return apiGet('/api/records', { page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc, ...filters });
+}
+
+/** What the filter panel offers: the library's years, places and sources. */
+export async function fetchSearchFacets() {
+  return apiGet('/api/search/facets');
+}
+
+/** The albums the library makes by itself, with size and cover. */
+export async function fetchSmartAlbums() {
+  return apiGet('/api/albums/smart');
 }
 
 /** A token that changes when media is added or removed; cheap enough to poll. */

@@ -6,8 +6,8 @@
 import {
   escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
   setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=60';
-import { confirmModal, toast } from './ui.js?v=13';
+} from './api.js?v=61';
+import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 // ── Navigation ────────────────────────────────────────────────────────────

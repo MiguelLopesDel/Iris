@@ -1,0 +1,216 @@
+/* ── Gallery filters: the media-type chips, the "Filters" panel, the active chips ──
+   The same choices the Android app offers: kind of media, period, person,
+   place, source and a smart album. The state lives here; the gallery asks for
+   it (filterParams) and is told when it changes (onFiltersChanged). */
+
+import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=61';
+import { openModal } from './ui.js?v=14';
+const { t } = window.irisI18n;
+
+const MEDIA_TYPES = [
+  ['all', 'filters.type_all'],
+  ['image', 'filters.type_photos'],
+  ['video', 'filters.type_videos'],
+  ['audio', 'filters.type_audio'],
+];
+// Smart albums and sources share their names with the app's albums.
+const ALBUM_LABELS = {
+  all: 'filters.album_all', camera: 'filters.album_camera', screenshots: 'filters.album_screenshots',
+  videos: 'filters.type_videos', audio: 'filters.type_audio', whatsapp: 'filters.album_whatsapp',
+  favorites: 'filters.album_favorites', downloads: 'filters.album_downloads', gifs: 'filters.album_gifs',
+};
+
+const EMPTY = { mediaType: 'all', album: '', dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '' };
+let state = { ...EMPTY };
+const listeners = [];
+
+export const albumLabel = (key) => (ALBUM_LABELS[key] ? t(ALBUM_LABELS[key]) : key);
+
+/** The query parameters the records and search endpoints take. */
+export function filterParams() {
+  return {
+    media_type: state.mediaType,
+    album: state.album,
+    date_from: state.dateFrom,
+    date_to: state.dateTo,
+    location: state.location,
+    source: state.source,
+    person_id: state.personId || '',
+  };
+}
+
+export function onFiltersChanged(callback) {
+  listeners.push(callback);
+}
+
+/** Replace some of the filters (an album opened from the Albums tab, say). */
+export function setFilters(changes) {
+  state = { ...state, ...changes };
+  render();
+  listeners.forEach((callback) => callback());
+}
+
+// "Filters" counts what the panel sets, not the media-type chips beside it.
+function activeCount() {
+  return [state.album, state.dateFrom || state.dateTo, state.location, state.source, state.personId]
+    .filter(Boolean).length;
+}
+
+// ── Period labels, as the app writes them ─────────────────────────────────
+
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+function quickPeriods(years) {
+  const today = new Date();
+  const periods = [
+    [t('filters.this_month'), iso(new Date(today.getFullYear(), today.getMonth(), 1)), iso(today)],
+    [t('filters.this_year'), iso(new Date(today.getFullYear(), 0, 1)), iso(today)],
+  ];
+  years.forEach((y) => periods.push([String(y.year), `${y.year}-01-01`, `${y.year}-12-31`]));
+  return periods;
+}
+
+function formatDay(value) {
+  const [y, m, d] = value.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(window.irisI18n.locale(), { dateStyle: 'medium' });
+}
+
+function periodLabel(from, to) {
+  const match = quickPeriods([]).find(([, f, tEnd]) => f === from && tEnd === to);
+  if (match) return match[0];
+  if (from && to && from.endsWith('-01-01') && to.endsWith('-12-31') && from.slice(0, 4) === to.slice(0, 4)) {
+    return from.slice(0, 4);
+  }
+  if (from && to) return `${formatDay(from)} – ${formatDay(to)}`;
+  if (from) return t('filters.since', { date: formatDay(from) });
+  return t('filters.until', { date: formatDay(to) });
+}
+
+// ── The bar above the grid ────────────────────────────────────────────────
+
+function render() {
+  const bar = document.getElementById('gallery-filterbar');
+  if (!bar) return;
+  const count = activeCount();
+  const chips = [];
+  if (state.album) chips.push(['album', `◇ ${albumLabel(state.album)}`]);
+  if (state.dateFrom || state.dateTo) chips.push(['period', `▦ ${periodLabel(state.dateFrom, state.dateTo)}`]);
+  if (state.personId) chips.push(['person', `☺ ${state.personName || t('persons.unnamed')}`]);
+  if (state.location) chips.push(['location', `⌖ ${state.location}`]);
+  if (state.source) chips.push(['source', albumLabel(state.source)]);
+  bar.innerHTML = `
+    <div class="filter-types" role="group" aria-label="${escapeHtml(t('filters.kind'))}">
+      ${MEDIA_TYPES.map(([value, key]) => `<button type="button" class="filter-type${state.mediaType === value ? ' active' : ''}"
+        data-media-type="${value}" aria-pressed="${state.mediaType === value}">${escapeHtml(t(key))}</button>`).join('')}
+      <button type="button" class="filter-type filter-open${count ? ' active' : ''}" data-open-filters aria-haspopup="dialog">
+        ${escapeHtml(t('filters.title'))}${count ? ` <span class="filter-count">${count}</span>` : ''}</button>
+    </div>
+    ${chips.length ? `<div class="filter-active">${chips.map(([name, label]) => `
+      <button type="button" class="filter-active-chip" data-clear-filter="${name}"
+        aria-label="${escapeHtml(t('filters.remove', { name: label }))}">${escapeHtml(label)} <span aria-hidden="true">✕</span></button>`).join('')}
+      ${chips.length > 1 ? `<button type="button" class="btn-link" data-clear-filter="all">${escapeHtml(t('filters.clear'))}</button>` : ''}
+    </div>` : ''}`;
+}
+
+const CLEARS = {
+  album: { album: '' },
+  period: { dateFrom: '', dateTo: '' },
+  person: { personId: 0, personName: '' },
+  location: { location: '' },
+  source: { source: '' },
+  all: { album: '', dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '' },
+};
+
+// ── The panel ─────────────────────────────────────────────────────────────
+
+async function openPanel() {
+  const draft = { ...state };
+  const body = document.createElement('div');
+  body.className = 'filters-panel';
+  body.innerHTML = `<p class="filter-empty">${escapeHtml(t('common.loading'))}</p>`;
+  const modal = openModal({
+    kicker: t('view.gallery_title'),
+    title: t('filters.title'),
+    body,
+    actions: [
+      { label: t('filters.clear'), onClick: () => { Object.assign(draft, CLEARS.all); draw(); } },
+      { label: t('filters.apply'), primary: true, onClick: (close) => { close(); setFilters(draft); } },
+    ],
+  });
+
+  let facets = { years: [], locations: [], sources: [] };
+  let persons = [];
+  try {
+    [facets, persons] = await Promise.all([
+      fetchSearchFacets().catch(() => facets),
+      listPersons().then((data) => (data.persons || []).filter((p) => p.name)).catch(() => []),
+    ]);
+  } catch { /* the panel still offers what it has */ }
+
+  function option(group, value, label, selected) {
+    return `<button type="button" class="filter-option${selected ? ' active' : ''}" data-group="${group}"
+      data-value="${escapeHtml(String(value))}" aria-pressed="${selected}">${escapeHtml(label)}</button>`;
+  }
+
+  function section(title, options) {
+    return options ? `<section class="filters-section"><h5>${escapeHtml(title)}</h5><div class="filter-options">${options}</div></section>` : '';
+  }
+
+  function draw() {
+    const periods = quickPeriods(facets.years || []);
+    const custom = (draft.dateFrom || draft.dateTo)
+      && !periods.some(([, f, to]) => f === draft.dateFrom && to === draft.dateTo);
+    body.innerHTML = section(t('filters.period'),
+      periods.map(([label, f, to]) => option('period', `${f}|${to}`, label, draft.dateFrom === f && draft.dateTo === to)).join('')
+      + option('period', 'custom', custom ? periodLabel(draft.dateFrom, draft.dateTo) : t('filters.choose'), custom))
+      + `<div class="filter-range" ${custom || body.dataset.range ? '' : 'hidden'}>
+          <label>${escapeHtml(t('filters.from'))} <input type="date" data-range="from" value="${escapeHtml(draft.dateFrom)}"></label>
+          <label>${escapeHtml(t('filters.to'))} <input type="date" data-range="to" value="${escapeHtml(draft.dateTo)}"></label>
+        </div>`
+      + section(t('persons.kicker'), persons.map((p) => option('person', p.id, p.name, draft.personId === p.id)).join(''))
+      + section(t('filters.place'), (facets.locations || []).map((l) => option('location', l.label, `${l.label} · ${l.count}`, draft.location === l.label)).join(''))
+      + section(t('filters.source'), (facets.sources || []).map((s) => option('source', s.key, `${albumLabel(s.key)} · ${s.count}`, draft.source === s.key)).join(''))
+      + section(t('view.collections_title'), Object.keys(ALBUM_LABELS).filter((k) => k !== 'all')
+        .map((k) => option('album', k, albumLabel(k), draft.album === k)).join(''));
+  }
+
+  body.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-group]');
+    if (!button) return;
+    const { group, value } = button.dataset;
+    const on = button.classList.contains('active');
+    if (group === 'period') {
+      if (value === 'custom') { body.dataset.range = '1'; draw(); return; }
+      const [from, to] = value.split('|');
+      Object.assign(draft, on ? { dateFrom: '', dateTo: '' } : { dateFrom: from, dateTo: to });
+      delete body.dataset.range;
+    } else if (group === 'person') {
+      const person = persons.find((p) => String(p.id) === value);
+      Object.assign(draft, on ? { personId: 0, personName: '' } : { personId: person.id, personName: person.name });
+    } else {
+      draft[group] = on ? '' : value;
+    }
+    draw();
+  });
+  body.addEventListener('change', (event) => {
+    const input = event.target.closest('[data-range]');
+    if (!input) return;
+    draft[input.dataset.range === 'from' ? 'dateFrom' : 'dateTo'] = input.value;
+  });
+  draw();
+  return modal;
+}
+
+export function initGalleryFilters() {
+  const bar = document.getElementById('gallery-filterbar');
+  if (!bar || bar.dataset.bound) return;
+  bar.dataset.bound = '1';
+  bar.addEventListener('click', (event) => {
+    const type = event.target.closest('[data-media-type]');
+    if (type) { setFilters({ mediaType: type.dataset.mediaType }); return; }
+    if (event.target.closest('[data-open-filters]')) { openPanel(); return; }
+    const clear = event.target.closest('[data-clear-filter]');
+    if (clear) setFilters(CLEARS[clear.dataset.clearFilter]);
+  });
+  render();
+}

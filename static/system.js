@@ -20,14 +20,14 @@ import {
   startImport,
   updateSettings,
   escapeHtml,
-} from './api.js?v=60';
-import { confirmModal } from './ui.js?v=13';
-import { loadDevices } from './devices.js?v=10';
-import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=11';
-import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=12';
+} from './api.js?v=61';
+import { confirmModal } from './ui.js?v=14';
+import { loadDevices } from './devices.js?v=11';
+import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=12';
+import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=13';
 import { uploadFiles } from './web_upload.js?v=2';
-import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=8';
-import { loadUpdates } from './updates.js?v=8';
+import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=9';
+import { loadUpdates } from './updates.js?v=9';
 const { t, tn } = window.irisI18n;
 const label = (map, value) => (map[value] ? t(map[value]) : value);
 

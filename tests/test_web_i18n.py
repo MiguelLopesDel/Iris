@@ -283,3 +283,17 @@ def test_pages_have_no_text_outside_the_dictionaries(page):
     scan = _UnkeyedText()
     scan.feed(page.read_text(encoding="utf-8"))
     assert not scan.found, "\n".join(f"{page.name}:{line}: {text}" for line, text in scan.found)
+
+
+# Keys a script builds at run time from data rather than writing out.
+_DYNAMIC_PREFIXES = ("concepts.category_", "desktop.hours_", "lang.")
+
+
+def test_every_key_is_used(strings):
+    sources = "\n".join(p.read_text(encoding="utf-8") for p in [*PAGES, *STATIC.glob("*.js")])
+    used = set(re.findall(r"(?<![\w.])([a-z]+\.[\w.]+)(?![\w.])", sources))
+    unused = [
+        key for key in strings["pt"]
+        if _plural_base(key) not in used and not key.startswith(_DYNAMIC_PREFIXES)
+    ]
+    assert not unused, f"keys no page or script uses: {unused}"

@@ -246,7 +246,10 @@ def test_a_heart_in_the_viewer_puts_the_photo_under_favourites(server) -> None:
         sync_api.expect(heart).to_have_attribute("aria-pressed", "true")
         page.keyboard.press("Escape")
 
-        page.select_option("#filtro-media-type", "favorites")
+        # Favourites are a smart album, chosen in the Filters panel as in the app.
+        page.locator("#gallery-filterbar").get_by_role("button", name="Filtros").click()
+        page.locator(".app-modal").get_by_role("button", name="Favoritos").click()
+        page.locator(".app-modal").get_by_role("button", name="Ver resultados").click()
         sync_api.expect(tiles).to_have_count(1)
         sync_api.expect(tiles.first).to_have_attribute("title", "IMG_0029.jpg")
         browser.close()
@@ -393,4 +396,46 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         mine.get_by_text("Analisar minhas fotos com IA").click()
         sync_api.expect(mine.locator("#my-ai-status")).to_contain_text("desligada")
         assert page.request.get(base + "/api/me/ai").json()["enabled"] is False
+        browser.close()
+
+
+def test_the_gallery_filters_by_kind_and_period_and_clears(server) -> None:
+    """The chips and the Filters panel narrow the grid, as the app's do."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        tiles = page.locator("#gallery-grid .media-card")
+        sync_api.expect(tiles).to_have_count(ITEMS)
+        bar = page.locator("#gallery-filterbar")
+
+        # Every synthetic item is a photo: videos only leaves nothing.
+        bar.get_by_role("button", name="Vídeos").click()
+        sync_api.expect(tiles).to_have_count(0)
+        sync_api.expect(page.locator("#gallery-grid .empty-state")).to_be_visible()
+        bar.get_by_role("button", name="Tudo").click()
+        sync_api.expect(tiles).to_have_count(ITEMS)
+
+        # The photos are from 2023, so "this year" leaves none, and its chip undoes it.
+        bar.get_by_role("button", name="Filtros").click()
+        panel = page.locator(".app-modal")
+        panel.get_by_role("button", name="Este ano").click()
+        panel.get_by_role("button", name="Ver resultados").click()
+        sync_api.expect(tiles).to_have_count(0)
+        sync_api.expect(bar.locator(".filter-count")).to_have_text("1")
+        bar.locator("[data-clear-filter=period]").click()
+        sync_api.expect(tiles).to_have_count(ITEMS)
+        sync_api.expect(bar.locator(".filter-count")).to_have_count(0)
+        browser.close()
+
+
+def test_the_interface_follows_the_chosen_language(server) -> None:
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.evaluate("localStorage.setItem('iris-lang', 'en')")
+        page.reload()
+        page.evaluate("window.location.hash = 'gallery'")
+        sync_api.expect(page.locator("#gallery-filterbar").get_by_role("button", name="Videos")).to_be_visible()
+        sync_api.expect(page.locator("#gallery-page-info")).to_have_text(f"{ITEMS} items")
+        assert page.evaluate("document.documentElement.lang") == "en"
         browser.close()
