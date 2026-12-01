@@ -27,13 +27,13 @@ import { openDetail } from './detail.js?v=24';
 import { initCollections } from './collections.js?v=46';
 import { initConcepts } from './concepts.js?v=45';
 import { initDuplicates } from './duplicates.js?v=44';
-import { initSystem, uploadDroppedFiles } from './system.js?v=79';
+import { initSystem, uploadDroppedFiles } from './system.js?v=80';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
 import { chooseSpaceFor, initSpaces } from './spaces.js?v=15';
 import { initTrash } from './trash.js?v=12';
 import { confirmModal, toast } from './ui.js?v=14';
-import { announceUpdate } from './updates.js?v=10';
+import { announceUpdate } from './updates.js?v=11';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
