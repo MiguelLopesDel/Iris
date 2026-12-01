@@ -9,10 +9,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 from core import compute_device
-from core.backend import SearchBackend, create_backend
+from core.backend import create_backend
 from core.indexer_db import init_db
 from core.model_migration import library_model
 from core.polite import make_current_thread_polite
+from core.search_backend import SearchBackend
 from core.users_db import IrisUser, get_user_by_id
 
 logger = logging.getLogger(__name__)

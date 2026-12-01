@@ -3,8 +3,8 @@
    the server deletes the original. Restoring brings the photo back with its
    albums, description and faces. */
 
-import { escapeHtml, listTrash, restoreTrash } from './api.js?v=57';
-import { toast } from './ui.js?v=11';
+import { escapeHtml, listTrash, restoreTrash } from './api.js?v=59';
+import { toast } from './ui.js?v=12';
 
 let initialized = false;
 let cursor = null;

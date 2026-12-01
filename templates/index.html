@@ -7,7 +7,7 @@
   <title>Iris — Biblioteca visual inteligente</title>
   <script src="/static/theme.js?v=1"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=72">
+  <link rel="stylesheet" href="/static/style.css?v=85">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -120,12 +120,6 @@
         <span class="eyebrow">Seleção</span>
         <strong><span id="selection-count">0</span> itens</strong>
       </div>
-      <div class="selection-actions">
-        <button id="btn-enrich-selected" class="btn btn-subtle">Web</button>
-        <button id="btn-collection-selected" class="btn btn-subtle">Álbum</button>
-        <button id="btn-space-selected" class="btn btn-subtle" data-requires-accounts hidden>Grupo</button>
-        <button id="btn-trash-selected" class="btn btn-danger">Lixeira</button>
-      </div>
     </div>
     <p id="selection-empty">Selecione cards para organizar em lote.</p>
   </div>
@@ -187,7 +181,7 @@
       <section class="home-section">
         <div class="home-section-title"><div><h3>Organize e cuide da biblioteca</h3><p>As ferramentas avançadas aparecem somente quando você precisar.</p></div></div>
         <div class="home-task-grid">
-          <button class="home-task featured" type="button" data-go-tab="system" data-go-target="import-section"><i>+</i><span><b>Adicionar fotos e vídeos</b><small>Importe uma pasta ou envie arquivos.</small></span><em>→</em></button>
+          <button class="home-task featured" type="button" data-add-media><i>+</i><span><b>Adicionar fotos e vídeos</b><small>Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
           <button class="home-task" type="button" data-go-tab="collections"><i>◇</i><span><b>Álbuns</b><small>Separe viagens, projetos e momentos.</small></span><em>→</em></button>
           <button class="home-task" type="button" data-go-tab="persons"><i>☺</i><span><b>Pessoas</b><small>Encontre fotos por quem aparece nelas.</small></span><em>→</em></button>
           <button class="home-task" type="button" data-go-tab="duplicates"><i>✓</i><span><b>Revisar e liberar espaço</b><small>Encontre duplicatas com segurança.</small></span><em>→</em></button>
@@ -229,7 +223,7 @@
       </div>
       <div class="gallery-toolbar">
         <strong id="gallery-page-info" class="gallery-toolbar-info">—</strong>
-        <button class="btn btn-primary" type="button" data-go-tab="system" data-go-target="import-section">+ Adicionar fotos</button>
+        <button class="btn btn-primary" type="button" data-add-media>+ Adicionar fotos</button>
       </div>
 
       <details id="gallery-controls-disclosure" class="gallery-controls-disclosure">
@@ -385,7 +379,8 @@
         <button class="organize-card" type="button" data-go-tab="trash"><i>↺</i><span><b>Lixeira</b><small>Recupere o que foi apagado há pouco.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-go-tab="duplicates"><i>✓</i><span><b>Revisar duplicatas</b><small>Libere espaço sem apagar o arquivo errado.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-go-tab="concepts"><i>✦</i><span><b>Ensinar o Iris</b><small>Mostre exemplos de personagens, objetos e ideias.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="system" data-go-target="import-section"><i>+</i><span><b>Adicionar mídia</b><small>Importe e acompanhe a indexação.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-add-media><i>+</i><span><b>Adicionar mídia</b><small>Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b>Computadores</b><small>Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-go-tab="system"><i>⚙</i><span><b>Configurações e backup</b><small>Desempenho, armazenamento e proteção.</small></span><em>→</em></button>
       </div>
     </section>
@@ -471,6 +466,7 @@
           <p class="settings-nav-group">Minha conta</p>
           <a href="#my-ai" data-nav-for="my-ai">Privacidade e IA</a>
           <a href="#devices-panel" data-nav-for="devices-panel">Dispositivos</a>
+          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel">Computadores</a>
           <a href="#computer-trust" data-nav-for="computer-trust">Este computador</a>
           <a href="#appearance-card" data-nav-for="appearance-card">Aparência</a>
           <p class="settings-nav-group">Biblioteca</p>
@@ -533,6 +529,15 @@
         <p class="system-hint">Celulares e navegadores com acesso à sua conta. Desconectar encerra a sessão daquele dispositivo na hora.</p>
         <ul id="devices-list" class="devices-list"></ul>
         <button id="pairing-open" class="btn btn-primary" type="button">Conectar um celular</button>
+      </section>
+
+      <section id="desktop-folders-panel" class="detail-panel system-card" hidden>
+        <span class="eyebrow">SEUS COMPUTADORES</span>
+        <h4>Computadores</h4>
+        <p class="system-hint">O que cada computador faz pelo Iris: as pastas que ele envia sozinho, como o backup do
+          celular, e, se tiver placa de vídeo, a IA das suas fotos. Nada é apagado do computador, e nada é enviado
+          duas vezes.</p>
+        <div id="desktop-agents" class="desktop-agents"></div>
       </section>
 
       <section id="computer-trust" class="detail-panel system-card" hidden>
@@ -606,6 +611,12 @@
           <span class="eyebrow">Entrada de mídia</span>
           <h4>Importar e indexar</h4>
           <p id="private-library-health" class="system-status" hidden></p>
+          <div class="import-desktop-callout" data-requires-accounts hidden>
+            <span aria-hidden="true">💻</span>
+            <p><strong>Quer que uma pasta do computador vá sempre para o Iris?</strong>
+              Conecte o computador uma vez e o que entrar na pasta vai sozinho.</p>
+            <button class="btn btn-subtle" type="button" data-desktop-open>Conectar meu computador</button>
+          </div>
           <div class="folder-browser" data-host-import>
             <label>Pasta
               <input type="text" id="import-folder" placeholder="/caminho/da/pasta">
@@ -953,6 +964,16 @@
 <!-- Floating selection panel -->
 <div id="floating-panel" style="display:none;">
   <div id="floating-thumbs"></div>
+  <!-- Here, not in the sidebar: the sidebar is a drawer off screen, so the
+       actions for the selection were out of reach. -->
+  <div class="selection-actions" role="toolbar" aria-label="Ações da seleção">
+    <button id="btn-enrich-selected" class="btn btn-subtle">Web</button>
+    <button id="btn-collection-selected" class="btn btn-subtle">Álbum</button>
+    <button id="btn-space-selected" class="btn btn-subtle" data-requires-accounts hidden>Grupo</button>
+    <button id="btn-person-selected" class="btn btn-subtle" title="Marcar quem aparece nestas fotos">Pessoa</button>
+    <button id="btn-not-person-selected" class="btn btn-subtle" hidden>Não é esta pessoa</button>
+    <button id="btn-trash-selected" class="btn btn-danger">Lixeira</button>
+  </div>
   <button id="floating-badge" onclick="document.getElementById('floating-panel').classList.toggle('open')">
     <span id="floating-count">0 selecionados</span><b aria-hidden="true">⌃</b>
   </button>
@@ -1042,7 +1063,7 @@
 
 <div id="toast-container"></div>
 
-<script type="module" src="/static/app.js?v=98"></script>
+<script type="module" src="/static/app.js?v=115"></script>
 
 </body>
 </html>

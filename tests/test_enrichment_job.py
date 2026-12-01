@@ -1,6 +1,6 @@
 """Deterministic tests for the web-enrichment job orchestration.
 
-These cover the branching logic in ``server._run_web_enrichment_job`` (cache
+These cover the branching logic in ``enrichment._run_web_enrichment_job`` (cache
 skip, reuse-sources/re-distill, fresh Lens search, error handling) with a fake
 service -- no network and no browser. If these pass, the job wiring works.
 """
@@ -14,7 +14,6 @@ from types import SimpleNamespace
 import pytest
 from conftest import make_enrichment_conn
 
-import server
 from core.web_enrichment import (
     EnrichmentSuggestion,
     WebSource,
@@ -22,6 +21,8 @@ from core.web_enrichment import (
     insert_suggestion,
     list_suggestions,
 )
+from routers import enrichment
+from routers.enrichment import EnrichmentRouteOperations
 
 
 class _FakeService:
@@ -52,14 +53,14 @@ def wired(monkeypatch):
     real_file.close()
     service = _FakeService()
 
-    monkeypatch.setattr(server, "_backend_connection", lambda *a, **k: conn)
-    monkeypatch.setattr(server, "_create_web_enrichment_service", lambda *a, **k: service)
-    monkeypatch.setattr(
-        server,
-        "_record_for_db_id",
-        lambda db_id: SimpleNamespace(arquivo="x.jpg", resolved_path=real_file.name),
+    monkeypatch.setattr(enrichment, "_create_web_enrichment_service", lambda *a, **k: service)
+    ops = EnrichmentRouteOperations(
+        backend_connection=lambda *a, **k: conn,
+        multiuser_enabled=lambda: False,
+        record_for_db_id=lambda db_id: SimpleNamespace(arquivo="x.jpg", resolved_path=real_file.name),
+        refresh_backend_metadata=lambda: None,
     )
-    yield SimpleNamespace(conn=conn, service=service)
+    yield SimpleNamespace(conn=conn, service=service, ops=ops)
     os.unlink(real_file.name)
 
 
@@ -79,7 +80,7 @@ def test_job_skips_cached_when_not_forced(wired) -> None:
     _seed_suggestion(wired.conn, with_sources=True)
     job_id = create_job(wired.conn, [1])
 
-    server._run_web_enrichment_job(job_id, [1], force=False)
+    enrichment._run_web_enrichment_job(wired.ops, job_id, [1], force=False)
 
     assert wired.service.calls == []  # neither Lens nor AI ran
 
@@ -88,7 +89,7 @@ def test_job_reuses_sources_on_force_without_research(wired) -> None:
     _seed_suggestion(wired.conn, with_sources=True)
     job_id = create_job(wired.conn, [1])
 
-    server._run_web_enrichment_job(job_id, [1], force=True, research=False)
+    enrichment._run_web_enrichment_job(wired.ops, job_id, [1], force=True, research=False)
 
     # Re-distilled the cached source; never re-opened Lens.
     assert wired.service.calls == [("redistill", 1)]
@@ -100,7 +101,7 @@ def test_job_does_fresh_lens_search_when_research(wired) -> None:
     _seed_suggestion(wired.conn, with_sources=True)
     job_id = create_job(wired.conn, [1])
 
-    server._run_web_enrichment_job(job_id, [1], force=True, research=True)
+    enrichment._run_web_enrichment_job(wired.ops, job_id, [1], force=True, research=True)
 
     assert wired.service.calls[0][0] == "enrich_path"  # fresh Lens, not redistill
 
@@ -108,7 +109,7 @@ def test_job_does_fresh_lens_search_when_research(wired) -> None:
 def test_job_first_time_runs_lens(wired) -> None:
     job_id = create_job(wired.conn, [1])  # no prior suggestion/sources
 
-    server._run_web_enrichment_job(job_id, [1], force=False)
+    enrichment._run_web_enrichment_job(wired.ops, job_id, [1], force=False)
 
     assert len(wired.service.calls) == 1
     assert wired.service.calls[0][0] == "enrich_path"
@@ -121,7 +122,7 @@ def test_job_records_error_suggestion_on_failure(wired, monkeypatch) -> None:
     wired.service.enrich_path = boom  # type: ignore[method-assign]
     job_id = create_job(wired.conn, [1])
 
-    server._run_web_enrichment_job(job_id, [1], force=False)
+    enrichment._run_web_enrichment_job(wired.ops, job_id, [1], force=False)
 
     suggestion = list_suggestions(wired.conn, "pending")[0]
     assert "falha simulada" in suggestion["error_message"]

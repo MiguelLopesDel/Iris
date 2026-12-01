@@ -7,7 +7,10 @@
 
 import {
   addSpaceItem,
+  addPersonMedia,
   assignFacePerson,
+  rejectFace,
+  removePersonMedia,
   escapeHtml,
   faceThumbUrl,
   getRecordFaces,
@@ -18,9 +21,9 @@ import {
   redoMyItem,
   setFavorite,
   trashRecords,
-} from './api.js?v=57';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=11';
-import { pickPersonModal } from './persons.js?v=15';
+} from './api.js?v=59';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=12';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=17';
 
 const modal = document.getElementById('detail-modal');
 const stageMedia = document.getElementById('detail-media');
@@ -74,7 +77,7 @@ function nav(delta) {
 // ── Stage ──────────────────────────────────────────────────────────────────
 
 function teardownVideo() {
-  const video = stageMedia.querySelector('video');
+  const video = stageMedia.querySelector('video, audio');
   if (video) {
     video.pause();
     video.removeAttribute('src');
@@ -101,6 +104,25 @@ function renderStage(r) {
     video.playsInline = true;
     video.src = mediaUrl(r.resolved_path);
     stageMedia.appendChild(video);
+    return;
+  }
+  if (r.media_type === 'audio' && hasFile(r)) {
+    // An audio has no picture: a note and the player, not a broken image.
+    const card = document.createElement('div');
+    card.className = 'detail-audio';
+    const icon = document.createElement('span');
+    icon.className = 'detail-audio-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = '♪';
+    const name = document.createElement('p');
+    name.className = 'detail-audio-name';
+    name.textContent = r.arquivo || '';
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    audio.preload = 'metadata';
+    audio.src = mediaUrl(r.resolved_path);
+    card.append(icon, name, audio);
+    stageMedia.appendChild(card);
     return;
   }
   const img = document.createElement('img');
@@ -192,7 +214,7 @@ function formatWhen(date) {
 
 function renderAside(r, token) {
   const sizeKb = r.file_size != null ? `${Math.round(r.file_size / 1024)} KB` : '';
-  const typeLabel = r.media_type === 'video' ? 'Vídeo' : 'Imagem';
+  const typeLabel = { video: 'Vídeo', audio: 'Áudio' }[r.media_type] || 'Imagem';
   const metaBits = [r.arquivo, typeLabel, sizeKb].filter(Boolean).join(' · ');
   const fallbackWhen = r.file_mtime ? formatWhen(new Date(r.file_mtime * 1000)) : '';
 
@@ -217,7 +239,8 @@ function renderAside(r, token) {
       ${hasFile(r) ? '<button class="btn btn-subtle" type="button" data-detail-action="rename">Renomear</button>' : ''}
       ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="space">Adicionar a um grupo</button>' : ''}
       ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="redo" title="A IA analisa esta foto de novo: descrição, texto e rostos. Os nomes das pessoas ficam.">Analisar de novo</button>' : ''}
-      <button class="btn btn-subtle" type="button" data-detail-action="similar">Fotos parecidas</button>
+      ${r.media_type !== 'audio' && window.__irisCapabilities?.image_search !== false
+        ? '<button class="btn btn-subtle" type="button" data-detail-action="similar">Fotos parecidas</button>' : ''}
       ${hasFile(r) && canOpenHostFolder() ? `<button class="btn btn-subtle" data-open-folder="${escapeHtml(r.resolved_path)}">Abrir pasta</button>` : ''}
       ${r.db_id ? '<button class="btn btn-subtle btn-danger" type="button" data-detail-action="trash">Mover para a lixeira</button>' : ''}
     </div>
@@ -467,24 +490,26 @@ async function loadFaces(r, token) {
   }
   if (token !== state.token) return;
 
-  if (!faces.length) {
-    container.innerHTML = '<span class="detail-empty">Nenhum rosto detectado.</span>';
-    return;
-  }
-
   const personNames = new Map((r.persons || []).map((p) => [p.id, p.name]));
   container.innerHTML = '';
+  if (!faces.length) {
+    container.insertAdjacentHTML('beforeend', '<span class="detail-empty">Nenhum rosto detectado.</span>');
+  }
   for (const face of faces) {
     const item = document.createElement('div');
     item.className = 'detail-face';
     const name = face.person_id != null ? (personNames.get(face.person_id) || '') : '';
+    const confirmed = face.confirmed
+      ? ' <span class="detail-face-confirmed" title="Você confirmou: a IA não muda este rosto de pessoa">✓</span>'
+      : '';
     item.innerHTML = `
       <img src="${escapeHtml(faceThumbUrl(face.id))}" alt="rosto">
       <div class="detail-face-info">
-        <span class="detail-face-name">${name ? escapeHtml(name) : '<em>Sem nome</em>'}</span>
+        <span class="detail-face-name">${name ? escapeHtml(name) : (face.person_id != null ? '<em>Sem nome</em>' : '<em>Ninguém</em>')}${confirmed}</span>
         <span class="detail-face-actions">
           <button class="btn-link" data-face-action="search">Buscar mídias</button>
-          <button class="btn-link" data-face-action="assign">${face.person_id != null ? 'Reatribuir' : 'Atribuir a pessoa'}</button>
+          <button class="btn-link" data-face-action="assign">${face.person_id != null ? 'É outra pessoa' : 'Atribuir a pessoa'}</button>
+          ${face.person_id != null ? `<button class="btn-link" data-face-action="reject">Não é ${name ? escapeHtml(name) : 'essa pessoa'}</button>` : ''}
         </span>
       </div>`;
     item.querySelector('[data-face-action="search"]').addEventListener('click', () => {
@@ -496,8 +521,75 @@ async function loadFaces(r, token) {
       }
     });
     item.querySelector('[data-face-action="assign"]').addEventListener('click', () => assignFace(r, face));
+    item.querySelector('[data-face-action="reject"]')?.addEventListener('click', async () => {
+      try {
+        await rejectFace(face.id);
+        toast(`Anotado: não é ${name || 'essa pessoa'}. A IA não volta a juntar este rosto a ela.`, 'success');
+        await refreshAside(r);
+      } catch (err) {
+        toast('Erro: ' + err.message, 'error');
+      }
+    });
     container.appendChild(item);
   }
+
+  // People marked by hand, where no face of theirs was detected.
+  for (const person of (r.persons || []).filter((p) => p.marked)) {
+    const item = document.createElement('div');
+    item.className = 'detail-face detail-face-marked';
+    item.innerHTML = `
+      <span class="detail-face-mark" aria-hidden="true">☺</span>
+      <div class="detail-face-info">
+        <span class="detail-face-name">${person.name ? escapeHtml(person.name) : '<em>Sem nome</em>'}
+          <small>marcada por você</small></span>
+        <span class="detail-face-actions">
+          <button class="btn-link" data-face-action="search">Buscar mídias</button>
+          <button class="btn-link" data-face-action="unmark">Tirar marcação</button>
+        </span>
+      </div>`;
+    item.querySelector('[data-face-action="search"]').addEventListener('click', () => {
+      closeDetail();
+      window.dispatchEvent(new CustomEvent('iris:person', { detail: { personId: person.id } }));
+    });
+    item.querySelector('[data-face-action="unmark"]').addEventListener('click', async () => {
+      try {
+        await removePersonMedia(person.id, [r.db_id]);
+        await refreshAside(r);
+      } catch (err) {
+        toast('Erro: ' + err.message, 'error');
+      }
+    });
+    container.appendChild(item);
+  }
+
+  if (r.db_id) {
+    const mark = document.createElement('button');
+    mark.className = 'btn btn-subtle detail-mark-person';
+    mark.type = 'button';
+    mark.textContent = '+ Marcar pessoa';
+    mark.title = 'Para quem aparece aqui mas a IA não achou o rosto (de lado, de longe, de costas)';
+    mark.addEventListener('click', async () => {
+      try {
+        const personId = await choosePersonToMark();
+        if (personId == null) return;
+        await addPersonMedia(personId, [r.db_id]);
+        toast('Pessoa marcada nesta foto.', 'success');
+        await refreshAside(r);
+      } catch (err) {
+        toast('Erro: ' + err.message, 'error');
+      }
+    });
+    container.appendChild(mark);
+  }
+}
+
+// Reads the item again so names and people reflect a change made here.
+async function refreshAside(r) {
+  const res = await fetch('/api/records/' + r.index);
+  if (!res.ok) return;
+  const fresh = await res.json();
+  state.records[state.pos] = Object.assign({}, state.records[state.pos], fresh);
+  renderAside(fresh, state.token);
 }
 
 async function assignFace(r, face) {
@@ -518,13 +610,7 @@ async function assignFace(r, face) {
   try {
     await assignFacePerson(face.id, choice.createName ? { name: choice.createName } : { personId: choice.personId });
     toast(choice.createName ? `Pessoa criada: ${choice.createName}` : 'Rosto atribuído', 'success');
-    // Refresh the aside so names/chips reflect the change.
-    const res = await fetch('/api/records/' + r.index);
-    if (res.ok) {
-      const fresh = await res.json();
-      state.records[state.pos] = Object.assign({}, state.records[state.pos], fresh);
-      renderAside(fresh, state.token);
-    }
+    await refreshAside(r);
   } catch (err) {
     toast('Erro ao atribuir: ' + err.message, 'error');
   }

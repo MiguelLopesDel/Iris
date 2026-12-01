@@ -86,6 +86,20 @@ with TestClient(server.app) as phone, TestClient(server.app) as browser:
     assert phone.post("/api/sync/known", json={"hashes": []}).status_code == 400
     with TestClient(server.app) as stranger:
         assert stranger.post("/api/sync/known", json={"sha256": [digest]}).status_code == 401
+
+    # Sizes: only a file of a size the library holds can be known, so only those need hashing.
+    sized = phone.post("/api/sync/known-sizes", json={"sizes": [len(body), len(body) + 1, -3, "9", True]})
+    assert sized.status_code == 200, sized.text
+    assert sized.json() == {"known": [len(body)], "complete": True}
+    assert phone.post("/api/sync/known-sizes", json={"sizes": [1] * 20001}).status_code == 400
+    assert phone.post("/api/sync/known-sizes", json={"hashes": []}).status_code == 400
+    # Content with a hash but no recorded size: nothing can be ruled out by size.
+    import sqlite3
+    with sqlite3.connect(data / "users" / "1" / "iris.db") as conn:
+        conn.execute("UPDATE memes SET file_size = 0")
+    assert phone.post("/api/sync/known-sizes", json={"sizes": [len(body)]}).json() == {"known": [], "complete": False}
+    with TestClient(server.app) as stranger:
+        assert stranger.post("/api/sync/known-sizes", json={"sizes": [1]}).status_code == 401
 print("ok")
 '''
     env = dict(

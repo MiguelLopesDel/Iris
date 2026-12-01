@@ -166,3 +166,220 @@ def test_the_refresh_token_is_kept_only_readable_by_this_user(server, desktop):
     mode = (iris_sync.config_dir() / "config.json").stat().st_mode & 0o777
 
     assert mode == 0o600
+
+
+def _browser(base: str):
+    """A signed-in web page of the same account (session cookie)."""
+    import http.cookiejar
+    import json
+    import urllib.error
+    import urllib.parse
+
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    login = urllib.parse.urlencode({"username": "ana", "password": PASSWORD}).encode()
+    opener.open(base + "/api/auth/login", data=login, timeout=10)
+
+    def call(method: str, path: str, body=None, raw: bool = False):
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(base + path, data=data, method=method,
+                                         headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with opener.open(request, timeout=10) as response:
+                return response.status, (response.read().decode() if raw else json.load(response))
+        except urllib.error.HTTPError as exc:
+            return exc.code, {}
+
+    return call
+
+
+def test_folders_are_chosen_and_watched_from_the_web(server, desktop):
+    import threading
+
+    base, _data = server
+    _photo(desktop / "Viagem" / "IMG_0001.jpg", (10, 20, 30))
+    (desktop / "Viagem" / "som.mp3").write_bytes(b"ID3")  # audio counts as media too
+    config = iris_sync.login(base, "ana", PASSWORD, "Notebook da sala")
+    config.folders = [str(desktop)]  # chosen here first, with `iris-sync add`
+    config.save()
+    status, wake = iris_sync.Status(), threading.Event()
+    control = iris_sync.Control(config, status, wake, log=lambda _m: None)
+    web = _browser(base)
+
+    # The computer checks in: the web sees it online, with the folder it already had.
+    status.update(state="syncing", done=3, total=10, current="IMG_0001.jpg")
+    assert control.check_in() is False
+    code, body = web("GET", "/api/sync/desktop/agents")
+    [agent] = body["agents"]
+    assert (agent["name"], agent["online"], agent["folders"]) == ("Notebook da sala", True, [str(desktop)])
+    assert agent["status"]["done"] == 3 and agent["roots"]
+
+    # Browsing: the web asks for a folder, the computer answers on its next check-ins.
+    code, asked = web("POST", f"/api/sync/desktop/agents/{agent['device_id']}/browse", {"path": str(desktop)})
+    assert code == 200
+    assert web("GET", f"/api/sync/desktop/agents/{agent['device_id']}/browse/{asked['request_id']}")[1] == {"state": "pending"}
+    assert control.check_in() is True   # listed; sends it at once
+    control.check_in()
+    code, listing = web("GET", f"/api/sync/desktop/agents/{agent['device_id']}/browse/{asked['request_id']}")
+    assert listing["state"] == "done" and listing["path"] == str(desktop)
+    assert listing["entries"] == [{"name": "Viagem", "path": str(desktop / "Viagem"), "media": 2}]
+
+    # Choosing folders on the web reaches the computer and wakes its sync.
+    chosen = [str(desktop / "Viagem")]
+    assert web("PUT", f"/api/sync/desktop/agents/{agent['device_id']}/folders", {"folders": chosen})[0] == 200
+    control.check_in()
+    assert iris_sync.Config.load().folders == chosen and wake.is_set()
+
+    # Only the computer itself checks in; other accounts' or unknown computers are not found.
+    assert web("POST", "/api/sync/desktop/check-in", {})[0] == 403
+    assert web("PUT", "/api/sync/desktop/agents/nope/folders", {"folders": []})[0] == 404
+    assert web("PUT", f"/api/sync/desktop/agents/{agent['device_id']}/folders", {"folders": "x"})[0] == 400
+
+
+def test_the_listing_skips_hidden_and_system_folders(tmp_path):
+    (tmp_path / ".cache").mkdir()
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "Fotos").mkdir()
+    _photo(tmp_path / "Fotos" / "a.jpg", (1, 2, 3))
+    listing = iris_sync.list_folder(str(tmp_path))
+    assert [e["name"] for e in listing["entries"]] == ["Fotos"]
+    assert listing["parent"] == str(tmp_path.parent)
+    assert iris_sync.list_folder(str(tmp_path / "nada"))["error"]
+    home = iris_sync.list_folder("")["entries"][0]
+    assert (home["path"], home["name"], home["home"]) == (str(Path.home()), "Sua pasta pessoal", True)
+
+
+def _installer(web, os_name: str, base: str) -> str:
+    status, text = web("POST", "/api/sync/desktop/installer", {"os": os_name, "server": base}, raw=True)
+    assert status == 200
+    return text
+
+
+def test_an_installer_signs_the_computer_in_once_without_a_password(server, desktop):
+    import base64
+    import re
+
+    base, _data = server
+    web = _browser(base)
+    linux = _installer(web, "linux", base)
+    windows = _installer(web, "windows", base)
+
+    # iris-sync travels inside, whole: nothing else to download on the computer.
+    payload = linux.split(f"\n{'__IRIS_SYNC_BASE64__'}\n", 1)[1]
+    assert base64.b64decode("".join(payload.split())) == (ROOT / "desktop" / "iris_sync.py").read_bytes()
+    marker = windows.rindex("__IRIS_SYNC_BASE64__")
+    assert base64.b64decode("".join(windows[marker + 20:].split())) == (ROOT / "desktop" / "iris_sync.py").read_bytes()
+    assert "\r\n" in windows and "winget install" in windows
+
+    code = re.search(r"IRIS_CODE='([^']+)'", linux).group(1)
+    config = iris_sync.setup(base, code, "", "Notebook da cozinha")
+    assert config.device_id and config.refresh_token
+    status, body = web("GET", "/api/sync/desktop/agents")
+    assert [a["name"] for a in body["agents"]] == ["Notebook da cozinha"]
+
+    # The code works once; a made-up one never.
+    with pytest.raises(iris_sync.SyncError, match="vencido"):
+        iris_sync.setup(base, code, "", "Outro")
+    with pytest.raises(iris_sync.SyncError):
+        iris_sync.setup(base, "made-up", "", "Outro")
+    # Nothing but a plain address goes into the script.
+    assert web("POST", "/api/sync/desktop/installer", {"os": "linux", "server": "http://x'; rm -rf ~"})[0] == 400
+    assert web("POST", "/api/sync/desktop/installer", {"os": "mac", "server": base})[0] == 400
+
+
+def test_the_folder_can_be_chosen_in_the_computers_own_window(server, desktop, monkeypatch):
+    import threading
+
+    base, _data = server
+    chosen = desktop / "Viagem"
+    shown = threading.Event()
+
+    def window():
+        shown.set()
+        return {"path": str(chosen), "entries": [], "error": ""}
+
+    monkeypatch.setattr(iris_sync, "native_picker_available", lambda: True)
+    monkeypatch.setattr(iris_sync, "pick_folder_natively", window)
+    config = iris_sync.login(base, "ana", PASSWORD, "PC da sala")
+    control = iris_sync.Control(config, iris_sync.Status(), threading.Event(), log=lambda _m: None)
+    web = _browser(base)
+    control.check_in()
+    [agent] = web("GET", "/api/sync/desktop/agents")[1]["agents"]
+    assert agent["status"]["native_picker"] is True
+
+    # The web asks for the window; the computer opens it while it keeps checking in.
+    asked = web("POST", f"/api/sync/desktop/agents/{agent['device_id']}/browse", {"path": "::pick::"})[1]
+    assert control.check_in() is False
+    assert shown.wait(5)
+    for _ in range(50):
+        if control._answer is not None:
+            break
+        time.sleep(0.05)
+    control.check_in()  # the same request again does not open a second window
+    result = web("GET", f"/api/sync/desktop/agents/{agent['device_id']}/browse/{asked['request_id']}")[1]
+    assert (result["state"], result["path"], result["error"]) == ("done", str(chosen), "")
+
+
+def test_one_card_per_computer_with_its_sync_and_its_ai_worker(server, desktop):
+    base, _data = server
+
+    class WorkerConfig(iris_sync.Config):
+        APP = "iris-ai-worker-test"
+
+    sync = iris_sync.login(base, "ana", PASSWORD, "PC do escritório")
+    worker = iris_sync.login(base, "ana", PASSWORD, "PC do escritório (IA)",
+                             config_class=WorkerConfig, platform="ai-worker")
+    web = _browser(base)
+    machine = iris_sync.machine_id()
+    for config, status in ((sync, {"state": "idle"}), (worker, {"state": "working", "done": 7, "queue": 30})):
+        code, _ = iris_sync.Client(config).request("POST", "/api/sync/desktop/check-in", json_body={
+            "machine": machine, "utc_offset": -180, "os": "linux", "status": status,
+        })
+        assert code == 200
+
+    [computer] = web("GET", "/api/sync/desktop/computers")[1]["computers"]
+    assert computer["name"] == "PC do escritório" and computer["online"]
+    assert computer["sync"]["device_id"] == sync.device_id
+    ai = computer["ai"]
+    assert (ai["device_id"], ai["status"]["done"], ai["paused"], ai["hours"]) == (worker.device_id, 7, False, "")
+
+    # Pause and hours are set from the web, on the worker only.
+    assert web("PUT", f"/api/sync/desktop/ai/{worker.device_id}", {"paused": True, "hours": "night"})[0] == 200
+    [computer] = web("GET", "/api/sync/desktop/computers")[1]["computers"]
+    assert (computer["ai"]["paused"], computer["ai"]["hours"]) == (True, "night")
+    assert web("PUT", f"/api/sync/desktop/ai/{worker.device_id}", {"hours": "sometimes"})[0] == 400
+    assert web("PUT", f"/api/sync/desktop/ai/{sync.device_id}", {"paused": True})[0] == 404
+
+
+def test_only_at_night_follows_the_computers_clock(tmp_path):
+    import datetime as dt
+
+    from core import desktop_agents
+
+    db = tmp_path / "users.db"
+    desktop_agents.set_ai_hours(db, 1, "worker-1", "night")
+    with desktop_agents._connect(db) as conn:
+        conn.execute("UPDATE desktop_agents SET utc_offset = -180 WHERE device_id = 'worker-1'")
+    at = lambda hour: dt.datetime(2026, 11, 30, hour, 0, tzinfo=dt.UTC)  # noqa: E731
+    # 23h UTC is 20h on a computer at UTC-3: evening, not night yet.
+    assert desktop_agents.outside_hours(db, "worker-1", at(23)) is True
+    assert desktop_agents.outside_hours(db, "worker-1", at(2)) is False    # 23h there
+    assert desktop_agents.outside_hours(db, "worker-1", at(9)) is False    # 6h there
+    assert desktop_agents.outside_hours(db, "worker-1", at(11)) is True    # 8h there
+    assert desktop_agents.outside_hours(db, "someone-else", at(12)) is False
+
+
+def test_an_older_iris_sync_updates_itself_from_the_server(server, desktop, tmp_path, monkeypatch):
+    base, _data = server
+    config = iris_sync.login(base, "ana", PASSWORD, "PC antigo")
+    installed = tmp_path / "installed" / "iris_sync.py"
+    installed.parent.mkdir()
+    installed.write_text('VERSION = "0.0.1"\nprint("old")\n', encoding="utf-8")
+    client = iris_sync.Client(config)
+
+    # The same version as the server's: nothing to do.
+    assert iris_sync.self_update(client, script=installed, log=lambda _m: None) is False
+    # An older one gets the server's copy, whole, in place.
+    monkeypatch.setattr(iris_sync, "VERSION", "0.0.1")
+    assert iris_sync.self_update(client, script=installed, log=lambda _m: None) is True
+    assert installed.read_bytes() == (ROOT / "desktop" / "iris_sync.py").read_bytes()
+    assert not installed.with_name("iris_sync.py.new").exists()

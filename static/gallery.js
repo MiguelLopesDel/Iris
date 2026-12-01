@@ -2,8 +2,8 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchFavorites, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=57';
-import { openDetail } from './detail.js?v=19';
+import { debounce, escapeHtml, fetchFavorites, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=59';
+import { openDetail } from './detail.js?v=22';
 
 // ── Module state ──────────────────────────────────────────────────────────
 // One batch per request; the server pages, the page scrolls.
@@ -315,13 +315,25 @@ function renderCard(record) {
   const thumb = record.thumbnail_url || '';
   const name = escapeHtml(record.arquivo || '');
   const isVideo = record.media_type === 'video';
+  const isAudio = record.media_type === 'audio';
   const score = record.score != null
     ? `<span class="score-badge">${Number(record.score).toFixed(3)}</span>`
     : '';
   const picture = thumb
     ? `<img src="${thumb}" loading="lazy" alt="${name}" data-open-detail="${record.index}">`
     : `<button class="tile-missing" type="button" data-action="detail" data-index="${record.index}"
-         aria-label="Abrir ${name}"><span aria-hidden="true">${isVideo ? '🎬' : '🖼️'}</span></button>`;
+         aria-label="Abrir ${name}"><span aria-hidden="true">${isVideo ? '🎬' : isAudio ? '🎵' : '🖼️'}</span></button>`;
+  // An audio has no picture to compare; without the server's AI these
+  // shortcuts are hidden by CSS (see applyCapabilities), as cards may render
+  // before the capabilities arrive.
+  const similarAction = !isAudio
+    ? `<button class="tile-action" type="button" data-action="similar" data-index="${record.index}"
+                title="Fotos parecidas" aria-label="Fotos parecidas com ${name}">≈</button>`
+    : '';
+  const faceAction = !isAudio
+    ? `<button class="tile-action" type="button" data-action="face" data-index="${record.index}"
+                title="Fotos com esta pessoa" aria-label="Fotos com a pessoa de ${name}">☺</button>`
+    : '';
   const video = isVideo
     ? `<button class="play-overlay" type="button" data-index="${record.index}" aria-label="Reproduzir ${name}">▶</button>`
     : '';
@@ -334,15 +346,11 @@ function renderCard(record) {
       <input type="checkbox" class="media-checkbox" id="sel_${record.index}" data-index="${record.index}"
              aria-label="Selecionar ${name}" ${sel}>
       <div class="tile-actions">
-        <button class="tile-action" type="button" data-action="similar" data-index="${record.index}"
-                title="Fotos parecidas" aria-label="Fotos parecidas com ${name}">≈</button>
-        <button class="tile-action" type="button" data-action="face" data-index="${record.index}"
-                title="Fotos com esta pessoa" aria-label="Fotos com a pessoa de ${name}">☺</button>
+        ${similarAction}${faceAction}
       </div>
     </div>
   </div>`;
 }
-
 function gallerySearchOptions() {
   const mode = document.getElementById('search-mode')?.value || 'hybrid';
   let balance = 0.5;
@@ -473,6 +481,7 @@ export async function runGalleryPerson(personId) {
   grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Carregando mídias da pessoa...</p>';
   try {
     const data = await getPersonMedia(personId);
+    setPersonView({ id: personId, name: data.person_name || '' });
     document.getElementById('gallery-page-info').textContent = `${data.total} dessa pessoa`;
     setGalleryContext(`Pessoa: <strong>${escapeHtml(data.person_name || 'Sem nome')}</strong> · ${data.total} mídia(s)`);
     renderGrid(data.results);
@@ -547,6 +556,7 @@ function setBrowseControlsDisabled(disabled) {
 
 function enterSearchMode() {
   searchActive = true;
+  setPersonView(null);
   browseToken++;  // a batch still in flight belongs to the listing, not the results
   setSentinel('');
   document.getElementById('gallery-clear-search').hidden = false;
@@ -566,6 +576,13 @@ function setGalleryContext(html) {
 function clearGalleryContext() {
   const bar = document.getElementById('gallery-context');
   if (bar) bar.hidden = true;
+  setPersonView(null);
+}
+
+// The person whose media the grid shows, so the selection can say "not this person".
+function setPersonView(person) {
+  window.__irisPersonView = person;
+  window.dispatchEvent(new CustomEvent('iris:person-view', { detail: person }));
 }
 
 function resetGallerySearchState() {

@@ -242,6 +242,12 @@ interface IrisApiService {
         @Body request: com.iris.app.data.model.KnownHashesRequest
     ): com.iris.app.data.model.KnownHashesResponse
 
+    /** Which of these file sizes some content of the library has; a file of another size cannot be known. */
+    @POST("api/sync/known-sizes")
+    suspend fun knownSizes(
+        @Body request: com.iris.app.data.model.KnownSizesRequest
+    ): com.iris.app.data.model.KnownSizesResponse
+
     @FormUrlEncoded
     @POST("api/trash")
     suspend fun moveToTrash(
@@ -290,7 +296,59 @@ interface IrisApiService {
     ): SearchResponse
 
     @GET("api/persons")
-    suspend fun getPersons(): PersonsResponse
+    suspend fun getPersons(
+        @Query("include_single") includeSingle: Boolean = false
+    ): PersonsResponse
+
+    @FormUrlEncoded
+    @POST("api/persons")
+    suspend fun createPerson(@Field("name") name: String): com.iris.app.data.model.PersonChangeResponse
+
+    @FormUrlEncoded
+    @POST("api/persons/{person_id}/rename")
+    suspend fun renamePerson(
+        @Path("person_id") personId: Int,
+        @Field("name") name: String
+    ): com.iris.app.data.model.PersonChangeResponse
+
+    @FormUrlEncoded
+    @POST("api/persons/merge")
+    suspend fun mergePersons(
+        @Field("source_id") sourceId: Int,
+        @Field("target_id") targetId: Int
+    ): com.iris.app.data.model.PersonChangeResponse
+
+    @POST("api/persons/{person_id}/delete")
+    suspend fun deletePerson(@Path("person_id") personId: Int): com.iris.app.data.model.PersonChangeResponse
+
+    @GET("api/records/{idx}/faces")
+    suspend fun getRecordFaces(@Path("idx") idx: Int): com.iris.app.data.model.RecordFacesResponse
+
+    /** Puts a face on a person by hand; grouping never moves it again. */
+    @FormUrlEncoded
+    @POST("api/faces/{face_id}/person")
+    suspend fun assignFace(
+        @Path("face_id") faceId: Int,
+        @Field("person_id") personId: Int
+    ): com.iris.app.data.model.PersonChangeResponse
+
+    /** "Not this person": grouping never puts this face back on them. */
+    @POST("api/faces/{face_id}/reject")
+    suspend fun rejectFace(@Path("face_id") faceId: Int): com.iris.app.data.model.PersonChangeResponse
+
+    /** Marks a person on media by hand, also where no face of theirs was found. */
+    @POST("api/persons/{person_id}/media/add")
+    suspend fun addPersonMedia(
+        @Path("person_id") personId: Int,
+        @Body request: com.iris.app.data.model.PersonMediaIdsRequest
+    ): com.iris.app.data.model.PersonChangeResponse
+
+    /** "Not this person" for whole media: faces refused, marks removed. */
+    @POST("api/persons/{person_id}/media/remove")
+    suspend fun removePersonMedia(
+        @Path("person_id") personId: Int,
+        @Body request: com.iris.app.data.model.PersonMediaIdsRequest
+    ): com.iris.app.data.model.PersonChangeResponse
 
     @GET("api/persons/{person_id}/media")
     suspend fun getPersonMedia(

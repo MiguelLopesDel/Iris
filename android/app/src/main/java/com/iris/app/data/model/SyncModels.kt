@@ -271,3 +271,16 @@ data class KnownHashesRequest(
 data class KnownHashesResponse(
     @SerialName("known") val known: List<String> = emptyList()
 )
+
+/** Asks which file sizes the library holds, to hash only files that may be there. */
+@Serializable
+data class KnownSizesRequest(
+    @SerialName("sizes") val sizes: List<Long>
+)
+
+@Serializable
+data class KnownSizesResponse(
+    @SerialName("known") val known: List<Long> = emptyList(),
+    /** False while some content has no recorded size: then no file can be ruled out. */
+    @SerialName("complete") val complete: Boolean = false
+)

@@ -2,9 +2,9 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=57';
-import { openDetail } from './detail.js?v=19';
-import { confirmModal, promptModal, toast } from './ui.js?v=11';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=59';
+import { openDetail } from './detail.js?v=22';
+import { confirmModal, promptModal, toast } from './ui.js?v=12';
 
 let openAlbum = null;  // { id, name, records } while an album is open
 
@@ -78,7 +78,7 @@ function renderAlbum() {
       <div class="media-card-img">
         ${r.thumbnail_url
           ? `<img src="${escapeHtml(r.thumbnail_url)}" alt="${escapeHtml(r.arquivo || '')}" loading="lazy" data-album-open="${pos}">`
-          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="Abrir ${escapeHtml(r.arquivo || '')}"><span aria-hidden="true">${r.media_type === 'video' ? '🎬' : '🖼️'}</span></button>`}
+          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="Abrir ${escapeHtml(r.arquivo || '')}"><span aria-hidden="true">${{ video: '🎬', audio: '🎵' }[r.media_type] || '🖼️'}</span></button>`}
         <div class="tile-actions">
           <button class="tile-action" type="button" data-album-remove="${r.db_id}"
                   title="Tirar do álbum" aria-label="Tirar ${escapeHtml(r.arquivo || '')} do álbum">✕</button>

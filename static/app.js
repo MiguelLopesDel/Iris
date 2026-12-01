@@ -18,19 +18,21 @@ import {
   listTrash,
   openFolder,
   rejectEnrichmentSuggestion,
+  addPersonMedia,
+  removePersonMedia,
   trashRecords
-} from './api.js?v=57';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=56';
-import { openDetail } from './detail.js?v=19';
-import { initCollections } from './collections.js?v=42';
-import { initConcepts } from './concepts.js?v=42';
-import { initDuplicates } from './duplicates.js?v=41';
-import { initSystem, uploadDroppedFiles } from './system.js?v=61';
-import { initPersons } from './persons.js?v=15';
-import { initImportReview } from './import-review.js?v=16';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=12';
-import { initTrash } from './trash.js?v=9';
-import { confirmModal, toast } from './ui.js?v=11';
+} from './api.js?v=59';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=60';
+import { openDetail } from './detail.js?v=22';
+import { initCollections } from './collections.js?v=44';
+import { initConcepts } from './concepts.js?v=43';
+import { initDuplicates } from './duplicates.js?v=42';
+import { initSystem, uploadDroppedFiles } from './system.js?v=72';
+import { choosePersonToMark, initPersons } from './persons.js?v=17';
+import { initImportReview } from './import-review.js?v=17';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=13';
+import { initTrash } from './trash.js?v=10';
+import { confirmModal, toast } from './ui.js?v=12';
 
 window.__irisSelection = window.__irisSelection || new Map();
 
@@ -409,6 +411,9 @@ function applyCapabilities(capabilities) {
   document.querySelectorAll('[data-requires-image]').forEach(function(element) {
     element.hidden = !imageSearch;
   });
+  // Tile shortcuts that would find nothing without the AI (cards already drawn too).
+  document.body.classList.toggle('no-image-search', !imageSearch);
+  document.body.classList.toggle('no-face-search', !faceSearch);
   document.querySelectorAll('[data-requires-face]').forEach(function(element) {
     element.hidden = !faceSearch;
   });
@@ -618,6 +623,55 @@ document.getElementById('btn-trash-selected').addEventListener('click', async fu
     window.__irisSelection.clear();
     window.dispatchEvent(new CustomEvent('iris:selection-changed'));
     window.location.reload();
+  } catch (err) {
+    toast('Erro: ' + err.message, 'error');
+  }
+});
+
+function finishPersonEdit() {
+  window.__irisSelection.clear();
+  window.dispatchEvent(new CustomEvent('iris:selection-changed'));
+  var view = window.__irisPersonView;
+  if (view) runGalleryPerson(view.id);
+}
+
+// Mark who appears in the selected media, also where no face was detected.
+document.getElementById('btn-person-selected').addEventListener('click', async function() {
+  if (!window.__irisSelection.size) return;
+  try {
+    var personId = await choosePersonToMark('Quem aparece nestas fotos?');
+    if (personId == null) return;
+    var ids = await resolveSelectedDbIds();
+    var result = await addPersonMedia(personId, ids);
+    toast(result.count ? result.count + ' foto(s) marcadas com essa pessoa.'
+      : 'Essa pessoa já estava nessas fotos.', 'success');
+    finishPersonEdit();
+  } catch (err) {
+    toast('Erro: ' + err.message, 'error');
+  }
+});
+
+// Viewing a person: take wrongly grouped media away, and teach the grouping.
+var notPersonButton = document.getElementById('btn-not-person-selected');
+window.addEventListener('iris:person-view', function(event) {
+  var person = event.detail;
+  notPersonButton.hidden = !person;
+  if (person) notPersonButton.textContent = 'Não é ' + (person.name || 'esta pessoa');
+});
+notPersonButton.addEventListener('click', async function() {
+  var view = window.__irisPersonView;
+  var count = window.__irisSelection.size;
+  if (!view || !count) return;
+  var ok = await confirmModal(
+    count + ' foto(s) saem de ' + (view.name || 'esta pessoa') + '. '
+    + 'A IA aprende com isso e não volta a colocar esses rostos nessa pessoa.',
+    { kicker: 'Pessoas', title: 'Não é ' + (view.name || 'esta pessoa') + '?', confirmLabel: 'Remover' });
+  if (!ok) return;
+  try {
+    var ids = await resolveSelectedDbIds();
+    var result = await removePersonMedia(view.id, ids);
+    toast(result.count + ' foto(s) removidas da pessoa.', 'success');
+    finishPersonEdit();
   } catch (err) {
     toast('Erro: ' + err.message, 'error');
   }
@@ -1033,9 +1087,47 @@ window.__showStats = async function() {
     if (!user || !accountButton) return;
     accountButton.hidden = false;
     accountButton.textContent = user.display_name || user.username;
-    accountButton.title = 'Sair da conta';
-    accountButton.addEventListener('click', function() {
+    accountButton.title = 'Sua conta';
+    accountButton.setAttribute('aria-haspopup', 'menu');
+    accountButton.setAttribute('aria-expanded', 'false');
+    // A click on the name used to sign out at once, which read as a broken
+    // button; it now opens a menu that says who is signed in and offers "Sair".
+    var menu = document.createElement('div');
+    menu.className = 'account-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    var who = document.createElement('p');
+    who.className = 'account-menu-who';
+    who.textContent = 'Conectado como ' + user.username;
+    var logout = document.createElement('button');
+    logout.type = 'button';
+    logout.className = 'btn btn-subtle';
+    logout.setAttribute('role', 'menuitem');
+    logout.textContent = 'Sair';
+    logout.addEventListener('click', function() {
       fetch('/api/auth/logout', { method: 'POST' }).finally(function() { window.location.assign('/login'); });
+    });
+    menu.append(who, logout);
+    accountButton.insertAdjacentElement('afterend', menu);
+    function setMenu(open) {
+      if (open) {
+        // Fixed under the button, so the header's layout does not move it.
+        var box = accountButton.getBoundingClientRect();
+        menu.style.top = (box.bottom + 6) + 'px';
+        menu.style.right = Math.max(8, window.innerWidth - box.right) + 'px';
+      }
+      menu.hidden = !open;
+      accountButton.setAttribute('aria-expanded', String(open));
+    }
+    accountButton.addEventListener('click', function(event) {
+      event.stopPropagation();
+      setMenu(menu.hidden);
+    });
+    document.addEventListener('click', function(event) {
+      if (!menu.hidden && !menu.contains(event.target)) setMenu(false);
+    });
+    document.addEventListener('keydown', function(event) {
+      if (event.key === 'Escape' && !menu.hidden) setMenu(false);
     });
   }).catch(function() {});
   document.querySelectorAll('[data-primary-tab]').forEach(function(btn) {

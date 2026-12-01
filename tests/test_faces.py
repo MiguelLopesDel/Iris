@@ -338,8 +338,8 @@ def test_each_person_in_a_media_comes_with_their_clearest_face_there(conn):
 
     mapping = faces.get_media_persons(conn, [m1, m2])
 
-    assert mapping[m1] == [{"id": alice, "name": "Alice", "face_id": clear}]
-    assert mapping[m2] == [{"id": alice, "name": "Alice", "face_id": elsewhere}]
+    assert mapping[m1] == [{"id": alice, "name": "Alice", "face_id": clear, "marked": False}]
+    assert mapping[m2] == [{"id": alice, "name": "Alice", "face_id": elsewhere, "marked": False}]
 
 
 def test_get_person_media(tmp_path):

@@ -118,11 +118,20 @@ Do not map the port to `0.0.0.0` without TLS and rate limiting.
 
 ### Back up folders of a computer
 
-`desktop/iris_sync.py` keeps folders of a Linux or macOS computer backed up,
-as the Android app does for the phone: it signs in as a device and sends the
-photos and videos the library lacks over the same resumable protocol. Files
-already in the library are recognised by content and never sent twice. It needs
-only Python 3.11+.
+`desktop/iris_sync.py` keeps folders of a Linux, Windows or macOS computer
+backed up, as the Android app does for the phone: it signs in as a device and
+sends the photos, videos and audio the library lacks over the same resumable
+protocol. Files already in the library are recognised by content and never sent
+twice. It needs only Python 3.11+.
+
+The easy way is the web page: **Sistema → Pastas dos computadores** downloads
+an installer made for your account (Windows `.cmd`, Linux `.sh`). It carries
+iris-sync, gets Python through winget on Windows if needed, signs in with a
+one-time code (valid for two hours; no password typed) and starts iris-sync
+with the computer. The folders are then chosen on that same page, by browsing
+the computer, and its progress shows there.
+
+By hand:
 
 ```bash
 python3 desktop/iris_sync.py login https://<server>.<tailnet>.ts.net

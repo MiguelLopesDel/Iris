@@ -144,27 +144,6 @@ class _QueryText:
 _TEXT_CHUNK = 512
 
 
-def _stack_vectors(vectors: list) -> np.ndarray | None:
-    """Stack vectors, substituting zeros for the ones that are missing.
-
-    A single missing value used to return None for the whole matrix, which
-    silently disabled every search path that depends on it -- one item without a
-    description embedding switched off description search for the entire
-    catalogue. A zero row has zero cosine with everything, so the item simply
-    never matches and the rest keeps working: degradation proportional to the
-    gap rather than all or nothing.
-    """
-    present = [vector for vector in vectors if vector is not None]
-    if not present:
-        return None
-    width = present[0].shape[0]
-    matrix = np.zeros((len(vectors), width), dtype=np.float32)
-    for position, vector in enumerate(vectors):
-        if vector is not None and vector.shape[0] == width:
-            matrix[position] = vector
-    return matrix
-
-
 def _torch_cosine_similarity(query: torch.Tensor, candidates: torch.Tensor) -> torch.Tensor:
     """Calculate row-wise cosine scores without importing an encoder package.
 
@@ -500,9 +479,6 @@ class IrisEngine:
     def invalidate_table_cache(self) -> None:
         self.db.invalidate_table_cache()
 
-    def _has_collections_tables(self) -> bool:
-        return self.db.has_collections_tables()
-
     def _has_concept_tables(self) -> bool:
         return self.db.has_concept_tables()
 
@@ -530,9 +506,6 @@ class IrisEngine:
     def get_record_collections(self, db_id: int) -> list[dict[str, Any]]:
         return self.db.get_record_collections(db_id)
 
-    def _get_collection_db_ids(self, collection_ids: frozenset[int]) -> frozenset[int]:
-        return self.db.get_collection_db_ids(collection_ids)
-
     def _db_id_to_idx(self) -> dict[int, int]:
         if isinstance(self.records, RecordCatalog):
             return {
@@ -555,11 +528,6 @@ class IrisEngine:
         if isinstance(self.records, RecordCatalog):
             return self.records.filename_at(index)
         return self.records[index].arquivo
-
-    def _record_resolved_path(self, index: int) -> str | None:
-        if isinstance(self.records, RecordCatalog):
-            return self.records.resolved_path_at(index)
-        return self.records[index].resolved_path
 
     def _concept_refined_centroid(self, concept_id: int) -> np.ndarray | None:
         from core.concepts import (
@@ -964,16 +932,26 @@ class IrisEngine:
         rows = conn.execute(
             "SELECT meme_id, embedding FROM faces WHERE person_id = ?", (person_id,)
         ).fetchall()
-        if not rows:
-            return []
-        embs = [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
-        centroid = self._normalize_vector(np.stack(embs).mean(axis=0)).reshape(-1)
         best: dict[int, float] = {}
-        for r, emb in zip(rows, embs, strict=False):
-            score = float(np.dot(emb, centroid))
-            meme_id = int(r["meme_id"])
-            if score > best.get(meme_id, -1.0):
-                best[meme_id] = score
+        if rows:
+            embs = [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
+            centroid = self._normalize_vector(np.stack(embs).mean(axis=0)).reshape(-1)
+            for r, emb in zip(rows, embs, strict=False):
+                score = float(np.dot(emb, centroid))
+                meme_id = int(r["meme_id"])
+                if score > best.get(meme_id, -1.0):
+                    best[meme_id] = score
+        # Media the owner marked this person on by hand (no face detected there).
+        has_marks = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'person_media'"
+        ).fetchone()
+        if has_marks:
+            for (meme_id,) in conn.execute(
+                "SELECT meme_id FROM person_media WHERE person_id = ?", (person_id,)
+            ).fetchall():
+                best.setdefault(int(meme_id), 1.0)
+        if not best:
+            return []
         db_id_to_idx = self._db_id_to_idx()
         results: list[SearchResult] = []
         for meme_id, score in sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:top_k]:

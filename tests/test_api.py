@@ -65,9 +65,14 @@ def client():
     mock.find_duplicate_groups.return_value = []
     mock.get_record.return_value = None
 
+    # Module-scoped, so monkeypatch is unavailable: restore by hand, or the mock
+    # outlives this module and later tests open str(mock.engine.db_path) as a file.
+    previous = server._backend
     server._backend = mock
-
-    yield ASGITestClient(server.app)
+    try:
+        yield ASGITestClient(server.app)
+    finally:
+        server._backend = previous
 
 
 # ── Smoke tests ──────────────────────────────────────────────────────────────
@@ -661,8 +666,15 @@ def test_duplicates_include_generated_thumbnail(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_backend", backend)
     monkeypatch.setattr(server, "_THUMB_DIR", tmp_path / "thumbs")
 
+    from routers.duplicates import get_duplicates
+
     payload = asyncio.run(
-        server.get_duplicates(threshold=0.985, max_neighbors=12, min_group_size=1)
+        get_duplicates(
+            threshold=0.985,
+            max_neighbors=12,
+            min_group_size=1,
+            ops=server.app.state.duplicates_route_operations,
+        )
     )
 
     thumbnail_url = payload["groups"][0]["items"][0]["thumbnail_url"]
@@ -701,6 +713,39 @@ class TestPersonAssignment:
         finally:
             server._backend.has_face_tables.return_value = False
             server._backend.set_face_person.side_effect = None
+
+    def test_corrections_reach_the_backend(self, client):
+        import server
+
+        backend = server._backend
+        backend.has_face_tables.return_value = True
+        backend.add_person_media.return_value = 2
+        backend.remove_person_media.return_value = 1
+        try:
+            # "Not this person" on one face.
+            r = client.post("/api/faces/3/reject")
+            assert r.status_code == 200, r.text
+            backend.set_face_person.assert_called_with(3, None)
+
+            # Mark a person on media where no face was found, and take media away.
+            r = client.post("/api/persons/7/media/add", json={"media_ids": [11, 12]})
+            assert r.status_code == 200 and r.json()["count"] == 2
+            backend.add_person_media.assert_called_with(7, [11, 12])
+            r = client.post("/api/persons/7/media/remove", json={"media_ids": [11]})
+            assert r.status_code == 200 and r.json()["count"] == 1
+            backend.remove_person_media.assert_called_with(7, [11])
+
+            backend.add_person_media.side_effect = ValueError("person 9 not found")
+            assert client.post("/api/persons/9/media/add", json={"media_ids": [1]}).status_code == 404
+            assert client.post("/api/persons/7/media/add", json={"ids": [1]}).status_code == 422
+        finally:
+            backend.has_face_tables.return_value = False
+            backend.add_person_media.side_effect = None
+
+    def test_corrections_409_without_face_tables(self, client):
+        assert client.post("/api/faces/3/reject").status_code == 409
+        assert client.post("/api/persons/7/media/add", json={"media_ids": [1]}).status_code == 409
+        assert client.post("/api/persons/7/media/remove", json={"media_ids": [1]}).status_code == 409
 
     def test_records_include_persons_key(self, client):
         r = client.get("/api/records?page=1&per_page=12")

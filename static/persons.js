@@ -4,14 +4,15 @@
 
 import {
   clusterFaces,
+  createPerson,
   deletePerson,
   escapeHtml,
   faceThumbUrl,
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=57';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=11';
+} from './api.js?v=59';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=12';
 
 let _persons = [];
 let _hiddenSingle = 0;
@@ -46,7 +47,9 @@ function wireToolbar() {
     recluster.dataset.initialized = 'true';
     recluster.addEventListener('click', async () => {
       const ok = await confirmModal(
-        'Isso descarta os agrupamentos atuais (e os nomes dados) e refaz tudo do zero.',
+        'Isso refaz do zero o que a IA agrupou. O que você corrigiu fica: rostos que você atribuiu, '
+        + 'os que você disse que não são de alguém, pessoas marcadas à mão e os nomes de quem tem algo disso. '
+        + 'Pessoas só da IA perdem o nome.',
         { kicker: 'Pessoas', title: 'Reagrupar do zero?', confirmLabel: 'Reagrupar', danger: true },
       );
       if (ok) runCluster(true);
@@ -60,7 +63,14 @@ async function runCluster(recluster) {
   try {
     const res = await clusterFaces(recluster);
     if (status) status.textContent = '';
-    toast(`${res.persons} pessoa(s) · ${res.assigned} rosto(s) atribuído(s)`, 'success');
+    if (!res.persons && !res.assigned) {
+      // Clicking and seeing nothing happen read as broken: say why.
+      toast(window.__irisCapabilities?.face_search === false
+        ? 'Nenhum rosto para agrupar: a IA está desligada neste servidor, então os rostos das fotos não são detectados.'
+        : 'Nenhum rosto novo para agrupar ainda. Os rostos são detectados aos poucos, em segundo plano.', 'info');
+    } else {
+      toast(`${res.persons} pessoa(s) · ${res.assigned} rosto(s) atribuído(s)`, 'success');
+    }
     await initPersons();
   } catch (err) {
     if (status) status.textContent = '';
@@ -75,7 +85,9 @@ function renderPersons() {
     return;
   }
   if (!_persons.length) {
-    container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">☻</span><p>Nenhuma pessoa ainda.</p><small>As pessoas aparecem aqui conforme a IA encontra rostos nas suas fotos.</small></div>';
+    container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">☻</span><p>Nenhuma pessoa ainda.</p><small>' + (window.__irisCapabilities?.face_search === false
+      ? 'A IA está desligada neste servidor, então os rostos das fotos não são detectados e nenhuma pessoa vai aparecer aqui.'
+      : 'As pessoas aparecem aqui conforme a IA encontra rostos nas suas fotos.') + '</small></div>';
     return;
   }
   const note = _showSingle
@@ -93,9 +105,29 @@ document.addEventListener('click', (event) => {
 });
 
 function personCover(p) {
-  return p.cover_face_id
-    ? `<img src="${faceThumbUrl(p.cover_face_id)}" alt="" loading="lazy">`
-    : '<div class="person-cover-empty">?</div>';
+  if (p.cover_face_id) return `<img src="${faceThumbUrl(p.cover_face_id)}" alt="" loading="lazy">`;
+  // Marked only by hand: no face of theirs, so one of their photos.
+  if (p.cover_thumbnail_url) return `<img src="${escapeHtml(p.cover_thumbnail_url)}" alt="" loading="lazy">`;
+  return '<div class="person-cover-empty">?</div>';
+}
+
+/**
+ * Asks which person to mark (or a new name) and returns their id, or null.
+ * Everyone is offered, people seen once included: marking is how they grow.
+ */
+export async function choosePersonToMark(title = 'Quem aparece aqui?') {
+  let persons = [];
+  try {
+    persons = (await listPersons(true)).persons || [];
+  } catch (err) {
+    toast('Erro ao listar pessoas: ' + err.message, 'error');
+    return null;
+  }
+  const choice = await pickPersonModal({ persons, title, allowCreate: true });
+  if (!choice) return null;
+  if (choice.personId != null) return choice.personId;
+  const created = await createPerson(choice.createName);
+  return created.person_id;
 }
 
 function renderPersonCard(p) {

@@ -1,6 +1,6 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=57';
+import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=59';
 
 var viewMode = 'groups'; // 'groups' | 'flat'
 var duplicateLevels = {
@@ -46,7 +46,9 @@ async function loadDuplicates() {
     var data = await fetchDuplicates(threshold, neighbors, minGroup);
     var groups = sortDuplicateGroups(data.groups, sortMode);
     if (!groups.length) {
-      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">≋</span><p>Nenhuma duplicata encontrada.</p><small>Tente uma comparação mais abrangente se quiser explorar possíveis variações.</small></div>';
+      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">≋</span><p>Nenhuma duplicata encontrada.</p><small>' + (window.__irisCapabilities && window.__irisCapabilities.image_search === false
+        ? 'A IA está desligada neste servidor: só cópias idênticas do mesmo arquivo são encontradas, não fotos parecidas.'
+        : 'Tente uma comparação mais abrangente se quiser explorar possíveis variações.') + '</small></div>';
       return;
     }
     await hydrateMissingThumbnails(groups);

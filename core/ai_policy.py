@@ -52,11 +52,15 @@ def member_worker_block(users_db_path: Path, actor) -> str:
 
 
 def worker_pause(users_db_path: Path, device_id: str) -> str:
-    """Why this processing computer gets no new work now: "instance", "computer", or ""."""
+    """Why this processing computer gets no new work now: "instance", "computer", "hours" or ""."""
     if instance_settings.ai_settings(users_db_path).paused:
         return "instance"
     if device_ai_paused(users_db_path, device_id):
         return "computer"
+    from core.desktop_agents import outside_hours
+
+    if outside_hours(users_db_path, device_id):
+        return "hours"
     return ""
 
 

@@ -5,13 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.view.View
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -41,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -221,21 +225,39 @@ internal fun isAudio(context: Context, uri: Uri): Boolean = runCatching {
     context.contentResolver.getType(uri)?.startsWith("audio/") == true
 }.getOrDefault(false)
 
+/** Height of the viewer's action bar above the navigation bar, which the player's controls clear. */
+private val VIEWER_ACTION_BAR_HEIGHT = 80.dp
+
+/** How far from the bottom the player's controls sit: above the viewer's action bar. */
+@Composable
+internal fun playerControlsBottomPx(): Int {
+    val density = LocalDensity.current
+    return WindowInsets.navigationBars.getBottom(density) + with(density) { VIEWER_ACTION_BAR_HEIGHT.roundToPx() }
+}
+
 /**
- * An audio has no picture to look at, so its controls stay on screen instead
- * of hiding after a few seconds as a video's do.
+ * Ties the player's controls to the viewer's bars. A playing player takes every
+ * tap, so the viewer never saw one and its bars stayed over the media; now a tap
+ * shows or hides both together, and the controls sit above the action bar
+ * instead of under it. An audio has no picture to look at, so its controls do
+ * not hide on their own, but a tap still hides them.
  */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-internal fun PlayerView.keepControlsFor(audio: Boolean) {
-    if (!audio) return
-    controllerShowTimeoutMs = 0
-    controllerHideOnTouch = false
+internal fun PlayerView.followViewerChrome(audio: Boolean, controlsBottomPx: Int, onControlsShown: (Boolean) -> Unit) {
+    if (audio) controllerShowTimeoutMs = 0
+    controllerHideOnTouch = true
+    findViewById<View>(androidx.media3.ui.R.id.exo_controller)?.setPadding(0, 0, 0, controlsBottomPx)
+    setControllerVisibilityListener(
+        PlayerView.ControllerVisibilityListener { visibility -> onControlsShown(visibility == View.VISIBLE) }
+    )
+    // Playback starts with the bars up, so the controls start shown with them.
     showController()
 }
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-internal fun LocalVideoPlayer(uri: Uri, audio: Boolean = false) {
+internal fun LocalVideoPlayer(uri: Uri, audio: Boolean = false, onControlsShown: (Boolean) -> Unit = {}) {
+    val controlsBottomPx = playerControlsBottomPx()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val exoPlayer = remember(uri) {
@@ -260,8 +282,9 @@ internal fun LocalVideoPlayer(uri: Uri, audio: Boolean = false) {
             PlayerView(viewContext).apply {
                 player = exoPlayer
                 useController = true
-                setShutterBackgroundColor(AndroidColor.BLACK)
-                keepControlsFor(audio)
+                // An audio's music icon stays visible behind the player.
+                setShutterBackgroundColor(if (audio) AndroidColor.TRANSPARENT else AndroidColor.BLACK)
+                followViewerChrome(audio, controlsBottomPx, onControlsShown)
             }
         },
         modifier = Modifier.fillMaxSize()

@@ -5,14 +5,16 @@
       "person_id": 1,
       "bbox": "[0,0,10,10]",
       "det_score": 0.9,
-      "frame_time": null
+      "frame_time": null,
+      "confirmed": false
     },
     {
       "id": 2,
       "person_id": 2,
       "bbox": "[0,0,10,10]",
       "det_score": 0.9,
-      "frame_time": null
+      "frame_time": null,
+      "confirmed": false
     }
   ]
 }

@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,9 +34,8 @@ from typing import Annotated, Any
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -46,6 +46,7 @@ from core import (
     ai_jobs,
     ai_policy,
     app_config,
+    compat,
     compute_device,
     equivalence_graph,
     favorites,
@@ -64,19 +65,6 @@ from core import (
 from core import backup as backup_mod
 from core.api_models import (
     CollectionFromSuggestionOut,
-    CollectionMembersAddedOut,
-    CollectionMembersOut,
-    CollectionsOut,
-    ConceptAssociationsOut,
-    ConceptCreatedOut,
-    ConceptMatchesOut,
-    ConceptReferencesOut,
-    ConceptsOut,
-    ConceptWithReferencesOut,
-    DbIdsOut,
-    DuplicatesOut,
-    EnrichmentJobStartedOut,
-    EnrichmentSuggestionsOut,
     FilesystemOut,
     HealthOut,
     ImportReviewOut,
@@ -84,24 +72,16 @@ from core.api_models import (
     ImportStatusOut,
     ImportSuggestionsOut,
     OkOut,
-    PersonMediaOut,
-    PersonsOut,
-    RecordFacesOut,
-    SearchResponseOut,
     ServerInfoOut,
-    SourceSearchResponseOut,
-    TrashOut,
-    UploadSearchResponseOut,
 )
 from core.auth import load_or_create_secret
-from core.backend import SearchBackend, create_backend
+from core.backend import create_backend
 from core.backend_registry import BackendRegistry
 from core.backup_scheduler import BackupService
 from core.device_tokens import read_access_token
 from core.embedding_models import resolve_embedding_model
 from core.file_durability import FileDurabilityService
 from core.file_ops import move_to_trash
-from core.index_rebuild import rebuild_indexes_in_background
 from core.indexer_db import init_db
 from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
@@ -109,6 +89,7 @@ from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate
 from core.record_catalog import RecordCatalog
+from core.search_backend import SearchBackend
 from core.search_engine import (
     DEFAULT_MODEL,
     LOW_RESOURCE_MODEL,
@@ -116,7 +97,7 @@ from core.search_engine import (
     media_kind,
     media_type_extensions,
 )
-from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
+from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
 from core.updates import AppReleaseChecker, UpdateChecker
@@ -130,20 +111,7 @@ from core.users_db import (
     resolve_device_session,
 )
 from core.web_enrichment import (
-    EnrichmentSuggestion,
-    WebEnrichmentService,
-    apply_suggestion,
-    count_cached_ids,
-    create_job,
     create_web_enrichment_tables,
-    find_existing_suggestion,
-    gather_vocabulary,
-    get_job,
-    insert_suggestion,
-    list_suggestions,
-    load_existing_sources,
-    reject_suggestion,
-    update_job,
 )
 from core.web_sessions import web_session_device
 from routers.admin import router as admin_router
@@ -153,13 +121,27 @@ from routers.app_release import router as app_release_router
 from routers.auth import router as auth_router
 from routers.backup import BackupRouteOperations
 from routers.backup import router as backup_router
+from routers.collections import CollectionRouteOperations
+from routers.collections import router as collections_router
+from routers.concepts import ConceptRouteOperations
+from routers.concepts import router as concepts_router
+from routers.duplicates import DuplicatesRouteOperations
+from routers.duplicates import router as duplicates_router
+from routers.enrichment import EnrichmentRouteOperations
+from routers.enrichment import router as enrichment_router
 from routers.pairing import router as pairing_router
+from routers.persons import PersonRouteOperations
+from routers.persons import router as persons_router
 from routers.records import RecordRouteOperations
 from routers.records import filter_ids as _filter_ids
 from routers.records import router as records_router
+from routers.search import SearchRouteOperations
+from routers.search import router as search_router
 from routers.setup import router as setup_router
 from routers.spaces import router as spaces_router
 from routers.sync import router as sync_router
+from routers.trash import TrashRouteOperations
+from routers.trash import router as trash_router
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 configure_logging()
@@ -195,12 +177,6 @@ _SYNC_AI_PROCESSING = os.environ.get("IRIS_SYNC_AI_PROCESSING", "0").lower() not
     "off",
 }
 _USERS_DB = _DATA_DIR / "users.db"
-
-
-def _require_search_model() -> None:
-    """Return a clear API error when semantic features were intentionally disabled."""
-    if not _LOAD_MODEL:
-        raise HTTPException(409, "Semantic search is disabled because IRIS_LOAD_MODEL=0")
 
 
 def _positive_env_int(name: str, default: int) -> int:
@@ -605,12 +581,6 @@ def _require_admin() -> IrisUser | None:
     return user
 
 
-async def _run_search(callable_: Any, *args: Any) -> Any:
-    """Run blocking model/FAISS work away from FastAPI's event-loop thread."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_search_executor, callable_, *args)
-
-
 def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
     global _backend
     previous_config = dict(_active_config)
@@ -664,12 +634,6 @@ def _ensure_web_enrichment_tables(backend: SearchBackend | None = None) -> None:
     engine = getattr(backend or _get_backend(), "engine", None)
     if engine is not None:
         engine.db.invalidate_table_cache()
-
-
-def _create_web_enrichment_service(
-    backend_overrides: dict[str, str] | None = None,
-) -> WebEnrichmentService:
-    return WebEnrichmentService(backend_overrides=backend_overrides)
 
 
 def _refresh_backend_metadata() -> None:
@@ -938,10 +902,13 @@ async def authenticate_library_request(request: Request, call_next):
         "/setup",
         "/api/setup",
         "/healthz",
+        "/api/version",
         "/favicon.ico",
         "/api/auth/login",
         "/api/auth/devices/login",
         "/api/auth/devices/refresh",
+        # A computer's installer, with the one-time code made on the web.
+        "/api/auth/devices/claim-desktop",
         "/api/pairing/ca.pem",
         "/api/tls/ca.crt",
         # A device proves who it is talking to before it signs in.
@@ -1119,6 +1086,34 @@ async def log_request(request: Request, call_next):
 
 # Compress JSON/HTML responses (records pages can be sizeable). Skips small bodies
 # and is a no-op for already-compressed media/thumbnails (own content types).
+# The version every answer carries (X-Iris-Server); read once, from pyproject.toml.
+_IRIS_VERSION = iris_version()
+
+# Paths an outdated client still reaches: to learn that it is outdated, and
+# where its update is (the app's own update check).
+_ALWAYS_SERVED = ("/healthz", "/api/version", "/api/app/latest-release", "/static/", "/login", "/favicon.ico")
+
+
+@app.middleware("http")
+async def check_client_version(request: Request, call_next):
+    """Refuse a client too old for this server with 426 and a plain message (core/compat.py).
+
+    Every answer says which server this is, so a client can tell in turn when
+    the server is too old for it.
+    """
+    client = compat.parse_client(request.headers.get(compat.CLIENT_HEADER))
+    refused = compat.refusal(client) if client else None
+    path = request.url.path
+    if refused and not (path in _ALWAYS_SERVED or path.startswith("/static/")):
+        # Outside log_request (outermost, see scripts/perf_lab): logged here.
+        logger.info("client_too_old kind=%s protocol=%s path=%s", client.kind, client.protocol, path)
+        response = JSONResponse(refused, status_code=426)
+    else:
+        response = await call_next(request)
+    response.headers[compat.SERVER_HEADER] = compat.server_header(_IRIS_VERSION)
+    return response
+
+
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 if app.state.multiuser_enabled:
     _cookie_mode = session_cookie.https_only_mode(os.environ)
@@ -1151,6 +1146,13 @@ app.include_router(records_router)
 app.include_router(setup_router)
 app.include_router(ai_jobs_router)
 app.include_router(ai_settings_router)
+app.include_router(collections_router)
+app.include_router(concepts_router)
+app.include_router(persons_router)
+app.include_router(search_router)
+app.include_router(enrichment_router)
+app.include_router(duplicates_router)
+app.include_router(trash_router)
 if perf_probe.enabled():
 
     @app.get("/api/_perf/probe", include_in_schema=False)
@@ -1305,6 +1307,10 @@ def _thumbnail_url(r: IndexRecord) -> str:
     recoverable from the URL alone; the key still identifies the content, so a
     stale index cannot serve the wrong image.
     """
+    # An audio has no picture: no URL, so clients show their audio icon instead
+    # of requesting a preview that cannot exist.
+    if media_kind(r.resolved_path or r.arquivo or "") == "audio":
+        return ""
     key = _thumbnail_key(r.resolved_path)
     if not key:
         return ""
@@ -1447,10 +1453,19 @@ def _build_thumbnail(source_path: str, thumb_path: Path) -> None:
     temporary = thumb_path.with_name(f".{thumb_path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         ext = os.path.splitext(source_path)[1].lower()
+        if media_kind(source_path) == "audio":
+            # Nothing to draw: the caller answers "no thumbnail" (404), not 500.
+            return
         if ext in VIDEO_EXTENSIONS:
             _generate_video_thumbnail(source_path, temporary)
         else:
-            _generate_image_thumbnail(source_path, temporary)
+            try:
+                _generate_image_thumbnail(source_path, temporary)
+            except (OSError, ValueError) as exc:
+                # An unreadable or unsupported file has no thumbnail; it is
+                # not a server error (Pillow raises OSError subclasses).
+                logger.info("thumbnail_skipped path_kind=%s error=%s", ext, type(exc).__name__)
+                return
         if temporary.exists():
             os.replace(temporary, thumb_path)
     finally:
@@ -1493,80 +1508,6 @@ def _guess_mime(path: str) -> str:
         ".webp": "image/webp",
         ".gif": "image/gif",
     }.get(ext, "application/octet-stream")
-
-
-def _group_search_results(
-    results: list[SearchResult],
-    similarity_threshold: float,
-) -> list[list[SearchResult]]:
-    if not results:
-        return []
-    backend = _get_backend()
-    embeddings: list[np.ndarray] = []
-    valid_results: list[SearchResult] = []
-    for result in results:
-        record = backend.get_record(result.index)
-        if record is None or record.embedding is None:
-            continue
-        vector = np.asarray(record.embedding, dtype=np.float32).reshape(-1)
-        norm = float(np.linalg.norm(vector))
-        if norm <= 0:
-            continue
-        embeddings.append(vector / norm)
-        valid_results.append(result)
-    if not valid_results:
-        return [[result] for result in results]
-
-    parents = list(range(len(valid_results)))
-
-    def find(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    def union(left: int, right: int) -> None:
-        root_left = find(left)
-        root_right = find(right)
-        if root_left != root_right:
-            parents[root_right] = root_left
-
-    matrix = np.stack(embeddings)
-    similarities = matrix @ matrix.T
-    for left in range(len(valid_results)):
-        for right in range(left + 1, len(valid_results)):
-            if float(similarities[left, right]) >= similarity_threshold:
-                union(left, right)
-
-    grouped: dict[int, list[SearchResult]] = {}
-    for position, result in enumerate(valid_results):
-        grouped.setdefault(find(position), []).append(result)
-    return list(grouped.values())
-
-
-def _concept_reference_to_json(reference: dict[str, Any]) -> dict[str, Any]:
-    import base64
-
-    thumbnail = reference.get("thumbnail")
-    return {
-        "id": reference.get("id"),
-        "label": reference.get("label", ""),
-        "added_at": reference.get("added_at"),
-        "thumbnail": base64.b64encode(thumbnail).decode("ascii") if thumbnail else "",
-    }
-
-
-def _store_concept_reference(
-    backend: SearchBackend,
-    concept_id: int,
-    upload: UploadFile,
-) -> None:
-    from core.concepts import make_thumbnail
-
-    image = _open_uploaded_image(upload)
-    thumbnail = make_thumbnail(image)
-    embedding = np.asarray(backend.encode_image(image), dtype=np.float32).reshape(-1).tobytes()
-    backend.add_reference(concept_id, embedding, thumbnail, upload.filename or "")
 
 
 def _set_import_progress(done: int, total: int, current: str) -> None:
@@ -1805,7 +1746,33 @@ async def healthz():
         # The short code of the key paired devices verify, for `server.sh status`
         # and for comparing with the app. Public: the TLS certificate carries the key.
         "identity_code": getattr(app.state, "identity_code", None),
+        # Which clients this server serves (core/compat.py): readable before signing in.
+        **compat.describe(),
     }
+
+
+@app.get("/api/version")
+async def api_version():
+    """This server's version and protocol, and the versions of the programs it hands out.
+
+    Public, like /healthz: a client checks it before anything else, and an
+    outdated one must still be able to read it.
+    """
+    return {
+        "version": _IRIS_VERSION,
+        **compat.describe(),
+        # iris-sync updates itself from the copy this server serves.
+        "iris_sync": {"version": _iris_sync_version()},
+    }
+
+
+def _iris_sync_version() -> str | None:
+    script = Path(__file__).resolve().parent / "desktop" / "iris_sync.py"
+    try:
+        match = re.search(r'^VERSION = "([^"]+)"', script.read_text(encoding="utf-8"), re.MULTILINE)
+    except OSError:
+        return None
+    return match.group(1) if match else None
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -2599,1039 +2566,11 @@ def _filter_records(
     return filtered
 
 
-app.state.record_route_operations = RecordRouteOperations(
-    get_backend=_get_backend,
-    options_from_params=_options_from_params,
-    sorted_records=_sorted_records,
-    filter_records=_filter_records,
-    record_to_json=_record_to_json,
-    attach_persons=_attach_persons,
-    backend_connection=_backend_connection,
-    invalidate_view_caches=_invalidate_view_caches,
-    refresh_backend_metadata=_refresh_backend_metadata,
-)
-
-
-# ── Search ────────────────────────────────────────────────────────────────────
-
-
-def _filename_match_score(record: IndexRecord, query: str) -> float:
-    normalized_query = normalize_text(query)
-    normalized_name = normalize_text(Path(record.arquivo).name)
-    normalized_stem = normalize_text(Path(record.arquivo).stem)
-    if not normalized_query:
-        return 0.0
-    if normalized_name == normalized_query or normalized_stem == normalized_query:
-        return 1.0
-    if normalized_query in normalized_name:
-        return 0.85
-    words = [word for word in normalized_query.split() if word]
-    if not words:
-        return 0.0
-    matched = sum(1 for word in words if word in normalized_name)
-    return (matched / len(words)) * 0.7
-
-
-def _record_to_search_result(record: IndexRecord, score: float, kind: str) -> SearchResult:
-    return SearchResult(
-        score=score,
-        index=record.index,
-        arquivo=record.arquivo,
-        caminho=record.caminho,
-        resolved_path=record.resolved_path,
-        texto_extraido=record.texto_extraido,
-        descricao_ia=record.descricao_ia,
-        tags=record.tags,
-        embedding=record.embedding,
-        score_details={"filename": score, "kind": kind},
-    )
-
-
-@app.get("/api/search", response_model=SearchResponseOut)
-async def search_text(
-    q: str = Query(...),
-    top_k: int = Query(50),
-    threshold: float = Query(0.15),
-    balance: float = Query(0.5),
-    text_bonus: float = Query(1.0),
-    lexical_weight: float = Query(0.25),
-    translate: bool = Query(True),
-    media_type: str = Query("all"),
-    collection_ids: str = Query(""),
-    concept_ids: str = Query(""),
-    date_from: str = Query("", description="YYYY-MM-DD, inclusive"),
-    date_to: str = Query("", description="YYYY-MM-DD, inclusive"),
-    location: str = Query(""),
-    source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
-    person_id: int = Query(0),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.text"):
-        allowed = await _filter_ids(backend, date_from, date_to, location, source, person_id)
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            translate=translate,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        options.allowed_db_ids = allowed
-        results = await _run_search(backend.search_text, q.strip(), options)
-        return {
-            "query": q,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/filename", response_model=SearchResponseOut)
-async def search_filename(
-    q: str = Query(...),
-    top_k: int = Query(50, ge=1, le=500),
-    media_type: str = Query("all"),
-    collection_ids: str = Query(""),
-    concept_ids: str = Query(""),
-    date_from: str = Query(""),
-    date_to: str = Query(""),
-    location: str = Query(""),
-    source: str = Query(""),
-    person_id: int = Query(0),
-):
-    backend = _get_backend()
-    with trace("api.search.filename"):
-        allowed_ids = await _filter_ids(backend, date_from, date_to, location, source, person_id)
-        query = q.strip()
-        options = _options_from_params(
-            top_k=top_k,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        # Filename search necessarily inspects every filename.  Keep this
-        # separate from gallery filtering, whose compact cache stores positions
-        # rather than records.
-        records = list(backend.get_all_records())
-        allowed_extensions = media_type_extensions(options.media_type)
-        if allowed_extensions is not None:
-            records = [
-                record
-                for record in records
-                if os.path.splitext(record.arquivo)[1].lower() in allowed_extensions
-            ]
-        if options.collection_ids:
-            allowed = backend.get_collection_db_ids(options.collection_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if options.concept_ids:
-            allowed = backend.get_concept_db_ids(options.concept_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if allowed_ids is not None:
-            records = [record for record in records if record.db_id in allowed_ids]
-        scored = [
-            (score, record)
-            for record in records
-            if (score := _filename_match_score(record, query)) > 0
-        ]
-        scored.sort(key=lambda item: (-item[0], item[1].arquivo.lower(), item[1].db_id))
-        results = [
-            _record_to_search_result(record, score, "filename")
-            for score, record in scored[: options.top_k]
-        ]
-        return {
-            "query": q,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.post("/api/search/image", response_model=UploadSearchResponseOut)
-async def search_image(
-    file: Annotated[UploadFile, File()],
-    top_k: int = Form(50),
-    threshold: float = Form(0.15),
-    balance: float = Form(0.5),
-    text_bonus: float = Form(1.0),
-    lexical_weight: float = Form(0.25),
-    media_type: str = Form("all"),
-    collection_ids: str = Form(""),
-    concept_ids: str = Form(""),
-    group_results: bool = Form(False),
-    group_threshold: float = Form(0.90),
-    show_singletons: bool = Form(True),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.image"):
-        img = await run_in_threadpool(_open_uploaded_image, file)
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            media_type=media_type,
-            collection_ids=collection_ids,
-            concept_ids=concept_ids,
-        )
-        results = await _run_search(backend.search_image, img, options)
-        response = {
-            "filename": file.filename,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-        if group_results:
-            groups = _group_search_results(results, max(-1.0, min(group_threshold, 1.0)))
-            if not show_singletons:
-                groups = [group for group in groups if len(group) > 1]
-            response["groups"] = [await _results_to_json(group) for group in groups]
-        return response
-
-
-@app.post("/api/search/face", response_model=UploadSearchResponseOut)
-async def search_face(
-    file: Annotated[UploadFile, File()],
-    top_k: int = Form(50),
-):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face"):
-        img = await run_in_threadpool(_open_uploaded_image, file)
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = await run_in_threadpool(
-            backend.search_face, img, max(1, min(top_k, _MAX_SEARCH_TOP_K))
-        )
-        if results is None:
-            raise HTTPException(422, "Nenhum rosto detectado na imagem enviada.")
-        return {
-            "filename": file.filename,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/face/by-record/{idx}", response_model=SourceSearchResponseOut)
-async def search_face_by_record(idx: int, top_k: int = Query(50)):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face.by_record"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_record(idx, max(1, min(top_k, _MAX_SEARCH_TOP_K)))
-        if results is None:
-            raise HTTPException(422, "Nenhum rosto detectado nesta mídia.")
-        return {
-            "source_index": idx,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/face/by-face/{face_id}", response_model=SourceSearchResponseOut)
-async def search_face_by_face(face_id: int, top_k: int = Query(50)):
-    _require_search_model()
-    backend = _get_backend()
-    with trace("api.search.face.by_face"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_face(face_id, max(1, min(top_k, _MAX_SEARCH_TOP_K)))
-        return {
-            "source_face": face_id,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/similar/{idx}", response_model=SourceSearchResponseOut)
-async def search_similar(
-    idx: int,
-    top_k: int = Query(50),
-    threshold: float = Query(0.15),
-    balance: float = Query(0.5),
-    text_bonus: float = Query(1.0),
-    lexical_weight: float = Query(0.25),
-    media_type: str = Query("all"),
-):
-    backend = _get_backend()
-    with trace("api.search.similar"):
-        options = _options_from_params(
-            top_k=top_k,
-            threshold=threshold,
-            balance=balance,
-            text_bonus=text_bonus,
-            lexical_weight=lexical_weight,
-            media_type=media_type,
-        )
-        results = await _run_search(backend.search_similar, idx, options)
-        return {
-            "source_index": idx,
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.get("/api/search/random", response_model=SearchResponseOut)
-async def search_random(n: int = Query(20, ge=1, le=100)):
-    backend = _get_backend()
-    with trace("api.search.random"):
-        results = backend.random_results(n)
-        return {
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-# ── Collections ───────────────────────────────────────────────────────────────
-
-
-@app.get("/api/collections", response_model=CollectionsOut)
-async def list_collections():
-    backend = _get_backend()
-    with trace("api.collections.list"):
-        collections = backend.list_collections()
-        for collection in collections:
-            record = _record_for_db_id(collection.pop("cover_db_id", None) or 0)
-            collection["cover_url"] = _thumbnail_url(record) if record is not None else ""
-        return {"collections": collections}
-
-
-@app.post("/api/collections", response_model=OkOut)
-async def create_collection(name: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.create"):
-        collection_id = backend.create_collection(name)
-        if not isinstance(collection_id, int):
-            collection_id = None
-        return {"ok": True, "collection_id": collection_id}
-
-
-@app.post("/api/collections/{col_id}/rename", response_model=OkOut)
-async def rename_collection(col_id: int, name: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.rename"):
-        backend.rename_collection(col_id, name)
-        return {"ok": True}
-
-
-@app.post("/api/collections/{col_id}/cover", response_model=OkOut)
-async def set_collection_cover(col_id: int, db_id: int = Form(0)):
-    """Make an item of the album its cover; ``db_id=0`` goes back to the newest item."""
-    backend = _get_backend()
-    with trace("api.collections.cover"):
-        if not backend.set_collection_cover(col_id, db_id or None):
-            raise HTTPException(status_code=400, detail="O item não está neste álbum")
-        return {"ok": True}
-
-
-@app.post("/api/collections/{col_id}/delete", response_model=OkOut)
-async def delete_collection(col_id: int):
-    backend = _get_backend()
-    with trace("api.collections.delete"):
-        backend.delete_collection(col_id)
-        return {"ok": True}
-
-
-@app.get("/api/collections/{col_id}/members", response_model=CollectionMembersOut)
-async def get_collection_members(col_id: int):
-    backend = _get_backend()
-    with trace("api.collections.members"):
-        db_ids = backend.get_collection_members(col_id)
-
-        def _build() -> list[dict[str, Any]]:
-            records_by_id = {
-                record.db_id: record
-                for record in backend.get_all_records()
-                if record.db_id is not None
-            }
-            return [
-                _record_to_json(records_by_id[db_id]) for db_id in db_ids if db_id in records_by_id
-            ]
-
-        records = await run_in_threadpool(_build)
-        return {"db_ids": db_ids, "records": records}
-
-
-@app.post("/api/collections/{col_id}/members", response_model=CollectionMembersAddedOut)
-async def add_collection_members(col_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.add_members"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        n = backend.add_records_to_collection(ids, col_id)
-        return {"added": n}
-
-
-@app.post("/api/collections/{col_id}/members/remove", response_model=OkOut)
-async def remove_collection_members(col_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.collections.remove_members"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.remove_records_from_collection(ids, col_id)
-        return {"ok": True}
-
-
-@app.get("/api/collections/filter", response_model=DbIdsOut)
-async def get_collection_filter(ids: str = Query("")):
-    backend = _get_backend()
-    with trace("api.collections.filter"):
-        if not ids.strip():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_collection_db_ids(parsed))}
-
-
-# ── Concepts ──────────────────────────────────────────────────────────────────
-
-
-@app.get("/api/concepts", response_model=ConceptsOut)
-async def list_concepts():
-    backend = _get_backend()
-    with trace("api.concepts.list"):
-        if not backend.has_concept_tables():
-            return {"concepts": []}
-        return {"concepts": backend.list_concepts()}
-
-
-@app.get("/api/concepts/filter", response_model=DbIdsOut)
-async def get_concept_filter(ids: str = Query("")):
-    backend = _get_backend()
-    with trace("api.concepts.filter"):
-        if not ids.strip() or not backend.has_concept_tables():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_concept_db_ids(parsed))}
-
-
-@app.get("/api/concepts/{concept_id}/matches", response_model=ConceptMatchesOut)
-async def find_concept_matches(
-    concept_id: int,
-    top_k: int = Query(80),
-    min_score: float = Query(0.65),
-):
-    backend = _get_backend()
-    with trace("api.concepts.matches"):
-        matches = backend.find_concept_matches(
-            concept_id,
-            max(1, min(top_k, _MAX_SEARCH_TOP_K)),
-            max(-1.0, min(min_score, 1.0)),
-        )
-        records = []
-        for idx, score in matches:
-            r = backend.get_record(idx)
-            if r:
-                d = _record_to_json(r)
-                d["score"] = round(score, 4)
-                records.append(d)
-        return {"matches": records}
-
-
-@app.get("/api/concepts/{concept_id}/references", response_model=ConceptReferencesOut)
-async def get_concept_references(concept_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.references"):
-        return {
-            "references": [
-                _concept_reference_to_json(reference)
-                for reference in backend.get_references(concept_id)
-            ]
-        }
-
-
-@app.get("/api/concepts/{concept_id}/associations", response_model=ConceptAssociationsOut)
-async def get_concept_associations(
-    concept_id: int,
-    page: int = Query(1, ge=1),
-    per_page: int = Query(30, ge=1, le=100),
-):
-    backend = _get_backend()
-    confirmed_ids = sorted(backend.get_confirmed_meme_ids(concept_id))
-    total = len(confirmed_ids)
-    start = (page - 1) * per_page
-    page_ids = confirmed_ids[start : start + per_page]
-    records = [
-        _record_to_json(record)
-        for db_id in page_ids
-        if (record := _record_for_db_id(db_id)) is not None
-    ]
-    return {
-        "page": page,
-        "per_page": per_page,
-        "total": total,
-        "total_pages": max(1, (total + per_page - 1) // per_page),
-        "records": records,
-    }
-
-
-@app.post("/api/concepts", response_model=ConceptCreatedOut)
-async def create_concept(
-    name: str = Form(...),
-    category: str = Form("outro"),
-    description: str = Form(""),
-    search_terms: str = Form(""),
-    auto_threshold: float = Form(0.65),
-):
-    backend = _get_backend()
-    with trace("api.concepts.create"):
-        cid = backend.create_concept(
-            name=name,
-            category=category,
-            description=description,
-            search_terms=search_terms,
-            auto_threshold=auto_threshold,
-        )
-        return {"id": cid}
-
-
-@app.post("/api/concepts/with-references", response_model=ConceptWithReferencesOut)
-async def create_concept_with_references(
-    files: Annotated[list[UploadFile], File()],
-    name: str = Form(...),
-    category: str = Form("outro"),
-    description: str = Form(""),
-    search_terms: str = Form(""),
-    auto_threshold: float = Form(0.65),
-):
-    if not files:
-        raise HTTPException(400, "Adicione pelo menos uma imagem de referência")
-    backend = _get_backend()
-    concept_id = backend.create_concept(
-        name=name,
-        category=category,
-        description=description,
-        search_terms=search_terms,
-        auto_threshold=auto_threshold,
-    )
-    try:
-        for upload in files:
-            await run_in_threadpool(_store_concept_reference, backend, concept_id, upload)
-    except Exception:
-        backend.delete_concept(concept_id)
-        raise
-    return {"id": concept_id, "references": len(files)}
-
-
-@app.post("/api/concepts/{concept_id}/update", response_model=OkOut)
-async def update_concept(
-    concept_id: int,
-    name: str | None = Form(None),
-    category: str | None = Form(None),
-    description: str | None = Form(None),
-    search_terms: str | None = Form(None),
-    auto_threshold: float | None = Form(None),
-):
-    backend = _get_backend()
-    with trace("api.concepts.update"):
-        kwargs = {}
-        if name is not None:
-            kwargs["name"] = name
-        if category is not None:
-            kwargs["category"] = category
-        if description is not None:
-            kwargs["description"] = description
-        if search_terms is not None:
-            kwargs["search_terms"] = search_terms
-        if auto_threshold is not None:
-            kwargs["auto_threshold"] = auto_threshold
-        backend.update_concept(concept_id, **kwargs)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/delete", response_model=OkOut)
-async def delete_concept(concept_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.delete"):
-        backend.delete_concept(concept_id)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/references", response_model=OkOut)
-async def add_concept_reference(
-    concept_id: int,
-    file: Annotated[UploadFile, File()],
-):
-    backend = _get_backend()
-    with trace("api.concepts.add_reference"):
-        await run_in_threadpool(_store_concept_reference, backend, concept_id, file)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/references/batch", response_model=OkOut)
-async def add_concept_references(
-    concept_id: int,
-    files: Annotated[list[UploadFile], File()],
-):
-    backend = _get_backend()
-    added = 0
-    for file in files:
-        await run_in_threadpool(_store_concept_reference, backend, concept_id, file)
-        added += 1
-    return {"ok": True, "added": added}
-
-
-@app.post("/api/concepts/{concept_id}/references/{ref_id}/delete", response_model=OkOut)
-async def delete_concept_reference(concept_id: int, ref_id: int):
-    backend = _get_backend()
-    with trace("api.concepts.delete_reference"):
-        backend.delete_reference(ref_id)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/confirm", response_model=OkOut)
-async def confirm_concept_media(concept_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.concepts.confirm"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.set_media_confirmed(concept_id, ids)
-        return {"ok": True}
-
-
-@app.post("/api/concepts/{concept_id}/reject", response_model=OkOut)
-async def reject_concept_media(concept_id: int, db_ids: str = Form(...)):
-    backend = _get_backend()
-    with trace("api.concepts.reject"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        backend.set_media_rejected(concept_id, ids)
-        return {"ok": True}
-
-
-# ── Pessoas (rostos) ──────────────────────────────────────────────────────────
-
-
-@app.get("/api/persons", response_model=PersonsOut)
-async def list_persons(include_single: bool = False):
-    backend = _get_backend()
-    with trace("api.persons.list"):
-        enabled = _faces_enabled()
-        if not backend.has_face_tables():
-            return {"persons": [], "faces_enabled": enabled}
-        everyone = backend.list_persons()
-        if include_single:
-            return {"persons": everyone, "faces_enabled": enabled}
-        shown = backend.list_persons(include_single=False)
-        return {"persons": shown, "hidden_single": len(everyone) - len(shown), "faces_enabled": enabled}
-
-
-def _faces_enabled() -> bool:
-    from core.faces import faces_allowed
-
-    try:
-        with closing(_import_db()) as conn:
-            return faces_allowed(conn)
-    except sqlite3.Error:
-        return True
-
-
-@app.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)
-async def person_media(person_id: int):
-    backend = _get_backend()
-    with trace("api.persons.media"):
-        results = backend.get_person_media(person_id)
-        try:
-            person = next((p for p in backend.list_persons() if p["id"] == person_id), None)
-        except Exception:
-            person = None
-        return {
-            "person_id": person_id,
-            "person_name": (person or {}).get("name") or "",
-            "total": len(results),
-            "results": await _results_to_json(results),
-        }
-
-
-@app.post("/api/persons/{person_id}/rename", response_model=OkOut)
-async def rename_person(person_id: int, name: str = Form("")):
-    backend = _get_backend()
-    with trace("api.persons.rename"):
-        backend.rename_person(person_id, name)
-        return {"ok": True}
-
-
-@app.post("/api/persons/merge", response_model=OkOut)
-async def merge_persons(source_id: int = Form(...), target_id: int = Form(...)):
-    backend = _get_backend()
-    with trace("api.persons.merge"):
-        backend.merge_persons(source_id, target_id)
-        return {"ok": True}
-
-
-@app.post("/api/persons/{person_id}/delete", response_model=OkOut)
-async def delete_person(person_id: int):
-    backend = _get_backend()
-    with trace("api.persons.delete"):
-        backend.delete_person(person_id)
-        return {"ok": True}
-
-
-@app.post("/api/persons", response_model=OkOut)
-async def create_person(name: str = Form("")):
-    backend = _get_backend()
-    with trace("api.persons.create"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        person_id = backend.create_person(name)
-        return {"ok": True, "person_id": person_id}
-
-
-@app.post("/api/faces/{face_id}/person", response_model=OkOut)
-async def assign_face_person(
-    face_id: int,
-    person_id: int | None = Form(None),
-    name: str = Form(""),
-):
-    """Assign a face to a person. ``name`` creates the person first; neither → unassign."""
-    backend = _get_backend()
-    with trace("api.faces.assign"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        try:
-            if name.strip():
-                person_id = backend.create_person(name)
-            backend.set_face_person(face_id, person_id)
-        except ValueError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        return {"ok": True, "person_id": person_id}
-
-
-@app.post("/api/persons/cluster", response_model=OkOut)
-async def cluster_persons(recluster: bool = Form(False)):
-    backend = _get_backend()
-    with trace("api.persons.cluster"):
-        if not backend.has_face_tables():
-            raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        stats = await run_in_threadpool(backend.cluster_faces, recluster)
-        return {"ok": True, **stats}
-
-
-@app.get("/api/records/{idx}/faces", response_model=RecordFacesOut)
-async def record_faces(idx: int):
-    backend = _get_backend()
-    with trace("api.records.faces"):
-        record = backend.get_record(idx)
-        if record is None or not record.db_id:
-            return {"faces": []}
-        if not backend.has_face_tables():
-            return {"faces": []}
-        return {"faces": backend.get_media_faces(record.db_id)}
-
-
-@app.get("/api/faces/{face_id}/thumb")
-async def face_thumb(face_id: int):
-    backend = _get_backend()
-    with trace("api.faces.thumb"):
-        blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None
-        if not blob:
-            raise HTTPException(404, "Rosto não encontrado.")
-        return Response(content=blob, media_type="image/jpeg")
-
-
-# ── Web enrichment ───────────────────────────────────────────────────────────
-
-
-def _run_web_enrichment_job(
-    job_id: str,
-    db_ids: list[int],
-    force: bool = False,
-    backend_overrides: dict[str, str] | None = None,
-    research: bool = False,
-) -> None:
-    conn = _backend_connection()
-    try:
-        service = _create_web_enrichment_service(backend_overrides)
-        # Existing tags/categories, so the AI reuses them instead of inventing new ones.
-        vocabulary = gather_vocabulary(conn)
-        update_job(conn, job_id, status="running", message="Iniciando busca web")
-        done = 0
-        for db_id in db_ids:
-            record = _record_for_db_id(db_id)
-            label = record.arquivo if record else f"DB {db_id}"
-            if not force and find_existing_suggestion(conn, db_id) is not None:
-                done += 1
-                update_job(conn, job_id, done=done, message=f"{label}: reaproveitado (cache)")
-                continue
-            # Reuse the previous Lens sources (just re-run the AI) unless the user
-            # explicitly asked for a fresh search. Avoids re-opening the browser.
-            cached_sources = [] if research else load_existing_sources(conn, db_id)
-            try:
-                if cached_sources:
-                    update_job(conn, job_id, done=done, message=f"Re-enviando {label} para a IA")
-                    suggestion = service.redistill(cached_sources, vocabulary)
-                else:
-                    update_job(conn, job_id, done=done, message=f"Pesquisando {label}")
-                    if record is None or not record.resolved_path:
-                        raise RuntimeError("Registro sem arquivo resolvido")
-                    path = Path(record.resolved_path)
-                    if not path.exists() or not path.is_file():
-                        raise RuntimeError("Arquivo não encontrado")
-                    suggestion = service.enrich_path(path, vocabulary)
-            except Exception as exc:
-                suggestion = EnrichmentSuggestion(
-                    provider="web_enrichment",
-                    summary="Falha ao enriquecer esta imagem.",
-                    confidence=0,
-                    error_message=str(exc),
-                )
-            insert_suggestion(conn, job_id, db_id, suggestion)
-            done += 1
-            update_job(conn, job_id, done=done, message=f"{done}/{len(db_ids)} concluído")
-        update_job(conn, job_id, status="completed", done=done, message="Enriquecimento concluído")
-    except Exception as exc:
-        update_job(
-            conn,
-            job_id,
-            status="failed",
-            message="Falha no enriquecimento",
-            error_message=str(exc),
-        )
-
-
-@app.post("/api/enrichment/jobs", response_model=EnrichmentJobStartedOut)
-async def create_enrichment_job(
-    db_ids: str = Form(...),
-    force: str = Form(""),
-    llm_backend: str = Form(""),
-    llm_model: str = Form(""),
-    webchat_target: str = Form(""),
-    webchat_temporary: str = Form(""),
-    research: str = Form(""),
-):
-    conn = _backend_connection()
-    ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-    if not ids:
-        raise HTTPException(400, "Selecione pelo menos uma imagem")
-    # Backend overrides from the UI selector (API keys stay in env for safety).
-    overrides = {
-        k: v
-        for k, v in {
-            "backend": llm_backend.strip(),
-            "model": llm_model.strip(),
-            "target": webchat_target.strip(),
-            "temporary": webchat_temporary.strip(),
-        }.items()
-        if v
-    }
-    effective_llm_backend = llm_backend.strip() or os.environ.get("IRIS_LLM_BACKEND", "")
-    if _multiuser_enabled() and effective_llm_backend.lower() in {"webchat", "web", "browser"}:
-        raise HTTPException(403, "Web-chat é desativado em bibliotecas privadas")
-    force_flag = force.strip().lower() in {"1", "true", "yes", "on"}
-    research_flag = research.strip().lower() in {"1", "true", "yes", "on"}
-    service = _create_web_enrichment_service(overrides)
-    # The Lens provider config is only required when a fresh search will run; a
-    # pure re-distill of already-found sources needs no provider config.
-    needs_search = research_flag or any(not load_existing_sources(conn, i) for i in ids)
-    if needs_search:
-        missing = service.missing_config()
-        if missing:
-            raise HTTPException(400, "Configuração ausente: " + ", ".join(missing))
-    cached = 0 if force_flag else count_cached_ids(conn, ids)
-    job_id = create_job(conn, ids)
-    context = contextvars.copy_context()
-    thread = threading.Thread(
-        target=context.run,
-        args=(_run_web_enrichment_job, job_id, ids, force_flag, overrides, research_flag),
-        daemon=True,
-    )
-    thread.start()
-    return {
-        "job_id": job_id,
-        "total": len(ids),
-        "cached": cached,
-        "force": force_flag,
-        "research": research_flag,
-    }
-
-
-@app.get("/api/enrichment/jobs/{job_id}", response_model=dict[str, Any])
-async def get_enrichment_job(job_id: str):
-    job = get_job(_backend_connection(), job_id)
-    if not job:
-        raise HTTPException(404, "Job não encontrado")
-    return job
-
-
-@app.get("/api/enrichment/suggestions", response_model=EnrichmentSuggestionsOut)
-async def get_enrichment_suggestions(status: str = Query("pending")):
-    return {"suggestions": list_suggestions(_backend_connection(), status=status)}
-
-
-@app.post("/api/enrichment/suggestions/{suggestion_id}/apply", response_model=dict[str, Any])
-async def apply_enrichment_suggestion(
-    suggestion_id: int,
-    fields: str = Form(""),
-):
-    selected = [field.strip() for field in fields.split(",") if field.strip()]
-    try:
-        result = apply_suggestion(_backend_connection(), suggestion_id, selected)
-        _refresh_backend_metadata()
-        return result
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-
-@app.post("/api/enrichment/suggestions/{suggestion_id}/reject", response_model=OkOut)
-async def reject_enrichment_suggestion(suggestion_id: int):
-    reject_suggestion(_backend_connection(), suggestion_id)
-    return {"ok": True}
-
-
-# ── Duplicates ────────────────────────────────────────────────────────────────
-
-
-def _similar_pairs(backend: SearchBackend, threshold: float, max_neighbors: int):
-    """Embedding-close pairs, or nothing when there is no local engine."""
-    engine = getattr(backend, "engine", None)
-    if engine is None:
-        return []
-    from core.duplicates import find_similar_pairs
-
-    return find_similar_pairs(engine, threshold=threshold, max_neighbors=max_neighbors)
-
-
-@app.get("/api/duplicates", response_model=DuplicatesOut)
-async def get_duplicates(
-    threshold: float = Query(0.985, ge=0.0, le=1.0),
-    max_neighbors: int = Query(12, ge=2, le=50),
-    min_group_size: int = Query(2, ge=2, le=500),
-):
-    backend = _get_backend()
-    with trace("api.duplicates"):
-        groups = backend.find_duplicate_groups(threshold, max_neighbors)
-        groups = [group for group in groups if len(group.items) >= min_group_size]
-        similar = await run_in_threadpool(_similar_pairs, backend, threshold, max_neighbors)
-        return {
-            "threshold": threshold,
-            "max_neighbors": max_neighbors,
-            "min_group_size": min_group_size,
-            "total_groups": len(groups),
-            "total_similar_pairs": len(similar),
-            "similar_pairs": [
-                {
-                    "left_index": pair.left_index,
-                    "right_index": pair.right_index,
-                    "left_arquivo": pair.left_arquivo,
-                    "right_arquivo": pair.right_arquivo,
-                    "score": pair.score,
-                }
-                for pair in similar
-            ],
-            "groups": [
-                {
-                    "group_id": g.group_id,
-                    "kind": g.kind,
-                    "score": g.score,
-                    "items": [
-                        {
-                            "index": it.index,
-                            "arquivo": it.arquivo,
-                            "resolved_path": it.resolved_path,
-                            "score_to_anchor": it.score_to_anchor,
-                            "thumbnail_url": _thumbnail_url_from_path(it.resolved_path),
-                            "file_mtime": (
-                                os.path.getmtime(it.resolved_path)
-                                if it.resolved_path and os.path.exists(it.resolved_path)
-                                else 0
-                            ),
-                        }
-                        for it in g.items
-                    ],
-                }
-                for g in groups
-            ],
-        }
-
-
-# ── Trash ─────────────────────────────────────────────────────────────────────
-
-
-def _library_db_path() -> Path:
-    """The catalogue this request's backend serves -- never a global default.
-
-    Taking it from configuration instead would let a request whose backend is
-    a different (or a test's fake) catalogue act on whatever database the
-    install points at.
-    """
-    db_path = getattr(getattr(_get_backend(), "engine", None), "db_path", None)
-    if not db_path:
-        raise HTTPException(503, "Catálogo indisponível para a lixeira")
-    return Path(db_path)
-
-
 def _library_trash_days() -> int:
     if _multiuser_enabled():
         return int(instance_settings.resolve_all(_USERS_DB)["library_trash_days"].value)
     # A single-user install has no account registry to hold interface choices.
     return _positive_env_int("IRIS_TRASH_DAYS", library_trash.DEFAULT_TRASH_DAYS)
-
-
-def _trash_items(originals: dict[int, Path | None]) -> list[int]:
-    """Seam for tests: the catalogue rows and files leave together."""
-    return library_trash.move_to_trash(_library_db_path(), originals)
-
-
-def _catalog_changed() -> None:
-    """Items left or came back: views refresh now, indexes in the background.
-
-    Until the rebuild finishes the engine searches exactly, because its FAISS
-    indexes no longer match the catalogue's size; nothing is ever wrong, only
-    slower for a moment.
-    """
-    _invalidate_view_caches()
-    user = _current_user()
-    if user is not None:
-        registry = app.state.backend_registry
-        registry.invalidate(user.id)
-        rebuild_indexes_in_background(
-            db_path=user.db_path,
-            model_name=user.model_name,
-            on_finished=lambda: registry.refresh(user.id),
-        )
-    else:
-        rebuild_indexes_in_background(
-            db_path=_library_db_path(),
-            model_name=str(_active_config["model_name"]),
-            on_finished=lambda: _reload_backend(),
-        )
-
-
-@app.post("/api/trash", response_model=TrashOut)
-async def trash_records(db_ids: str = Form(...)):
-    """Move items to the Iris trash: gone from the library, restorable for a while."""
-    await run_in_threadpool(maybe_auto_snapshot, "pre-trash")
-    with trace("api.trash"):
-        ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
-        records: dict[int, IndexRecord] = {}
-        originals: dict[int, Path | None] = {}
-        for db_id in ids:
-            record = _record_for_db_id(db_id)
-            if record is None:
-                continue
-            records[db_id] = record
-            path = record.resolved_path
-            originals[db_id] = Path(path) if path and os.path.exists(path) else None
-
-        # Fingerprints can only be read while the file is on disk, and a later
-        # detector cannot link what it can never fingerprint. A failure to
-        # record refuses the removal instead of proceeding: not freeing space
-        # is recoverable, destroying the evidence is not.
-        doomed = [r for i, r in records.items() if r.content_hash and originals[i] is not None]
-        try:
-            await run_in_threadpool(_remember_before_removal, doomed)
-        except Exception as exc:
-            logger.error("equivalence graph: recusando remover sem registrar: %s", exc)
-            raise HTTPException(
-                503, "Não foi possível registrar as evidências antes de remover"
-            ) from exc
-
-        moved = await run_in_threadpool(_trash_items, originals)
-        await run_in_threadpool(
-            _mark_removed_in_graph,
-            [records[i].content_hash for i in moved if records[i].content_hash],
-        )
-        if moved:
-            _catalog_changed()
-        return {"moved": len(moved), "failed": len(ids) - len(moved)}
 
 
 def _sweep_trash() -> None:
@@ -3647,96 +2586,6 @@ def _sweep_trash() -> None:
     for root in sorted((_DATA_DIR / "spaces").glob("*")):
         if (root / "space.db").is_file():
             space_catalog.purge_expired(root, space_days)
-
-
-def _trash_item_json(item: library_trash.TrashedItem) -> dict[str, Any]:
-    return {
-        "id": item.id,
-        "name": item.name,
-        "size_bytes": item.size_bytes,
-        "trashed_at": item.trashed_at,
-        "purge_after": item.purge_after,
-        "thumbnail_url": f"/api/trash/items/{item.id}/thumbnail" if item.has_file else None,
-    }
-
-
-@app.get("/api/trash/items")
-async def list_trashed(limit: int = Query(60, ge=1, le=200), before: int | None = Query(None)):
-    days = _library_trash_days()
-    db_path = _library_db_path()
-
-    def _load() -> list[library_trash.TrashedItem]:
-        # Lazily finish what the hourly sweep would, so the list never shows
-        # an item past its date.
-        library_trash.purge_expired(db_path, days)
-        return library_trash.list_trash(db_path, days, limit, before)
-
-    items = await run_in_threadpool(_load)
-    return {
-        "items": [_trash_item_json(item) for item in items],
-        "next_before": items[-1].id if len(items) == limit else None,
-        "trash_days": days,
-    }
-
-
-@app.get("/api/trash/items/{item_id}/thumbnail")
-async def trashed_thumbnail(item_id: int):
-    try:
-        held = library_trash.trashed_file(_library_db_path(), item_id)
-    except library_trash.TrashItemNotFound as exc:
-        raise HTTPException(404, "Item não encontrado na lixeira") from exc
-    thumb = held.parent / ".thumbnail.jpg"
-    if not thumb.exists():
-        await run_in_threadpool(_generate_thumbnail, str(held), thumb)
-    if not thumb.exists():
-        raise HTTPException(404, "Sem miniatura")
-    return FileResponse(
-        thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
-    )
-
-
-class RestoreTrashIn(BaseModel):
-    ids: list[int]
-
-
-@app.post("/api/trash/restore")
-async def restore_trashed(payload: RestoreTrashIn):
-    db_path = _library_db_path()
-    restored: list[tuple[int, str | None]] = []
-    conflicts: list[int] = []
-    missing: list[int] = []
-    skipped = 0
-    for item_id in payload.ids:
-        try:
-            done, lost = await run_in_threadpool(library_trash.restore, db_path, [item_id])
-        except library_trash.TrashRestoreConflict:
-            conflicts.append(item_id)
-            continue
-        except library_trash.TrashItemNotFound:
-            missing.append(item_id)
-            continue
-        restored += done
-        skipped += lost
-    if restored:
-        await run_in_threadpool(_mark_restored_in_graph, restored)
-        _catalog_changed()
-    return {
-        "restored": [item_id for item_id, _ in restored],
-        "conflicts": conflicts,
-        "missing": missing,
-        "links_not_restored": skipped,
-    }
-
-
-def _mark_restored_in_graph(restored: list[tuple[int, str | None]]) -> None:
-    try:
-        conn = _backend_connection()
-        equivalence_graph.mark_restored(
-            conn, [(content_hash, item_id) for item_id, content_hash in restored if content_hash]
-        )
-        conn.commit()
-    except Exception as exc:
-        logger.warning("equivalence graph: falha ao desfazer remoção: %s", exc)
 
 
 def _remember_quarantined_before_removal(items: list[dict]) -> None:
@@ -4068,3 +2917,71 @@ def _original_for_user(user: IrisUser, db_id: int) -> PrivateOriginal | None:
 app.state.private_original_for = _private_original_for
 app.state.original_for_user = _original_for_user
 app.state.thumbnail_generator = _generate_thumbnail
+
+
+# The routers' view of this server; set once everything above is defined.
+app.state.record_route_operations = RecordRouteOperations(
+    get_backend=_get_backend,
+    options_from_params=_options_from_params,
+    sorted_records=_sorted_records,
+    filter_records=_filter_records,
+    record_to_json=_record_to_json,
+    attach_persons=_attach_persons,
+    backend_connection=_backend_connection,
+    invalidate_view_caches=_invalidate_view_caches,
+    refresh_backend_metadata=_refresh_backend_metadata,
+)
+app.state.collection_route_operations = CollectionRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    thumbnail_url=_thumbnail_url,
+)
+app.state.concept_route_operations = ConceptRouteOperations(
+    get_backend=_get_backend,
+    record_for_db_id=_record_for_db_id,
+    record_to_json=_record_to_json,
+    open_uploaded_image=_open_uploaded_image,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+)
+app.state.person_route_operations = PersonRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url=_thumbnail_url,
+    results_to_json=_results_to_json,
+    import_db=_import_db,
+)
+app.state.trash_route_operations = TrashRouteOperations(
+    active_config=_active_config,
+    backend_registry=lambda: app.state.backend_registry,
+    backend_connection=_backend_connection,
+    current_user=_current_user,
+    generate_thumbnail=_generate_thumbnail,
+    get_backend=_get_backend,
+    invalidate_view_caches=_invalidate_view_caches,
+    library_trash_days=_library_trash_days,
+    mark_removed_in_graph=_mark_removed_in_graph,
+    maybe_auto_snapshot=maybe_auto_snapshot,
+    record_for_db_id=_record_for_db_id,
+    reload_backend=_reload_backend,
+    remember_before_removal=_remember_before_removal,
+)
+app.state.duplicates_route_operations = DuplicatesRouteOperations(
+    get_backend=_get_backend,
+    thumbnail_url_from_path=_thumbnail_url_from_path,
+)
+app.state.enrichment_route_operations = EnrichmentRouteOperations(
+    backend_connection=_backend_connection,
+    multiuser_enabled=_multiuser_enabled,
+    record_for_db_id=_record_for_db_id,
+    refresh_backend_metadata=_refresh_backend_metadata,
+)
+app.state.search_route_operations = SearchRouteOperations(
+    get_backend=_get_backend,
+    load_model=_LOAD_MODEL,
+    max_search_top_k=_MAX_SEARCH_TOP_K,
+    open_uploaded_image=_open_uploaded_image,
+    options_from_params=_options_from_params,
+    results_to_json=_results_to_json,
+    filter_ids=_filter_ids,
+    search_executor=_search_executor,
+)

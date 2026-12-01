@@ -176,6 +176,42 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_meme ON faces(meme_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id)")
+    # A face the owner put on a person by hand: grouping never moves it, and
+    # "regroup from scratch" keeps it.
+    if "confirmed" not in {row[1] for row in conn.execute("PRAGMA table_info(faces)")}:
+        conn.execute("ALTER TABLE faces ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
+    # "This is not that person". The face's embedding, so the refusal survives
+    # the face being detected again ("Analisar de novo" replaces face rows), and
+    # the person's average face then, so it survives the person being regrouped
+    # under a new id ("Reagrupar do zero").
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS face_rejections (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            person_id INTEGER,
+            face_id INTEGER,
+            embedding BLOB NOT NULL,
+            person_embedding BLOB,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_face_rejections_person ON face_rejections(person_id)")
+    # A person marked on a media by hand, where no face was detected (in
+    # profile, far away, from behind).
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS person_media (
+            person_id INTEGER NOT NULL,
+            meme_id INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (person_id, meme_id),
+            FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE,
+            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_person_media_meme ON person_media(meme_id)")
 
 
 def has_face_tables(conn: sqlite3.Connection) -> bool:
@@ -234,7 +270,16 @@ def extract_faces_for_record(
     detected = [face for face in detected if is_significant(face.bbox, face.det_score)]
     unique = _dedup_faces(detected)
     if replace:
-        conn.execute("DELETE FROM faces WHERE meme_id = ?", (meme_id,))
+        # Faces the owner confirmed by hand stay; the same face found again is not added twice.
+        confirmed = [
+            np.frombuffer(row[0], dtype=np.float32)
+            for row in conn.execute("SELECT embedding FROM faces WHERE meme_id = ? AND confirmed = 1", (meme_id,))
+        ]
+        conn.execute("DELETE FROM faces WHERE meme_id = ? AND confirmed = 0", (meme_id,))
+        unique = [
+            face for face in unique
+            if all(_cosine(face.embedding, other) < SAME_FACE_COSINE for other in confirmed)
+        ]
     now = UtcTimestamp.now_iso_seconds()
     conn.executemany(
         "INSERT INTO faces (meme_id, person_id, bbox, det_score, frame_time, embedding, thumbnail, created_at)"
@@ -299,6 +344,8 @@ def erase_faces(conn: sqlite3.Connection) -> int:
     with conn:
         count = conn.execute("SELECT COUNT(*) FROM faces").fetchone()[0]
         conn.execute("DELETE FROM faces")
+        conn.execute("DELETE FROM face_rejections")
+        conn.execute("DELETE FROM person_media")
         conn.execute("DELETE FROM persons")
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_steps'").fetchone():
             conn.execute("DELETE FROM ai_steps WHERE step = 'faces'")
@@ -311,16 +358,20 @@ def cluster_faces(
     """Agrupa rostos por similaridade (vizinho-de-centróide) preenchendo ``faces.person_id``.
 
     Incremental por padrão: rostos sem pessoa casam no centróide de pessoas existentes ou
-    formam pessoas novas; nomes já dados são preservados. ``recluster=True`` refaz do zero.
+    formam pessoas novas; nomes já dados são preservados. ``recluster=True`` refaz do zero
+    what the grouping decided, but keeps what the owner did by hand: confirmed faces,
+    refusals, people marked on a media, and the people (and names) they hold.
+    A face never goes to a person the owner said it is not.
     Nothing is grouped while the library's owner turned face grouping off.
     """
     if not faces_allowed(conn):
         return {"persons": 0, "assigned": 0}
     conn.row_factory = sqlite3.Row
     if recluster:
-        conn.execute("UPDATE faces SET person_id = NULL")
-        conn.execute("DELETE FROM persons")
+        conn.execute("UPDATE faces SET person_id = NULL WHERE confirmed = 0")
+        _refresh_persons(conn)
         conn.commit()
+    refused = _rejections(conn)
 
     rows = conn.execute(
         "SELECT id, embedding, person_id, det_score, bbox FROM faces ORDER BY det_score DESC"
@@ -349,6 +400,8 @@ def cluster_faces(
         best_pid, best_sim = None, -1.0
         for pid, (vsum, _count) in centroids.items():
             cen = vsum / max(float(np.linalg.norm(vsum)), 1e-8)
+            if _is_refused(refused, pid, cen, int(r["id"]), emb):
+                continue
             sim = float(np.dot(emb, cen))
             if sim > best_sim:
                 best_pid, best_sim = pid, sim
@@ -373,16 +426,66 @@ def cluster_faces(
     return {"persons": _count_persons(conn), "assigned": len(assignments)}
 
 
+@dataclass
+class _Refusal:
+    person_id: int | None
+    face_id: int | None
+    embedding: np.ndarray
+    person_embedding: np.ndarray | None
+
+
+def _rejections(conn: sqlite3.Connection) -> list[_Refusal]:
+    """What the owner said is not who."""
+    return [
+        _Refusal(
+            int(person_id) if person_id is not None else None,
+            int(face_id) if face_id is not None else None,
+            np.frombuffer(embedding, dtype=np.float32),
+            np.frombuffer(person_embedding, dtype=np.float32) if person_embedding else None,
+        )
+        for person_id, face_id, embedding, person_embedding in conn.execute(
+            "SELECT person_id, face_id, embedding, person_embedding FROM face_rejections"
+        )
+    ]
+
+
+def _is_refused(
+    refused: list[_Refusal], person_id: int, centroid: np.ndarray, face_id: int, emb: np.ndarray
+) -> bool:
+    """Whether the owner said this face (or the same face found again) is not this person.
+
+    The person is the one refused, or one whose average face is that one's:
+    regrouping gives people new ids.
+    """
+    for refusal in refused:
+        same_face = refusal.face_id == face_id or _cosine(emb, refusal.embedding) >= SAME_FACE_COSINE
+        if not same_face:
+            continue
+        if refusal.person_id == person_id:
+            return True
+        if refusal.person_embedding is not None and _cosine(centroid, refusal.person_embedding) >= CLUSTER_COSINE:
+            return True
+    return False
+
+
 def _refresh_persons(conn: sqlite3.Connection) -> None:
-    """Atualiza a capa (rosto de maior score) de cada pessoa e remove pessoas sem rostos."""
+    """Atualiza a capa (rosto de maior score) de cada pessoa e remove pessoas vazias.
+
+    A person with no face but marked on some media by hand stays, without a cover face.
+    """
     for (pid,) in conn.execute("SELECT id FROM persons").fetchall():
         row = conn.execute(
-            "SELECT id FROM faces WHERE person_id = ? ORDER BY det_score DESC LIMIT 1", (pid,)
+            "SELECT id FROM faces WHERE person_id = ? ORDER BY confirmed DESC, det_score DESC LIMIT 1",
+            (pid,),
         ).fetchone()
-        if row is None:
-            conn.execute("DELETE FROM persons WHERE id = ?", (pid,))
-        else:
+        if row is not None:
             conn.execute("UPDATE persons SET cover_face_id = ? WHERE id = ?", (row[0], pid))
+        elif conn.execute("SELECT 1 FROM person_media WHERE person_id = ? LIMIT 1", (pid,)).fetchone():
+            conn.execute("UPDATE persons SET cover_face_id = NULL WHERE id = ?", (pid,))
+        else:
+            # Refusals outlive the person: their average face still says who it was.
+            conn.execute("UPDATE face_rejections SET person_id = NULL WHERE person_id = ?", (pid,))
+            conn.execute("DELETE FROM persons WHERE id = ?", (pid,))
 
 
 def _count_persons(conn: sqlite3.Connection) -> int:
@@ -405,13 +508,22 @@ def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[
     having = "" if include_single else (
         "HAVING COUNT(DISTINCT f.meme_id) >= 2 OR COALESCE(TRIM(p.name), '') != ''"
     )
+    having = having.replace("COUNT(DISTINCT f.meme_id)", "COUNT(DISTINCT m.meme_id)")
+    # Media come from faces and from people marked by hand; a person marked
+    # only by hand has no cover face, so clients get one of their media instead.
     rows = conn.execute(
         f"""
+        WITH m AS (
+            SELECT person_id, meme_id FROM faces WHERE person_id IS NOT NULL
+            UNION
+            SELECT person_id, meme_id FROM person_media
+        )
         SELECT p.id, p.name, p.cover_face_id,
-               COUNT(DISTINCT f.meme_id) AS media_count,
-               COUNT(f.id) AS face_count
+               COUNT(DISTINCT m.meme_id) AS media_count,
+               (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
+               (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
         FROM persons p
-        LEFT JOIN faces f ON f.person_id = p.id
+        LEFT JOIN m ON m.person_id = p.id
         GROUP BY p.id
         {having}
         ORDER BY media_count DESC, p.id
@@ -422,7 +534,8 @@ def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[
 
 def get_person_meme_ids(conn: sqlite3.Connection, person_id: int) -> list[int]:
     rows = conn.execute(
-        "SELECT DISTINCT meme_id FROM faces WHERE person_id = ?", (person_id,)
+        "SELECT meme_id FROM faces WHERE person_id = ? UNION SELECT meme_id FROM person_media WHERE person_id = ?",
+        (person_id, person_id),
     ).fetchall()
     return [r[0] for r in rows]
 
@@ -439,6 +552,13 @@ def merge_persons(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
     if source_id == target_id:
         return
     conn.execute("UPDATE faces SET person_id = ? WHERE person_id = ?", (target_id, source_id))
+    conn.execute(
+        "INSERT OR IGNORE INTO person_media (person_id, meme_id, created_at)"
+        " SELECT ?, meme_id, created_at FROM person_media WHERE person_id = ?",
+        (target_id, source_id),
+    )
+    conn.execute("DELETE FROM person_media WHERE person_id = ?", (source_id,))
+    conn.execute("UPDATE face_rejections SET person_id = ? WHERE person_id = ?", (target_id, source_id))
     conn.execute("DELETE FROM persons WHERE id = ?", (source_id,))
     conn.execute("UPDATE persons SET updated_at = ? WHERE id = ?", (UtcTimestamp.now_iso_seconds(), target_id))
     _refresh_persons(conn)
@@ -447,7 +567,9 @@ def merge_persons(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
 
 def delete_person(conn: sqlite3.Connection, person_id: int) -> None:
     """Remove a pessoa e desvincula seus rostos (os rostos continuam no catálogo)."""
-    conn.execute("UPDATE faces SET person_id = NULL WHERE person_id = ?", (person_id,))
+    conn.execute("UPDATE faces SET person_id = NULL, confirmed = 0 WHERE person_id = ?", (person_id,))
+    conn.execute("DELETE FROM person_media WHERE person_id = ?", (person_id,))
+    conn.execute("UPDATE face_rejections SET person_id = NULL WHERE person_id = ?", (person_id,))
     conn.execute("DELETE FROM persons WHERE id = ?", (person_id,))
     conn.commit()
 
@@ -468,25 +590,109 @@ def create_person(conn: sqlite3.Connection, name: str) -> int:
 
 
 def set_face_person(conn: sqlite3.Connection, face_id: int, person_id: int | None) -> None:
-    """Assign a face to a person (``None`` unassigns). Raises ``ValueError`` if either is missing.
+    """Assign a face to a person by hand (``None``: "not this person"). Raises ``ValueError`` if either is missing.
 
-    Refreshes person covers afterwards; a person left with zero faces is removed
-    (same behavior as merge/cluster), avoiding ghost entries in the Persons tab.
+    A face put on a person by hand is confirmed: grouping never moves it again.
+    Moving it away from a person also tells grouping it is not that person.
+    Refreshes person covers afterwards; a person left empty is removed.
     """
-    face = conn.execute("SELECT id FROM faces WHERE id = ?", (face_id,)).fetchone()
+    face = conn.execute("SELECT id, person_id FROM faces WHERE id = ?", (face_id,)).fetchone()
     if face is None:
         raise ValueError(f"face {face_id} not found")
     if person_id is not None:
         person = conn.execute("SELECT id FROM persons WHERE id = ?", (person_id,)).fetchone()
         if person is None:
             raise ValueError(f"person {person_id} not found")
-    conn.execute("UPDATE faces SET person_id = ? WHERE id = ?", (person_id, face_id))
+    previous = face[1]
+    if previous is not None and previous != person_id:
+        _refuse(conn, face_id, int(previous))
+    if person_id is not None:
+        conn.execute(
+            "DELETE FROM face_rejections WHERE face_id = ? AND person_id = ?", (face_id, person_id)
+        )
+    conn.execute(
+        "UPDATE faces SET person_id = ?, confirmed = ? WHERE id = ?",
+        (person_id, 1 if person_id is not None else 0, face_id),
+    )
     if person_id is not None:
         conn.execute(
             "UPDATE persons SET updated_at = ? WHERE id = ?", (UtcTimestamp.now_iso_seconds(), person_id)
         )
     _refresh_persons(conn)
     conn.commit()
+
+
+def _refuse(conn: sqlite3.Connection, face_id: int, person_id: int) -> None:
+    row = conn.execute("SELECT embedding FROM faces WHERE id = ?", (face_id,)).fetchone()
+    if row is None:
+        return
+    exists = conn.execute(
+        "SELECT 1 FROM face_rejections WHERE face_id = ? AND person_id = ?", (face_id, person_id)
+    ).fetchone()
+    if exists:
+        return
+    others = [
+        np.frombuffer(other[0], dtype=np.float32)
+        for other in conn.execute(
+            "SELECT embedding FROM faces WHERE person_id = ? AND id != ?", (person_id, face_id)
+        )
+    ]
+    average = _normalize(np.stack(others).mean(axis=0)).tobytes() if others else None
+    conn.execute(
+        "INSERT INTO face_rejections (person_id, face_id, embedding, person_embedding, created_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (person_id, face_id, row[0], average, UtcTimestamp.now_iso_seconds()),
+    )
+
+
+def add_person_media(conn: sqlite3.Connection, person_id: int, meme_ids: list[int]) -> int:
+    """Mark a person on media by hand (no detected face needed). Returns how many were added.
+
+    A media where one of its faces is already that person is skipped: the face
+    says it already.
+    """
+    if conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone() is None:
+        raise ValueError(f"person {person_id} not found")
+    now = UtcTimestamp.now_iso_seconds()
+    added = 0
+    for meme_id in dict.fromkeys(int(m) for m in meme_ids):
+        if conn.execute("SELECT 1 FROM memes WHERE id = ?", (meme_id,)).fetchone() is None:
+            continue
+        if conn.execute(
+            "SELECT 1 FROM faces WHERE meme_id = ? AND person_id = ?", (meme_id, person_id)
+        ).fetchone():
+            continue
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO person_media (person_id, meme_id, created_at) VALUES (?, ?, ?)",
+            (person_id, meme_id, now),
+        )
+        added += cur.rowcount
+    _refresh_persons(conn)
+    conn.commit()
+    return added
+
+
+def remove_person_media(conn: sqlite3.Connection, person_id: int, meme_ids: list[int]) -> int:
+    """"Not this person" for whole media: their faces leave the person (refused) and marks go.
+
+    Returns how many media changed. The person goes away when nothing is left.
+    """
+    changed = 0
+    for meme_id in dict.fromkeys(int(m) for m in meme_ids):
+        faces = conn.execute(
+            "SELECT id FROM faces WHERE meme_id = ? AND person_id = ?", (meme_id, person_id)
+        ).fetchall()
+        for (face_id,) in faces:
+            _refuse(conn, int(face_id), person_id)
+            conn.execute("UPDATE faces SET person_id = NULL, confirmed = 0 WHERE id = ?", (face_id,))
+        marked = conn.execute(
+            "DELETE FROM person_media WHERE person_id = ? AND meme_id = ?", (person_id, meme_id)
+        ).rowcount
+        if faces or marked:
+            changed += 1
+    _refresh_persons(conn)
+    conn.commit()
+    return changed
 
 
 def get_media_persons(
@@ -519,8 +725,17 @@ def get_media_persons(
     out: dict[int, list[dict[str, Any]]] = {}
     for meme_id, pid, name, face_id in rows:
         out.setdefault(int(meme_id), []).append(
-            {"id": int(pid), "name": name or "", "face_id": int(face_id)}
+            {"id": int(pid), "name": name or "", "face_id": int(face_id), "marked": False}
         )
+    # People marked by hand where no face of theirs was detected: no face_id.
+    for meme_id, pid, name in conn.execute(
+        f"""SELECT pm.meme_id, p.id, p.name FROM person_media pm JOIN persons p ON p.id = pm.person_id
+            WHERE pm.meme_id IN ({placeholders}) ORDER BY p.name IS NULL, p.name, p.id""",
+        list(meme_ids),
+    ):
+        listed = out.setdefault(int(meme_id), [])
+        if all(entry["id"] != pid for entry in listed):
+            listed.append({"id": int(pid), "name": name or "", "face_id": None, "marked": True})
     return out
 
 
@@ -529,7 +744,8 @@ def get_media_faces(conn: sqlite3.Connection, meme_id: int) -> list[dict[str, An
         return []
     conn.row_factory = sqlite3.Row
     rows = conn.execute(
-        "SELECT id, person_id, bbox, det_score, frame_time FROM faces WHERE meme_id = ? ORDER BY det_score DESC",
+        "SELECT id, person_id, bbox, det_score, frame_time, confirmed FROM faces"
+        " WHERE meme_id = ? ORDER BY det_score DESC",
         (meme_id,),
     ).fetchall()
     return [dict(r) for r in rows]

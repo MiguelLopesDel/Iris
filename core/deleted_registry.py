@@ -112,18 +112,3 @@ def load_deleted_phashes(conn: sqlite3.Connection) -> list:
     except Exception:
         return []
 
-
-def is_phash_deleted(new_path: str, deleted_phashes: list, threshold: int = _PHASH_THRESHOLD) -> bool:
-    """Return True if new_path's pHash is within threshold of any deleted pHash.
-
-    deleted_phashes should come from load_deleted_phashes() — load once per import run.
-    """
-    if not deleted_phashes or os.path.splitext(new_path)[1].lower() not in _IMAGE_EXTS:
-        return False
-    try:
-        import imagehash
-        from PIL import Image
-        new_hash = imagehash.phash(Image.open(new_path).convert("RGB"))
-        return any(new_hash - dph <= threshold for dph in deleted_phashes)
-    except Exception:
-        return False

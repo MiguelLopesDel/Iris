@@ -1,5 +1,22 @@
 package com.iris.app.ui.screens.persons
 
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.iris.app.ui.components.PersonPickerDialog
+import com.iris.app.ui.text.appString
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -73,9 +90,16 @@ fun PersonsScreen(
     viewModel: PersonsViewModel,
     onPersonClick: (Int, String) -> Unit
 ) {
-val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val apiClient = (context.applicationContext as IrisApplication).apiClient
+    // Back from a person, who may have been renamed, merged or removed there.
+    var resumedBefore by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        if (resumedBefore) viewModel.loadPersons(isRefresh = true)
+        resumedBefore = true
+        onPauseOrDispose { }
+    }
 
     Scaffold(
         topBar = {
@@ -145,8 +169,11 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                             items = uiState.persons,
                             key = { it.id }
                         ) { person ->
+                            // Someone marked only by hand has no face: one of their photos.
                             val faceThumbUrl = person.coverFaceId?.let {
                                 apiClient.resolveFaceThumbnailUrl(it)
+                            } ?: person.coverThumbnailUrl.takeIf { it.isNotBlank() }?.let {
+                                apiClient.resolveThumbnailUrl(it)
                             }
 
                             Card(
@@ -243,6 +270,15 @@ fun PersonMediaScreen(
     val selectedRecords = remember(selection.keys, uiState.media) {
         uiState.media.filter { it.index in selection.keys && it.dbId != null }
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    val personName = uiState.personName.ifBlank { stringResource(R.string.person_this) }
+    var confirmingNotThem by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var merging by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -252,6 +288,15 @@ fun PersonMediaScreen(
                         records = selectedRecords,
                         onFinished = selection::clear,
                         onLibraryChanged = viewModel::loadMedia,
+                        primary = {
+                            // Grouped here by mistake: take them away, and the AI learns it.
+                            IconButton(onClick = { confirmingNotThem = true }) {
+                                Icon(
+                                    Icons.Default.PersonRemove,
+                                    contentDescription = stringResource(R.string.person_not_them_action, personName),
+                                )
+                            }
+                        },
                     )
                 }
                 return@Scaffold
@@ -285,12 +330,79 @@ fun PersonMediaScreen(
                     IconButton(onClick = { viewModel.loadMedia() }) {
                         Icon(imageVector = Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
                     }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.selection_more))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.person_rename)) },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                onClick = { menuOpen = false; renaming = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.person_merge)) },
+                                leadingIcon = { Icon(Icons.Default.People, contentDescription = null) },
+                                onClick = { menuOpen = false; merging = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.person_delete)) },
+                                leadingIcon = { Icon(Icons.Default.PersonRemove, contentDescription = null) },
+                                onClick = { menuOpen = false; confirmingDelete = true },
+                            )
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = IrisBackground)
             )
         },
         containerColor = IrisBackground
     ) { paddingValues ->
+        PersonEditDialogs(
+            personId = uiState.personId,
+            personName = uiState.personName,
+            confirmingNotThem = confirmingNotThem,
+            selectedCount = selectedRecords.size,
+            renaming = renaming,
+            merging = merging,
+            confirmingDelete = confirmingDelete,
+            onNotThem = {
+                confirmingNotThem = false
+                val dbIds = selectedRecords.mapNotNull { it.dbId }
+                selection.clear()
+                scope.launch {
+                    viewModel.removeMedia(dbIds)
+                        .onSuccess { toast(appString(R.string.person_removed_count, it)) }
+                        .onFailure { toast(appString(R.string.people_error)) }
+                }
+            },
+            onRename = { name ->
+                renaming = false
+                scope.launch { viewModel.rename(name).onFailure { toast(appString(R.string.people_error)) } }
+            },
+            onMerge = { target ->
+                merging = false
+                scope.launch {
+                    viewModel.mergeInto(target)
+                        .onSuccess { toast(appString(R.string.person_merged)); onBack() }
+                        .onFailure { toast(appString(R.string.people_error)) }
+                }
+            },
+            onDelete = {
+                confirmingDelete = false
+                scope.launch {
+                    viewModel.delete()
+                        .onSuccess { onBack() }
+                        .onFailure { toast(appString(R.string.people_error)) }
+                }
+            },
+            onDismiss = {
+                confirmingNotThem = false
+                renaming = false
+                merging = false
+                confirmingDelete = false
+            },
+        )
         when {
             uiState.isLoading -> {
                 Box(
@@ -354,5 +466,67 @@ fun PersonMediaScreen(
                 }
             }
         }
+    }
+}
+
+/** The dialogs of a person's screen: "not them", rename, merge and remove. */
+@Composable
+private fun PersonEditDialogs(
+    personId: Int,
+    personName: String,
+    confirmingNotThem: Boolean,
+    selectedCount: Int,
+    renaming: Boolean,
+    merging: Boolean,
+    confirmingDelete: Boolean,
+    onNotThem: () -> Unit,
+    onRename: (String) -> Unit,
+    onMerge: (Int) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shownName = personName.ifBlank { stringResource(R.string.person_this) }
+    if (confirmingNotThem) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.person_not_them_title, selectedCount, shownName)) },
+            text = { Text(stringResource(R.string.person_not_them_message)) },
+            confirmButton = { TextButton(onClick = onNotThem) { Text(stringResource(R.string.common_remove)) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+    if (renaming) {
+        var name by remember { mutableStateOf(personName) }
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.person_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.person_name_label)) },
+                )
+            },
+            confirmButton = { TextButton(onClick = { onRename(name) }) { Text(stringResource(R.string.common_ok)) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        )
+    }
+    if (merging) {
+        PersonPickerDialog(
+            title = stringResource(R.string.person_merge),
+            exclude = personId,
+            onDismiss = onDismiss,
+            onPicked = onMerge,
+        )
+    }
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(stringResource(R.string.person_delete)) },
+            text = { Text(stringResource(R.string.person_delete_message)) },
+            confirmButton = { TextButton(onClick = onDelete) { Text(stringResource(R.string.common_remove)) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        )
     }
 }

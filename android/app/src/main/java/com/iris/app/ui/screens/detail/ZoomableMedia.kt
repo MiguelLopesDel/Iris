@@ -260,17 +260,14 @@ internal fun ZoomableMedia(
     ) {
         if (content.isPlayable) {
             if (playing) {
+                // An audio has no picture: its icon stays behind the player's controls.
+                if (content.isAudio) AudioIcon(content.description)
                 video()
             } else {
                 // A still with a large play button: plain to see, and the pager
                 // can still be swiped, which a live player view would capture.
                 if (content.isAudio) {
-                    Icon(
-                        Icons.Default.MusicNote,
-                        contentDescription = content.description,
-                        tint = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(160.dp)
-                    )
+                    AudioIcon(content.description)
                 } else {
                     AsyncImage(
                         model = content.image,
@@ -326,3 +323,14 @@ internal fun ZoomableMedia(
 }
 
 private enum class Mode { NONE, TRANSFORM, PAN, QUICK_ZOOM, VERTICAL, SIDEWAYS }
+
+/** What an audio shows where a photo or a video's still would be. */
+@Composable
+private fun AudioIcon(description: String) {
+    Icon(
+        Icons.Default.MusicNote,
+        contentDescription = description,
+        tint = Color.White.copy(alpha = 0.35f),
+        modifier = Modifier.size(160.dp)
+    )
+}

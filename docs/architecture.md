@@ -1,0 +1,60 @@
+# Regras de módulos (Python)
+
+Verificadas na CI por `scripts/check_architecture.py`, com a configuração em
+`architecture.toml`. Rode antes do PR:
+
+```bash
+python scripts/check_architecture.py
+```
+
+## API e implementação
+
+Todo módulo de `core/`, `routers/`, `desktop/` e o `server.py` é de um de dois tipos:
+
+- **API**: um contrato. Interface (`ABC`/`Protocol`), o formato dos dados que a
+  API devolve, constantes que outros programas leem. Listados em
+  `architecture.toml` (`[layers] api`).
+- **Implementação**: todo o resto.
+
+Três regras, sobre os imports que rodam (os de `if TYPE_CHECKING:` só servem às
+anotações e não contam):
+
+1. **Um módulo de API não importa outro módulo de API.** Cada contrato fica de pé
+   sozinho; tipos de outro contrato entram só nas anotações, via `TYPE_CHECKING`.
+2. **Um módulo de implementação não importa outro de implementação.** Ele
+   depende de APIs e recebe a implementação por **injeção** (parâmetro, atributo)
+   ou de uma **factory**.
+3. **Sem ciclos**, nem por import tardio dentro de função.
+
+## Como cumprir
+
+O exemplo do projeto: as rotas precisam de uma biblioteca para buscar.
+
+- `core/search_backend.py` (API) define `SearchBackend`: o que as rotas usam.
+- `core/backend.py` (implementação) tem `LocalBackend` e a factory `create_backend()`.
+- O `server.py` guarda um `SearchBackend` criado pela factory e só chama os
+  métodos do contrato. Trocar a implementação é mudar a factory.
+
+Ao escrever código novo que precisa de outro módulo de implementação:
+
+1. Se já existe um contrato para aquilo, importe o módulo de API.
+2. Se não existe, crie: um módulo com a interface (e os tipos que ela expõe),
+   liste-o em `[layers] api`, faça a implementação herdar dela e receba-a por
+   parâmetro ou de uma factory.
+3. Se não fizer sentido (código de bootstrap que monta as peças, por exemplo),
+   registre a exceção em `[exceptions]` **com o motivo** num comentário. Quem
+   revisa o PR aprova ou não.
+
+## A lista de exceções só diminui
+
+Quando a regra entrou, o código já tinha 300 imports entre implementações e um
+ciclo (`sync_ingest` ↔ `sync_upload_service`). Eles estão em `architecture.toml`
+como ponto de partida. O verificador falha também quando uma exceção deixa de
+ser necessária, para que ela saia da lista: cada refatoração que separa um
+contrato encolhe o débito, e nada novo entra sem aparecer no diff.
+
+## Fora do alcance (por enquanto)
+
+O app Android (Kotlin) ainda não passa por esta verificação. O equivalente
+seria separar módulos Gradle de API e de implementação, ou uma regra com
+Konsist/ArchUnit no teste.

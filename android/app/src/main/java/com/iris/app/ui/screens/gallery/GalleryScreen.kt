@@ -118,6 +118,7 @@ fun GalleryScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val appUpdates = remember { IrisApplication.instance.appUpdates }
     val appUpdate by appUpdates.available.collectAsStateWithLifecycle()
+    val compat by com.iris.app.data.remote.ServerCompat.state.collectAsStateWithLifecycle()
     val updateScope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val signedOutText = signedOutMessage(uiState.serverReplaced, uiState.serverNeedsSetup)
@@ -278,19 +279,6 @@ fun GalleryScreen(
                 }
             }
 
-            recognition?.let { progress ->
-                Text(
-                    text = stringResource(
-                        R.string.gallery_recognizing,
-                        java.text.NumberFormat.getIntegerInstance().format(progress.done),
-                        java.text.NumberFormat.getIntegerInstance().format(progress.total),
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-
             if (uiState.error == "AUTH_REQUIRED" && uiState.records.any { it.deviceUri != null }) {
                 Text(
                     text = signedOutText?.let { stringResource(R.string.gallery_signed_out_with_device, it) }
@@ -389,6 +377,16 @@ fun GalleryScreen(
                                         onColumnCountChange = { columnCount = it }
                                     )
                             ) {
+                                // The app or the server too old for the other: said plainly (ServerCompat).
+                                if (compat.appTooOld != null || compat.serverTooOld) {
+                                    item(
+                                        key = "compat",
+                                        contentType = "compat",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        CompatBanner(compat)
+                                    }
+                                }
                                 appUpdate?.let { release ->
                                     item(
                                         key = "app-update",

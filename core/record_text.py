@@ -33,7 +33,9 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 
-from core.search_types import normalize_text
+# normalize_fields lives with normalize_text: search_types reads it too, and
+# importing it from here made the two modules import each other.
+from core.search_types import normalize_fields  # noqa: F401  (re-exported)
 
 # Order is the contract: IndexRecord reads these by position.
 SCORING_COLUMNS: tuple[str, ...] = (
@@ -211,14 +213,3 @@ def _evict(cache: OrderedDict, limit: int) -> None:
             cache.popitem(last=False)
         except KeyError:  # pragma: no cover - another thread got there first
             return
-
-
-def normalize_fields(values: Sequence[str]) -> tuple[tuple[str, ...], str]:
-    """Fold each field for matching and join them.
-
-    Joining the folded fields is the same text as folding the joined fields:
-    normalisation is per character and the fields are already separated by a
-    space. Doing it this way means the join costs nothing extra.
-    """
-    folded = tuple(normalize_text(value) for value in values)
-    return folded, " ".join(field for field in folded if field)

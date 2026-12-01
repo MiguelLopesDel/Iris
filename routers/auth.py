@@ -99,6 +99,32 @@ async def device_login(
     }
 
 
+@router.post("/devices/claim-desktop")
+async def claim_desktop(request: Request, code: str = Form(...), device_name: str = Form(...)):
+    """A computer's installer signs in with the one-time code its download carried.
+
+    No password is typed on the computer: the person made the code signed in on
+    the web (Sistema → Pastas dos computadores).
+    """
+    from core import desktop_agents
+
+    users_path = request.app.state.users_db_path
+    user_id = desktop_agents.claim_setup_code(users_path, code)
+    user = get_user_by_id(users_path, user_id) if user_id is not None else None
+    if user is None:
+        raise HTTPException(401, "Código de instalação inválido ou vencido: baixe o instalador de novo no Iris")
+    refresh = new_refresh_token()
+    device = create_device(users_path, user.id, device_name[:80] or "Computador", "desktop", token_hash(refresh))
+    return {
+        "user": _public_user(user),
+        "access_token": issue_access_token(request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version),
+        "refresh_token": refresh,
+        "token_type": "Bearer",
+        "expires_in": 900,
+        "device_id": device.id,
+    }
+
+
 @router.post("/devices/refresh")
 async def refresh_device_token(request: Request, refresh_token: str = Form(...), device_id: str = Form(...)):
     users_path = request.app.state.users_db_path

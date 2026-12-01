@@ -151,6 +151,20 @@ class PersonMediaViewModel(
         _uiState.value = PersonMediaUiState(personId = personId, personName = "", error = "AUTH_REQUIRED")
     }
 
+    /** "Not this person" for [dbIds]: they leave, and grouping learns it. Returns how many left. */
+    suspend fun removeMedia(dbIds: List<Int>): Result<Int> =
+        repository.removePersonMedia(personId, dbIds).onSuccess { loadMedia() }
+
+    suspend fun rename(name: String): Result<Unit> =
+        repository.renamePerson(personId, name).onSuccess {
+            _uiState.update { it.copy(personName = name.trim()) }
+        }
+
+    /** This person is [targetId]: everything moves there and this one stops existing. */
+    suspend fun mergeInto(targetId: Int): Result<Unit> = repository.mergePersons(personId, targetId)
+
+    suspend fun delete(): Result<Unit> = repository.deletePerson(personId)
+
     class Factory(
         private val personId: Int,
         private val personName: String,
