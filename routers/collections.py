@@ -6,14 +6,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from core.api_models import (
     CollectionMembersAddedOut,
     CollectionMembersOut,
     CollectionsOut,
-    DbIdsOut,
     OkOut,
 )
 from core.perf import trace
@@ -121,13 +120,3 @@ async def remove_collection_members(col_id: int, db_ids: str = Form(...), ops: C
         ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
         backend.remove_records_from_collection(ids, col_id)
         return {"ok": True}
-
-
-@router.get("/api/collections/filter", response_model=DbIdsOut)
-async def get_collection_filter(ids: str = Query(""), ops: CollectionRouteOperations = _OPS):
-    backend = ops.get_backend()
-    with trace("api.collections.filter"):
-        if not ids.strip():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_collection_db_ids(parsed))}

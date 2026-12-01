@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "static"
 LANGUAGES = ("pt", "en")
-PAGES = [ROOT / "templates" / "index.html", STATIC / "login.html", STATIC / "setup.html"]
+PAGES = [ROOT / "templates" / "index.html", STATIC / "login.html", STATIC / "setup.html", STATIC / "ai_preview.html"]
 PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 

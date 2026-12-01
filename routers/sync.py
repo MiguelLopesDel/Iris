@@ -109,29 +109,6 @@ async def changes(request: Request, cursor: int = Query(0, ge=0), limit: int = Q
     return {"changes": rows, "next_cursor": rows[-1]["cursor"] if rows else cursor, "has_more": len(rows) == limit}
 
 
-@router.get("/sources")
-async def sources(request: Request):
-    def read() -> list:
-        with _connection(request) as conn:
-            return conn.execute(
-                """SELECT s.device_id, s.source_id, s.name, s.relative_path, s.volume,
-                          s.media_kind, COUNT(DISTINCT o.media_id)
-                   FROM device_sources s
-                   LEFT JOIN media_origins o
-                     ON o.device_id = s.device_id AND o.source_id = s.source_id
-                   GROUP BY s.device_id, s.source_id
-                   ORDER BY lower(s.name), s.media_kind"""
-            ).fetchall()
-
-    rows = await run_in_threadpool(read)
-    return {"sources": [
-        {"device_id": row[0], "source_id": row[1], "name": row[2],
-         "relative_path": row[3], "volume": row[4], "media_kind": row[5],
-         "item_count": int(row[6])}
-        for row in rows
-    ]}
-
-
 @router.post("/uploads")
 async def start_upload(request: Request):
     device_id = getattr(request.state, "iris_device_id", None)

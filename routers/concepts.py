@@ -18,7 +18,6 @@ from core.api_models import (
     ConceptReferencesOut,
     ConceptsOut,
     ConceptWithReferencesOut,
-    DbIdsOut,
     OkOut,
 )
 from core.perf import trace
@@ -75,16 +74,6 @@ async def list_concepts(ops: ConceptRouteOperations = _OPS):
         if not backend.has_concept_tables():
             return {"concepts": []}
         return {"concepts": backend.list_concepts()}
-
-
-@router.get("/api/concepts/filter", response_model=DbIdsOut)
-async def get_concept_filter(ids: str = Query(""), ops: ConceptRouteOperations = _OPS):
-    backend = ops.get_backend()
-    with trace("api.concepts.filter"):
-        if not ids.strip() or not backend.has_concept_tables():
-            return {"db_ids": []}
-        parsed = frozenset(int(x) for x in ids.split(",") if x.strip().isdigit())
-        return {"db_ids": sorted(backend.get_concept_db_ids(parsed))}
 
 
 @router.get("/api/concepts/{concept_id}/matches", response_model=ConceptMatchesOut)

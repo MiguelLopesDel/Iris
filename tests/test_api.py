@@ -364,6 +364,21 @@ class TestSystemEndpoints:
         r = client.post("/api/backup/snapshot", data={"reason": "manual"})
         assert r.status_code == 400
 
+    def test_a_snapshot_downloads_from_its_list(self, client, tmp_path, monkeypatch):
+        """The web offers each snapshot for download; only names from the list are served."""
+        from core import app_config, backup
+
+        monkeypatch.setattr(app_config, "CONFIG_PATH", tmp_path / "settings.json")
+        dest = tmp_path / "ext_backups"
+        client.post("/api/backup/config", data={"backup_dir": str(dest), "backup_auto": "false", "backup_keep_last": "5"})
+        name = "iris_snapshot_test" + backup.SNAPSHOT_SUFFIX
+        (dest / name).write_bytes(b"synthetic snapshot")
+
+        r = client.get(f"/api/backup/snapshots/{name}/download")
+        assert r.status_code == 200 and r.content == b"synthetic snapshot"
+        assert name in r.headers["content-disposition"]
+        assert client.get("/api/backup/snapshots/settings.json/download").status_code == 404
+
     def test_collection_from_suggestion_validates_input(self, client):
         # name present but no valid numeric ids → 400 (not a 422 schema error)
         r = client.post(
