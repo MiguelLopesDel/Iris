@@ -27,7 +27,7 @@ import { openDetail } from './detail.js?v=24';
 import { initCollections } from './collections.js?v=46';
 import { initConcepts } from './concepts.js?v=45';
 import { initDuplicates } from './duplicates.js?v=44';
-import { initSystem, uploadDroppedFiles } from './system.js?v=78';
+import { initSystem, uploadDroppedFiles } from './system.js?v=79';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
 import { chooseSpaceFor, initSpaces } from './spaces.js?v=15';
@@ -111,9 +111,19 @@ function revealWhileLoading(target) {
 
 function switchTab(name) {
   var paneName = name === 'search' ? 'gallery' : name;
+  var section = null;
   if (!document.getElementById('tab-' + paneName)) {
-    name = 'home';
-    paneName = 'home';
+    // An address naming a section (#update-settings, a settings link followed
+    // before the page finished loading) opens its tab there, not the home page.
+    var named = name ? document.getElementById(name) : null;
+    var host = named && named.closest('.tab-pane');
+    if (host) {
+      section = named;
+      name = paneName = host.id.slice('tab-'.length);
+    } else {
+      name = 'home';
+      paneName = 'home';
+    }
   }
   var viewMeta = {
     home: {
@@ -220,6 +230,7 @@ function switchTab(name) {
   document.body.classList.remove('sidebar-open');
   document.getElementById('sidebar-toggle').setAttribute('aria-expanded', 'false');
   window.location.hash = name;
+  if (section) revealWhileLoading(section);
 }
 
 var homeLoaded = false;

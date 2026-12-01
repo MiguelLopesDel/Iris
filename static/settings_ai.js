@@ -40,7 +40,13 @@ export function syncSettingsNav() {
   const adminHeading = document.querySelector('[data-group-title="admin"]');
   const adminNav = nav.querySelector('[data-nav-group="admin"]');
   if (adminHeading && adminNav) adminHeading.hidden = adminNav.hidden;
-  if (!navBound) bindNav(nav);
+  bindSettingsNav();
+}
+
+/** The section links work from the first moment, before the server answers. */
+export function bindSettingsNav() {
+  const nav = document.querySelector('.settings-nav');
+  if (nav && !navBound) bindNav(nav);
 }
 
 function bindNav(nav) {
