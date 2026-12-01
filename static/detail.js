@@ -21,9 +21,9 @@ import {
   redoMyItem,
   setFavorite,
   trashRecords,
-} from './api.js?v=60';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=13';
-import { choosePersonToMark, pickPersonModal } from './persons.js?v=18';
+} from './api.js?v=61';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=14';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=19';
 const { t, tn } = window.irisI18n;
 
 const modal = document.getElementById('detail-modal');

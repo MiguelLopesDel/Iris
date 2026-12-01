@@ -47,6 +47,11 @@
     return key;
   }
 
+  function hasKey(key) {
+    return (strings[lang] && strings[lang][key] !== undefined)
+      || (strings[fallback] && strings[fallback][key] !== undefined);
+  }
+
   function format(template, params) {
     if (!params) return template;
     return template.replace(/\{(\w+)\}/g, function (whole, name) {
@@ -59,9 +64,12 @@
     return format(lookup(key), params);
   }
 
-  /** Plural-aware lookup: ``key.one`` / ``key.other``, with {count} filled. */
+  /** Plural-aware lookup: ``key.one`` / ``key.other``, with {count} filled.
+   * Zero reads as plural ("0 itens", "0 items"), though CLDR files 0 under
+   * "one" in Portuguese; a ``key.zero`` entry can still say it differently. */
   function tn(key, count, params) {
-    const category = pluralRules.select(Number(count));
+    const zero = Number(count) === 0;
+    const category = zero ? (hasKey(key + '.zero') ? 'zero' : 'other') : pluralRules.select(Number(count));
     const own = strings[lang] && strings[lang][key + '.' + category];
     const chosen = own !== undefined ? key + '.' + category : key + '.other';
     return format(lookup(chosen), Object.assign({ count: count }, params || {}));

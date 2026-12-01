@@ -21,18 +21,18 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=60';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=61';
-import { openDetail } from './detail.js?v=23';
-import { initCollections } from './collections.js?v=45';
-import { initConcepts } from './concepts.js?v=44';
-import { initDuplicates } from './duplicates.js?v=43';
-import { initSystem, uploadDroppedFiles } from './system.js?v=73';
-import { choosePersonToMark, initPersons } from './persons.js?v=18';
-import { initImportReview } from './import-review.js?v=18';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=14';
-import { initTrash } from './trash.js?v=11';
-import { confirmModal, toast } from './ui.js?v=13';
+} from './api.js?v=61';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=62';
+import { openDetail } from './detail.js?v=24';
+import { initCollections } from './collections.js?v=46';
+import { initConcepts } from './concepts.js?v=45';
+import { initDuplicates } from './duplicates.js?v=44';
+import { initSystem, uploadDroppedFiles } from './system.js?v=75';
+import { choosePersonToMark, initPersons } from './persons.js?v=19';
+import { initImportReview } from './import-review.js?v=19';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=15';
+import { initTrash } from './trash.js?v=12';
+import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -391,7 +391,7 @@ async function buildSidebar() {
       concList.innerHTML = '<span class="filter-empty">' + t('app.nothing_taught') + '</span>';
     }
 
-    document.querySelectorAll('.collection-filter, .concept-filter, #filtro-media-type').forEach(function(el) {
+    document.querySelectorAll('.collection-filter, .concept-filter').forEach(function(el) {
       el.addEventListener('change', function() { invalidateCache(); });
     });
   } catch (err) {

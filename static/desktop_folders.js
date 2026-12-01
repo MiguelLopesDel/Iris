@@ -4,8 +4,8 @@
 // shortcuts (Imagens, Vídeos...) or by browsing the computer from here.
 // iris-sync does the work on the computer; it checks in every few seconds and
 // picks up what is chosen here (see core/desktop_agents.py).
-import { escapeHtml, fetchInfo } from './api.js?v=60';
-import { confirmModal, openModal, toast } from './ui.js?v=13';
+import { escapeHtml, fetchInfo } from './api.js?v=61';
+import { confirmModal, openModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 const refreshTimers = new WeakMap();
@@ -43,23 +43,42 @@ function whenText(iso) {
 }
 
 // ── A connected computer ───────────────────────────────────────────────────
+//
+// One card per computer: a header that says whether it is on, then one short
+// row per job it can do (send folders, run the AI), each with its state in a
+// few words and its main button. Lists and settings stay folded under the row.
 
-function statusBlock(agent) {
+function folderSummary(agent) {
   const s = agent.status || {};
-  if (!agent.online) {
-    return `<p class="desktop-status off">${t('desktop.sync_off')}${agent.checked_in_at ? ` · ${escapeHtml(t('devices.seen', { when: whenText(agent.checked_in_at) }))}` : ''}.</p>`;
-  }
+  if (!agent.online) return { text: t('desktop.resumes_when_on'), tone: 'off' };
   if (s.state === 'syncing' && s.total) {
     const pct = Math.round((100 * s.done) / s.total);
-    return `<p class="desktop-status">${t('desktop.sending', { done: s.done, total: s.total })}</p>
-      <div class="desktop-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`;
+    return {
+      text: t('desktop.sending', { done: s.done, total: s.total }),
+      extra: `<div class="desktop-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`,
+    };
   }
-  if (s.error) return `<p class="desktop-status warn">${t('desktop.sync_error')}</p>`;
-  if (!agent.folders.length) return `<p class="desktop-status">${t('desktop.connected_choose')}</p>`;
-  return `<p class="desktop-status ok">✓ ${t('desktop.up_to_date')}${s.last_pass_at ? ` · ${escapeHtml(t('desktop.checked', { when: whenText(s.last_pass_at) }))}` : ''}</p>`;
+  if (s.error) return { text: t('desktop.sync_error'), tone: 'warn' };
+  if (!agent.folders.length) return { text: t('desktop.no_folders_yet') };
+  const when = s.last_pass_at ? ` · ${t('desktop.checked', { when: whenText(s.last_pass_at) })}` : '';
+  return { text: `${tn('desktop.folder_count', agent.folders.length)} · ✓ ${t('desktop.up_to_date')}${when}`, tone: 'ok' };
 }
 
-function foldersPart(agent) {
+function row({ icon, title, summary, actions = '', more = '', moreKey = '', attrs = '', muted = false }) {
+  return `
+    <section class="desktop-row${muted ? ' muted' : ''}" ${attrs}>
+      <span class="desktop-row-icon" aria-hidden="true">${icon}</span>
+      <div class="desktop-row-text">
+        <strong>${escapeHtml(title)}</strong>
+        <span class="desktop-row-status ${summary.tone || ''}">${escapeHtml(summary.text)}</span>
+        ${summary.extra || ''}
+      </div>
+      ${actions ? `<div class="desktop-row-actions">${actions}</div>` : ''}
+      ${more ? `<details class="desktop-row-more" data-more="${escapeHtml(moreKey)}"><summary>${escapeHtml(t('desktop.more'))}</summary>${more}</details>` : ''}
+    </section>`;
+}
+
+function foldersRow(agent) {
   const folders = agent.folders.map((folder) => `
     <li class="desktop-folder">
       <span class="desktop-folder-name" title="${escapeHtml(folder)}">📁 ${escapeHtml(folderName(folder))}
@@ -72,17 +91,19 @@ function foldersPart(agent) {
         <summary>${tn('desktop.not_sent', failures.length)}</summary>
         <ul class="desktop-failures">${failures.map((f) => `<li><strong>${escapeHtml(folderName(f.path))}</strong> — ${escapeHtml(f.error)}</li>`).join('')}</ul>
       </details>` : '';
-  return `
-    <section class="desktop-part" data-agent="${escapeHtml(agent.device_id)}">
-      <h6>📁 ${t('desktop.folders_title')}${agent.status?.version ? ` <small class="desktop-version">Iris Sync ${escapeHtml(agent.status.version)}</small>` : ''}</h6>
-      ${statusBlock(agent)}
-      ${folders ? `<ul class="desktop-folders">${folders}</ul>` : ''}
-      <div class="desktop-actions">
-        <button class="btn btn-primary" type="button" data-add-folder ${agent.online ? '' : `disabled title="${t('desktop.turn_on_to_choose')}"`}>+ ${t('desktop.choose_folder')}</button>
-        ${agent.folders.length ? `<button class="btn btn-subtle" type="button" data-sync-now ${agent.online ? '' : 'disabled'}>${t('desktop.check_now')}</button>` : ''}
-      </div>
-      ${failed}
-    </section>`;
+  const more = (folders ? `<ul class="desktop-folders">${folders}</ul>` : '')
+    + (agent.folders.length ? `<button class="btn btn-subtle" type="button" data-sync-now ${agent.online ? '' : 'disabled'}>${t('desktop.check_now')}</button>` : '')
+    + failed
+    + (agent.status?.version ? `<p class="desktop-version">Iris Sync ${escapeHtml(agent.status.version)}</p>` : '');
+  return row({
+    icon: '📁',
+    title: t('desktop.folders'),
+    summary: folderSummary(agent),
+    attrs: `data-agent="${escapeHtml(agent.device_id)}"`,
+    actions: `<button class="btn ${agent.online ? 'btn-primary' : 'btn-subtle'}" type="button" data-add-folder ${agent.online ? '' : `disabled title="${t('desktop.turn_on_to_choose')}"`}>+ ${t('desktop.folder')}</button>`,
+    more,
+    moreKey: `sync:${agent.device_id}`,
+  });
 }
 
 const AI_PAUSE_REASONS = {
@@ -93,15 +114,15 @@ const AI_PAUSE_REASONS = {
   not_accepted: 'desktop.pause_not_accepted',
 };
 
-function aiStatusText(ai) {
+function aiSummary(ai) {
   const s = ai.status || {};
-  if (!ai.online) return `${t('desktop.off')}${ai.checked_in_at ? ` · ${escapeHtml(t('devices.seen', { when: whenText(ai.checked_in_at) }))}` : ''}.`;
-  if (ai.paused) return t('desktop.paused_by_you');
-  if (s.state === 'working') return `${tn('desktop.processing', s.done || 0)} · ${t('desktop.queue', { count: s.queue || 0 })}`;
-  if (s.state === 'paused') return escapeHtml(t(AI_PAUSE_REASONS[s.paused] || 'desktop.paused_on_server'));
-  if (s.state === 'error') return t('desktop.ai_error');
-  if (s.state === 'starting') return t('desktop.starting');
-  return `✓ ${t('desktop.ai_up_to_date')}`;
+  if (!ai.online) return { text: t('desktop.resumes_when_on'), tone: 'off' };
+  if (ai.paused) return { text: t('desktop.paused_by_you'), tone: 'warn' };
+  if (s.state === 'working') return { text: `${tn('desktop.processing', s.done || 0)} · ${t('desktop.queue', { count: s.queue || 0 })}` };
+  if (s.state === 'paused') return { text: t(AI_PAUSE_REASONS[s.paused] || 'desktop.paused_on_server'), tone: 'warn' };
+  if (s.state === 'error') return { text: t('desktop.ai_error'), tone: 'warn' };
+  if (s.state === 'starting') return { text: t('desktop.starting') };
+  return { text: `✓ ${t('desktop.ai_up_to_date')}`, tone: 'ok' };
 }
 
 // The server names the choices in Portuguese; known ones are shown in the interface language.
@@ -110,41 +131,53 @@ function hoursLabel(value, fallback) {
   return window.IRIS_STRINGS.pt[key] !== undefined ? t(key) : fallback;
 }
 
-function aiPart(ai, hours) {
+function aiRow(ai, hours) {
   const options = Object.entries(hours).map(([value, label]) =>
     `<option value="${escapeHtml(value)}" ${ai.hours === value ? 'selected' : ''}>${escapeHtml(hoursLabel(value, label))}</option>`).join('');
-  return `
-    <section class="desktop-part" data-ai="${escapeHtml(ai.device_id)}">
-      <h6>🧠 ${t('desktop.ai_title')}${ai.status?.version ? ` <small class="desktop-version">worker ${escapeHtml(ai.status.version)}</small>` : ''}</h6>
-      <p class="desktop-status">${aiStatusText(ai)}</p>
-      <p class="system-hint">${t('desktop.ai_hint')}</p>
-      <div class="desktop-actions">
-        <button class="btn btn-subtle" type="button" data-ai-pause>${ai.paused ? `▶ ${t('ai.resume')}` : `⏸ ${t('ai.pause')}`}</button>
-        <label class="desktop-ai-hours">${t('desktop.when_to_work')}
-          <select data-ai-hours>${options}</select>
-        </label>
-      </div>
-    </section>`;
+  const more = `<p class="system-hint">${t('desktop.ai_hint')}</p>
+    <label class="desktop-ai-hours">${t('desktop.when_to_work')}
+      <select data-ai-hours>${options}</select>
+    </label>`
+    + (ai.status?.version ? `<p class="desktop-version">worker ${escapeHtml(ai.status.version)}</p>` : '');
+  return row({
+    icon: '🧠',
+    title: t('desktop.ai_title'),
+    summary: aiSummary(ai),
+    attrs: `data-ai="${escapeHtml(ai.device_id)}"`,
+    actions: `<button class="btn btn-subtle" type="button" data-ai-pause>${ai.paused ? `▶ ${t('ai.resume')}` : `⏸ ${t('ai.pause')}`}</button>`,
+    more,
+    moreKey: `ai:${ai.device_id}`,
+  });
+}
+
+function lastSeen(computer) {
+  const seen = [computer.sync?.checked_in_at, computer.ai?.checked_in_at].filter(Boolean).sort().pop();
+  return seen ? ` · ${t('devices.seen', { when: whenText(seen) })}` : '';
 }
 
 function computerCard(computer, hours) {
   const sync = computer.sync
-    ? foldersPart(computer.sync)
-    : `<section class="desktop-part"><h6>📁 ${t('desktop.folders')}</h6>
-        <p class="system-hint">${t('desktop.folders_need_installer')}</p></section>`;
+    ? foldersRow(computer.sync)
+    : row({
+      icon: '📁', title: t('desktop.folders'), muted: true,
+      summary: { text: t('desktop.sync_missing') },
+      actions: `<button class="btn-link" type="button" data-open-connect>${t('desktop.how_to_connect')}</button>`,
+    });
   const ai = computer.ai
-    ? aiPart(computer.ai, hours)
-    : `<details class="settings-more desktop-ai-offer">
-        <summary>🧠 ${t('desktop.has_gpu')}</summary>
-        <p class="system-hint">${t('desktop.has_gpu_hint')}
-          <a href="#" data-go-tab="system" data-go-target="my-ai-workers-box">${t('desktop.see_how')}</a></p>
-      </details>`;
+    ? aiRow(computer.ai, hours)
+    : row({
+      icon: '🧠', title: t('desktop.ai_title'), muted: true,
+      summary: { text: t('desktop.ai_missing') },
+      actions: `<a class="btn-link" href="#" data-go-tab="system" data-go-target="my-ai-workers-box">${t('desktop.see_how')}</a>`,
+    });
   return `
-    <article class="desktop-agent">
+    <article class="desktop-agent${computer.online ? ' online' : ''}">
       <div class="desktop-agent-head">
         <span class="desktop-agent-icon" aria-hidden="true">💻</span>
-        <strong>${escapeHtml(computer.name)}</strong>
-        <span class="desktop-online ${computer.online ? 'on' : ''}">${t(computer.online ? 'desktop.online' : 'desktop.offline')}</span>
+        <div class="desktop-agent-title">
+          <strong>${escapeHtml(computer.name)}</strong>
+          <span class="desktop-agent-state"><span class="desktop-dot" aria-hidden="true"></span>${escapeHtml(t(computer.online ? 'desktop.status_on' : 'desktop.status_off'))}${computer.online ? '' : escapeHtml(lastSeen(computer))}</span>
+        </div>
       </div>
       ${sync}
       ${ai}
@@ -382,9 +415,11 @@ export async function loadDesktopFolders(box = document.getElementById('desktop-
   }
   const openWizard = box.querySelector('.desktop-wizard:not([hidden])') && waitingForComputer;
   if (!openWizard) {
+    const open = new Set([...box.querySelectorAll('details[data-more][open]')].map((d) => d.dataset.more));
     box.innerHTML = computers.length
-      ? computers.map((c) => computerCard(c, hours)).join('') + `<details class="settings-more"><summary>${t('desktop.connect_another')}</summary>${wizard(false)}</details>`
+      ? computers.map((c) => computerCard(c, hours)).join('') + `<details class="settings-more" data-more="connect"><summary>${t('desktop.connect_another')}</summary>${wizard(false)}</details>`
       : wizard(true);
+    box.querySelectorAll('details[data-more]').forEach((d) => { if (open.has(d.dataset.more)) d.open = true; });
   }
   clearTimeout(refreshTimers.get(box));
   const panelShown = !box.closest('[hidden]');
@@ -408,6 +443,11 @@ export function bindDesktopFolders(box = document.getElementById('desktop-agents
     }
   });
   box.addEventListener('click', async (event) => {
+    if (event.target.closest('[data-open-connect]')) {
+      const connect = box.querySelector('details[data-more="connect"]');
+      if (connect) { connect.open = true; connect.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+      return;
+    }
     const wizardBox = event.target.closest('.desktop-wizard');
     if (wizardBox) {
       const osButton = event.target.closest('[data-os]:not(.desktop-wizard)');

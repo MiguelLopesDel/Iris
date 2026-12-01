@@ -2,8 +2,9 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchFavorites, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=60';
-import { openDetail } from './detail.js?v=23';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=61';
+import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=1';
+import { openDetail } from './detail.js?v=24';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -25,11 +26,19 @@ let browseToken = 0;
 
 // ── Filter helpers ──────────────────────────────────────────────────────
 
+// The filter bar (kind, period, person, place, source, smart album) plus the
+// sidebar's album and concept checkboxes.
 function getFilterParams() {
-  const mediaType = document.getElementById('filtro-media-type')?.value || 'all';
   const collections = [...document.querySelectorAll('.collection-filter:checked')].map(cb => cb.value).join(',');
   const concepts = [...document.querySelectorAll('.concept-filter:checked')].map(cb => cb.value).join(',');
-  return { mediaType, collections, concepts };
+  return { ...filterParams(), collection_ids: collections, concept_ids: concepts };
+}
+
+// A filter changed: redo the search on screen, or reload the library.
+function refilter() {
+  const query = document.getElementById('gallery-search')?.value.trim();
+  if (query) runGalleryTextSearch(query);
+  else invalidateCache();
 }
 
 // ── Initialization ────────────────────────────────────────────────────────
@@ -46,6 +55,11 @@ export function initGallery() {
     loadFirst();
   };
   observeSentinel();
+  initGalleryFilters();
+  if (!window.__irisFiltersBound) {
+    window.__irisFiltersBound = true;
+    onFiltersChanged(refilter);
+  }
   const searchInput = document.getElementById('gallery-search');
   const imageInput = document.getElementById('gallery-image-search');
   const clearButton = document.getElementById('gallery-clear-search');
@@ -136,12 +150,9 @@ export function onLibraryChanged() {
 
 // ── Loading ──────────────────────────────────────────────────────────────
 
-// One batch of what the gallery shows: the library, or only the favourites
-// (an option of the format filter, as it narrows the same grid).
+// One batch of what the gallery shows, through the active filters.
 function fetchGalleryPage(page) {
-  const { mediaType, collections, concepts } = getFilterParams();
-  if (mediaType === 'favorites') return fetchFavorites(page, BATCH_SIZE);
-  return fetchRecords(page, BATCH_SIZE, sortBy, sortAsc, mediaType, collections, concepts);
+  return fetchRecords(page, BATCH_SIZE, sortBy, sortAsc, getFilterParams());
 }
 
 async function loadFirst({ quiet = false } = {}) {
@@ -378,9 +389,14 @@ function gallerySearchOptions() {
     text_bonus,
     lexical_weight,
     translate: document.getElementById('search-translate').checked,
-    media_type: filters.mediaType,
-    collection_ids: filters.collections,
-    concept_ids: filters.concepts,
+    media_type: filters.media_type,
+    collection_ids: filters.collection_ids,
+    concept_ids: filters.concept_ids,
+    date_from: filters.date_from,
+    date_to: filters.date_to,
+    location: filters.location,
+    source: filters.source,
+    person_id: filters.person_id,
   };
 }
 

@@ -2,9 +2,10 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=60';
-import { openDetail } from './detail.js?v=23';
-import { confirmModal, promptModal, toast } from './ui.js?v=13';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=61';
+import { albumLabel, setFilters } from './gallery_filters.js?v=1';
+import { openDetail } from './detail.js?v=24';
+import { confirmModal, promptModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 let openAlbum = null;  // { id, name, records } while an album is open
@@ -27,7 +28,41 @@ function countLabel(n) {
   return tn('common.items', n || 0, { count: (n || 0).toLocaleString(window.irisI18n.locale()) });
 }
 
+// The albums the library makes by itself (camera, screenshots, videos…), as in
+// the app: opening one shows the gallery through that album's filter.
+async function loadSmartAlbums() {
+  const section = document.getElementById('smart-albums-section');
+  const grid = document.getElementById('smart-albums');
+  if (!section || !grid) return;
+  try {
+    const { albums } = await fetchSmartAlbums();
+    const shown = albums.filter((album) => album.key !== 'all' && album.count);
+    section.hidden = !shown.length;
+    grid.innerHTML = shown.map((album) => `
+      <button type="button" class="album-card" data-smart-album="${escapeHtml(album.key)}"
+        aria-label="${escapeHtml(t('common.open_named', { name: albumLabel(album.key) }))}">
+        <span class="album-cover">${album.cover_url
+          ? `<img src="${escapeHtml(album.cover_url)}" alt="" loading="lazy">`
+          : '<span class="album-cover-empty" aria-hidden="true">◇</span>'}</span>
+        <span class="album-name">${escapeHtml(albumLabel(album.key))}</span>
+        <span class="album-count">${countLabel(album.count)}</span>
+      </button>`).join('');
+    if (!grid.dataset.bound) {
+      grid.dataset.bound = '1';
+      grid.addEventListener('click', (event) => {
+        const card = event.target.closest('[data-smart-album]');
+        if (!card) return;
+        setFilters({ album: card.dataset.smartAlbum, mediaType: 'all' });
+        window.location.hash = 'gallery';
+      });
+    }
+  } catch {
+    section.hidden = true;
+  }
+}
+
 async function loadCollections() {
+  loadSmartAlbums();
   openAlbum = null;
   const container = document.getElementById('collections-tab-list');
   document.getElementById('btn-new-collection').hidden = false;
@@ -55,6 +90,7 @@ async function loadCollections() {
 async function showAlbum(id) {
   const container = document.getElementById('collections-tab-list');
   document.getElementById('btn-new-collection').hidden = true;
+  document.getElementById('smart-albums-section').hidden = true;
   container.className = 'album-view';
   container.innerHTML = `<p style="color:var(--text-muted);">${t('common.loading')}</p>`;
   try {
