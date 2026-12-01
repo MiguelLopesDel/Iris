@@ -2,8 +2,9 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchFavorites, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=59';
-import { openDetail } from './detail.js?v=22';
+import { debounce, escapeHtml, fetchFavorites, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=60';
+import { openDetail } from './detail.js?v=23';
+const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
 // One batch per request; the server pages, the page scrolls.
@@ -157,7 +158,7 @@ async function loadFirst({ quiet = false } = {}) {
     updateBrowseInfo();
   } catch (err) {
     if (token !== browseToken) return;
-    if (!quiet) grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(err.message)}</p>`;
+    if (!quiet) grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
   }
   loadMoreIfSentinelVisible();
 }
@@ -211,15 +212,15 @@ function loadMoreIfSentinelVisible() {
 function setSentinel(state) {
   const sentinel = document.getElementById('gallery-sentinel');
   if (!sentinel) return;
-  if (state === 'loading') sentinel.innerHTML = '<span class="gallery-sentinel-text">Carregando mais…</span>';
-  else if (state === 'error') sentinel.innerHTML = '<button type="button" class="btn btn-subtle" data-retry>Não foi possível carregar mais · tentar de novo</button>';
-  else if (state === 'end') sentinel.innerHTML = totalItems > BATCH_SIZE ? '<span class="gallery-sentinel-text">Você chegou ao começo da biblioteca.</span>' : '';
+  if (state === 'loading') sentinel.innerHTML = `<span class="gallery-sentinel-text">${t('gallery.loading_more')}</span>`;
+  else if (state === 'error') sentinel.innerHTML = `<button type="button" class="btn btn-subtle" data-retry>${t('gallery.load_more_failed')}</button>`;
+  else if (state === 'end') sentinel.innerHTML = totalItems > BATCH_SIZE ? `<span class="gallery-sentinel-text">${t('gallery.reached_start')}</span>` : '';
   else sentinel.innerHTML = '';
 }
 
 function updateBrowseInfo() {
   document.getElementById('gallery-page-info').textContent =
-    `${totalItems.toLocaleString('pt-BR')} ${totalItems === 1 ? 'item' : 'itens'}`;
+    tn('common.items', totalItems, { count: totalItems.toLocaleString(window.irisI18n.locale()) });
   if (searchActive) setSentinel('');
   else if (loadingMore) setSentinel('loading');
   else if (loadedPages >= totalPages) setSentinel(sortBy === 'data' && !sortAsc ? 'end' : '');
@@ -241,7 +242,7 @@ function renderGrid(records) {
   const byDay = groupsByDay();
   grid.classList.toggle('by-day', byDay);
   if (!currentRecords.length) {
-    grid.innerHTML = '<div class="empty-state"><span class="empty-state-icon">⌕</span><p>Nenhum item encontrado.</p><small>Ajuste os termos da busca ou limpe os filtros da barra lateral.</small></div>';
+    grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">⌕</span><p>${t('gallery.none_found')}</p><small>${t('gallery.none_found_hint')}</small></div>`;
     return;
   }
   grid.innerHTML = byDay ? renderDayGroups(currentRecords) : currentRecords.map(renderCard).join('');
@@ -295,17 +296,17 @@ function appendRecords(records) {
   observeLazyImages(grid);
 }
 
-// "Hoje", "Ontem", "9 de outubro", "9 de outubro de 2024", or "Sem data".
+// "Today", "Yesterday", "9 October", "9 October 2024" or "No date", in the interface language.
 export function dayLabel(epochSeconds, now = new Date()) {
-  if (!epochSeconds) return 'Sem data';
+  if (!epochSeconds) return t('gallery.no_date');
   const date = new Date(epochSeconds * 1000);
   const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((startOf(now) - startOf(date)) / 86400000);
-  if (days === 0) return 'Hoje';
-  if (days === 1) return 'Ontem';
+  if (days === 0) return t('gallery.today');
+  if (days === 1) return t('gallery.yesterday');
   const options = { day: 'numeric', month: 'long' };
   if (date.getFullYear() !== now.getFullYear()) options.year = 'numeric';
-  return date.toLocaleDateString('pt-BR', options);
+  return date.toLocaleDateString(window.irisI18n.locale(), options);
 }
 
 // A tile, as in a phone gallery: the picture opens the viewer. Selection and
@@ -322,20 +323,20 @@ function renderCard(record) {
   const picture = thumb
     ? `<img src="${thumb}" loading="lazy" alt="${name}" data-open-detail="${record.index}">`
     : `<button class="tile-missing" type="button" data-action="detail" data-index="${record.index}"
-         aria-label="Abrir ${name}"><span aria-hidden="true">${isVideo ? '🎬' : isAudio ? '🎵' : '🖼️'}</span></button>`;
+         aria-label="${t('common.open_named', { name })}"><span aria-hidden="true">${isVideo ? '🎬' : isAudio ? '🎵' : '🖼️'}</span></button>`;
   // An audio has no picture to compare; without the server's AI these
   // shortcuts are hidden by CSS (see applyCapabilities), as cards may render
   // before the capabilities arrive.
   const similarAction = !isAudio
     ? `<button class="tile-action" type="button" data-action="similar" data-index="${record.index}"
-                title="Fotos parecidas" aria-label="Fotos parecidas com ${name}">≈</button>`
+                title="${t('gallery.similar')}" aria-label="${t('gallery.similar_to', { name })}">≈</button>`
     : '';
   const faceAction = !isAudio
     ? `<button class="tile-action" type="button" data-action="face" data-index="${record.index}"
-                title="Fotos com esta pessoa" aria-label="Fotos com a pessoa de ${name}">☺</button>`
+                title="${t('gallery.with_person')}" aria-label="${t('gallery.with_person_of', { name })}">☺</button>`
     : '';
   const video = isVideo
-    ? `<button class="play-overlay" type="button" data-index="${record.index}" aria-label="Reproduzir ${name}">▶</button>`
+    ? `<button class="play-overlay" type="button" data-index="${record.index}" aria-label="${t('gallery.play', { name })}">▶</button>`
     : '';
 
   return `<div class="media-card" data-index="${record.index}" title="${name}">
@@ -344,7 +345,7 @@ function renderCard(record) {
       ${video}
       ${score}
       <input type="checkbox" class="media-checkbox" id="sel_${record.index}" data-index="${record.index}"
-             aria-label="Selecionar ${name}" ${sel}>
+             aria-label="${t('common.select_named', { name })}" ${sel}>
       <div class="tile-actions">
         ${similarAction}${faceAction}
       </div>
@@ -386,26 +387,26 @@ function gallerySearchOptions() {
 async function runGalleryTextSearch(query) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Buscando...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching')}</p>`;
   try {
     const semanticSearch = window.__irisCapabilities?.semantic_search !== false;
     const mode = document.getElementById('search-mode')?.value || 'hybrid';
     const data = mode === 'filename' || !semanticSearch
       ? await searchFilename(query, gallerySearchOptions())
       : await searchText(query, gallerySearchOptions());
-    document.getElementById('gallery-page-info').textContent = `${data.total} resultados`;
-    const kind = semanticSearch ? 'Busca' : 'Nome do arquivo';
-    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${data.total} resultado(s)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
+    const kind = t(semanticSearch ? 'gallery.search' : 'gallery.filename');
+    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function runGalleryImageSearch(file) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Buscando por imagem...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching_image')}</p>`;
   try {
     const opts = {
       ...gallerySearchOptions(),
@@ -414,12 +415,12 @@ async function runGalleryImageSearch(file) {
       show_singletons: document.getElementById('image-group-singletons').checked,
     };
     const data = await searchImage(file, opts);
-    document.getElementById('gallery-page-info').textContent = `${data.total} resultados`;
-    setGalleryContext(`Busca por imagem · ${data.total} resultado(s)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
+    setGalleryContext(`${t('gallery.image_search')} · ${tn('gallery.results', data.total)}`);
     if (Array.isArray(data.groups)) renderGroupedGrid(data.groups);
     else renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -427,16 +428,16 @@ async function runGalleryImageSearch(file) {
 export async function runGalleryFaceSearch(file) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Procurando a pessoa...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_person')}</p>`;
   try {
     const data = await searchFace(file, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
-    document.getElementById('gallery-page-info').textContent = `${data.total} com essa pessoa`;
-    setGalleryContext(`Pessoa da foto enviada · ${data.total} mídia(s)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
+    setGalleryContext(`${t('gallery.person_of_upload')} · ${tn('common.media', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
     const friendly = /422/.test(error.message)
-      ? 'Nenhum rosto detectado na imagem enviada. Tente uma foto mais nítida e de frente.'
-      : ('Erro: ' + error.message);
+      ? t('gallery.no_face_upload')
+      : t('common.error', { message: error.message });
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(friendly)}</p>`;
   }
 }
@@ -445,16 +446,16 @@ export async function runGalleryFaceSearch(file) {
 export async function runGalleryFaceByRecord(index) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Procurando essa pessoa na biblioteca...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_person_library')}</p>`;
   try {
     const data = await searchFaceByRecord(index, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
-    document.getElementById('gallery-page-info').textContent = `${data.total} com essa pessoa`;
-    setGalleryContext(`Mídias com a pessoa desta mídia · ${data.total} item(ns)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
+    setGalleryContext(`${t('gallery.person_of_media')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
     const friendly = /422/.test(error.message)
-      ? 'Nenhum rosto detectado nesta mídia — não dá para buscar por pessoa a partir dela.'
-      : ('Erro: ' + error.message);
+      ? t('gallery.no_face_media')
+      : t('common.error', { message: error.message });
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(friendly)}</p>`;
   }
 }
@@ -463,14 +464,14 @@ export async function runGalleryFaceByRecord(index) {
 export async function runGalleryFaceByFace(faceId) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Procurando essa pessoa...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_that_person')}</p>`;
   try {
     const data = await searchFaceByFace(faceId, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
-    document.getElementById('gallery-page-info').textContent = `${data.total} com essa pessoa`;
-    setGalleryContext(`Mídias com o rosto selecionado · ${data.total} item(ns)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
+    setGalleryContext(`${t('gallery.selected_face')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -478,15 +479,15 @@ export async function runGalleryFaceByFace(faceId) {
 export async function runGalleryPerson(personId) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Carregando mídias da pessoa...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.loading_person')}</p>`;
   try {
     const data = await getPersonMedia(personId);
     setPersonView({ id: personId, name: data.person_name || '' });
-    document.getElementById('gallery-page-info').textContent = `${data.total} dessa pessoa`;
-    setGalleryContext(`Pessoa: <strong>${escapeHtml(data.person_name || 'Sem nome')}</strong> · ${data.total} mídia(s)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.of_that_person', data.total);
+    setGalleryContext(`${t('gallery.person')}: <strong>${escapeHtml(data.person_name || t('persons.unnamed'))}</strong> · ${tn('common.media', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -495,28 +496,28 @@ export async function runGalleryPerson(personId) {
 export async function runGallerySimilar(index) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Buscando similares...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_similar')}</p>`;
   try {
     const data = await searchSimilar(index, gallerySearchOptions());
     document.getElementById('gallery-page-info').textContent = `${data.total} similares`;
-    setGalleryContext(`Similares · ${data.total} item(ns)`);
+    setGalleryContext(`${t('duplicates.similar')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 export async function runGalleryRandom(n = 50) {
   enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Carregando aleatórios...</p>';
+  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.loading_random')}</p>`;
   try {
     const data = await searchRandom(n);
-    document.getElementById('gallery-page-info').textContent = `${data.total} aleatórios`;
-    setGalleryContext(`Exploração aleatória · ${data.total} item(ns)`);
+    document.getElementById('gallery-page-info').textContent = tn('gallery.random_count', data.total);
+    setGalleryContext(`${t('gallery.random')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
-    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -525,12 +526,12 @@ function renderGroupedGrid(groups) {
   grid.classList.remove('by-day');
   currentRecords = groups.flat();
   if (!groups.length) {
-    grid.innerHTML = '<p style="color:var(--text-muted);padding:20px;">Nenhum grupo encontrado.</p>';
+    grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.no_groups')}</p>`;
     return;
   }
   grid.innerHTML = groups.map((group, i) => `
     <section class="search-result-group">
-      <div class="search-result-group-title">Grupo ${i + 1} · ${group.length} item(ns)</div>
+      <div class="search-result-group-title">${t('gallery.group', { n: i + 1 })} · ${tn('common.items', group.length)}</div>
       <div class="media-grid">${group.map(renderCard).join('')}</div>
     </section>
   `).join('');

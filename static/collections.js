@@ -2,9 +2,10 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=59';
-import { openDetail } from './detail.js?v=22';
-import { confirmModal, promptModal, toast } from './ui.js?v=12';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml } from './api.js?v=60';
+import { openDetail } from './detail.js?v=23';
+import { confirmModal, promptModal, toast } from './ui.js?v=13';
+const { t, tn } = window.irisI18n;
 
 let openAlbum = null;  // { id, name, records } while an album is open
 
@@ -15,15 +16,15 @@ export function initCollections() {
 }
 
 async function createAlbum() {
-  const name = await promptModal({ kicker: 'Álbuns', title: 'Novo álbum', label: 'Nome', placeholder: 'Ex.: Viagens 2026' });
+  const name = await promptModal({ kicker: t('albums.kicker'), title: t('albums.new'), label: t('albums.name'), placeholder: t('albums.name_example') });
   if (!name || !name.trim()) return;
   await createCollection(name.trim());
-  toast('Álbum criado', 'success');
+  toast(t('albums.created'), 'success');
   loadCollections();
 }
 
 function countLabel(n) {
-  return `${(n || 0).toLocaleString('pt-BR')} ${n === 1 ? 'item' : 'itens'}`;
+  return tn('common.items', n || 0, { count: (n || 0).toLocaleString(window.irisI18n.locale()) });
 }
 
 async function loadCollections() {
@@ -34,20 +35,20 @@ async function loadCollections() {
     const data = await listCollections();
     if (!data.collections.length) {
       container.className = 'entity-list';
-      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">◇</span><p>Nenhum álbum ainda.</p><small>Crie um álbum ou selecione itens em Fotos.</small></div>';
+      container.innerHTML = `<div class="empty-state"><span class="empty-state-icon">◇</span><p>${t('albums.none')}</p><small>${t('albums.none_hint')}</small></div>`;
       return;
     }
     container.className = 'album-grid';
     container.innerHTML = data.collections.map((c) => `
-      <button type="button" class="album-card" data-album="${c.id}" aria-label="Abrir ${escapeHtml(c.name || '')}">
+      <button type="button" class="album-card" data-album="${c.id}" aria-label="${escapeHtml(t('common.open_named', { name: c.name || '' }))}">
         <span class="album-cover">${c.cover_url
           ? `<img src="${escapeHtml(c.cover_url)}" alt="" loading="lazy">`
           : '<span class="album-cover-empty" aria-hidden="true">◇</span>'}</span>
-        <span class="album-name">${escapeHtml(c.name || '(sem nome)')}</span>
+        <span class="album-name">${escapeHtml(c.name || t('common.unnamed'))}</span>
         <span class="album-count">${countLabel(c.count)}</span>
       </button>`).join('');
   } catch (err) {
-    container.innerHTML = `<p style="color:var(--accent);">Erro: ${escapeHtml(err.message)}</p>`;
+    container.innerHTML = `<p style="color:var(--accent);">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
   }
 }
 
@@ -55,7 +56,7 @@ async function showAlbum(id) {
   const container = document.getElementById('collections-tab-list');
   document.getElementById('btn-new-collection').hidden = true;
   container.className = 'album-view';
-  container.innerHTML = '<p style="color:var(--text-muted);">Carregando…</p>';
+  container.innerHTML = `<p style="color:var(--text-muted);">${t('common.loading')}</p>`;
   try {
     const [list, members] = await Promise.all([listCollections(), getCollectionMembers(id)]);
     const album = list.collections.find((c) => c.id === id);
@@ -66,7 +67,7 @@ async function showAlbum(id) {
     openAlbum = { id, name: album.name || '', records: members.records || [] };
     renderAlbum();
   } catch (err) {
-    container.innerHTML = `<p style="color:var(--accent);">Erro: ${escapeHtml(err.message)}</p>`;
+    container.innerHTML = `<p style="color:var(--accent);">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
   }
 }
 
@@ -78,44 +79,44 @@ function renderAlbum() {
       <div class="media-card-img">
         ${r.thumbnail_url
           ? `<img src="${escapeHtml(r.thumbnail_url)}" alt="${escapeHtml(r.arquivo || '')}" loading="lazy" data-album-open="${pos}">`
-          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="Abrir ${escapeHtml(r.arquivo || '')}"><span aria-hidden="true">${{ video: '🎬', audio: '🎵' }[r.media_type] || '🖼️'}</span></button>`}
+          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="${escapeHtml(t('common.open_named', { name: r.arquivo || '' }))}"><span aria-hidden="true">${{ video: '🎬', audio: '🎵' }[r.media_type] || '🖼️'}</span></button>`}
         <div class="tile-actions">
           <button class="tile-action" type="button" data-album-remove="${r.db_id}"
-                  title="Tirar do álbum" aria-label="Tirar ${escapeHtml(r.arquivo || '')} do álbum">✕</button>
+                  title="${t('albums.remove_item')}" aria-label="${escapeHtml(t('albums.remove_named', { name: r.arquivo || '' }))}">✕</button>
         </div>
       </div>
     </div>`).join('');
   container.innerHTML = `
     <div class="album-head">
-      <button type="button" class="btn btn-subtle" data-album-back>← Álbuns</button>
+      <button type="button" class="btn btn-subtle" data-album-back>← ${t('albums.title')}</button>
       <div class="album-head-title">
-        <h2>${escapeHtml(name || '(sem nome)')}</h2>
+        <h2>${escapeHtml(name || t('common.unnamed'))}</h2>
         <span class="album-count">${countLabel(records.length)}</span>
       </div>
       <div class="album-head-actions">
-        <button type="button" class="btn btn-subtle" data-album-rename>Renomear</button>
-        <button type="button" class="btn btn-subtle btn-danger-text" data-album-delete>Excluir álbum</button>
+        <button type="button" class="btn btn-subtle" data-album-rename>${t('common.rename')}</button>
+        <button type="button" class="btn btn-subtle btn-danger-text" data-album-delete>${t('albums.delete')}</button>
       </div>
     </div>
     ${records.length
       ? `<div class="media-grid timeline album-photos">${tiles}</div>`
-      : '<div class="empty-state"><span class="empty-state-icon">◇</span><p>Álbum vazio.</p><small>Selecione fotos em Fotos e use “Adicionar a um álbum”.</small></div>'}`;
+      : `<div class="empty-state"><span class="empty-state-icon">◇</span><p>${t('albums.empty')}</p><small>${t('albums.empty_hint')}</small></div>`}`;
 }
 
 async function renameAlbum() {
-  const name = await promptModal({ kicker: 'Álbuns', title: 'Renomear álbum', label: 'Novo nome', value: openAlbum.name });
+  const name = await promptModal({ kicker: t('albums.kicker'), title: t('albums.rename'), label: t('common.new_name'), value: openAlbum.name });
   if (!name || !name.trim()) return;
   await renameCollection(openAlbum.id, name.trim());
-  toast('Álbum renomeado', 'success');
+  toast(t('albums.renamed'), 'success');
   openAlbum.name = name.trim();
   renderAlbum();
 }
 
 async function deleteAlbum() {
-  const ok = await confirmModal('As fotos continuam na biblioteca; só o álbum é removido.', { kicker: 'Álbuns', title: `Excluir “${openAlbum.name}”?`, confirmLabel: 'Excluir', danger: true });
+  const ok = await confirmModal(t('albums.delete_confirm'), { kicker: t('albums.kicker'), title: t('albums.delete_title', { name: openAlbum.name }), confirmLabel: t('common.delete'), danger: true });
   if (!ok) return;
   await deleteCollection(openAlbum.id);
-  toast('Álbum excluído', 'success');
+  toast(t('albums.deleted'), 'success');
   loadCollections();
 }
 
@@ -124,9 +125,9 @@ async function removeFromAlbum(dbId) {
     await removeCollectionMembers(openAlbum.id, [dbId]);
     openAlbum.records = openAlbum.records.filter((r) => r.db_id !== dbId);
     renderAlbum();
-    toast('Tirada do álbum', 'success');
+    toast(t('albums.removed_item'), 'success');
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 }
 

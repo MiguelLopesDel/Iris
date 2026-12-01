@@ -26,7 +26,8 @@ def test_search_uses_qualitative_scope_presets() -> None:
 
 def test_duplicate_and_recognition_controls_hide_raw_scores() -> None:
     html = (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
-    concepts_js = (ROOT / "static" / "concepts.js").read_text(encoding="utf-8")
+    # Interface text lives in the Portuguese dictionary, not in the module.
+    concepts_js = (ROOT / "static" / "locales" / "pt.js").read_text(encoding="utf-8")
 
     assert ">Quase idênticos<" in html
     assert ">Muito parecidos<" in html

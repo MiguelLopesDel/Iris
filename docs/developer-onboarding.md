@@ -61,6 +61,23 @@ their backend and cache callbacks are wired from `server.py`. Search endpoints
 remain in `server.py`. Start at the UI event, find the API call, then follow
 that exact route rather than searching only by a similarly named core function.
 
+### Interface text (web)
+
+Every string the web pages show lives in `static/locales/pt.js` (the default and
+fallback) and `static/locales/en.js`; nothing user-facing is written in a module
+or in the markup alone. Scripts call `t('key', { name })` or, for counts,
+`tn('key', n)` with `key.one` / `key.other` entries (from `window.irisI18n`,
+set up by `static/i18n.js`). Markup carries `data-i18n="key"` (text),
+`data-i18n-html="key"` (text with our own inline tags) or
+`data-i18n-attr="title:key;aria-label:key"`, and keeps the Portuguese text so
+the page reads before the scripts run. Dates and numbers format with
+`irisI18n.locale()`. The language follows the browser and can be changed in
+Settings › Appearance. `tests/test_web_i18n.py` fails on a key missing from
+either language, a placeholder that differs between them, and text written into
+a script or page outside the dictionaries; a literal that must stay (a command,
+a product name) takes an `i18n-ignore` comment on its line. Strings the server
+sends (error details, some labels) are still Portuguese.
+
 ### Android gallery and server connection
 
 `IrisNavGraph` selects a screen; the screen observes a `ViewModel`; the

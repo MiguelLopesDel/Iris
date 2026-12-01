@@ -28,10 +28,12 @@ import {
   removeSpaceMember,
   restoreSpaceItem,
   saveSpaceItem,
-} from './api.js?v=59';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=12';
+} from './api.js?v=60';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=13';
+const { t, tn } = window.irisI18n;
 
-const ROLE_LABELS = { viewer: 'Visualizador', contributor: 'Colaborador', manager: 'Gestor' };
+const ROLE_LABELS = { viewer: 'spaces.role_viewer', contributor: 'spaces.role_contributor', manager: 'spaces.role_manager' };
+const roleLabel = (role) => (ROLE_LABELS[role] ? t(ROLE_LABELS[role]) : role);
 const CAN_ADD = new Set(['contributor', 'manager']);
 
 let initialized = false;
@@ -52,7 +54,7 @@ function formatBytes(bytes) {
 }
 
 function formatDate(iso) {
-  return iso ? new Date(iso).toLocaleDateString('pt-BR', { dateStyle: 'medium' }) : '';
+  return iso ? new Date(iso).toLocaleDateString(window.irisI18n.locale(), { dateStyle: 'medium' }) : '';
 }
 
 // ── List of spaces ──────────────────────────────────────────────────────
@@ -62,35 +64,35 @@ async function showList() {
   $('space-view').hidden = true;
   $('spaces-list-view').hidden = false;
   const container = $('spaces-list');
-  container.innerHTML = '<p class="filter-empty">Carregando...</p>';
+  container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   try {
     const { spaces } = await listSpaces();
     container.innerHTML = spaces.length
       ? spaces.map((space) => `
           <button class="space-card" type="button" data-open-space="${space.id}">
             <b>${escapeHtml(space.name)}</b>
-            <span>${ROLE_LABELS[space.role] || space.role}</span>
+            <span>${roleLabel(space.role)}</span>
           </button>`).join('')
       : `<div class="empty-state"><span class="empty-state-icon">◎</span>
-           <p>Você ainda não participa de nenhum grupo.</p>
-           <small>Crie um e convide outras contas deste servidor.</small></div>`;
+           <p>${t('spaces.none')}</p>
+           <small>${t('spaces.none_hint')}</small></div>`;
   } catch (error) {
-    container.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function newSpace() {
   const name = await promptModal({
-    kicker: 'Compartilhados', title: 'Novo grupo', label: 'Nome',
-    placeholder: 'Família, Viagem 2026, Equipe...', confirmLabel: 'Criar',
+    kicker: t('spaces.kicker'), title: t('spaces.new'), label: t('albums.name'),
+    placeholder: t('spaces.name_example'), confirmLabel: t('common.create'),
   });
   if (!name || !name.trim()) return;
   try {
     const { space } = await createSpace(name.trim());
-    toast(`Grupo ${space.name} criado. Você é o gestor.`, 'success');
+    toast(t('spaces.created', { name: space.name }), 'success');
     openSpace(space.id);
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -105,16 +107,16 @@ async function openSpace(id) {
     $('space-name').textContent = space.name;
     $('space-search-input').value = '';
     $('space-search-clear').hidden = true;
-    $('space-meta').textContent = `Seu papel: ${ROLE_LABELS[space.role] || space.role}`
-      + ` · ${formatBytes(storage.used_bytes)} usados de ${formatBytes(storage.quota_bytes)}`;
+    $('space-meta').textContent = t('spaces.your_role', { role: roleLabel(space.role) })
+      + ` · ${t('spaces.storage', { used: formatBytes(storage.used_bytes), quota: formatBytes(storage.quota_bytes) })}`;
     document.querySelector('[data-space-view="trash"]').hidden = !CAN_ADD.has(space.role);
     $('space-invite').hidden = space.role !== 'manager';
     $('space-items-hint').textContent = CAN_ADD.has(space.role)
-      ? 'Para adicionar, selecione fotos em Fotos e use a ação Grupo.'
-      : 'Como visualizador, você pode ver, baixar e salvar cópias na sua biblioteca.';
+      ? t('spaces.add_hint')
+      : t('spaces.viewer_hint');
     showPanel('items');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
     showList();
   }
 }
@@ -140,19 +142,19 @@ function itemCard(item, { inAlbum = false } = {}) {
          <span class="play-overlay" aria-hidden="true">▶</span></a>`
     : `<img src="${escapeHtml(item.thumbnail_url)}" loading="lazy" alt="${name}"
          data-lightbox-src="${escapeHtml(item.original_url)}" data-lightbox-title="${name}">`;
-  const author = item.added_by_username ? `por ${escapeHtml(item.added_by_username)}` : 'conta removida';
+  const author = item.added_by_username ? escapeHtml(t('spaces.by', { name: item.added_by_username })) : t('spaces.removed_account');
   return `<div class="media-card" data-space-item="${item.id}">
     <div class="media-card-img">${media}</div>
     <div class="media-card-body">
       <div class="caption" title="${name}">${name}</div>
       <div class="space-item-author">${author} · ${formatDate(item.added_at)}</div>
       <div class="actions">
-        <button class="btn" type="button" data-space-save="${item.id}" title="Guardar uma cópia na sua biblioteca">Salvar</button>
-        <a class="btn" href="${escapeHtml(item.original_url)}" download="${name}">Baixar</a>
+        <button class="btn" type="button" data-space-save="${item.id}" title="${t('spaces.save_hint')}">${t('common.save')}</button>
+        <a class="btn" href="${escapeHtml(item.original_url)}" download="${name}">${t('detail.download')}</a>
         ${inAlbum
-          ? `<button class="btn" type="button" data-album-drop="${item.id}">Tirar do álbum</button>`
-          : `${CAN_ADD.has(current?.role) ? `<button class="btn" type="button" data-album-pick="${item.id}">Álbum</button>` : ''}
-             ${item.can_remove ? `<button class="btn" type="button" data-space-remove="${item.id}">Remover</button>` : ''}`}
+          ? `<button class="btn" type="button" data-album-drop="${item.id}">${t('albums.remove_item')}</button>`
+          : `${CAN_ADD.has(current?.role) ? `<button class="btn" type="button" data-album-pick="${item.id}">${t('spaces.album')}</button>` : ''}
+             ${item.can_remove ? `<button class="btn" type="button" data-space-remove="${item.id}">${t('common.remove')}</button>` : ''}`}
       </div>
     </div>
   </div>`;
@@ -163,7 +165,7 @@ async function loadItems(reset) {
   const grid = $('space-items');
   if (reset) {
     itemsCursor = null;
-    grid.innerHTML = '<p class="filter-empty">Carregando...</p>';
+    grid.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   }
   try {
     const page = await listSpaceItems(current.id, { before: itemsCursor });
@@ -171,12 +173,12 @@ async function loadItems(reset) {
     grid.insertAdjacentHTML('beforeend', page.items.map((item) => itemCard(item)).join(''));
     if (reset && !page.items.length) {
       grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">◎</span>
-        <p>Este grupo ainda não tem fotos.</p></div>`;
+        <p>${t('spaces.no_photos')}</p></div>`;
     }
     itemsCursor = page.next_before;
     $('space-more').hidden = !itemsCursor;
   } catch (error) {
-    grid.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -185,10 +187,10 @@ async function saveItem(itemId, button) {
   try {
     const result = await saveSpaceItem(current.id, itemId);
     toast(result.state === 'duplicate'
-      ? 'Esta foto já está na sua biblioteca.'
-      : 'Salva na sua biblioteca. Aparece em Fotos depois de processada.', 'success');
+      ? t('spaces.already_saved')
+      : t('spaces.saved'), 'success');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   } finally {
     button.disabled = false;
   }
@@ -196,17 +198,16 @@ async function saveItem(itemId, button) {
 
 async function removeItem(itemId) {
   const ok = await confirmModal(
-    `A foto sai do grupo para todos e fica na lixeira do grupo por ${current.trashDays} dias.`
-    + ' As cópias nas bibliotecas pessoais não são afetadas.',
-    { kicker: current.name, title: 'Remover do grupo?', confirmLabel: 'Remover', danger: true },
+    tn('spaces.remove_confirm', current.trashDays),
+    { kicker: current.name, title: t('spaces.remove_title'), confirmLabel: t('common.remove'), danger: true },
   );
   if (!ok) return;
   try {
     await removeSpaceItem(current.id, itemId);
     document.querySelector(`[data-space-item="${itemId}"]`)?.remove();
-    toast('Removida do grupo. Pode ser restaurada pela lixeira.', 'success');
+    toast(t('spaces.removed'), 'success');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -217,7 +218,7 @@ async function search(event) {
   const q = $('space-search-input').value.trim();
   if (!q) return loadItems(true);
   const grid = $('space-items');
-  grid.innerHTML = '<p class="filter-empty">Buscando...</p>';
+  grid.innerHTML = `<p class="filter-empty">${t('gallery.searching')}</p>`;
   $('space-more').hidden = true;
   $('space-search-clear').hidden = false;
   try {
@@ -225,12 +226,12 @@ async function search(event) {
     grid.innerHTML = result.items.length
       ? result.items.map((item) => itemCard(item)).join('')
       : `<div class="empty-state"><span class="empty-state-icon">⌕</span>
-           <p>Nada encontrado neste grupo.</p></div>`;
+           <p>${t('spaces.nothing_found')}</p></div>`;
     $('space-items-hint').textContent = result.semantic
-      ? 'Resultados pelo nome, pela descrição e pelo significado da busca.'
-      : 'Resultados pelo nome e pela descrição de cada foto.';
+      ? t('spaces.results_semantic')
+      : t('spaces.results_text');
   } catch (error) {
-    grid.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
   return null;
 }
@@ -248,7 +249,7 @@ async function showAlbums() {
   $('space-album-view').hidden = true;
   $('space-albums-list-view').hidden = false;
   const container = $('space-albums');
-  container.innerHTML = '<p class="filter-empty">Carregando...</p>';
+  container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   try {
     const { albums, can_create: canCreate } = await listSpaceAlbums(current.id);
     $('space-album-new').hidden = !canCreate;
@@ -257,24 +258,24 @@ async function showAlbums() {
           <button class="space-card space-album-card" type="button" data-open-album="${entry.id}">
             ${entry.cover_url ? `<img src="${escapeHtml(entry.cover_url)}" alt="" loading="lazy">` : '<span class="space-album-empty">◇</span>'}
             <b>${escapeHtml(entry.name)}</b>
-            <span>${entry.count} foto(s)</span>
+            <span>${tn('spaces.photos', entry.count)}</span>
           </button>`).join('')
-      : '<p class="filter-empty">Nenhum álbum neste grupo ainda.</p>';
+      : `<p class="filter-empty">${t('spaces.no_albums')}</p>`;
     container.dataset.albums = JSON.stringify(albums);
   } catch (error) {
-    container.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function newAlbum() {
-  const name = await promptModal({ kicker: current.name, title: 'Novo álbum', label: 'Nome', confirmLabel: 'Criar' });
+  const name = await promptModal({ kicker: current.name, title: t('albums.new'), label: t('albums.name'), confirmLabel: t('common.create') });
   if (!name || !name.trim()) return null;
   try {
     const { album: created } = await createSpaceAlbum(current.id, name.trim());
-    toast(`Álbum ${created.name} criado.`, 'success');
+    toast(t('spaces.album_created', { name: created.name }), 'success');
     return created;
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
     return null;
   }
 }
@@ -293,44 +294,44 @@ async function loadAlbumItems(reset) {
   const grid = $('space-album-items');
   if (reset) {
     albumCursor = null;
-    grid.innerHTML = '<p class="filter-empty">Carregando...</p>';
+    grid.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   }
   try {
     const page = await listAlbumItems(current.id, album.id, { before: albumCursor });
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map((item) => itemCard(item, { inAlbum: true })).join(''));
     if (reset && !page.items.length) {
-      grid.innerHTML = '<p class="filter-empty">Álbum vazio. Em Fotos, use o botão Álbum de cada foto.</p>';
+      grid.innerHTML = `<p class="filter-empty">${t('spaces.album_empty')}</p>`;
     }
     albumCursor = page.next_before;
     $('space-album-more').hidden = !albumCursor;
   } catch (error) {
-    grid.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function renameAlbum() {
-  const name = await promptModal({ kicker: current.name, title: 'Renomear álbum', label: 'Nome', value: album.name });
+  const name = await promptModal({ kicker: current.name, title: t('albums.rename'), label: t('albums.name'), value: album.name });
   if (!name || !name.trim()) return;
   try {
     const { album: renamed } = await renameSpaceAlbum(current.id, album.id, name.trim());
     album = renamed;
     $('space-album-name').textContent = renamed.name;
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
 async function deleteAlbum() {
-  const ok = await confirmModal('As fotos continuam no grupo; só o álbum deixa de existir.',
-    { kicker: current.name, title: `Apagar o álbum ${album.name}?`, confirmLabel: 'Apagar', danger: true });
+  const ok = await confirmModal(t('spaces.album_delete_confirm'),
+    { kicker: current.name, title: t('spaces.album_delete_title', { name: album.name }), confirmLabel: t('common.erase'), danger: true });
   if (!ok) return;
   try {
     await deleteSpaceAlbum(current.id, album.id);
-    toast('Álbum apagado.', 'success');
+    toast(t('spaces.album_deleted'), 'success');
     showAlbums();
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -339,7 +340,7 @@ async function dropFromAlbum(itemId) {
     await removeFromSpaceAlbum(current.id, album.id, itemId);
     document.querySelector(`#space-album-items [data-space-item="${itemId}"]`)?.remove();
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -349,15 +350,15 @@ async function pickAlbum(itemId) {
   try {
     albums = (await listSpaceAlbums(current.id)).albums;
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
     return;
   }
   const modal = openModal({
     kicker: current.name,
-    title: 'Colocar em um álbum',
+    title: t('spaces.put_in_album'),
     body: albums.map((entry) => `<button class="collection-choice" type="button" data-choose-album="${entry.id}">
-        <strong>${escapeHtml(entry.name)}</strong><span>${entry.count} foto(s)</span></button>`).join('')
-      + '<button class="btn btn-subtle" type="button" data-choose-album="new">+ Novo álbum</button>',
+        <strong>${escapeHtml(entry.name)}</strong><span>${tn('spaces.photos', entry.count)}</span></button>`).join('')
+      + `<button class="btn btn-subtle" type="button" data-choose-album="new">+ ${t('albums.new')}</button>`,
   });
   modal.body.addEventListener('click', async (event) => {
     const choice = event.target.closest('[data-choose-album]')?.dataset.chooseAlbum;
@@ -367,9 +368,9 @@ async function pickAlbum(itemId) {
     if (!target) return;
     try {
       const { added } = await addToSpaceAlbum(current.id, target.id, [Number(itemId)]);
-      toast(added ? `Colocada em ${target.name}.` : `Já estava em ${target.name}.`, 'success');
+      toast(t(added ? 'spaces.put_in' : 'spaces.already_in', { name: target.name }), 'success');
     } catch (error) {
-      toast(`Erro: ${error.message}`, 'error');
+      toast(t('common.error', { message: error.message }), 'error');
     }
   });
 }
@@ -378,7 +379,7 @@ async function pickAlbum(itemId) {
 
 async function loadMembers() {
   const container = $('space-members');
-  container.innerHTML = '<p class="filter-empty">Carregando...</p>';
+  container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   try {
     const { members } = await listSpaceMembers(current.id);
     const manager = current.role === 'manager';
@@ -387,29 +388,29 @@ async function loadMembers() {
       // A manager edits everyone but themselves here; stepping down or
       // leaving goes through "Sair do grupo" and the last-manager rule.
       const controls = manager && !member.is_you
-        ? `<select data-member-role="${member.user_id}" aria-label="Papel de ${name}">
+        ? `<select data-member-role="${member.user_id}" aria-label="${t('spaces.role_of', { name })}">
              ${Object.entries(ROLE_LABELS).map(([value, label]) =>
-               `<option value="${value}"${value === member.role ? ' selected' : ''}>${label}</option>`).join('')}
+               `<option value="${value}"${value === member.role ? ' selected' : ''}>${t(label)}</option>`).join('')}
            </select>
            <button class="btn btn-subtle" type="button" data-member-remove="${member.user_id}"
-             data-member-name="${name}">Remover</button>`
-        : `<span class="space-role">${ROLE_LABELS[member.role] || member.role}${member.is_you ? ' · você' : ''}</span>`;
+             data-member-name="${name}">${t('common.remove')}</button>`
+        : `<span class="space-role">${roleLabel(member.role)}${member.is_you ? ` · ${t('spaces.you')}` : ''}</span>`;
       return `<div class="space-row">
         <span><b>${name}</b><small>${escapeHtml(member.username)}</small></span>
         <span class="space-member-controls">${controls}</span>
       </div>`;
     }).join('');
   } catch (error) {
-    container.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function setRole(select) {
   try {
     await changeSpaceMemberRole(current.id, select.dataset.memberRole, select.value);
-    toast('Papel atualizado.', 'success');
+    toast(t('spaces.role_updated'), 'success');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
   loadMembers();
 }
@@ -417,34 +418,33 @@ async function setRole(select) {
 async function removeMember(button) {
   const name = button.dataset.memberName;
   const ok = await confirmModal(
-    `${name} perde o acesso ao grupo na hora. As fotos que adicionou continuam no grupo.`,
-    { kicker: current.name, title: `Remover ${name}?`, confirmLabel: 'Remover', danger: true },
+    t('spaces.member_remove_confirm', { name }),
+    { kicker: current.name, title: t('spaces.member_remove_title', { name }), confirmLabel: t('common.remove'), danger: true },
   );
   if (!ok) return;
   try {
     await removeSpaceMember(current.id, button.dataset.memberRemove);
-    toast(`${name} não participa mais de ${current.name}.`, 'success');
+    toast(t('spaces.member_removed', { name, space: current.name }), 'success');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
   loadMembers();
 }
 
 async function leave() {
   const ok = await confirmModal(
-    'Você perde o acesso a este grupo. As fotos que adicionou continuam nele'
-    + ' e as cópias na sua biblioteca não mudam.',
-    { kicker: current.name, title: 'Sair do grupo?', confirmLabel: 'Sair', danger: true },
+    t('spaces.leave_confirm'),
+    { kicker: current.name, title: t('spaces.leave_title'), confirmLabel: t('devices.sign_out'), danger: true },
   );
   if (!ok) return;
   try {
     const { members } = await listSpaceMembers(current.id);
     const me = members.find((member) => member.is_you);
     await removeSpaceMember(current.id, me.user_id);
-    toast(`Você saiu de ${current.name}.`, 'success');
+    toast(t('spaces.left', { name: current.name }), 'success');
     showList();
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -455,10 +455,10 @@ async function invite(event) {
   try {
     await addSpaceMember(current.id, username, $('space-invite-role').value);
     $('space-invite-username').value = '';
-    toast(`${username} agora participa de ${current.name}.`, 'success');
+    toast(t('spaces.member_added', { name: username, space: current.name }), 'success');
     loadMembers();
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -467,26 +467,26 @@ async function invite(event) {
 async function loadTrash(reset) {
   const container = $('space-trash');
   $('space-trash-hint').textContent = current.role === 'manager'
-    ? `Fotos removidas do grupo ficam aqui por ${current.trashDays} dias e depois são apagadas.`
-    : `Fotos que você adicionou e foram removidas ficam aqui por ${current.trashDays} dias.`;
+    ? tn('spaces.trash_hint_manager', current.trashDays)
+    : tn('spaces.trash_hint', current.trashDays);
   if (reset) {
     trashCursor = null;
-    container.innerHTML = '<p class="filter-empty">Carregando...</p>';
+    container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   }
   try {
     const page = await listSpaceTrash(current.id, { before: trashCursor });
     const rows = page.items.map((item) => `
       <div class="space-row" data-space-trashed="${item.id}">
         <span><b>${escapeHtml(item.name)}</b>
-          <small>removida em ${formatDate(item.removed_at)} · apagada em ${formatDate(item.purge_after)}</small></span>
-        <button class="btn btn-subtle" type="button" data-space-restore="${item.id}">Restaurar</button>
+          <small>${t('spaces.trashed_dates', { removed: formatDate(item.removed_at), purge: formatDate(item.purge_after) })}</small></span>
+        <button class="btn btn-subtle" type="button" data-space-restore="${item.id}">${t('trash.restore')}</button>
       </div>`).join('');
-    if (reset) container.innerHTML = rows || '<p class="filter-empty">A lixeira está vazia.</p>';
+    if (reset) container.innerHTML = rows || `<p class="filter-empty">${t('trash.empty')}</p>`;
     else container.insertAdjacentHTML('beforeend', rows);
     trashCursor = page.next_before;
     $('space-trash-more').hidden = !trashCursor;
   } catch (error) {
-    container.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
@@ -495,11 +495,11 @@ async function restore(itemId) {
     await restoreSpaceItem(current.id, itemId);
     document.querySelector(`[data-space-trashed="${itemId}"]`)?.remove();
     if (!$('space-trash').querySelector('.space-row')) {
-      $('space-trash').innerHTML = '<p class="filter-empty">A lixeira está vazia.</p>';
+      $('space-trash').innerHTML = `<p class="filter-empty">${t('trash.empty')}</p>`;
     }
-    toast('Foto de volta ao grupo.', 'success');
+    toast(t('spaces.restored'), 'success');
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
 }
 
@@ -511,25 +511,24 @@ export async function chooseSpaceFor(dbIds) {
   try {
     spaces = (await listSpaces()).spaces.filter((space) => CAN_ADD.has(space.role));
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
     return false;
   }
   if (!spaces.length) {
     openModal({
-      kicker: 'Compartilhados', title: 'Nenhum grupo disponível',
-      body: '<p>Você só pode enviar fotos a grupos em que é colaborador ou gestor. '
-        + 'Crie um em <b>Grupos</b> ou peça a um gestor para mudar seu papel.</p>',
-      actions: [{ label: 'Fechar', primary: true }],
+      kicker: t('spaces.kicker'), title: t('spaces.none_available'),
+      body: `<p>${t('spaces.none_available_html')}</p>`,
+      actions: [{ label: t('common.close'), primary: true }],
     });
     return false;
   }
   return new Promise((resolve) => {
     const modal = openModal({
-      kicker: 'Compartilhados',
-      title: `Enviar ${dbIds.length} item(ns) para um grupo`,
-      body: '<p class="section-hint">Cada foto ganha uma cópia no grupo: apagar a sua não apaga a de lá.</p>'
+      kicker: t('spaces.kicker'),
+      title: tn('spaces.send_title', dbIds.length),
+      body: `<p class="section-hint">${t('spaces.send_hint')}</p>`
         + spaces.map((space) => `<button class="collection-choice" type="button" data-choose-space="${space.id}">
-            <strong>${escapeHtml(space.name)}</strong><span>${ROLE_LABELS[space.role]}</span></button>`).join(''),
+            <strong>${escapeHtml(space.name)}</strong><span>${roleLabel(space.role)}</span></button>`).join(''),
       onCancel: () => resolve(false),
     });
     modal.body.addEventListener('click', async (event) => {
@@ -550,12 +549,12 @@ async function sendItems(space, dbIds) {
       const result = await addSpaceItem(space.id, dbId);
       if (result.created) added += 1; else already += 1;
     } catch (error) {
-      toast(`Parou em ${added + already} de ${dbIds.length}: ${error.message}`, 'error');
+      toast(t('spaces.send_stopped', { done: added + already, total: dbIds.length, message: error.message }), 'error');
       return added > 0;
     }
   }
-  toast(`${added} enviada(s) para ${space.name}`
-    + (already ? `, ${already} já estavam lá` : '') + '.', 'success');
+  toast(tn('spaces.sent', added, { name: space.name })
+    + (already ? `, ${tn('spaces.already_there', already)}` : '') + '.', 'success');
   return true;
 }
 

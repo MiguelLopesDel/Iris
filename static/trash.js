@@ -3,8 +3,9 @@
    the server deletes the original. Restoring brings the photo back with its
    albums, description and faces. */
 
-import { escapeHtml, listTrash, restoreTrash } from './api.js?v=59';
-import { toast } from './ui.js?v=12';
+import { escapeHtml, listTrash, restoreTrash } from './api.js?v=60';
+import { toast } from './ui.js?v=13';
+const { t, tn } = window.irisI18n;
 
 let initialized = false;
 let cursor = null;
@@ -13,24 +14,24 @@ const selected = new Set();
 const $ = (id) => document.getElementById(id);
 
 function formatDate(iso) {
-  return iso ? new Date(iso).toLocaleDateString('pt-BR', { dateStyle: 'medium' }) : '';
+  return iso ? new Date(iso).toLocaleDateString(window.irisI18n.locale(), { dateStyle: 'medium' }) : '';
 }
 
 function card(item) {
   const name = escapeHtml(item.name);
   const media = item.thumbnail_url
     ? `<img src="${escapeHtml(item.thumbnail_url)}" loading="lazy" alt="${name}">`
-    : '<div class="placeholder-card"><span class="icon">🖼️</span><span>sem arquivo</span></div>';
+    : `<div class="placeholder-card"><span class="icon">🖼️</span><span>${t('trash.no_file')}</span></div>`;
   return `<div class="media-card" data-trash-item="${item.id}">
     <div class="media-card-img">${media}
       <input type="checkbox" class="media-checkbox" data-trash-select="${item.id}"
-        aria-label="Selecionar ${name}"${selected.has(item.id) ? ' checked' : ''}>
+        aria-label="${t('common.select_named', { name })}"${selected.has(item.id) ? ' checked' : ''}>
     </div>
     <div class="media-card-body">
       <div class="caption" title="${name}">${name}</div>
-      <div class="space-item-author">apagada de vez em ${formatDate(item.purge_after)}</div>
+      <div class="space-item-author">${t('trash.purged_on', { date: formatDate(item.purge_after) })}</div>
       <div class="actions">
-        <button class="btn" type="button" data-trash-restore="${item.id}">Restaurar</button>
+        <button class="btn" type="button" data-trash-restore="${item.id}">${t('trash.restore')}</button>
       </div>
     </div>
   </div>`;
@@ -41,22 +42,21 @@ async function load(reset) {
   if (reset) {
     cursor = null;
     selected.clear();
-    grid.innerHTML = '<p class="filter-empty">Carregando...</p>';
+    grid.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   }
   try {
     const page = await listTrash({ before: cursor });
-    $('trash-hint').textContent = `Itens apagados ficam aqui por ${page.trash_days} dias e voltam`
-      + ' com álbuns, descrição e rostos. Depois dessa data o Iris apaga o original de vez.';
+    $('trash-hint').textContent = tn('trash.hint', page.trash_days);
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map(card).join(''));
     if (reset && !page.items.length) {
       grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">↺</span>
-        <p>A lixeira está vazia.</p></div>`;
+        <p>${t('trash.empty')}</p></div>`;
     }
     cursor = page.next_before;
     $('trash-more').hidden = !cursor;
   } catch (error) {
-    grid.innerHTML = `<p class="danger-text">Erro: ${escapeHtml(error.message)}</p>`;
+    grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
   syncSelection();
 }
@@ -64,7 +64,7 @@ async function load(reset) {
 function syncSelection() {
   const button = $('trash-restore-selected');
   button.disabled = selected.size === 0;
-  button.textContent = selected.size ? `Restaurar ${selected.size} selecionado(s)` : 'Restaurar selecionados';
+  button.textContent = selected.size ? tn('trash.restore_n', selected.size) : t('trash.restore_selected');
 }
 
 async function restore(ids) {
@@ -75,16 +75,16 @@ async function restore(ids) {
       selected.delete(id);
     }
     if (result.restored.length) {
-      toast(`${result.restored.length} item(ns) de volta à biblioteca.`, 'success');
+      toast(tn('trash.restored', result.restored.length), 'success');
       // The gallery and home page cached the old catalogue.
       window.dispatchEvent(new CustomEvent('iris:library-changed'));
     }
     if (result.conflicts.length) {
-      toast(`${result.conflicts.length} não voltaram: já existe outro arquivo no lugar original.`, 'error');
+      toast(tn('trash.conflicts', result.conflicts.length), 'error');
     }
     if (!$('trash-items').querySelector('[data-trash-item]')) load(true);
   } catch (error) {
-    toast(`Erro: ${error.message}`, 'error');
+    toast(t('common.error', { message: error.message }), 'error');
   }
   syncSelection();
 }

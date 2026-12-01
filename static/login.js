@@ -6,7 +6,7 @@
     error.hidden = true;
     const response = await fetch('/api/auth/login', { method: 'POST', body: new FormData(form) });
     if (!response.ok) {
-      error.textContent = 'Usuário ou senha inválidos.';
+      error.textContent = irisI18n.t('login.invalid');
       error.hidden = false;
       return;
     }

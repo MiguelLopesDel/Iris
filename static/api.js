@@ -1,3 +1,4 @@
+const { t, tn } = window.irisI18n;
 /* ── Iris API client ────────────────────────────────────────────────────────
    All fetch wrappers. Every module imports from here. */
 
@@ -9,7 +10,7 @@ async function apiGet(path, params = {}) {
     if (v !== '' && v !== undefined && v !== null) url.searchParams.set(k, v);
   }
   const res = await fetch(url);
-  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada'); }
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
@@ -20,7 +21,7 @@ async function apiPost(path, body = {}) {
     if (v !== undefined && v !== null) fd.append(k, v);
   }
   const res = await fetch(path, { method: 'POST', body: fd });
-  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada'); }
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
@@ -31,14 +32,14 @@ async function apiDelete(path, body = {}) {
     if (v !== undefined && v !== null) fd.append(k, v);
   }
   const res = await fetch(path, { method: 'DELETE', body: fd });
-  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada'); }
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
 async function apiFilePost(path, formData) {
   const res = await fetch(path, { method: 'POST', body: formData });
-  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada'); }
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
@@ -73,7 +74,7 @@ async function apiJson(method, path, body) {
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401) { window.location.assign('/login'); throw new Error('Sessão expirada'); }
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) {
     let detail = await res.text();
     try { detail = JSON.parse(detail).detail || detail; } catch { /* plain text */ }

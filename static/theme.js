@@ -1,4 +1,5 @@
 (function () {
+  const t = window.irisI18n.t;
   const storageKey = 'iris-theme';
   const themeColor = document.querySelector('meta[name="theme-color"]');
 
@@ -16,9 +17,10 @@
     document.querySelectorAll('[data-theme-toggle]').forEach(function (button) {
       const light = theme === 'light';
       button.innerHTML = '<span aria-hidden="true">' + (light ? '☾' : '☀') + '</span>'
-        + '<span class="theme-label">' + (light ? 'Tema escuro' : 'Tema claro') + '</span>';
-      button.setAttribute('aria-label', light ? 'Ativar tema escuro' : 'Ativar tema claro');
-      button.title = light ? 'Ativar tema escuro' : 'Ativar tema claro';
+        + '<span class="theme-label">' + t(light ? 'theme.dark' : 'theme.light') + '</span>';
+      const action = t(light ? 'theme.use_dark' : 'theme.use_light');
+      button.setAttribute('aria-label', action);
+      button.title = action;
     });
   }
 

@@ -7,7 +7,8 @@
      60 floating-panel · 110 web-enrichment · 190 detail-modal ·
      200 image-lightbox · 300 app-modal · 400 toasts */
 
-import { escapeHtml } from './api.js?v=59';
+import { escapeHtml } from './api.js?v=60';
+const { t, tn } = window.irisI18n;
 
 export function toast(msg, level) {
   level = level || 'info';
@@ -49,7 +50,7 @@ export function openModal({ kicker = '', title = '', body = '', actions = [], on
   const closeBtn = document.createElement('button');
   closeBtn.className = 'icon-btn';
   closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', 'Fechar');
+  closeBtn.setAttribute('aria-label', t('common.close'));
   closeBtn.textContent = '×';
   header.appendChild(heading);
   header.appendChild(closeBtn);
@@ -102,7 +103,7 @@ export function openModal({ kicker = '', title = '', body = '', actions = [], on
 }
 
 /** confirm() replacement. Resolves true/false. */
-export function confirmModal(message, { kicker = 'Confirmar', title = 'Tem certeza?', confirmLabel = 'Confirmar', cancelLabel = 'Cancelar', danger = false } = {}) {
+export function confirmModal(message, { kicker = t('common.confirm'), title = t('common.are_you_sure'), confirmLabel = t('common.confirm'), cancelLabel = t('common.cancel'), danger = false } = {}) {
   return new Promise((resolve) => {
     openModal({
       kicker,
@@ -118,7 +119,7 @@ export function confirmModal(message, { kicker = 'Confirmar', title = 'Tem certe
 }
 
 /** prompt() replacement. Resolves the typed string, or null when cancelled. */
-export function promptModal({ kicker = '', title = '', label = '', value = '', placeholder = '', confirmLabel = 'Salvar' } = {}) {
+export function promptModal({ kicker = '', title = '', label = '', value = '', placeholder = '', confirmLabel = t('common.save') } = {}) {
   return new Promise((resolve) => {
     const form = document.createElement('form');
     if (label) {
@@ -140,7 +141,7 @@ export function promptModal({ kicker = '', title = '', label = '', value = '', p
       body: form,
       onCancel: () => resolve(null),
       actions: [
-        { label: 'Cancelar', onClick: (close) => { close(); resolve(null); } },
+        { label: t('common.cancel'), onClick: (close) => { close(); resolve(null); } },
         { label: confirmLabel, primary: true, onClick: (close) => { close(); resolve(input.value); } },
       ],
     });

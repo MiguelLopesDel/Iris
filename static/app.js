@@ -21,18 +21,19 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=59';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=60';
-import { openDetail } from './detail.js?v=22';
-import { initCollections } from './collections.js?v=44';
-import { initConcepts } from './concepts.js?v=43';
-import { initDuplicates } from './duplicates.js?v=42';
-import { initSystem, uploadDroppedFiles } from './system.js?v=72';
-import { choosePersonToMark, initPersons } from './persons.js?v=17';
-import { initImportReview } from './import-review.js?v=17';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=13';
-import { initTrash } from './trash.js?v=10';
-import { confirmModal, toast } from './ui.js?v=12';
+} from './api.js?v=60';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=61';
+import { openDetail } from './detail.js?v=23';
+import { initCollections } from './collections.js?v=45';
+import { initConcepts } from './concepts.js?v=44';
+import { initDuplicates } from './duplicates.js?v=43';
+import { initSystem, uploadDroppedFiles } from './system.js?v=73';
+import { choosePersonToMark, initPersons } from './persons.js?v=18';
+import { initImportReview } from './import-review.js?v=18';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=14';
+import { initTrash } from './trash.js?v=11';
+import { confirmModal, toast } from './ui.js?v=13';
+const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
 
@@ -46,7 +47,7 @@ var lightboxOriginal = document.getElementById('image-lightbox-original');
 function openImageLightbox(src, title) {
   if (!src) return;
   lightboxImage.src = src;
-  lightboxImage.alt = title || 'Imagem ampliada';
+  lightboxImage.alt = title || t('app.zoomed_image');
   lightboxTitle.textContent = title || '';
   lightboxOriginal.href = src;
   lightbox.classList.add('open');
@@ -85,9 +86,9 @@ document.addEventListener('click', async function(event) {
   button.disabled = true;
   try {
     await openFolder(button.dataset.openFolder);
-    toast('Pasta aberta', 'success');
+    toast(t('app.folder_opened'), 'success');
   } catch (err) {
-    toast('Erro ao abrir pasta: ' + err.message, 'error');
+    toast(t('app.folder_open_failed', { message: err.message }), 'error');
   } finally {
     button.disabled = false;
   }
@@ -115,70 +116,70 @@ function switchTab(name) {
   }
   var viewMeta = {
     home: {
-      kicker: 'Iris',
-      title: 'Início',
-      description: 'Encontre, organize e cuide da sua biblioteca.'
+      kicker: t('view.home_kicker'),
+      title: t('view.home_title'),
+      description: t('view.home_description')
     },
     gallery: {
-      kicker: 'Biblioteca',
-      title: 'Fotos',
-      description: 'Navegue por todas as suas fotos e vídeos.'
+      kicker: t('view.gallery_kicker'),
+      title: t('view.gallery_title'),
+      description: t('view.gallery_description')
     },
     search: {
-      kicker: 'Encontrar',
-      title: 'Buscar',
-      description: 'Descreva, envie uma imagem ou encontre uma pessoa.'
+      kicker: t('view.search_kicker'),
+      title: t('view.search_title'),
+      description: t('view.search_description')
     },
     organize: {
-      kicker: 'Biblioteca',
-      title: 'Organizar',
-      description: 'Álbuns, pessoas e cuidados com seus arquivos.'
+      kicker: t('view.organize_kicker'),
+      title: t('view.organize_title'),
+      description: t('view.organize_description')
     },
     trash: {
-      kicker: 'Biblioteca',
-      title: 'Lixeira',
-      description: 'Itens apagados, recuperáveis até a data indicada.'
+      kicker: t('view.trash_kicker'),
+      title: t('view.trash_title'),
+      description: t('view.trash_description')
     },
     spaces: {
-      kicker: 'Compartilhados',
-      title: 'Grupos',
-      description: 'Galerias compartilhadas com outras contas deste servidor.'
+      kicker: t('view.spaces_kicker'),
+      title: t('view.spaces_title'),
+      description: t('view.spaces_description')
     },
     collections: {
-      kicker: 'Organização',
-      title: 'Álbuns',
-      description: 'Agrupe e mantenha suas fotos e vídeos importantes por perto.'
+      kicker: t('view.collections_kicker'),
+      title: t('view.collections_title'),
+      description: t('view.collections_description')
     },
     concepts: {
-      kicker: 'Aprendizado',
-      title: 'Ensinados ao Iris',
-      description: 'Ensine personagens, objetos, lugares e ideias usando exemplos.'
+      kicker: t('view.concepts_kicker'),
+      title: t('view.concepts_title'),
+      description: t('view.concepts_description')
     },
     persons: {
-      kicker: 'Rostos',
-      title: 'Pessoas',
-      description: 'Encontre e agrupe mídias pela pessoa que aparece nelas.'
+      kicker: t('view.persons_kicker'),
+      title: t('view.persons_title'),
+      description: t('view.persons_description')
     },
     duplicates: {
-      kicker: 'Manutenção',
-      title: 'Duplicatas',
-      description: 'Revise arquivos visualmente próximos com segurança.'
+      kicker: t('view.duplicates_kicker'),
+      title: t('view.duplicates_title'),
+      description: t('view.duplicates_description')
     },
     system: {
-      kicker: 'Operação',
-      title: 'Sistema',
-      description: 'Configure, importe, indexe e proteja a biblioteca.'
+      kicker: t('view.system_kicker'),
+      title: t('view.system_title'),
+      description: t('view.system_description')
     }
   };
   // Per-tab sidebar hint (the search filters only affect the gallery, so they
   // are hidden elsewhere and replaced by a short context block).
   var sidebarHints = {
-    collections: 'Para adicionar itens em lote, selecione fotos e use a ação <strong>Álbum</strong>.',
-    spaces: 'Para enviar fotos a um grupo, selecione-as em Fotos e use a ação <strong>Grupo</strong>.',
-    concepts: 'O Iris aprende com imagens de exemplo. Confirme ou rejeite sugestões para melhorar o reconhecimento.',
-    persons: 'Rostos são agrupados por similaridade. Nomeie pessoas para vê-las nos cards da Galeria.',
-    duplicates: 'Ajuste a similaridade e analise a biblioteca. O que você apagar vai para a Lixeira e pode ser restaurado.',
-    system: 'Configuração do catálogo, importação, indexação e backups.'
+    collections: t('hint.collections'),
+    spaces: t('hint.spaces'),
+    concepts: t('hint.concepts'),
+    persons: t('hint.persons'),
+    duplicates: t('hint.duplicates'),
+    system: t('hint.system')
   };
   var meta = viewMeta[name] || viewMeta.home;
   document.querySelectorAll('[data-scope="gallery"]').forEach(function(el) {
@@ -257,13 +258,13 @@ async function loadHomeRecent() {
     container.innerHTML = records.length ? records.map(function(record) {
       var thumb = record.thumbnail_url
         ? '<img src="' + escapeHtml(record.thumbnail_url) + '" alt="" loading="lazy">'
-        : '<div class="home-recent-placeholder">Imagem</div>';
+        : '<div class="home-recent-placeholder">' + t('app.image') + '</div>';
       return '<button class="home-recent-card" type="button" data-go-tab="gallery">'
-        + thumb + '<span>' + escapeHtml(record.arquivo || 'Sem nome') + '</span></button>';
-    }).join('') : '<p class="filter-empty">Adicione fotos e vídeos para começar.</p>';
+        + thumb + '<span>' + escapeHtml(record.arquivo || t('persons.unnamed')) + '</span></button>';
+    }).join('') : '<p class="filter-empty">' + t('app.add_to_start') + '</p>';
     homeLoaded = true;
   } catch (error) {
-    container.innerHTML = '<p class="filter-empty">Não foi possível carregar os itens recentes.</p>';
+    container.innerHTML = '<p class="filter-empty">' + t('app.recent_failed') + '</p>';
   }
 }
 
@@ -289,13 +290,13 @@ async function loadHomeMemories() {
   memoriesLoadedFor = today;
   section.hidden = years.length === 0;
   container.innerHTML = years.map(function(year, y) {
-    var label = year.years_ago === 1 ? 'Há 1 ano' : 'Há ' + year.years_ago + ' anos';
+    var label = tn('app.years_ago', year.years_ago);
     var cards = year.records.map(function(record, i) {
       var thumb = record.thumbnail_url
         ? '<img src="' + escapeHtml(record.thumbnail_url) + '" alt="" loading="lazy">'
-        : '<div class="home-recent-placeholder">Imagem</div>';
+        : '<div class="home-recent-placeholder">' + t('app.image') + '</div>';
       return '<button class="home-recent-card" type="button" data-memory-year="' + y + '" data-memory-pos="' + i + '"'
-        + ' aria-label="' + escapeHtml(record.arquivo || 'Foto') + '">' + thumb + '</button>';
+        + ' aria-label="' + escapeHtml(record.arquivo || t('app.photo')) + '">' + thumb + '</button>';
     }).join('');
     return '<p class="home-memory-year">' + escapeHtml(label + ' · ' + year.year) + '</p>'
       + '<div class="home-recent-grid">' + cards + '</div>';
@@ -377,7 +378,7 @@ async function buildSidebar() {
         return '<label class="filter-checkbox"><input type="checkbox" value="' + c.id + '" class="collection-filter"> ' + escapeHtml(c.name) + ' (' + (c.count || 0) + ')</label>';
       }).join('');
     } else {
-      colList.innerHTML = '<span class="filter-empty">Nenhum álbum criado</span>';
+      colList.innerHTML = '<span class="filter-empty">' + t('app.no_albums') + '</span>';
     }
 
     var concData = await listConcepts();
@@ -387,14 +388,14 @@ async function buildSidebar() {
         return '<label class="filter-checkbox"><input type="checkbox" value="' + c.id + '" class="concept-filter"> ' + escapeHtml(c.name) + ' (' + (c.assoc_count || 0) + ')</label>';
       }).join('');
     } else {
-      concList.innerHTML = '<span class="filter-empty">Nada ensinado ao Iris</span>';
+      concList.innerHTML = '<span class="filter-empty">' + t('app.nothing_taught') + '</span>';
     }
 
     document.querySelectorAll('.collection-filter, .concept-filter, #filtro-media-type').forEach(function(el) {
       el.addEventListener('change', function() { invalidateCache(); });
     });
   } catch (err) {
-    document.getElementById('status-badge').innerHTML = '<i></i>offline';
+    document.getElementById('status-badge').innerHTML = '<i></i>' + t('app.offline');
   }
 }
 
@@ -420,8 +421,8 @@ function applyCapabilities(capabilities) {
   var searchInput = document.getElementById('gallery-search');
   if (searchInput) {
     searchInput.placeholder = semanticSearch
-      ? 'Descreva uma ideia, cole texto ou contexto…'
-      : 'Buscar pelo nome do arquivo…';
+      ? t('app.search_placeholder_semantic')
+      : t('app.search_placeholder_name');
   }
   var searchMode = document.getElementById('search-mode');
   if (!semanticSearch && searchMode) searchMode.value = 'filename';
@@ -467,7 +468,7 @@ async function resolveSelectedDbIds() {
   var indices = Array.from(window.__irisSelection.keys());
   var records = await Promise.all(indices.map(function(index) {
     return fetch('/api/records/' + index).then(function(response) {
-      if (!response.ok) throw new Error('Item ' + index + ' nao encontrado');
+      if (!response.ok) throw new Error(t('app.item_not_found', { index: index }));
       return response.json();
     });
   }));
@@ -502,13 +503,13 @@ function renderCollectionChoices() {
   var list = document.getElementById('collection-modal-list');
   var collections = collectionModalState.collections;
   if (!collections.length) {
-    list.innerHTML = '<p class="filter-empty">Nenhum álbum ainda. Crie um abaixo.</p>';
+    list.innerHTML = '<p class="filter-empty">' + t('app.no_albums_create') + '</p>';
     return;
   }
   list.innerHTML = collections.map(function(collection) {
     return '<button class="collection-choice" type="button" data-collection-id="' + collection.id + '">'
       + '<strong>' + escapeHtml(collection.name) + '</strong>'
-      + '<span>' + (collection.count || 0) + ' itens</span>'
+      + '<span>' + tn('common.items', collection.count || 0) + '</span>'
       + '</button>';
   }).join('');
 }
@@ -519,39 +520,39 @@ async function openCollectionModal() {
   collectionModal.hidden = false;
   collectionModal.setAttribute('aria-hidden', 'false');
   document.getElementById('collection-modal-count').textContent = selectedCount;
-  document.getElementById('collection-modal-list').innerHTML = '<p class="filter-empty">Carregando álbuns...</p>';
-  setCollectionModalStatus('Resolvendo itens selecionados...');
+  document.getElementById('collection-modal-list').innerHTML = '<p class="filter-empty">' + t('app.loading_albums') + '</p>';
+  setCollectionModalStatus(t('app.resolving'));
   try {
     collectionModalState.dbIds = await resolveSelectedDbIds();
     if (!collectionModalState.dbIds.length) {
-      throw new Error('Nenhum item selecionado possui ID no banco.');
+      throw new Error(t('app.no_db_id'));
     }
-    setCollectionModalStatus('Escolha um álbum ou crie um novo.');
+    setCollectionModalStatus(t('app.choose_album'));
     var data = await listCollections();
     collectionModalState.collections = data.collections || [];
     renderCollectionChoices();
     document.getElementById('collection-modal-name').focus();
   } catch (err) {
-    setCollectionModalStatus('Erro: ' + err.message, 'error');
-    toast('Erro: ' + err.message, 'error');
+    setCollectionModalStatus(t('common.error', { message: err.message }), 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 }
 
 async function addSelectionToCollection(collectionId, collectionName) {
   if (collectionModalState.busy) return;
   collectionModalState.busy = true;
-  setCollectionModalStatus('Adicionando itens...');
+  setCollectionModalStatus(t('app.adding'));
   try {
     var result = await addCollectionMembers(collectionId, collectionModalState.dbIds);
     var added = typeof result.added === 'number' ? result.added : collectionModalState.dbIds.length;
-    toast(added + ' item(ns) adicionados ao álbum ' + collectionName, 'success');
+    toast(tn('app.added_to_album', added, { name: collectionName }), 'success');
     window.__irisSelection.clear();
     window.dispatchEvent(new CustomEvent('iris:selection-changed'));
     closeCollectionModal();
     buildSidebar();
   } catch (err) {
-    setCollectionModalStatus('Erro: ' + err.message, 'error');
-    toast('Erro: ' + err.message, 'error');
+    setCollectionModalStatus(t('common.error', { message: err.message }), 'error');
+    toast(t('common.error', { message: err.message }), 'error');
     collectionModalState.busy = false;
   }
 }
@@ -577,12 +578,12 @@ document.getElementById('collection-modal-create-form').addEventListener('submit
   var input = document.getElementById('collection-modal-name');
   var name = input.value.trim();
   if (!name) {
-    setCollectionModalStatus('Informe um nome para o álbum.', 'error');
+    setCollectionModalStatus(t('app.album_name_required'), 'error');
     input.focus();
     return;
   }
   collectionModalState.busy = true;
-  setCollectionModalStatus('Criando álbum...');
+  setCollectionModalStatus(t('app.creating_album'));
   try {
     var created = await createCollection(name);
     var collectionId = created.collection_id;
@@ -594,12 +595,12 @@ document.getElementById('collection-modal-create-form').addEventListener('submit
       });
       collectionId = match ? match.id : null;
     }
-    if (!collectionId) throw new Error('Álbum criado, mas não consegui identificar o ID.');
+    if (!collectionId) throw new Error(t('app.album_no_id'));
     collectionModalState.busy = false;
     await addSelectionToCollection(collectionId, name);
   } catch (err) {
-    setCollectionModalStatus('Erro: ' + err.message, 'error');
-    toast('Erro: ' + err.message, 'error');
+    setCollectionModalStatus(t('common.error', { message: err.message }), 'error');
+    toast(t('common.error', { message: err.message }), 'error');
     collectionModalState.busy = false;
   }
 });
@@ -610,21 +611,20 @@ document.getElementById('btn-trash-selected').addEventListener('click', async fu
   var days = 30;
   try { days = (await listTrash({ limit: 1 })).trash_days; } catch (err) { /* keep the default */ }
   var okTrash = await confirmModal(
-    count + ' item(ns) saem da biblioteca e ficam na Lixeira por ' + days + ' dias. '
-    + 'Até lá podem ser restaurados; depois o Iris apaga os originais de vez.',
-    { kicker: 'Seleção', title: 'Mover para a lixeira?', confirmLabel: 'Mover', danger: true });
+    tn('app.trash_confirm', count, { days: days }),
+    { kicker: t('app.selection'), title: t('detail.trash_title'), confirmLabel: t('review.move'), danger: true });
   if (!okTrash) return;
   try {
     var ids = await resolveSelectedDbIds();
     var result = await trashRecords(ids);
-    toast(result.moved + ' item(ns) na Lixeira.'
-      + (result.failed ? ' ' + result.failed + ' não puderam ser movidos.' : ''),
+    toast(tn('app.trashed', result.moved)
+      + (result.failed ? ' ' + tn('app.trash_failed', result.failed) : ''),
       result.failed ? 'error' : 'success');
     window.__irisSelection.clear();
     window.dispatchEvent(new CustomEvent('iris:selection-changed'));
     window.location.reload();
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 });
 
@@ -639,15 +639,15 @@ function finishPersonEdit() {
 document.getElementById('btn-person-selected').addEventListener('click', async function() {
   if (!window.__irisSelection.size) return;
   try {
-    var personId = await choosePersonToMark('Quem aparece nestas fotos?');
+    var personId = await choosePersonToMark(t('app.who_in_these'));
     if (personId == null) return;
     var ids = await resolveSelectedDbIds();
     var result = await addPersonMedia(personId, ids);
-    toast(result.count ? result.count + ' foto(s) marcadas com essa pessoa.'
-      : 'Essa pessoa já estava nessas fotos.', 'success');
+    toast(result.count ? tn('app.marked', result.count)
+      : t('app.already_marked'), 'success');
     finishPersonEdit();
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 });
 
@@ -656,24 +656,23 @@ var notPersonButton = document.getElementById('btn-not-person-selected');
 window.addEventListener('iris:person-view', function(event) {
   var person = event.detail;
   notPersonButton.hidden = !person;
-  if (person) notPersonButton.textContent = 'Não é ' + (person.name || 'esta pessoa');
+  if (person) notPersonButton.textContent = t('app.not_person', { name: person.name || t('app.this_person') });
 });
 notPersonButton.addEventListener('click', async function() {
   var view = window.__irisPersonView;
   var count = window.__irisSelection.size;
   if (!view || !count) return;
   var ok = await confirmModal(
-    count + ' foto(s) saem de ' + (view.name || 'esta pessoa') + '. '
-    + 'A IA aprende com isso e não volta a colocar esses rostos nessa pessoa.',
-    { kicker: 'Pessoas', title: 'Não é ' + (view.name || 'esta pessoa') + '?', confirmLabel: 'Remover' });
+    tn('app.not_person_confirm', count, { name: view.name || t('app.this_person') }),
+    { kicker: t('persons.kicker'), title: t('app.not_person_title', { name: view.name || t('app.this_person') }), confirmLabel: t('common.remove') });
   if (!ok) return;
   try {
     var ids = await resolveSelectedDbIds();
     var result = await removePersonMedia(view.id, ids);
-    toast(result.count + ' foto(s) removidas da pessoa.', 'success');
+    toast(tn('app.removed_from_person', result.count), 'success');
     finishPersonEdit();
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 });
 
@@ -690,7 +689,7 @@ document.getElementById('btn-space-selected').addEventListener('click', async fu
       window.dispatchEvent(new CustomEvent('iris:selection-changed'));
     }
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   }
 });
 
@@ -701,8 +700,8 @@ document.getElementById('btn-enrich-selected').addEventListener('click', async f
     await runWebEnrichment(ids, false, false);
   } catch (err) {
     showWebEnrichmentPanel();
-    document.getElementById('web-enrichment-status').textContent = 'Erro: ' + err.message;
-    toast('Erro: ' + err.message, 'error');
+    document.getElementById('web-enrichment-status').textContent = t('common.error', { message: err.message });
+    toast(t('common.error', { message: err.message }), 'error');
   }
 });
 
@@ -750,8 +749,8 @@ restoreEnrichBackendConfig();
 
 function backendLabel() {
   var b = (document.getElementById('we-backend') || {}).value || '';
-  return { '': 'a heurística', openai: 'o ChatGPT (API)', gemini: 'o Gemini (API)',
-           webchat: 'o ChatGPT (web-chat)' }[b] || 'a IA';
+  return t({ '': 'enrich.backend_heuristic', openai: 'enrich.backend_openai', gemini: 'enrich.backend_gemini',
+           webchat: 'enrich.backend_webchat' }[b] || 'enrich.backend_ai');
 }
 
 // force: ignora o cache; research: refaz a busca no Lens (false = reaproveita fontes).
@@ -760,14 +759,13 @@ async function runWebEnrichment(ids, force, research) {
   var job = await createEnrichmentJob(ids, force, getEnrichBackendConfig(), research);
   showWebEnrichmentPanel();
   if (!force && job.cached > 0) {
-    toast(job.cached + ' de ' + job.total
-      + ' ja tinham sugestao e foram reaproveitadas (sem nova busca).', 'info');
+    toast(t('enrich.cached', { cached: job.cached, total: job.total }), 'info');
   } else if (research) {
-    toast('Re-buscando no Lens ' + job.total + ' item(ns)', 'success');
+    toast(tn('enrich.researching', job.total), 'success');
   } else if (force) {
-    toast('Re-enviando ' + job.total + ' item(ns) para ' + backendLabel(), 'success');
+    toast(tn('enrich.resending', job.total, { backend: backendLabel() }), 'success');
   } else {
-    toast('Busca web iniciada para ' + job.total + ' item(ns)', 'success');
+    toast(tn('enrich.started', job.total), 'success');
   }
   // Once there are results, both re-run actions make sense.
   var hasRun = force || job.total > 0;
@@ -787,12 +785,11 @@ document.getElementById('web-enrichment-redistill').addEventListener('click', as
   var ids = window.__irisLastEnrichIds || [];
   if (!ids.length) return;
   var okRedistill = await confirmModal(
-    'Re-enviar ' + ids.length + ' imagem(ns) para ' + backendLabel()
-    + ' usando as fontes já encontradas (sem nova busca no Lens)?',
-    { kicker: 'Web', title: 'Reprocessar?', confirmLabel: 'Re-enviar' });
+    t('enrich.redistill_confirm', { count: ids.length, backend: backendLabel() }),
+    { kicker: t('enrich.kicker'), title: t('enrich.redistill_title'), confirmLabel: t('enrich.resend') });
   if (!okRedistill) return;
   runWebEnrichment(ids, true, false).catch(function(err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   });
 });
 
@@ -801,12 +798,11 @@ document.getElementById('web-enrichment-research').addEventListener('click', asy
   var ids = window.__irisLastEnrichIds || [];
   if (!ids.length) return;
   var okResearch = await confirmModal(
-    'Re-buscar ' + ids.length + ' imagem(ns) no Google Lens do zero? '
-    + 'Pode abrir o navegador, demorar e (no modo local) pedir CAPTCHA.',
-    { kicker: 'Web', title: 'Re-buscar?', confirmLabel: 'Re-buscar' });
+    t('enrich.research_confirm', { count: ids.length }),
+    { kicker: t('enrich.kicker'), title: t('enrich.research_title'), confirmLabel: t('enrich.research') });
   if (!okResearch) return;
   runWebEnrichment(ids, true, true).catch(function(err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   });
 });
 
@@ -828,11 +824,11 @@ function renderWeStatus() {
   el.classList.remove('we-error');
   if (job.status === 'failed') {
     el.classList.add('we-error');
-    el.textContent = '✖ Falhou: ' + (job.error_message || job.message || 'erro desconhecido');
+    el.textContent = '✖ ' + t('enrich.failed', { message: job.error_message || job.message || t('enrich.unknown_error') });
     return;
   }
   if (job.status === 'completed') {
-    el.textContent = '✓ Concluído · ' + job.done + '/' + job.total;
+    el.textContent = '✓ ' + t('enrich.done', { done: job.done, total: job.total });
     return;
   }
   var secs = Math.round((Date.now() - __weStepStart) / 1000);
@@ -840,7 +836,7 @@ function renderWeStatus() {
   var line = '⏳ ' + (job.message || job.status) + dots
     + ' · ' + job.done + '/' + job.total + ' · ' + secs + 's';
   if (secs >= 20) {
-    line += ' — se pedir login/CAPTCHA, confira a janela do navegador';
+    line += ' — ' + t('enrich.check_browser');
   }
   el.textContent = line;
 }
@@ -869,15 +865,15 @@ async function pollWebEnrichmentJob(jobId) {
     } else {
       stopWeHeartbeat();
       if (job.status === 'completed') {
-        toast('Enriquecimento concluido', 'success');
+        toast(t('enrich.completed'), 'success');
       } else if (job.status === 'failed') {
-        toast('Erro no enriquecimento: ' + (job.error_message || job.message), 'error');
+        toast(t('enrich.job_failed', { message: job.error_message || job.message }), 'error');
       }
     }
   } catch (err) {
     // A failed poll is not a job failure -- keep retrying, but show we know.
     var el = document.getElementById('web-enrichment-status');
-    if (el) el.textContent = '⚠ sem resposta do servidor, tentando de novo... (' + err.message + ')';
+    if (el) el.textContent = '⚠ ' + t('enrich.no_answer', { message: err.message });
     setTimeout(function() { pollWebEnrichmentJob(jobId); }, 2500);
   }
 }
@@ -888,12 +884,12 @@ async function loadWebEnrichmentSuggestions() {
     var data = await listEnrichmentSuggestions('pending');
     var suggestions = data.suggestions || [];
     if (!suggestions.length) {
-      list.innerHTML = '<p class="filter-empty">Nenhuma sugestao pendente.</p>';
+      list.innerHTML = '<p class="filter-empty">' + t('enrich.none_pending') + '</p>';
       return;
     }
     list.innerHTML = suggestions.map(renderWebEnrichmentSuggestion).join('');
   } catch (err) {
-    list.innerHTML = '<p style="color:var(--accent);">Erro: ' + escapeHtml(err.message) + '</p>';
+    list.innerHTML = '<p style="color:var(--accent);">' + escapeHtml(t('common.error', { message: err.message })) + '</p>';
   }
 }
 
@@ -902,25 +898,25 @@ function renderWebEnrichmentSuggestion(item) {
     var href = source.source_url || source.url;
     var label = source.title || source.domain || href;
     var sourceLabel = href
-      ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">' + escapeHtml(label || 'fonte') + '</a>'
-      : '<span>' + escapeHtml(label || 'fonte sem link') + '</span>';
+      ? '<a href="' + escapeHtml(href) + '" target="_blank" rel="noopener">' + escapeHtml(label || t('enrich.source')) + '</a>'
+      : '<span>' + escapeHtml(label || t('enrich.source_no_link')) + '</span>';
     return '<li>' + sourceLabel
       + (source.domain ? ' <span>' + escapeHtml(source.domain) + '</span>' : '')
       + '</li>';
   }).join('');
   var fields = [
-    ['character', 'Personagem', item.character],
-    ['source_work', 'Serie/obra', item.source_work],
-    ['style', 'Estilo', item.style],
-    ['meme_archetype', 'Arquétipo', item.meme_archetype],
-    ['context', 'Contexto', item.context],
-    ['tags', 'Tags', item.tags],
-    ['summary', 'Descricao IA', item.summary],
+    ['character', t('enrich.field_character'), item.character],
+    ['source_work', t('enrich.field_work'), item.source_work],
+    ['style', t('enrich.field_style'), item.style],
+    ['meme_archetype', t('enrich.field_archetype'), item.meme_archetype],
+    ['context', t('enrich.field_context'), item.context],
+    ['tags', t('enrich.field_tags'), item.tags],
+    ['summary', t('enrich.field_summary'), item.summary],
   ].map(function(field) {
     var hasValue = field[2] && String(field[2]).trim();
     return '<label class="web-field' + (hasValue ? '' : ' muted') + '">'
       + '<input type="checkbox" data-field="' + field[0] + '"' + (hasValue ? ' checked' : ' disabled') + '>'
-      + '<span><strong>' + field[1] + '</strong>' + escapeHtml(field[2] || 'sem sugestao') + '</span>'
+      + '<span><strong>' + field[1] + '</strong>' + escapeHtml(field[2] || t('enrich.no_suggestion')) + '</span>'
       + '</label>';
   }).join('');
   var warn = item.error_message
@@ -928,16 +924,16 @@ function renderWebEnrichmentSuggestion(item) {
     : '';
   return '<article class="web-suggestion-card" data-suggestion-id="' + item.id + '">'
     + '<div class="web-suggestion-main">'
-    + '<h4>' + escapeHtml(item.arquivo || ('Registro ' + item.meme_id)) + '</h4>'
+    + '<h4>' + escapeHtml(item.arquivo || t('enrich.record', { id: item.meme_id })) + '</h4>'
     + warn
-    + '<p>' + escapeHtml(item.summary || 'Sem resumo.') + '</p>'
-    + '<span class="score-badge">conf ' + Number(item.confidence || 0).toFixed(2) + '</span>'
+    + '<p>' + escapeHtml(item.summary || t('enrich.no_summary')) + '</p>'
+    + '<span class="score-badge">' + t('enrich.confidence', { value: Number(item.confidence || 0).toFixed(2) }) + '</span>'
     + '</div>'
     + '<div class="web-fields">' + fields + '</div>'
-    + '<details class="web-sources"><summary>Fontes (' + ((item.sources || []).length) + ')</summary><ul>' + sources + '</ul></details>'
+    + '<details class="web-sources"><summary>' + t('enrich.sources', { count: (item.sources || []).length }) + '</summary><ul>' + sources + '</ul></details>'
     + '<div class="web-actions">'
-    + '<button class="btn btn-primary" data-action="apply-web-suggestion">Aplicar marcados</button>'
-    + '<button class="btn btn-subtle" data-action="reject-web-suggestion">Rejeitar</button>'
+    + '<button class="btn btn-primary" data-action="apply-web-suggestion">' + t('enrich.apply') + '</button>'
+    + '<button class="btn btn-subtle" data-action="reject-web-suggestion">' + t('enrich.reject') + '</button>'
     + '</div>'
     + '</article>';
 }
@@ -957,16 +953,16 @@ document.addEventListener('click', async function(event) {
         return input.dataset.field;
       });
       await applyEnrichmentSuggestion(id, fields);
-      toast('Sugestao aplicada', 'success');
+      toast(t('enrich.applied'), 'success');
       invalidateCache();
       buildSidebar();
     } else {
       await rejectEnrichmentSuggestion(id);
-      toast('Sugestao rejeitada', 'info');
+      toast(t('enrich.rejected'), 'info');
     }
     await loadWebEnrichmentSuggestions();
   } catch (err) {
-    toast('Erro: ' + err.message, 'error');
+    toast(t('common.error', { message: err.message }), 'error');
   } finally {
     button.disabled = false;
   }
@@ -975,16 +971,16 @@ document.addEventListener('click', async function(event) {
 // ── Search controls ─────────────────────────────────────────────────────
 
 var searchScopes = {
-  precise: { threshold: 0.30, topK: 30, help: 'Prioriza poucos resultados com forte correspondência.' },
-  balanced: { threshold: 0.15, topK: 50, help: 'Equilibra qualidade e variedade dos resultados.' },
-  broad: { threshold: -0.05, topK: 100, help: 'Inclui resultados aproximados para você explorar.' },
+  precise: { threshold: 0.30, topK: 30, help: 'search.scope_precise' },
+  balanced: { threshold: 0.15, topK: 50, help: 'search.scope_balanced' },
+  broad: { threshold: -0.05, topK: 100, help: 'search.scope_broad' },
 };
 
 document.getElementById('search-scope').addEventListener('change', function() {
   var preset = searchScopes[this.value] || searchScopes.balanced;
   document.getElementById('search-threshold').value = preset.threshold;
   document.getElementById('search-topk').value = preset.topK;
-  document.getElementById('search-scope-help').textContent = preset.help;
+  document.getElementById('search-scope-help').textContent = t(preset.help);
 });
 
 document.getElementById('btn-surprise').addEventListener('click', function() {
@@ -995,7 +991,7 @@ document.getElementById('btn-surprise').addEventListener('click', function() {
 document.getElementById('btn-refresh').addEventListener('click', function() {
   invalidateCache();
   window.dispatchEvent(new CustomEvent('iris:selection-changed'));
-  toast('Dados atualizados', 'info');
+  toast(t('app.data_refreshed'), 'info');
 });
 
 var sidebarToggle = document.getElementById('sidebar-toggle');
@@ -1052,7 +1048,7 @@ window.__showStats = async function() {
   var el = document.getElementById('stats-container');
   if (el.style.display === 'block') { el.style.display = 'none'; return; }
   el.style.display = 'block';
-  el.innerHTML = '<p style="color:var(--text-muted);">Carregando...</p>';
+  el.innerHTML = '<p style="color:var(--text-muted);">' + t('common.loading') + '</p>';
   try {
     // Stats panel is the one place that wants the missing-file count, so it
     // opts into the O(N) scan; the sidebar's fetchInfo() stays syscall-free.
@@ -1060,10 +1056,10 @@ window.__showStats = async function() {
     var counts = info.extension_counts || {};
     var sorted = Object.entries(counts).sort(function(a, b) { return b[1] - a[1]; });
     var maxCount = sorted.length ? sorted[0][1] : 1;
-    var html = '<p style="font-size:11px;margin-bottom:4px;">Extensoes · ' + info.total_records + ' itens</p>';
+    var html = '<p style="font-size:11px;margin-bottom:4px;">' + t('app.extensions', { count: tn('common.items', info.total_records) }) + '</p>';
     if (info.missing_count) {
       html += '<p class="danger-text" style="font-size:10px;margin-bottom:6px;">'
-        + info.missing_count + ' arquivo(s) ausente(s)</p>';
+        + tn('app.missing_files', info.missing_count) + '</p>';
     }
     sorted.slice(0, 15).forEach(function(e) {
       var pct = Math.round(e[1] / maxCount * 100);
@@ -1073,7 +1069,7 @@ window.__showStats = async function() {
         + '<span>' + e[1] + '</span></div>';
     });
     el.innerHTML = html;
-  } catch(e) { el.innerHTML = '<p style="color:var(--accent);">Erro</p>'; }
+  } catch(e) { el.innerHTML = '<p style="color:var(--accent);">' + t('app.error') + '</p>'; }
 };
 
 // ── Init ─────────────────────────────────────────────────────────────────
@@ -1087,7 +1083,7 @@ window.__showStats = async function() {
     if (!user || !accountButton) return;
     accountButton.hidden = false;
     accountButton.textContent = user.display_name || user.username;
-    accountButton.title = 'Sua conta';
+    accountButton.title = t('app.your_account');
     accountButton.setAttribute('aria-haspopup', 'menu');
     accountButton.setAttribute('aria-expanded', 'false');
     // A click on the name used to sign out at once, which read as a broken
@@ -1098,12 +1094,12 @@ window.__showStats = async function() {
     menu.hidden = true;
     var who = document.createElement('p');
     who.className = 'account-menu-who';
-    who.textContent = 'Conectado como ' + user.username;
+    who.textContent = t('app.signed_in_as', { name: user.username });
     var logout = document.createElement('button');
     logout.type = 'button';
     logout.className = 'btn btn-subtle';
     logout.setAttribute('role', 'menuitem');
-    logout.textContent = 'Sair';
+    logout.textContent = t('devices.sign_out');
     logout.addEventListener('click', function() {
       fetch('/api/auth/logout', { method: 'POST' }).finally(function() { window.location.assign('/login'); });
     });
@@ -1140,8 +1136,8 @@ window.__showStats = async function() {
     if (experienceSelect) experienceSelect.value = experience;
     if (experienceHelp) {
       experienceHelp.textContent = experience === 'workspace'
-        ? 'Mostra filtros e opções detalhadas para organizar muitos arquivos.'
-        : 'Mostra a biblioteca de forma mais simples. Os controles detalhados continuam disponíveis no Espaço de trabalho.';
+        ? t('app.experience_workspace')
+        : t('app.experience_photos');
     }
     var controls = document.getElementById('gallery-controls-disclosure');
     if (controls) controls.open = experience === 'workspace';
@@ -1154,6 +1150,18 @@ window.__showStats = async function() {
   }
   window.addEventListener('iris:experience-changed', syncExperienceControls);
   syncExperienceControls();
+  var languageSelect = document.getElementById('ui-language');
+  if (languageSelect) {
+    // Each language is named in itself, so it is recognisable from any other.
+    window.irisI18n.supported.forEach(function(code) {
+      var option = document.createElement('option');
+      option.value = code;
+      option.textContent = (window.IRIS_STRINGS[code] || {})['lang.name'] || code;
+      languageSelect.appendChild(option);
+    });
+    languageSelect.value = window.irisI18n.lang;
+    languageSelect.addEventListener('change', function() { window.irisI18n.setLanguage(languageSelect.value); });
+  }
   document.addEventListener('click', function(event) {
     var destination = event.target.closest('[data-go-tab]');
     if (!destination) return;
@@ -1209,7 +1217,7 @@ window.__showStats = async function() {
     switchTab('system');
     revealWhileLoading(document.getElementById('import-section'));
     if (!(await uploadDroppedFiles(files))) {
-      toast('Este servidor importa de uma pasta: escolha a pasta em Importar.', 'info');
+      toast(t('app.import_from_folder'), 'info');
     }
   });
 })();
