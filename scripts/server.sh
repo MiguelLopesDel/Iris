@@ -558,11 +558,23 @@ updater_units_dir() {
 
 updater_write() {
     # Files in the data folder stay its owner's, so the container can read them.
-    local target="$1" dir
-    dir="$(dirname "$target")"
+    local target="$1"
     cat > "$target.tmp"
-    if [ "$(id -u)" = 0 ]; then chown --reference="$dir" "$target.tmp"; fi
+    if [ "$(id -u)" = 0 ]; then chown --reference="$(dirname "$(updater_dir)")" "$target.tmp"; fi
     mv -f "$target.tmp" "$target"
+}
+
+updater_own() {
+    # The container leaves requests in this folder as the service user. Made or
+    # written by root (the agent, `sudo ... updater install`), it ended up
+    # root's and every "update now" failed with a permission error; hand it,
+    # and what is in it, to the owner of the data folder.
+    local dir data
+    dir="$(updater_dir)"
+    data="$(dirname "$dir")"
+    [ -d "$dir" ] || return 0
+    [ "$(as_root stat -c %u:%g "$dir")" = "$(as_root stat -c %u:%g "$data")" ] && return 0
+    as_root chown -R --reference="$data" "$dir"
 }
 
 updater_install() {
@@ -598,6 +610,7 @@ EOF
     as_data_owner rm -f "$dir/disabled"
     printf '{"installed_at": "%s", "unit": "%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$unit" \
         | as_data_owner bash -c "cat > '$dir/agent.json'"
+    updater_own
     echo "Update agent installed ($unit.path). Administrators can now update from System in the web interface."
 }
 
@@ -608,6 +621,8 @@ ensure_updater() {
     command -v systemctl >/dev/null 2>&1 || return 0
     [ -f "$(updater_dir)/disabled" ] && return 0 # removed on purpose: stay removed
     if [ -f "$(updater_units_dir)/$(updater_unit).path" ] && [ -f "$(updater_dir)/agent.json" ]; then
+        # Installed: still repair a folder an older version left to root.
+        if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then updater_own || true; fi
         return 0
     fi
     if [ "$(id -u)" != 0 ] && [ ! -t 0 ] && ! sudo -n true 2>/dev/null; then
@@ -637,6 +652,7 @@ updater_run() {
     dir="$(updater_dir)"
     [ -f "$dir/request.json" ] || exit 0
     rm -f "$dir/request.json"
+    [ "$(id -u)" = 0 ] && updater_own
     from="$(checkout_version)"
     printf '{"state": "running", "from": "%s", "started_at": "%s"}\n' \
         "$from" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | updater_write "$dir/status.json"

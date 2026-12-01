@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,6 +82,19 @@ def test_a_request_is_written_whole_and_carries_no_command(tmp_path: Path):
     body = json.loads((folder / updates.REQUEST_FILE).read_text())
     assert body == {"requested_by": "alice", "requested_at": "1970-01-01T00:00:00+00:00"}
     assert not list(folder.glob(".*.tmp"))
+
+
+def test_a_folder_the_server_cannot_write_says_how_to_fix_it(tmp_path: Path):
+    """An older agent left data/updater to root: a clear refusal, not a server error."""
+    folder = _install_agent(tmp_path)
+    folder.chmod(0o555)
+    try:
+        if os.access(folder, os.W_OK):
+            pytest.skip("running as root: every folder is writable")
+        with pytest.raises(updates.UpdateRequestError, match="updater install"):
+            request_update(tmp_path, requested_by="alice")
+    finally:
+        folder.chmod(0o755)
 
 
 def test_a_second_request_is_refused_while_one_is_pending_or_running(tmp_path: Path):

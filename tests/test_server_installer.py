@@ -558,6 +558,21 @@ def test_the_update_agent_installs_a_path_unit_watching_the_request(tmp_path: Pa
     assert not (project / "data" / "updater" / "agent.json").exists()
 
 
+def test_installing_the_agent_leaves_its_folder_to_the_data_owner(tmp_path: Path) -> None:
+    """Run as root, the folder was root's and the container could not leave requests."""
+    env, _ = _agent_env(tmp_path)
+    # The tests cannot make root's folders: stat says the agent's folder is root's.
+    _stub(tmp_path / "bin", "stat", 'case "${@: -1}" in */updater) echo 0:0 ;; *) exec /usr/bin/stat "$@" ;; esac\n')
+    project = _released_clone(tmp_path, env)
+    _server(project, env, "updater", "install")
+    assert f"sudo chown -R --reference={project}/data {project}/data/updater" in _sudo(tmp_path)
+
+    # Already installed: an update still repairs a folder an older version got wrong.
+    (tmp_path / "sudo.log").unlink()
+    _server(project, env, "updater", "ensure")
+    assert f"sudo chown -R --reference={project}/data {project}/data/updater" in _sudo(tmp_path)
+
+
 def test_the_agent_does_nothing_without_a_request(tmp_path: Path) -> None:
     env, _ = _agent_env(tmp_path)
     project = _released_clone(tmp_path, env)
