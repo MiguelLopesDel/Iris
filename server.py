@@ -2738,14 +2738,27 @@ async def serve_thumbnail(filename: str):
 
 
 @app.get("/ai-preview", response_class=HTMLResponse)
-async def ai_preview(q: str = ""):
-    """Compare the current and the next model on the items processed so far.
+async def ai_preview_page():
+    """The page that compares the current and the next search model.
 
-    A page for judging a model change on a trial batch (see core/ai_preview.py):
-    the same query ranked by both models over the photos the worker already did.
+    Linked from the model-change progress in Settings › AI; its text lives in
+    the web dictionaries like every other page, and its results come from
+    /api/ai/preview.
     """
-    from html import escape
+    return HTMLResponse(
+        (static_dir / "ai_preview.html").read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-store"},
+    )
 
+
+@app.get("/api/ai/preview")
+async def ai_preview_results(q: str = ""):
+    """Rank one query with both models over the items the new one processed so far.
+
+    A model change keeps search on the current model until every item has the
+    new vectors (see core/ai_preview.py); this is how a person sees, before
+    that, whether the new one finds things better.
+    """
     from core import ai_preview, query_translation
 
     user = _current_user()
@@ -2753,63 +2766,50 @@ async def ai_preview(q: str = ""):
         raise HTTPException(401, "Autenticação necessária")
     target = model_migration.migration_target(user.db_path, user.model_name)
     if not target:
-        return HTMLResponse("<p>Nenhuma troca de modelo em andamento (IRIS_MODEL_NEXT).</p>")
+        return {"migrating": False}
+    result: dict[str, Any] = {
+        "migrating": True,
+        "target": target,
+        "current_model": model_migration.library_model(user.db_path, user.model_name),
+    }
     query = q.strip()
-    preview = None
-    if query:
-        def build():
-            new_query, _shown = query_translation.encode_multilingual(ai_preview.encoder_for(target), query)
-            engine = getattr(_get_backend(), "engine", None)
-            current_query = None
-            if engine is not None and getattr(engine, "model", None) is not None:
-                current_query, _ = engine.encode_text(query)
-            conn = sqlite3.connect(user.db_path)
-            try:
-                return ai_preview.compare(conn, target, new_query, current_query)
-            finally:
-                conn.close()
+    if not query:
+        return result
 
-        preview = await run_in_threadpool(build)
+    def build():
+        new_query, _shown = query_translation.encode_multilingual(ai_preview.encoder_for(target), query)
+        engine = getattr(_get_backend(), "engine", None)
+        current_query = None
+        if engine is not None and getattr(engine, "model", None) is not None:
+            current_query, _ = engine.encode_text(query)
+        conn = sqlite3.connect(user.db_path)
+        try:
+            return ai_preview.compare(conn, target, new_query, current_query)
+        finally:
+            conn.close()
 
-    def column(title: str, hits) -> str:
-        cards = []
-        for hit in hits:
+    preview = await run_in_threadpool(build)
+
+    def hits(items) -> list[dict[str, Any]]:
+        out = []
+        for hit in items:
             record = _record_for_db_id(hit.media_id)
-            thumb = _thumbnail_url(record) if record is not None else ""
-            name = escape(record.arquivo if record is not None else str(hit.media_id))
-            text = escape(hit.text[:160])
-            cards.append(
-                f'<figure><img src="{escape(thumb)}" alt="" loading="lazy">'
-                f"<figcaption><b>{name}</b> · {hit.score:.3f}<br><small>{text}</small></figcaption></figure>"
-            )
-        body = "".join(cards) or "<p>Nada para comparar ainda.</p>"
-        return f"<section><h2>{escape(title)}</h2><div class=grid>{body}</div></section>"
+            out.append({
+                "db_id": hit.media_id,
+                "name": record.arquivo if record is not None else str(hit.media_id),
+                "thumbnail_url": _thumbnail_url(record) if record is not None else "",
+                "score": round(hit.score, 4),
+                "text": hit.text[:160],
+            })
+        return out
 
-    summary = ""
-    columns = ""
-    if preview is not None:
-        summary = (f"<p>{preview.processed} itens já processados com o modelo novo; "
-                   f"{preview.with_current} deles também têm vetor do modelo atual.</p>")
-        columns = column(f"Modelo novo: {target}", preview.new) + column(
-            f"Modelo atual: {model_migration.library_model(user.db_path, user.model_name)}", preview.current
-        )
-    return HTMLResponse(f"""<!doctype html><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1">
-<title>Comparar modelos</title>
-<style>
-body{{font-family:system-ui,sans-serif;margin:16px;background:#f6f5f1;color:#1d1d1b}}
-form{{display:flex;gap:8px;margin-bottom:8px}} input{{flex:1;padding:8px;font-size:16px}}
-.cols{{display:grid;grid-template-columns:1fr 1fr;gap:24px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}}
-figure{{margin:0;background:#fff;border-radius:8px;overflow:hidden}}
-img{{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:#ddd}}
-figcaption{{padding:6px;font-size:12px;word-break:break-word}}
-@media (max-width:800px){{.cols{{grid-template-columns:1fr}}}}
-</style>
-<h1>Comparar modelos de busca</h1>
-<form><input name=q value="{escape(query)}" placeholder="ex.: cachorro, print de conversa, caderno" autofocus>
-<button>Buscar</button></form>
-{summary}<div class=cols>{columns}</div>""")
+    result.update(
+        processed=preview.processed,
+        with_current=preview.with_current,
+        new=hits(preview.new),
+        current=hits(preview.current),
+    )
+    return result
 
 
 @app.get("/media/{file_path:path}")

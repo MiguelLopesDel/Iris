@@ -5305,3 +5305,65 @@ body.drop-upload::after {
   display: block;
   margin-bottom: 12px;
 }
+
+/* The model-comparison page (/ai-preview). */
+.ai-preview-page main {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.ai-preview-form {
+  display: flex;
+  gap: 8px;
+  margin: 16px 0 8px;
+}
+
+.ai-preview-form[hidden] {
+  display: none;
+}
+
+.ai-preview-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-preview-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.ai-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ai-preview-grid figure {
+  margin: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.ai-preview-grid img,
+.ai-preview-empty-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  background: var(--surface-hover);
+}
+
+.ai-preview-grid figcaption {
+  padding: 6px;
+  font-size: 12px;
+  word-break: break-word;
+}
+
+@media (max-width: 800px) {
+  .ai-preview-columns {
+    grid-template-columns: 1fr;
+  }
+}

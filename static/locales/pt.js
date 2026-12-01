@@ -1272,6 +1272,22 @@
   "desktop.how_to_connect": "Como conectar",
   "desktop.ai_missing": "Com placa de vídeo, pode fazer a IA no lugar do servidor",
   "desktop.status_on": "Ligado",
-  "desktop.status_off": "Desligado"
+  "desktop.status_off": "Desligado",
+  "preview.page_title": "Comparar modelos — Iris",
+  "preview.kicker": "Troca do modelo de busca",
+  "preview.title": "Comparar os dois modelos",
+  "preview.lead": "A busca continua no modelo atual até a biblioteca inteira ser processada pelo novo. Aqui a mesma busca roda nos dois, só nas fotos que o novo já processou, para você ver se ele encontra melhor.",
+  "preview.placeholder": "ex.: cachorro, print de conversa, caderno",
+  "preview.search": "Buscar",
+  "preview.nothing": "Nada para comparar ainda.",
+  "preview.not_migrating": "Nenhuma troca de modelo em andamento. Ela começa em Configurações › IA › Trocar o modelo de busca.",
+  "preview.models": "Modelo atual: {current} · modelo novo: {target}",
+  "preview.processed.one": "{count} item já processado com o modelo novo",
+  "preview.processed.other": "{count} itens já processados com o modelo novo",
+  "preview.with_current.one": "{count} deles também tem vetor do modelo atual",
+  "preview.with_current.other": "{count} deles também têm vetor do modelo atual",
+  "preview.new_model": "Modelo novo: {name}",
+  "preview.current_model": "Modelo atual: {name}",
+  "ai.compare_models": "Comparar os dois modelos"
 }
 ;

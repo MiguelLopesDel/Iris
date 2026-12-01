@@ -1272,6 +1272,22 @@
   "desktop.how_to_connect": "How to connect",
   "desktop.ai_missing": "With a graphics card, it can run the AI instead of the server",
   "desktop.status_on": "On",
-  "desktop.status_off": "Off"
+  "desktop.status_off": "Off",
+  "preview.page_title": "Compare models — Iris",
+  "preview.kicker": "Search model change",
+  "preview.title": "Compare the two models",
+  "preview.lead": "Search stays on the current model until the new one has processed the whole library. Here the same search runs on both, only over the photos the new one already processed, so you can see whether it finds things better.",
+  "preview.placeholder": "e.g. dog, chat screenshot, notebook",
+  "preview.search": "Search",
+  "preview.nothing": "Nothing to compare yet.",
+  "preview.not_migrating": "No model change in progress. It starts in Settings › AI › Switch the search model.",
+  "preview.models": "Current model: {current} · new model: {target}",
+  "preview.processed.one": "{count} item already processed with the new model",
+  "preview.processed.other": "{count} items already processed with the new model",
+  "preview.with_current.one": "{count} of them also has a vector from the current model",
+  "preview.with_current.other": "{count} of them also have a vector from the current model",
+  "preview.new_model": "New model: {name}",
+  "preview.current_model": "Current model: {name}",
+  "ai.compare_models": "Compare the two models"
 }
 ;

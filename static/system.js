@@ -26,7 +26,7 @@ import { loadDevices } from './devices.js?v=11';
 import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=13';
 import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=13';
 import { uploadFiles } from './web_upload.js?v=2';
-import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=9';
+import { loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=10';
 import { loadUpdates } from './updates.js?v=9';
 const { t, tn } = window.irisI18n;
 const label = (map, value) => (map[value] ? t(map[value]) : value);

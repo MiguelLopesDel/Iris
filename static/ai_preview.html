@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="preview.page_title">Comparar modelos — Iris</title>
+  <link rel="stylesheet" href="/static/style.css?v=88">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <script src="/static/locales/pt.js?v=4"></script>
+  <script src="/static/locales/en.js?v=4"></script>
+  <script src="/static/i18n.js?v=2"></script>
+  <script src="/static/theme.js?v=2"></script>
+</head>
+<body class="ai-preview-page">
+  <main>
+    <p class="eyebrow" data-i18n="preview.kicker">Troca do modelo de busca</p>
+    <h1 data-i18n="preview.title">Comparar os dois modelos</h1>
+    <p class="system-hint" data-i18n="preview.lead">A busca continua no modelo atual até a biblioteca inteira ser processada pelo novo. Aqui a mesma busca roda nos dois, só nas fotos que o novo já processou, para você ver se ele encontra melhor.</p>
+    <form id="preview-form" class="ai-preview-form">
+      <input name="q" autocomplete="off" autofocus placeholder="ex.: cachorro, print de conversa, caderno" data-i18n-attr="placeholder:preview.placeholder">
+      <button class="btn btn-primary" type="submit" data-i18n="preview.search">Buscar</button>
+    </form>
+    <p id="preview-status" class="system-hint" aria-live="polite"></p>
+    <div id="preview-columns" class="ai-preview-columns"></div>
+  </main>
+  <script>irisI18n.apply();</script>
+  <script src="/static/ai_preview.js?v=1"></script>
+</body>
+</html>

@@ -230,6 +230,20 @@ def test_a_worker_moves_a_library_to_the_new_model(server, tmp_path, monkeypatch
     assert info["model_name"] == SIGLIP
 
 
+def test_the_comparison_page_knows_both_models_of_a_change_in_progress(server):
+    """Settings › AI links to it while a model change runs; it reads both names."""
+    base, _data = server
+    cookie = _web_login(base)
+
+    def get(path):
+        return urllib.request.urlopen(urllib.request.Request(base + path, headers={"Cookie": cookie}))
+
+    page = get("/ai-preview").read().decode()
+    assert 'data-i18n="preview.title"' in page and "/static/ai_preview.js" in page
+    state = json.load(get("/api/ai/preview"))
+    assert state == {"migrating": True, "target": SIGLIP, "current_model": CLIP}
+
+
 def _web_login(base: str) -> str:
     data = urllib.parse.urlencode({"username": "ana", "password": PASSWORD}).encode()
     response = urllib.request.urlopen(urllib.request.Request(base + "/api/auth/login", data=data))

@@ -345,7 +345,8 @@ function renderMigration(state) {
     <p class="system-hint">${t('ai.migration', { done: number(done), total: number(total), percent })}${switched ? ` · ${tn('ai.migration_switched', switched)}` : ''}. ${t('ai.migration_note')}</p>
     <div class="ai-progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100">
       <span style="width:${percent}%"></span>
-    </div>`;
+    </div>
+    <p><a href="/ai-preview" target="_blank" rel="noopener">${t('ai.compare_models')} ↗</a></p>`;
 }
 
 async function renderWorkerInstructions() {
