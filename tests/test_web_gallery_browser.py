@@ -5,7 +5,9 @@ IRIS_REQUIRE_BROWSER_TESTS=1 (as in CI), where a missing browser is a failure.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -461,4 +463,28 @@ def test_a_computer_card_says_in_one_line_what_each_job_is_doing(server) -> None
         ai = card.locator(".desktop-row.muted")
         sync_api.expect(ai).to_contain_text("IA das fotos")
         sync_api.expect(ai.get_by_role("link", name="Ver como")).to_be_visible()
+        browser.close()
+
+
+def test_an_administrator_hears_of_a_new_release_from_any_page(server) -> None:
+    """The server's periodic check is answered here with a newer release."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        state = {"current": "0.15.0", "latest": "9.0.0", "available": True, "enabled": True,
+                 "checked_at": None, "error": None, "updater": {"installed": True, "pending": False}}
+        page.route("**/api/admin/update", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(state)))
+        page.reload()
+        notice = page.locator(".update-notice")
+        sync_api.expect(notice).to_contain_text("Iris 9.0.0 disponível")
+        sync_api.expect(page.locator(".settings-shortcut")).to_have_class(re.compile("has-update"))
+
+        # "Ver" opens Settings at the update, and the notice does not come back for this version.
+        notice.get_by_role("button", name="Ver").click()
+        sync_api.expect(page.locator("#update-settings")).to_be_in_viewport()
+        sync_api.expect(page.locator("#update-available")).to_contain_text("9.0.0")
+        page.reload()
+        sync_api.expect(page.locator(".settings-shortcut")).to_have_class(re.compile("has-update"))
+        sync_api.expect(page.locator(".update-notice")).to_have_count(0)
         browser.close()

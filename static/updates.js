@@ -83,3 +83,56 @@ export function loadUpdates() {
   }
   refresh();
 }
+
+// ── A newer release, told to the administrator wherever they are ──────────
+// The server checks GitHub on its own every few hours; without this, only
+// someone who opened Settings › Updates would ever find out.
+
+const DISMISSED_KEY = 'iris-update-dismissed';
+
+function dismissedVersion() {
+  try { return localStorage.getItem(DISMISSED_KEY); } catch { return null; }
+}
+
+function rememberDismissed(version) {
+  try { localStorage.setItem(DISMISSED_KEY, version); } catch { /* private mode: asks again next time */ }
+}
+
+function showNotice(version) {
+  const container = document.getElementById('toast-container');
+  if (!container || container.querySelector('.update-notice')) return;
+  const notice = document.createElement('div');
+  notice.classList.add('toast', 'info', 'update-notice');
+  notice.setAttribute('role', 'status');
+  const text = document.createElement('span');
+  text.textContent = t('updates.notice', { version });
+  const see = document.createElement('button');
+  see.type = 'button';
+  see.className = 'btn-link';
+  see.dataset.goTab = 'system';
+  see.dataset.goTarget = 'update-settings';
+  see.textContent = t('updates.notice_see');
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'update-notice-close';
+  close.setAttribute('aria-label', t('updates.notice_dismiss'));
+  close.textContent = '✕';
+  // Either answer means "seen": the notice comes back only for a newer version.
+  [see, close].forEach((button) => button.addEventListener('click', () => {
+    rememberDismissed(version);
+    notice.remove();
+  }));
+  notice.append(text, see, close);
+  container.appendChild(notice);
+}
+
+/** For an administrator: mark the settings button and say once per version. */
+export async function announceUpdate(user) {
+  if (!user || !user.is_admin) return;
+  let state;
+  try { state = await getUpdateStatus(); } catch { return; }
+  if (!state.available || !state.latest) return;
+  document.querySelector('.settings-shortcut')?.classList.add('has-update');
+  document.querySelector('[data-nav-for="update-settings"]')?.classList.add('has-update');
+  if (dismissedVersion() !== state.latest) showNotice(state.latest);
+}
