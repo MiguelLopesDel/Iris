@@ -507,6 +507,8 @@ function snapshotRow(s) {
         <span>${escapeHtml(formatBytes(s.size_bytes))}${reason}${count}${corrupt}</span>
       </div>
       <div class="snapshot-actions">
+        <a class="btn btn-subtle" href="/api/backup/snapshots/${encodeURIComponent(s.id)}/download"
+          download="${escapeHtml(s.id)}">${t('detail.download')}</a>
         <button class="btn btn-subtle" data-restore="${escapeHtml(s.id)}" data-mode="overlay">${t('trash.restore')}</button>
         <button class="btn btn-danger" data-restore="${escapeHtml(s.id)}" data-mode="mirror">${t('system.restore_mirror')}</button>
       </div>

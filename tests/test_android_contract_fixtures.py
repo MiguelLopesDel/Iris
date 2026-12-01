@@ -57,8 +57,6 @@ ENDPOINTS: dict[str, str] = {
     "collection_members.json": "/api/collections/1/members",
     "person_media.json": "/api/persons/1/media",
     "record_faces.json": "/api/records/0/faces",
-    "collections_filter.json": "/api/collections/filter?ids=1",
-    "concepts_filter.json": "/api/concepts/filter?ids=1",
     "import_status.json": "/api/import/status",
     "import_review.json": "/api/import/review",
     "import_suggestions.json": "/api/import/suggestions",

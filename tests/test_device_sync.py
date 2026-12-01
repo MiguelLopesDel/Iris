@@ -306,12 +306,14 @@ with TestClient(server.app) as client:
     db = sqlite3.connect(data / "users" / "1" / "iris.db")
     assert db.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 3
     assert db.execute("SELECT COUNT(*) FROM sync_changes WHERE entity_type = 'media'").fetchone()[0] == 9
+    # The phone's folder is recorded as the origin, its path kept as data only.
+    sources = db.execute(
+        "SELECT s.name, s.relative_path, COUNT(DISTINCT o.media_id) FROM device_sources s"
+        " LEFT JOIN media_origins o ON o.device_id = s.device_id AND o.source_id = s.source_id"
+        " GROUP BY s.device_id, s.source_id ORDER BY lower(s.name)"
+    ).fetchall()
+    assert sources[0] == ("Camera", "../../must-not-be-used", 1)
     db.close()
-
-    sources = client.get("/api/sync/sources", headers=headers).json()["sources"]
-    assert sources[0]["name"] == "Camera"
-    assert sources[0]["relative_path"] == "../../must-not-be-used"
-    assert sources[0]["item_count"] == 1
     # Sync authenticates and scopes every request without constructing the
     # search backend. Gallery access constructs it on demand and sees uploads.
     assert registry.get_calls == 0

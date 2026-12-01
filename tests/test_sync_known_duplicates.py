@@ -9,7 +9,7 @@ from pathlib import Path
 
 def test_a_known_file_is_settled_without_being_sent_again(tmp_path: Path) -> None:
     script = r'''
-import hashlib, io
+import hashlib, io, sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -70,7 +70,12 @@ with TestClient(server.app) as phone, TestClient(server.app) as browser:
     # As when a duplicate is found after the transfer: the browser's folder is an origin.
     changes = phone.get(f"/api/sync/changes?cursor={cursor}").json()["changes"]
     assert [c["payload"]["state"] for c in changes] == ["duplicate"], changes
-    sources = {s["name"]: s["item_count"] for s in browser.get("/api/sync/sources").json()["sources"]}
+    with sqlite3.connect(data / "users" / "1" / "iris.db") as db:
+        sources = {name: count for name, _path, count in db.execute(
+            "SELECT s.name, s.relative_path, COUNT(DISTINCT o.media_id) FROM device_sources s"
+            " LEFT JOIN media_origins o ON o.device_id = s.device_id AND o.source_id = s.source_id"
+            " GROUP BY s.device_id, s.source_id ORDER BY lower(s.name)"
+        )}
     assert sources == {"Viagem": 1}, sources
 
     single = phone.post("/api/sync/uploads", json=item("ignored"))

@@ -322,10 +322,6 @@ class ConceptsOut(_Out):
     concepts: list[ConceptOut] = []
 
 
-class DbIdsOut(_Out):
-    db_ids: list[int] = []
-
-
 class RecordMetadataOut(_Out):
     # Conteúdo aberto: depende do que EXIF/ffprobe encontrou no arquivo.
     curated: dict[str, Any] = {}

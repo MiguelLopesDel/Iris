@@ -1886,19 +1886,6 @@ async def update_settings(
     return {"ok": True, "total_records": backend.get_total_records()}
 
 
-@app.post("/api/reload", response_model=OkOut)
-async def reload_backend():
-    _require_admin()
-    if _multiuser_enabled():
-        user = _current_user()
-        assert user is not None
-        app.state.backend_registry.invalidate(user.id)
-        backend = await run_in_threadpool(app.state.backend_registry.get, user.id)
-        return {"ok": True, "total_records": backend.get_total_records()}
-    backend = await run_in_threadpool(_reload_backend)
-    return {"ok": True, "total_records": backend.get_total_records()}
-
-
 @app.get("/api/filesystem", response_model=FilesystemOut)
 async def browse_filesystem(path: str = Query("")):
     _require_admin()
