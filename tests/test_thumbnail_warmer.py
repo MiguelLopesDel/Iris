@@ -102,3 +102,23 @@ def test_each_thumbnail_waits_for_a_calm_machine(tmp_path: Path) -> None:
 
     assert warmer.run_once() == 2
     assert Gate.calls == 2
+
+
+def test_an_original_without_a_thumbnail_is_read_once_not_on_every_restart(tmp_path: Path) -> None:
+    records = [Record("/library/drawing.svg", 100.0)]
+    read: list[str] = []
+
+    def yields_nothing(source: str, target: Path) -> None:
+        read.append(source)
+
+    def restart(key=_key) -> None:
+        library = Library("ana", tmp_path / "thumbnails", lambda: records)
+        ThumbnailWarmer(lambda: [library], key, yields_nothing, pause=0).run_once()
+
+    restart()
+    restart()
+    assert read == ["/library/drawing.svg"]
+
+    # The key follows the content: an edited file gets another chance.
+    restart(key=lambda path: _key(path + " edited"))
+    assert len(read) == 2
