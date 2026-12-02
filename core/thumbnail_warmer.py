@@ -5,6 +5,10 @@ one the first time something asks for it. After a restore, or on a library
 imported without them, that means every gallery page waits for the server
 to decode originals. This worker builds the missing ones ahead of time, at
 low priority and with a pause between images, so requests still come first.
+
+An original that yields no thumbnail (an SVG, a video with no usable frame)
+leaves an empty ``<key>.none`` marker, so a restart does not read it again. The
+key changes with the file, and a request for the thumbnail still tries.
 """
 from __future__ import annotations
 
@@ -30,6 +34,10 @@ class Library:
     records: Callable[[], Sequence[Any]]  # objects with resolved_path and file_mtime
 
 
+def _no_thumbnail_marker(target: Path) -> Path:
+    return target.with_suffix(".none")
+
+
 def missing_thumbnails(
     records: Iterable[Any], thumb_dir: Path, key: Callable[[str], str]
 ) -> list[tuple[str, Path]]:
@@ -46,7 +54,7 @@ def missing_thumbnails(
         if not name:
             continue  # no file to read: the gallery shows it as missing anyway
         target = thumb_dir / f"{name}.jpg"
-        if target in seen or target.exists():
+        if target in seen or target.exists() or _no_thumbnail_marker(target).exists():
             continue
         seen.add(target)
         pending.append((source, target))
@@ -101,6 +109,8 @@ class ThumbnailWarmer:
                     continue
                 if target.exists():
                     done += 1
+                else:
+                    _no_thumbnail_marker(target).touch()
             built += done
             logger.info(
                 "thumbnail_warmup_finished",

@@ -13,7 +13,9 @@ A snapshot is a plain directory tree, readable without Iris::
 
 SQLite files are copied with the online backup API and copied again at the
 end to reject a run whose databases changed. Catalogued originals, trash and
-copied bytes are checked before publication. Everything Iris can rebuild
+copied bytes are checked before publication; files linked because nothing
+about them changed are re-read a slice per day (see ``_RECHECK_DAYS``), not
+all every time: that would read the whole library on every backup. Everything Iris can rebuild
 (FAISS indexes, vector sidecars, thumbnails, half-received uploads) is left
 out: it would double the size and be stale on restore anyway.
 
@@ -55,7 +57,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, tzinfo
@@ -83,6 +85,12 @@ _EXCLUDED_DIRS = {"thumbnails", "incoming", "sync_uploads", "__pycache__"}
 # each copies what the previous one found, so a sync that keeps adding files
 # faster than they are copied would otherwise never let the backup finish.
 _ARRIVAL_PASSES = 5
+
+
+# Unchanged files are linked without reading them. To still notice a copy that
+# rots on the backup disk, each day re-reads the slice of them due that day, so
+# daily backups go through the whole library once in this many days.
+_RECHECK_DAYS = 30
 
 
 class BackupError(RuntimeError):
@@ -171,6 +179,10 @@ def _is_sqlite(path: Path) -> bool:
             return handle.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
     except OSError:
         return False
+
+
+def _recheck_due(sha256: str, day: int) -> bool:
+    return int(sha256[:8], 16) % _RECHECK_DAYS == day % _RECHECK_DAYS
 
 
 def _sha256(path: Path) -> str:
@@ -647,6 +659,9 @@ def _create(
         observed: dict[Path, tuple[int, int, int, int, int]] = {}
         databases: list[tuple[str, Path, Path, Path]] = []
         scanned: set[Path] = set()
+        # Linked from the previous snapshot unread, and not due for a re-read today.
+        unread: set[tuple[str, str]] = set()
+        today = (now or datetime.now(UTC)).toordinal()
 
         def capture(name: str, root: Path, relative: Path) -> None:
             nonlocal copied, linked
@@ -658,22 +673,25 @@ def _create(
             if before is None:
                 raise BackupError(f"arquivo mudou durante o backup: {source}")
             stat = source.stat()
-            if _is_sqlite(source):
+            known = base.get((name, relative.as_posix()))
+            unchanged = (
+                previous is not None and known is not None and known.kind == "file"
+                and known.size == stat.st_size and known.mtime_ns == stat.st_mtime_ns
+                and known.source_ctime_ns == stat.st_ctime_ns
+                and known.source_inode == stat.st_ino
+                and known.source_device == stat.st_dev
+            )
+            # An unchanged file is still not a database: no need to open it.
+            if not unchanged and _is_sqlite(source):
                 # Captured after every other file, together (see below).
                 databases.append((name, relative, source, target))
                 return
             else:
-                known = base.get((name, relative.as_posix()))
-                unchanged = (
-                    previous is not None and known is not None and known.kind == "file"
-                    and known.size == stat.st_size and known.mtime_ns == stat.st_mtime_ns
-                    and known.source_ctime_ns == stat.st_ctime_ns
-                    and known.source_inode == stat.st_ino
-                    and known.source_device == stat.st_dev
-                )
                 if unchanged and _link(previous[0] / name / relative, target):
                     entry = known
                     linked += 1
+                    if not _recheck_due(known.sha256, today):
+                        unread.add((name, known.path))
                 else:
                     # Hashing first costs a read; only worth it when some copy
                     # already in the destination has this size.
@@ -731,6 +749,7 @@ def _create(
             # Capture the effective secret, detaching a previously linked file.
             secret_target = work / "data" / "secret_key"
             secret_target.unlink(missing_ok=True)
+            unread.discard(("data", "secret_key"))
             secret_target.write_text(configured_secret)
             os.chmod(secret_target, 0o400)
             manifest.files = [
@@ -756,7 +775,7 @@ def _create(
 
         manifest.dump(work / "manifest.json")
         os.chmod(work / "manifest.json", 0o444)
-        problems = _verify_tree(work, manifest)
+        problems = _verify_tree(work, manifest, unread=unread)
         if problems:
             raise BackupError("backup incompleto: " + "; ".join(problems[:10]))
         os.rename(work, final)
@@ -778,7 +797,10 @@ def _create(
 # -- verify -----------------------------------------------------------------------
 
 
-def _verify_tree(snapshot: Path, manifest: Manifest) -> list[str]:
+def _verify_tree(
+    snapshot: Path, manifest: Manifest, *, unread: Collection[tuple[str, str]] = ()
+) -> list[str]:
+    """Problems in ``snapshot``; files in ``unread`` (root, path) are checked by size only."""
     problems: list[str] = []
     if not any(e.root == "data" and e.path == "users.db" for e in manifest.files):
         problems.append("o backup não contém data/users.db")
@@ -787,7 +809,9 @@ def _verify_tree(snapshot: Path, manifest: Manifest) -> list[str]:
         label = f"{entry.root}/{entry.path}"
         if not path.is_file():
             problems.append(f"faltando: {label}")
-        elif path.stat().st_size != entry.size or _sha256(path) != entry.sha256:
+        elif path.stat().st_size != entry.size or (
+            (entry.root, entry.path) not in unread and _sha256(path) != entry.sha256
+        ):
             problems.append(f"conteúdo alterado: {label}")
         elif entry.kind == "sqlite":
             try:

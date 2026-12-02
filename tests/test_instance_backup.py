@@ -200,6 +200,44 @@ def test_second_snapshot_links_unchanged_files_and_copies_new_ones(
     assert instance_backup.verify(second.snapshot) == []
 
 
+def test_daily_backups_read_an_unchanged_photo_once_a_month_not_every_day(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backup of an unchanged library must not read the library again."""
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+
+    reads: list[Path] = []
+    original_open = Path.open
+
+    def recording_open(self: Path, *args: object, **kwargs: object):
+        if self.name == "bob.jpg":
+            reads.append(self)
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    for day in range(1, 31):
+        instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=day))
+
+    assert len(reads) == 1 and reads[0].is_relative_to(dest)
+
+
+def test_daily_backups_notice_a_stored_copy_that_rotted(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    stored = first / "data" / "users" / "2" / "media" / "bob.jpg"
+    os.chmod(stored, 0o644)
+    with stored.open("r+b") as handle:
+        handle.seek(10)
+        handle.write(b"\xff")
+
+    with pytest.raises(instance_backup.BackupError, match="conteúdo alterado.*bob.jpg"):
+        for day in range(1, 31):
+            instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=day))
+
+
 def test_a_moved_file_is_linked_by_content_not_copied_again(
     instance: dict[str, Path], tmp_path: Path
 ) -> None:
