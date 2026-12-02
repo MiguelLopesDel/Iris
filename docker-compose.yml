@@ -10,6 +10,9 @@ services:
         IRIS_PROFILE: cpu
         IRIS_COMMIT: ${IRIS_COMMIT:-}
     user: "${IRIS_UID:-1000}:${IRIS_GID:-1000}"
+    # Reaps orphans: a health check that times out on a busy machine leaves its
+    # curl to PID 1, and Python never collects it, so zombies piled up.
+    init: true
     # The machine is shared. A low CPU weight (1024 is the default) lets Iris
     # use every idle core yet yield as soon as anything else wants the CPU; a
     # fixed cap would waste an idle machine. The memory ceiling keeps a leak or
