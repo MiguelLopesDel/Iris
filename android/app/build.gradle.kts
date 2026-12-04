@@ -144,6 +144,9 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // QR scanning for pairing; works without Google Play services.
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    // On-device text recognition (Latin script), bundled: works offline and without Play Services.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
