@@ -186,6 +186,16 @@ def _weighted_mean(signals: list[tuple[float, bool, float]]) -> float | None:
     return total / weight_sum
 
 
+def _top_indices(scores: np.ndarray, limit: int) -> list[int]:
+    """Positions of the ``limit`` highest finite scores, best first."""
+    finite = np.flatnonzero(np.isfinite(scores))
+    if finite.size == 0 or limit <= 0:
+        return []
+    if finite.size > limit:
+        finite = finite[np.argpartition(-scores[finite], limit - 1)[:limit]]
+    return finite[np.argsort(-scores[finite], kind="stable")].tolist()
+
+
 class IrisEngine:
     def __init__(
         self,
@@ -211,13 +221,12 @@ class IrisEngine:
         self._desc_matrix: np.ndarray | None = None
         self._desc_present: np.ndarray | None = None
         self._norm_cache: dict[str, np.ndarray] = {}
+        self._last_scores: dict[str, tuple[tuple[str, bytes], np.ndarray]] = {}
         self._text_store: TextStore | None = None
         self.records = self._load_records()
         self.image_matrix = self._stack_embeddings("embedding")
         self.desc_matrix = self._stack_embeddings("desc_embedding")
         
-        self.image_index = self.vector_store.image_index
-        self.desc_index = self.vector_store.desc_index
         self.audio_matrix, self.audio_record_indices = self.vector_store.build_audio_index(self.records)
         self.audio_index = self.vector_store.audio_index
         
@@ -627,13 +636,10 @@ class IrisEngine:
 
         already_decided = confirmed_db_ids | rejected_db_ids
 
-        if (
-            self.image_index is not None
-            and self.image_index.ntotal == len(self.records)
-        ):
+        if self.image_matrix is not None and self.image_matrix.shape[1] == centroid.shape[-1]:
             limit = min(top_k * 4, len(self.records))
-            _, idxs = self.image_index.search(centroid, limit)
-            candidates = [i for i in idxs[0].tolist() if i >= 0]
+            scores = self._full_scores("image", centroid.reshape(1, -1))
+            candidates = _top_indices(scores, limit)
         else:
             candidates = list(range(len(self.records)))
 
@@ -692,31 +698,26 @@ class IrisEngine:
         """
         if self.image_matrix is None or self.desc_matrix is None or self._desc_present is None:
             return desc_scores
-        image_present = np.array(
-            [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
-        ) if "image" not in self._norm_cache else self._norm_cache["image_present"]
+        image_present = self._image_present()
         if int(image_present.sum()) < _CALIBRATION_MIN or int(self._desc_present.sum()) < _CALIBRATION_MIN:
             return desc_scores
-        query = query_embedding[0] / max(float(np.linalg.norm(query_embedding[0])), 1e-12)
-        # The whole matrix times the query, then the rows that count: indexing
-        # first would copy the matrix on every search.
-        image_all = (self.image_matrix @ query / self._row_norms("image", image_present))[image_present]
-        desc_all = (self.desc_matrix @ query / self._row_norms("desc"))[self._desc_present]
+        # The whole column of scores, then the rows that count: indexing the
+        # matrix first would copy it on every search.
+        image_all = self._full_scores("image", query_embedding)[image_present]
+        desc_all = self._full_scores("desc", query_embedding)[self._desc_present]
         desc_std = float(desc_all.std())
         if desc_std < 1e-6:
             return desc_scores
         scale = float(image_all.std()) / desc_std
         return ((desc_scores - float(desc_all.mean())) * scale + float(image_all.mean())).astype(np.float32)
 
-    def _row_norms(self, kind: str, image_present: np.ndarray | None = None) -> np.ndarray:
+    def _row_norms(self, kind: str) -> np.ndarray:
         """Row lengths of the image or description matrix, computed once per load."""
         cached = self._norm_cache.get(kind)
         if cached is None:
             matrix = self.image_matrix if kind == "image" else self.desc_matrix
             cached = np.maximum(np.linalg.norm(matrix, axis=1), 1e-12).astype(np.float32)
             self._norm_cache[kind] = cached
-            if kind == "image" and image_present is not None:
-                self._norm_cache["image_present"] = image_present
         return cached
 
     def _has_description(self, record_index: int) -> bool:
@@ -1220,29 +1221,54 @@ class IrisEngine:
         self._catalog_model_checked = True
 
     def _candidate_indices(self, query_embedding: np.ndarray, candidate_pool: int) -> list[int]:
-        if self.image_matrix is None:
-            return list(range(len(self.records)))
-        use_faiss = (
-            self.image_index is not None
-            and self.image_index.d == query_embedding.shape[1]
-            and self.image_index.ntotal == len(self.records)
-        )
-        if not use_faiss:
-            return list(range(len(self.records)))
+        """The nearest items by image, joined with the nearest by description.
 
+        Exact cosine over the catalogue's matrices, the same answer a flat FAISS
+        index gave. The matrices are memory maps the kernel owns; a FAISS index
+        was a second, private copy of the same vectors, costing about 6 KB per
+        item of process memory for a scan every search already makes (see
+        _full_scores).
+        """
+        if self.image_matrix is None or self.image_matrix.shape[1] != query_embedding.shape[1]:
+            return list(range(len(self.records)))
         limit = min(max(candidate_pool, 1), len(self.records))
-        _, image_indices = self.image_index.search(query_embedding, limit)
-        candidates = {idx for idx in image_indices[0].tolist() if idx >= 0}
-
-        if (
-            self.desc_index is not None
-            and self.desc_index.d == query_embedding.shape[1]
-            and self.desc_index.ntotal == len(self.records)
-        ):
-            _, desc_indices = self.desc_index.search(query_embedding, limit)
-            candidates.update(idx for idx in desc_indices[0].tolist() if idx >= 0)
-
+        candidates = set(_top_indices(self._full_scores("image", query_embedding), limit))
+        if self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
+            candidates.update(_top_indices(self._full_scores("desc", query_embedding), limit))
         return sorted(candidates)
+
+    def _full_scores(self, kind: str, query_embedding: np.ndarray) -> np.ndarray:
+        """Cosine of the query with every row of the image or description matrix.
+
+        Rows with no vector (no image embedding, no informative description)
+        score -inf, so they are never taken as nearest. Kept for the last query:
+        choosing candidates and calibrating the description scale both need the
+        whole column, and one pass over the map serves both.
+        """
+        query = np.ascontiguousarray(query_embedding[0], dtype=np.float32)
+        key = (kind, query.tobytes())
+        cached = self._last_scores.get(kind)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        matrix = self.image_matrix if kind == "image" else self.desc_matrix
+        query = query / max(float(np.linalg.norm(query)), 1e-12)
+        scores = (matrix @ query) / self._row_norms(kind)
+        present = self._image_present() if kind == "image" else self._desc_present
+        if present is not None:
+            scores = np.where(present, scores, -np.inf)
+        scores = scores.astype(np.float32, copy=False)
+        self._last_scores[kind] = (key, scores)
+        return scores
+
+    def _image_present(self) -> np.ndarray:
+        """Which rows of the image matrix hold a real embedding, computed once per load."""
+        cached = self._norm_cache.get("image_present")
+        if cached is None:
+            cached = np.array(
+                [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
+            )
+            self._norm_cache["image_present"] = cached
+        return cached
 
     def _score_candidates(
         self,
