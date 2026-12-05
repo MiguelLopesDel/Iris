@@ -70,7 +70,8 @@ COLD_COLUMNS = (
     "content_hash", "perceptual_hash", "thumb_hash", "audio_fingerprint",
 )
 # Read as "" when empty, like the columns they replace; the others keep None.
-COLD_AS_TEXT = frozenset({"caminho", "content_hash", "perceptual_hash", "thumb_hash", "audio_fingerprint"})
+# content_hash keeps None: the API answers null for an item not hashed yet.
+COLD_AS_TEXT = frozenset({"caminho", "perceptual_hash", "thumb_hash", "audio_fingerprint"})
 # A run of consecutive positions (a loop over the catalogue) reads this many
 # rows per statement; a lone item (a gallery page, a detail) reads one.
 _READ_AHEAD = 512

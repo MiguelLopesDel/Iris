@@ -212,8 +212,9 @@ def test_paths_and_hashes_are_read_by_id_with_the_values_the_rows_hold(tmp_path)
     assert (second.content_hash, second.perceptual_hash, second.thumb_hash) == ("h2", "p2", "t2")
     assert (second.relative_path, second.storage_path) == ("IMG_0001.jpg", "lib/IMG_0001.jpg")
     assert second.caminho == str(tmp_path / "media" / "IMG_0001.jpg")
-    # Empty columns read as before: text as "", optional paths as None.
-    assert (first.content_hash, first.perceptual_hash, first.audio_fingerprint) == ("", "", "")
+    # Empty columns read as before: text as "", optional paths and the hash as None
+    # (the API answers null for an item not hashed yet).
+    assert (first.content_hash, first.perceptual_hash, first.audio_fingerprint) == (None, "", "")
     assert first.relative_path is None and first.storage_path is None
 
 
