@@ -41,10 +41,8 @@ for username, count, is_admin in (
         seed = sum(map(ord, username)) + n * 40
         Image.new("RGB", (48, 32), (seed % 256, (seed * 3) % 256, (seed * 7) % 256)).save(image)
         with sqlite3.connect(user.db_path) as conn:
-            conn.execute(
-                "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
-                (image.name, str(image), b"\0" * 16),
-            )
+            conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (image.name, str(image)))
+            conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\0" * 16,))
         files.append(image)
     private[username] = files
 

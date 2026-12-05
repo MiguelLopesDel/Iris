@@ -351,6 +351,10 @@ class IrisEngine:
                 # DB file exists but was never indexed (no `memes` table yet) —
                 # treat as empty instead of crashing on the SELECT below.
                 return []
+            # Catalogues are moved to it by init_db; one opened without going
+            # through it has no vectors to offer, rather than failing.
+            vectors_table = bool(self.db.table_columns("media_vectors"))
+            use_sidecars = use_sidecars and vectors_table
             select_columns = ["arquivo"]
             # Text is read by id when the catalogue has one. A schema without
             # `id` -- only very old ones -- has nothing to read it by, so there
@@ -364,7 +368,7 @@ class IrisEngine:
             # reason and with the same exception.
             if eager_text:
                 select_columns.extend(name for name in COLD_COLUMNS if name in columns)
-            for optional in ["file_size", "file_mtime", "library_id", "audio_embedding"]:
+            for optional in ["file_size", "file_mtime", "library_id"]:
                 if optional in columns:
                     select_columns.append(optional)
 
@@ -399,12 +403,19 @@ class IrisEngine:
             for column, mapped, width in (
                 ("embedding", mapped_image, image_width),
                 ("desc_embedding", mapped_desc, desc_width),
+                ("audio_embedding", False, 0),
             ):
-                select_columns.append(
-                    f"(LENGTH({column}) = {width * itemsize}) AS {column}" if mapped else column
-                )
+                if not vectors_table:
+                    select_columns.append(f"NULL AS {column}")
+                elif mapped:
+                    select_columns.append(f"(LENGTH(v.{column}) = {width * itemsize}) AS {column}")
+                else:
+                    select_columns.append(f"v.{column} AS {column}")
             order_column = "id" if "id" in columns else "arquivo"
-            sql = f"SELECT {', '.join(select_columns)} FROM memes ORDER BY {order_column}"
+            source = "memes"
+            if vectors_table:
+                source = "memes LEFT JOIN media_vectors v ON v.media_id = memes.rowid"
+            sql = f"SELECT {', '.join(select_columns)} FROM {source} ORDER BY memes.{order_column}"
             # Streamed, not fetched. fetchall held every row -- blobs included --
             # while the records were being built from copies of the same bytes, so
             # the embeddings existed three times over at the peak: the rows, the
@@ -439,27 +450,32 @@ class IrisEngine:
             informative = (
                 f"({_INFORMATIVE_DESCRIPTION})" if {"descricao_ia", "texto_extraido"} <= columns else "1"
             )
-            audio = "audio_embedding" if "audio_embedding" in columns else "NULL"
             cursor = conn.cursor()
             cursor.row_factory = None
+            # Only `memes`: which items have a vector the sidecars' flags say,
+            # so the vectors' table is not read here at all.
             cursor.execute(
                 "SELECT id, IFNULL(arquivo, ''), IFNULL(file_size, -1), file_mtime, IFNULL(library_id, -1),"  # noqa: S608
-                f" {audio}, LENGTH(embedding) = {image_width * 4}, LENGTH(desc_embedding) = {desc_width * 4},"
                 f" {informative} FROM memes ORDER BY id"
             )
+            informative_flags: list[bool] = []
             while block := cursor.fetchmany(20000):
-                ids, names, sizes, mtimes, libraries, audios, images, descs, useful = zip(*block, strict=True)
+                ids, names, sizes, mtimes, libraries, useful = zip(*block, strict=True)
                 db_ids.extend(ids)
                 arquivos.extend(names)
                 file_sizes.extend(sizes)
                 file_mtimes.extend(mtimes)  # None becomes NaN in the float array below
                 library_ids.extend(libraries)
-                image_present.extend(map(bool, images))
-                has_desc.extend(bool(d) and bool(u) for d, u in zip(descs, useful, strict=True))
-                any_desc_vector = any_desc_vector or any(descs)
-                audio_embeddings.extend(
-                    np.frombuffer(blob, dtype=np.float32).copy() if blob else None for blob in audios
+                informative_flags.extend(map(bool, useful))
+            # Few items have audio; the partial index finds them.
+            audio_by_id = {
+                int(media_id): np.frombuffer(blob, dtype=np.float32).copy()
+                for media_id, blob in conn.execute(
+                    "SELECT media_id, audio_embedding FROM media_vectors"
+                    " WHERE audio_embedding IS NOT NULL AND LENGTH(audio_embedding) > 0"
                 )
+            }
+            audio_embeddings.extend(audio_by_id.get(media_id) for media_id in db_ids)
             eager_text_values.extend([None] * len(arquivos))
             rows = ()
         for row in rows:
@@ -526,6 +542,11 @@ class IrisEngine:
             # Some rows have no vector yet (an import still being indexed), so
             # sidecar positions are not catalogue positions: read them instead.
             return self._load_records(use_sidecars=False)
+        if fast:
+            image_present = vector_sidecar.mapped_valid(self.db_path, "embedding").tolist()
+            desc_valid = vector_sidecar.mapped_valid(self.db_path, "desc_embedding")
+            any_desc_vector = bool(desc_valid.any())
+            has_desc = (desc_valid & np.asarray(informative_flags, dtype=bool)).tolist()
         self._image_matrix = image_matrix
         # Kept even when some rows have no description embedding. Returning None
         # for the whole matrix, as this used to, silently switched off
@@ -1308,11 +1329,11 @@ class IrisEngine:
             return
         try:
             rows = self.db.get_connection().execute(
-                "SELECT DISTINCT model_name FROM memes "
-                "WHERE embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
+                "SELECT DISTINCT model_name FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+                "WHERE v.embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
             ).fetchall()
         except sqlite3.OperationalError as exc:
-            if "no such column" not in str(exc).lower():
+            if "no such" not in str(exc).lower():
                 raise
             self._catalog_model_checked = True
             return

@@ -36,13 +36,17 @@ from pathlib import Path
 import numpy as np
 
 # Written at the head of the file so a map can be validated without reading it.
-# Layout: header | count x width float32 vectors | count int64 ids, in id order.
-# Version 1 had no ids and was validated by counting rows, a scan of the table.
-_MAGIC = b"IRISVEC2"
+# Layout: header | count x width float32 vectors | count int64 ids, in id order
+# | count uint8 flags, 1 where the row holds a vector of the file's width.
+# Version 1 had no ids and was validated by counting rows, a scan of the table;
+# version 2 had no flags, so whether an item had a vector was read from every
+# row of the catalogue at startup.
+_MAGIC = b"IRISVEC3"
 _HEADER_DTYPE = np.dtype(
     [("magic", "S8"), ("count", "<i8"), ("width", "<i8"), ("version", "<i8")]
 )
 _ID_DTYPE = np.dtype("<i8")
+_FLAG_DTYPE = np.dtype("u1")
 
 _MADV_RANDOM = 1
 
@@ -95,7 +99,7 @@ def dominant_width(conn: sqlite3.Connection, column: str) -> int:
     vector "the wrong size" and switched off search for the whole library.
     """
     row = conn.execute(
-        f"SELECT LENGTH({column}) AS size FROM memes "  # noqa: S608
+        f"SELECT LENGTH({column}) AS size FROM media_vectors "  # noqa: S608
         f"WHERE {column} IS NOT NULL AND LENGTH({column}) > 0 "
         f"AND LENGTH({column}) % {np.dtype(np.float32).itemsize} = 0 "
         "GROUP BY size ORDER BY COUNT(*) DESC, size DESC LIMIT 1"
@@ -127,9 +131,12 @@ def catalogue_profile(conn: sqlite3.Connection) -> CatalogueProfile:
     # Counted here rather than with GROUP BY: SQLite sorts every row into a
     # temporary tree to group them, which took seven times as long as handing
     # the two lengths over and counting the handful of distinct pairs.
-    pairs = Counter(conn.execute("SELECT LENGTH(embedding), LENGTH(desc_embedding) FROM memes"))
+    records = int(conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0])
+    pairs = Counter(conn.execute(
+        "SELECT LENGTH(v.embedding), LENGTH(v.desc_embedding)"
+        " FROM media_vectors v JOIN memes m ON m.id = v.media_id"
+    ))
     for (image_size, desc_size), count in pairs.items():
-        records += count
         if image_size is not None:
             embedded += count
             image_sizes[image_size] = image_sizes.get(image_size, 0) + count
@@ -176,12 +183,15 @@ def build(conn: sqlite3.Connection, db_path: Path, column: str) -> Path | None:
             return None
         width = dominant_width(conn, column)
         ids: list[int] = []
+        flags = bytearray()
         with temporary.open("wb") as handle:
             handle.write(b"\0" * _HEADER_DTYPE.itemsize)
             for row_id, blob in conn.execute(
-                f"SELECT id, {column} FROM memes WHERE {SELECTOR} IS NOT NULL ORDER BY id"  # noqa: S608
+                f"SELECT media_id, {column} FROM media_vectors"  # noqa: S608
+                f" WHERE {SELECTOR} IS NOT NULL ORDER BY media_id"
             ):
                 vector = as_vector(blob, width)
+                flags.append(vector is not None)
                 if vector is None:
                     # Absent here, malformed, or left by an older model: a zero row
                     # keeps this file the same length and order as every other
@@ -191,6 +201,7 @@ def build(conn: sqlite3.Connection, db_path: Path, column: str) -> Path | None:
                 handle.write(vector.tobytes())
                 ids.append(int(row_id))
             handle.write(np.asarray(ids, dtype=_ID_DTYPE).tobytes())
+            handle.write(bytes(flags))
     finally:
         if opened:
             conn.execute("COMMIT")
@@ -264,6 +275,15 @@ def mapped_ids(db_path: Path, column: str) -> np.ndarray:
     )
 
 
+def mapped_valid(db_path: Path, column: str) -> np.ndarray:
+    """Per sidecar row, whether it holds a vector rather than a zero filler."""
+    path = sidecar_path(db_path, column)
+    header = np.fromfile(path, dtype=_HEADER_DTYPE, count=1)[0]
+    count, width = int(header["count"]), int(header["width"])
+    offset = _HEADER_DTYPE.itemsize + count * (width * 4 + _ID_DTYPE.itemsize)
+    return np.fromfile(path, dtype=_FLAG_DTYPE, count=count, offset=offset).astype(bool)
+
+
 def _header(path: Path, version: int | None) -> np.void | None:
     """The file's header when it describes this version of the catalogue, else None.
 
@@ -283,4 +303,5 @@ def _header(path: Path, version: int | None) -> np.void | None:
         return None
     count, width = int(stored["count"]), int(stored["width"])
     body = path.stat().st_size - _HEADER_DTYPE.itemsize
-    return stored if body == count * (width * 4 + _ID_DTYPE.itemsize) else None
+    row = width * 4 + _ID_DTYPE.itemsize + _FLAG_DTYPE.itemsize
+    return stored if body == count * row else None

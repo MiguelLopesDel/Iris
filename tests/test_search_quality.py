@@ -27,6 +27,7 @@ import numpy as np
 
 from core.evaluation import SearchEvalResult, aggregate_metrics
 from core.search_engine import IrisEngine, SearchOptions
+from tests.catalog import insert_media, vectors_table
 
 
 def _vec(*values: float) -> np.ndarray:
@@ -60,17 +61,17 @@ def build_quality_engine(tmp: Path, specs: list[dict]) -> IrisEngine:
         CREATE TABLE memes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT UNIQUE, caminho TEXT, relative_path TEXT, storage_path TEXT,
-            library_id INTEGER, texto_extraido TEXT, descricao_ia TEXT, tags TEXT,
-            embedding BLOB, desc_embedding BLOB
+            library_id INTEGER, texto_extraido TEXT, descricao_ia TEXT, tags TEXT
         )
         """
     )
+    vectors_table(conn)
     for spec in specs:
         name = spec["arquivo"]
         (media / name).write_bytes(b"fake")
         image = spec["image"].astype(np.float32)
         desc = spec.get("desc", spec["image"]).astype(np.float32)
-        conn.execute(
+        insert_media(conn,
             """
             INSERT INTO memes (
                 arquivo, caminho, relative_path, storage_path, library_id,

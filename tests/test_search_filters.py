@@ -21,6 +21,7 @@ from PIL import Image
 from core import sync_db
 from core.faces import create_face_tables
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _epoch(day: str) -> float:
@@ -59,11 +60,12 @@ def _seed(root: Path) -> Path:
         for name, day, place, folder, person in FILES:
             Image.new("RGB", (16, 16), (10, 20, 30)).save(media / name)
             metadata = json.dumps({"location_label": place}) if place else ""
-            media_id = conn.execute(
+            media_id = insert_media(
+                conn,
                 "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
                 " file_mtime, metadata_json, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', ?, ?, ?, ?)",
                 (name, str(media / name), name, _epoch(day), metadata, embedding.tobytes(), embedding.tobytes()),
-            ).lastrowid
+            )
             if folder:
                 conn.execute(
                     "INSERT OR IGNORE INTO device_sources (device_id, source_id, relative_path, updated_at)"

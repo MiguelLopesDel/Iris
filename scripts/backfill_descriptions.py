@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
+from core import media_vectors  # noqa: E402
 from core.indexer import build_embedding_text, compose_description  # noqa: E402
 from core.indexer_db import init_db  # noqa: E402
 from core.taxonomy import (  # noqa: E402
@@ -115,7 +116,11 @@ def _gravar(conn: sqlite3.Connection, lote: list[tuple]) -> int:
     """
     with conn:
         conn.executemany(
-            "UPDATE memes SET tags = ?, descricao_ia = ?, desc_embedding = ? WHERE id = ?", lote
+            "UPDATE memes SET tags = ?, descricao_ia = ? WHERE id = ?",
+            [(tags, desc, media_id) for tags, desc, _, media_id in lote],
+        )
+        media_vectors.store_many(
+            conn, [(media_id, {"desc_embedding": vector}) for _, _, vector, media_id in lote]
         )
     return len(lote)
 
@@ -163,8 +168,8 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
         )
 
         pendentes = conn.execute(
-            f"SELECT id, tags, descricao_ia, texto_extraido, embedding FROM memes "
-            f"WHERE {_CONTAMINADO}" + (f" LIMIT {limit}" if limit else "")
+            f"SELECT id, tags, descricao_ia, texto_extraido, v.embedding AS embedding FROM memes "
+            f"LEFT JOIN media_vectors v ON v.media_id = memes.id WHERE {_CONTAMINADO}" + (f" LIMIT {limit}" if limit else "")
         ).fetchall()
 
         gravados = 0

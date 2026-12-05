@@ -36,6 +36,7 @@ from PIL import Image
 from core.faces import create_face_tables
 from core.indexer_db import init_db
 from core.thumb_hash import encode_thumb_hash
+from tests.catalog import insert_media
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / (
     "android/app/src/test/resources/fixtures"
@@ -152,7 +153,7 @@ def _seed_catalog(root: Path) -> Path:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute(
+        insert_media(conn,
             """
             INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,
                                file_size, file_mtime, embedding, desc_embedding, thumb_hash,
@@ -167,7 +168,7 @@ def _seed_catalog(root: Path) -> Path:
                          "device": "Camera", "source_app": "", "gps": None})),
         )
         # Mídia sem placeholder: catálogo antigo, ainda sem backfill.
-        conn.execute(
+        insert_media(conn,
             """
             INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,
                                file_size, file_mtime, embedding, desc_embedding, thumb_hash)

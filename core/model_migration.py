@@ -101,9 +101,14 @@ def complete_if_ready(conn: sqlite3.Connection, target: str) -> bool:
         return False
     with conn:
         conn.execute(
+            """INSERT INTO media_vectors (media_id, embedding, desc_embedding)
+               SELECT meme_id, embedding, desc_embedding FROM embedding_next WHERE model_name = ?
+               ON CONFLICT(media_id) DO UPDATE SET
+                   embedding = excluded.embedding, desc_embedding = excluded.desc_embedding""",
+            (target,),
+        )
+        conn.execute(
             """UPDATE memes SET
-                   embedding = (SELECT n.embedding FROM embedding_next n WHERE n.meme_id = memes.id),
-                   desc_embedding = (SELECT n.desc_embedding FROM embedding_next n WHERE n.meme_id = memes.id),
                    embedding_dim = (SELECT n.embedding_dim FROM embedding_next n WHERE n.meme_id = memes.id),
                    model_name = ?
                WHERE id IN (SELECT meme_id FROM embedding_next WHERE model_name = ?)""",

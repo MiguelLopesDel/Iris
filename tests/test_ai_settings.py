@@ -169,7 +169,7 @@ def _client(base: str, tmp_path: Path, monkeypatch, username: str) -> iris_sync.
 def _processed(data: Path, username_index: int) -> int:
     db = sorted((data / "users").glob("*/*.db"))[username_index]
     with sqlite3.connect(db) as conn:
-        return conn.execute("SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL").fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0]
 
 
 def test_an_administrators_worker_serves_every_account_that_consents(server, tmp_path, monkeypatch):

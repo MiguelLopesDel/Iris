@@ -18,6 +18,7 @@ from PIL import Image
 
 from core.indexer_db import init_db
 from core.search_engine import media_kind
+from tests.catalog import insert_media
 
 FILES = {
     "foto-a.png": "image",
@@ -51,7 +52,7 @@ def _seed(root: Path) -> Path:
                 Image.new("RGB", (16, 16), (10, 20, 30)).save(path)
             else:
                 path.write_bytes(b"not-real-media")
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido,"
                 " descricao_ia, tags, file_mtime, embedding, desc_embedding)"
                 " VALUES (?, ?, ?, '', '', '', ?, ?, ?)",

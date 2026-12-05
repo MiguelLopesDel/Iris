@@ -26,7 +26,7 @@ from tqdm import tqdm
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 from transformers import logging as transformers_logging
 
-from core import compute_device, fingerprint_index, import_review, vector_sidecar
+from core import compute_device, fingerprint_index, import_review, media_vectors, vector_sidecar
 from core.deleted_registry import load_deleted_content_hashes
 from core.embedding_models import (
     DEFAULT_MODEL,
@@ -562,9 +562,9 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
     chash_col = "content_hash" if "content_hash" in cols else "NULL"
     phash_col = "perceptual_hash" if "perceptual_hash" in cols else "NULL"
-    emb_col = "embedding" if "embedding" in cols else "NULL"
     for mid, chash, phash, embedding in conn.execute(
-        f"SELECT id, {chash_col}, {phash_col}, {emb_col} FROM memes"
+        f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM memes"  # noqa: S608
+        " LEFT JOIN media_vectors v ON v.media_id = memes.id"
     ):
         if chash:
             hash_to_meme.setdefault(chash, int(mid))
@@ -676,8 +676,8 @@ def process_images(
     conn = init_db(config.db_path)
     existing_models = {
         row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM memes "
-            "WHERE embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
+            "SELECT DISTINCT model_name FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+            "WHERE v.embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
         )
     }
     if existing_models and existing_models != {config.model_name}:
@@ -1200,11 +1200,11 @@ def process_images(
                             texto_extraido, descricao_ia, tags, content_hash,
                             ocr_normalized, visual_json, objects, style, source_work,
                             humor, context, error_message, model_name,
-                            embedding_dim, schema_version, embedding, desc_embedding,
-                            audio_fingerprint, audio_embedding, perceptual_hash, metadata_json,
+                            embedding_dim, schema_version,
+                            audio_fingerprint, perceptual_hash, metadata_json,
                             thumb_hash
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item["relative_path"],
@@ -1231,10 +1231,7 @@ def process_images(
                             config.model_name,
                             int(image_embedding.shape[0]),
                             SCHEMA_VERSION,
-                            image_embedding.tobytes(),
-                            desc_embedding.tobytes(),
                             item.get("audio_fingerprint"),
-                            item["audio_embedding"].tobytes() if item.get("audio_embedding") is not None else None,
                             item.get("perceptual_hash"),
                             item.get("metadata_json", ""),
                             item.get("thumb_hash", ""),
@@ -1243,6 +1240,14 @@ def process_images(
                     known_hashes.add(str(item["content_hash"]))
                     _imported += 1
                     _meme_id = int(cursor.lastrowid)
+                    media_vectors.store(conn, _meme_id, {
+                        "embedding": image_embedding.tobytes(),
+                        "desc_embedding": desc_embedding.tobytes(),
+                        "audio_embedding": (
+                            item["audio_embedding"].tobytes()
+                            if item.get("audio_embedding") is not None else None
+                        ),
+                    })
                     if _secondary_desc is not None and _taxonomy_vector is not None:
                         # The CLIP vectors the taxonomy was computed from, kept
                         # beside the SigLIP ones: while a library moves from CLIP

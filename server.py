@@ -82,7 +82,7 @@ from core.device_tokens import read_access_token
 from core.embedding_models import resolve_embedding_model
 from core.file_durability import FileDurabilityService
 from core.file_ops import move_to_trash
-from core.indexer_db import init_db
+from core.indexer_db import init_db, needs_rebuild
 from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
@@ -598,7 +598,12 @@ def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
             # before opening the backend. Without this, launching the server on a
             # fresh DB (before any indexing) leaves it without a `memes` table,
             # which crashes the engine on the next start. init_db is idempotent.
-            init_db(Path(_active_config["db_path"])).close()
+            db_path = Path(_active_config["db_path"])
+            if needs_rebuild(db_path):
+                # Moving the vectors out of `memes` leaves a catalogue an older
+                # Iris cannot read: keep the way back, when backups are on.
+                maybe_auto_snapshot("before-vector-split")
+            init_db(db_path).close()
             backend = create_backend(
                 db_path=str(_active_config["db_path"]),
                 media_root=str(_active_config["media_root"]),

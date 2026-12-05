@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from core import ai_steps, model_migration
+from core import ai_steps, media_vectors, model_migration
 
 LEASE_SECONDS = 15 * 60
 MAX_ATTEMPTS = 3
@@ -116,7 +116,10 @@ MEMBER_FACES_PER_HOUR = 40_000
 _HOUR = 3600.0
 
 
-_NO_AI = "(m.embedding IS NULL OR length(m.embedding) = 0)"
+_NO_AI = (
+    "NOT EXISTS (SELECT 1 FROM media_vectors v"
+    " WHERE v.media_id = m.id AND length(v.embedding) > 0)"
+)
 
 
 SELECTIONS = ("", "new", "processed")
@@ -411,7 +414,8 @@ def store_result(
     require_lease(conn, media_id, device_id)
     columns, faces = _validated(payload, model_name)
     current = conn.execute(
-        "SELECT content_hash, embedding IS NOT NULL AND length(embedding) > 0 FROM memes WHERE id = ?",
+        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM memes m"
+        " LEFT JOIN media_vectors v ON v.media_id = m.id WHERE m.id = ?",
         (media_id,),
     ).fetchone()
     if current is None:
@@ -432,9 +436,12 @@ def store_result(
             columns = {name: value for name, value in columns.items() if name in keep}
             if not had_ai and current_model:
                 columns.update(_current_vectors(payload.get("current_vectors"), current_model))
+        vectors = {name: columns.pop(name) for name in media_vectors.VECTOR_COLUMNS if name in columns}
         if columns:
             assignments = ", ".join(f"{name} = ?" for name in columns)
             conn.execute(f"UPDATE memes SET {assignments} WHERE id = ?", [*columns.values(), media_id])
+        if vectors:
+            media_vectors.store(conn, media_id, vectors)
         has_faces = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
         ).fetchone()
@@ -573,7 +580,7 @@ def rebuild_vector_indices(db_path: Path) -> None:
 
 # Columns the AI fills; forgetting a library's AI data empties them.
 FORGET_COLUMNS = {
-    "embedding": None, "desc_embedding": None, "embedding_dim": 0, "model_name": "",
+    "embedding_dim": 0, "model_name": "",
     **{name: "" for name in TEXT_COLUMNS},
 }
 
@@ -587,12 +594,13 @@ def forget(conn: sqlite3.Connection) -> int:
     """
     ensure_table(conn)
     had = conn.execute(
-        "SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL AND length(embedding) > 0"
+        "SELECT COUNT(*) FROM media_vectors WHERE length(embedding) > 0"
     ).fetchone()[0]
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     with conn:
         assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
         conn.execute(f"UPDATE memes SET {assignments}", list(FORGET_COLUMNS.values()))
+        conn.execute("UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL")
         for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
@@ -657,6 +665,10 @@ def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
             marks = ",".join("?" * len(chunk))
             conn.execute(f"UPDATE memes SET {assignments} WHERE id IN ({marks})",
                          [*FORGET_COLUMNS.values(), *chunk])
+            conn.execute(
+                "UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL"
+                f" WHERE media_id IN ({marks})", chunk,
+            )
             for table in ("faces", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
                 if table in tables:
                     conn.execute(f"DELETE FROM {table} WHERE meme_id IN ({marks})", chunk)

@@ -184,7 +184,10 @@ def read_results(db_path: Path) -> dict[str, dict]:
                 for row in conn.execute("SELECT meme_id, status, error FROM ai_steps WHERE step = 'faces'")
             }
         results: dict[str, dict] = {}
-        for row in conn.execute("SELECT * FROM memes"):
+        for row in conn.execute(
+            "SELECT m.*, v.embedding, v.desc_embedding FROM memes m"
+            " LEFT JOIN media_vectors v ON v.media_id = m.id"
+        ):
             if not row["embedding"]:
                 continue
             result = {

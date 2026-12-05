@@ -23,12 +23,15 @@ import pytest
 
 from core import ai_jobs
 from core.indexer_db import init_db
+from tests.catalog import set_vectors_where  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
 
 import iris_ai_worker  # noqa: E402
 import iris_sync  # noqa: E402
+
+from tests.catalog import insert_media  # noqa: E402
 
 MODEL = "sentence-transformers/clip-ViT-L-14"
 DIM = 768
@@ -98,7 +101,7 @@ def test_a_result_writes_only_the_ai_columns_and_the_faces(library):
                          _result(arquivo="renomeado.jpg", caminho="/etc/passwd"))
 
     row = library.execute(
-        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM memes WHERE id = ?",
+        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
         (job.media_id,),
     ).fetchone()
     assert tuple(row) == ("IMG_0002.jpg", "/media/IMG_0002.jpg", "CARTEIRA DE IDENTIDADE", DIM, DIM * 4, 640)
@@ -133,7 +136,7 @@ def test_a_result_that_does_not_fit_the_library_is_refused(library, payload, sta
         ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, payload)
 
     assert refused.value.status == status
-    assert library.execute("SELECT embedding FROM memes WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+    assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
 
 
 def test_only_the_device_holding_the_lease_may_answer(library):
@@ -176,7 +179,7 @@ def test_rebuilt_indices_are_current_for_the_next_start(library, tmp_path):
 def test_the_worker_reads_what_the_indexer_wrote(tmp_path):
     conn = init_db(tmp_path / "work.db")
     embedding = np.ones(DIM, np.float32).tobytes()
-    conn.execute(
+    insert_media(conn,
         "INSERT INTO memes (arquivo, model_name, embedding, texto_extraido, width) VALUES (?, ?, ?, ?, ?)",
         ("7.jpg", MODEL, embedding, "texto", 10),
     )
@@ -278,7 +281,7 @@ def test_a_worker_fills_the_library_and_the_search_indices(server, tmp_path, mon
 
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        filled = conn.execute("SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL").fetchone()[0]
+        filled = conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0]
         faces = conn.execute("SELECT COUNT(*) FROM faces WHERE person_id IS NOT NULL").fetchone()[0]
         hashes = {row[0] for row in conn.execute("SELECT content_hash FROM memes")}
     # The unreadable one is retried by later batches until it is given up on.
@@ -308,10 +311,8 @@ def test_a_web_page_cannot_act_as_a_worker_for_another_account(server):
 
 
 def _give_ai(conn: sqlite3.Connection, filename: str, description: str) -> None:
-    conn.execute(
-        "UPDATE memes SET embedding = ?, descricao_ia = ? WHERE arquivo = ?",
-        (np.ones(DIM, dtype=np.float32).tobytes(), description, filename),
-    )
+    conn.execute("UPDATE memes SET descricao_ia = ? WHERE arquivo = ?", (description, filename))
+    set_vectors_where(conn, "arquivo = ?", (filename,), embedding=np.ones(DIM, dtype=np.float32).tobytes())
     conn.commit()
 
 

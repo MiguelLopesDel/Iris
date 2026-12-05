@@ -12,6 +12,8 @@ from core.media_dates import (
     repair_metadata_capture_dates_once,
     repair_naive_capture_local_time_once,
 )
+from core.media_vectors import copy_out_of_memes, pending_split
+from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
 from core.web_enrichment import create_web_enrichment_tables
 
@@ -33,11 +35,12 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     create_face_tables(conn)
     create_web_enrichment_tables(conn)
     ensure_import_review_tables(conn)
+    create_media_vectors_table(conn)
     # Order matters: normalise the table structure first (the rebuild drops the
-    # legacy UNIQUE plus any extra columns), THEN add missing columns, THEN index.
-    # Doing migrate before rebuild would let the rebuild strip freshly-added
-    # columns (perceptual_hash, audio_*), leaving a brand-new DB without them.
-    rebuild_memes_if_legacy_unique(conn)
+    # legacy UNIQUE, moves the vectors out and drops any extra columns), THEN add
+    # missing columns, THEN index. Doing migrate before rebuild would let the
+    # rebuild strip freshly-added columns, leaving a brand-new DB without them.
+    rebuild_memes_if_outdated(conn)
     migrate_schema(conn)
     ensure_memes_indexes(conn)
     ensure_vector_version(conn)
@@ -179,13 +182,10 @@ _MEMES_COLUMNS: list[tuple[str, str]] = [
     ("model_name", "TEXT DEFAULT ''"),
     ("embedding_dim", "INTEGER DEFAULT 0"),
     ("schema_version", "INTEGER DEFAULT 0"),
-    ("embedding", "BLOB"),
-    ("desc_embedding", "BLOB"),
     ("width", "INTEGER DEFAULT 0"),
     ("height", "INTEGER DEFAULT 0"),
     ("created_at", "TEXT DEFAULT ''"),
     ("audio_fingerprint", "TEXT DEFAULT NULL"),
-    ("audio_embedding", "BLOB DEFAULT NULL"),
     ("perceptual_hash", "TEXT DEFAULT NULL"),
     ("metadata_json", "TEXT DEFAULT ''"),
     ("thumb_hash", "TEXT DEFAULT ''"),
@@ -209,6 +209,7 @@ def _memes_create_sql(table: str) -> str:
         f"CREATE TABLE IF NOT EXISTS {table} (\n"
         f"            id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
         f"            {cols},\n"
+        f"            file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL,\n"
         f"            {_MEMES_FK}\n"
         f"        )"
     )
@@ -218,24 +219,91 @@ def create_memes_table(conn: sqlite3.Connection) -> None:
     conn.execute(_memes_create_sql("memes"))
 
 
-def rebuild_memes_if_legacy_unique(conn: sqlite3.Connection) -> None:
-    """Drop the legacy UNIQUE(arquivo) constraint from DBs created by older versions.
+def _legacy_unique(conn: sqlite3.Connection) -> bool:
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='memes'").fetchone()
+    return bool(row and row[0] and "UNIQUE" in row[0])
 
-    Rebuilds into the canonical schema (same column set as create_memes_table), so it
-    can no longer strip newer columns. No-op for current DBs, which carry no UNIQUE.
+
+def needs_rebuild(db_path: Path) -> bool:
+    """Whether opening this catalogue will rewrite its ``memes`` table.
+
+    Read-only, so the server can take a backup first: the rewrite moves the
+    vectors out, after which an older Iris no longer reads the catalogue.
     """
-    table_sql = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name='memes'"
-    ).fetchone()
-    if not table_sql or "UNIQUE" not in table_sql[0]:
+    if not Path(db_path).is_file():
+        return False
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memes'").fetchone():
+            return False
+        return _legacy_unique(conn) or pending_split(conn)
+    finally:
+        conn.close()
+
+
+def rebuild_memes_if_outdated(conn: sqlite3.Connection) -> None:
+    """Rewrite an older ``memes`` into the canonical schema, in one transaction.
+
+    Two things call for it: the legacy UNIQUE(arquivo) constraint, and the
+    vectors, which older catalogues kept in the row (see core/media_vectors).
+    These are copied to their table first. SQLite cannot drop a constraint, and
+    dropping the three vector columns one by one would rewrite the table three
+    times, so the table is rebuilt once: canonical copy, drop, rename. Ids, the
+    id sequence, indexes and triggers come across; no-op for a current table.
+    """
+    if not (_legacy_unique(conn) or pending_split(conn)):
         return
-    conn.execute(_memes_create_sql("memes_new"))
-    old_columns = [row[1] for row in conn.execute("PRAGMA table_info(memes)")]
-    new_columns = [row[1] for row in conn.execute("PRAGMA table_info(memes_new)")]
-    columns = ", ".join(c for c in new_columns if c in old_columns)
-    conn.execute(f"INSERT INTO memes_new ({columns}) SELECT {columns} FROM memes")
-    conn.execute("DROP TABLE memes")
-    conn.execute("ALTER TABLE memes_new RENAME TO memes")
+    if conn.in_transaction:
+        conn.commit()
+    # With foreign keys on, DROP TABLE deletes the rows first and that delete
+    # cascades into faces, albums and the vectors just copied out.
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Another process may have done it while this one waited for the lock.
+        if not (_legacy_unique(conn) or pending_split(conn)):
+            conn.rollback()
+            return
+        copy_out_of_memes(conn)
+        kept = [
+            sql for name, sql in conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'memes'"
+                " AND type IN ('index', 'trigger') AND sql IS NOT NULL"
+            )
+            # The vector-version triggers watched the columns that are leaving.
+            if not name.startswith("memes_vectors_")
+        ]
+        sequence = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memes'").fetchone()
+        conn.execute("DROP TABLE IF EXISTS memes_new")
+        conn.execute(_memes_create_sql("memes_new"))
+        old_columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+        new_columns = [row[1] for row in conn.execute("PRAGMA table_info(memes_new)")]
+        common = [c for c in new_columns if c in old_columns and c != "id"]
+        # rowid is the id where the table declares one, and the only stable
+        # identity of a row where a very old table does not.
+        conn.execute(
+            f"INSERT INTO memes_new (id, {', '.join(common)})"  # noqa: S608
+            f" SELECT rowid, {', '.join(common)} FROM memes"
+        )
+        conn.execute("DROP TABLE memes")
+        conn.execute("ALTER TABLE memes_new RENAME TO memes")
+        if sequence is not None:
+            # Ids are never handed out twice, deleted ones included: trash
+            # entries and sidecars refer to items by id.
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'memes'", (sequence[0],)
+            )
+        for sql in kept:
+            try:
+                conn.execute(sql)
+            except sqlite3.OperationalError:
+                # On a column the canonical schema no longer has; the indexes
+                # that matter are created again by ensure_memes_indexes.
+                pass
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
@@ -291,10 +359,16 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
 # backfill). Rows without vectors, and edits of other columns, leave it alone,
 # so an upload of a file not yet indexed does not rebuild the sidecars.
 _VECTOR_TRIGGERS = {
-    "insert": "AFTER INSERT ON memes WHEN NEW.embedding IS NOT NULL OR NEW.desc_embedding IS NOT NULL",
-    "delete": "AFTER DELETE ON memes WHEN OLD.embedding IS NOT NULL OR OLD.desc_embedding IS NOT NULL",
+    "insert": (
+        "AFTER INSERT ON media_vectors"
+        " WHEN NEW.embedding IS NOT NULL OR NEW.desc_embedding IS NOT NULL"
+    ),
+    "delete": (
+        "AFTER DELETE ON media_vectors"
+        " WHEN OLD.embedding IS NOT NULL OR OLD.desc_embedding IS NOT NULL"
+    ),
     "update": (
-        "AFTER UPDATE OF embedding, desc_embedding ON memes"
+        "AFTER UPDATE OF embedding, desc_embedding ON media_vectors"
         " WHEN OLD.embedding IS NOT NEW.embedding OR OLD.desc_embedding IS NOT NEW.desc_embedding"
     ),
 }
@@ -312,7 +386,7 @@ def ensure_vector_version(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('vectors', random())")
     for name, event in _VECTOR_TRIGGERS.items():
         conn.execute(
-            f"CREATE TRIGGER IF NOT EXISTS memes_vectors_{name} {event}"
+            f"CREATE TRIGGER IF NOT EXISTS media_vectors_version_{name} {event}"
             " BEGIN UPDATE catalog_state SET value = random() WHERE key = 'vectors'; END"
         )
 

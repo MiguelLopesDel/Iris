@@ -29,6 +29,8 @@ sys.path.insert(0, str(ROOT / "desktop"))
 import iris_ai_worker  # noqa: E402
 import iris_sync  # noqa: E402
 
+from tests.catalog import insert_media  # noqa: E402
+
 CLIP = "sentence-transformers/clip-ViT-L-14"
 SIGLIP = "google/siglip2-base-patch16-224"
 DIM = 768
@@ -58,7 +60,7 @@ def library(tmp_path: Path, monkeypatch) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     # Two items already processed with CLIP (one with a named person), one without AI.
     for i in range(2):
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, file_mtime, content_hash, model_name, embedding_dim, embedding,"
             " texto_extraido, tags) VALUES (?, ?, ?, ?, ?, ?, 'leitura velha', 'tags velhas')",
             (f"IMG_{i}.jpg", 1.7e9 + i, f"{i:064x}", CLIP, DIM, _blob(i)),
@@ -89,7 +91,7 @@ def test_new_vectors_wait_beside_the_catalogue_until_the_library_switches(librar
 
     ai_jobs.store_result(library, first.media_id, "pc", SIGLIP, _result(1), migrating=True)
 
-    row = library.execute("SELECT model_name, embedding, texto_extraido, tags FROM memes WHERE id = ?",
+    row = library.execute("SELECT model_name, embedding, texto_extraido, tags FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
                           (first.media_id,)).fetchone()
     # Search still has the CLIP vector; the text reading is refreshed, the taxonomy kept.
     assert (row[0], bytes(row[1]), row[2], row[3]) == (CLIP, _blob(0), "leitura nova", "tags velhas")
@@ -174,8 +176,10 @@ def server(tmp_path: Path):
             "        digest = hashlib.sha256(path.read_bytes()).hexdigest()\n"
             "        vector = np.random.default_rng(i).standard_normal(768).astype(np.float32).tobytes()\n"
             "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, content_hash, model_name,'\n"
-            "                     ' embedding_dim, embedding) VALUES (?, ?, ?, ?, ?, 768, ?)',\n"
-            f"                     (path.name, str(path), 1.7e9 + i, digest, {CLIP!r}, vector))\n"
+            "                     ' embedding_dim) VALUES (?, ?, ?, ?, ?, 768)',\n"
+            f"                     (path.name, str(path), 1.7e9 + i, digest, {CLIP!r}))\n"
+            "        conn.execute('INSERT INTO media_vectors (media_id, embedding)'\n"
+            "                     ' VALUES (last_insert_rowid(), ?)', (vector,))\n"
         )],
         cwd=home, env=env, check=True, timeout=60,
     )
@@ -333,7 +337,7 @@ def test_an_item_without_ai_becomes_searchable_with_the_current_model_right_away
     ai_jobs.store_result(library, job.media_id, "pc", SIGLIP,
                          _result(9, current_vectors=_current(77)), migrating=True, current_model=CLIP)
 
-    row = library.execute("SELECT model_name, embedding, embedding_dim FROM memes WHERE id = ?",
+    row = library.execute("SELECT model_name, embedding, embedding_dim FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
                           (job.media_id,)).fetchone()
     assert (row[0], bytes(row[1]), row[2]) == (CLIP, _blob(77), DIM)
     # The new model's vectors still wait for the switch.
@@ -347,7 +351,7 @@ def test_current_vectors_never_replace_what_an_item_already_has(library):
     ai_jobs.store_result(library, job.media_id, "pc", SIGLIP,
                          _result(9, current_vectors=_current(77)), migrating=True, current_model=CLIP)
 
-    assert bytes(library.execute("SELECT embedding FROM memes WHERE id = ?", (job.media_id,)).fetchone()[0]) == _blob(0)
+    assert bytes(library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0]) == _blob(0)
 
 
 def test_current_vectors_of_another_model_are_ignored(library):
@@ -357,4 +361,4 @@ def test_current_vectors_of_another_model_are_ignored(library):
                          _result(9, current_vectors=_current(77, model="other/model")),
                          migrating=True, current_model=CLIP)
 
-    assert library.execute("SELECT embedding FROM memes WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+    assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None

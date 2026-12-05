@@ -45,7 +45,8 @@ def _library_counts(user) -> dict:
     try:
         items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
         without = conn.execute(
-            "SELECT COUNT(*) FROM memes WHERE embedding IS NULL OR length(embedding) = 0"
+            "SELECT COUNT(*) FROM memes m WHERE NOT EXISTS (SELECT 1 FROM media_vectors v"
+            " WHERE v.media_id = m.id AND length(v.embedding) > 0)"
         ).fetchone()[0]
         migrated = 0
         if target:

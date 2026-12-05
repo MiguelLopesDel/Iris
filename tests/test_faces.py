@@ -13,6 +13,7 @@ from PIL import Image
 
 from core import faces
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _unit(vec: list[float]) -> np.ndarray:
@@ -56,13 +57,14 @@ def conn(tmp_path):
 
 def _add_meme(conn: sqlite3.Connection, arquivo: str) -> int:
     emb = _unit([1.0, 0.0, 0.0, 0.0]).tobytes()
-    cur = conn.execute(
+    media_id = insert_media(
+        conn,
         "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version)"
         " VALUES (?,?,?,?,?)",
         (arquivo, f"/{arquivo}", emb, "m", 4),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return media_id
 
 
 def test_schema_tables_created(conn):

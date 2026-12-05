@@ -13,6 +13,7 @@ import pytest
 
 from core import faces
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _unit(vec: list[float]) -> np.ndarray:
@@ -29,12 +30,13 @@ def conn(tmp_path):
 
 
 def _meme(conn, name: str) -> int:
-    cur = conn.execute(
+    media_id = insert_media(
+        conn,
         "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version) VALUES (?,?,?,?,?)",
         (name, f"/{name}", _unit([1, 0, 0, 0]).tobytes(), "m", 4),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return media_id
 
 
 def _face(conn, meme_id: int, emb: np.ndarray) -> int:

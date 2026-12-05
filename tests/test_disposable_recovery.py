@@ -41,9 +41,10 @@ for username, color in (("alice", (220, 40, 40)), ("bob", (40, 40, 220))):
     original_hashes[username] = hashlib.sha256(image.read_bytes()).hexdigest()
     init_db(user.db_path).close()
     with sqlite3.connect(user.db_path) as connection:
+        connection.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (image.name, str(image)))
         connection.execute(
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
-            (image.name, str(image), b"\0" * 16),
+            "INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)",
+            (b"\0" * 16,),
         )
 
 space = create_space(data / "users.db", 1, "Restored family")

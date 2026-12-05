@@ -18,6 +18,7 @@ import pytest
 from core import search_engine
 from core.indexer_db import init_db
 from core.search_engine import IrisEngine
+from tests.catalog import insert_media, set_vectors_where
 
 WIDTH = 8
 
@@ -30,7 +31,7 @@ def _catalogue(tmp_path: Path, rows: int = 6) -> Path:
         for index in range(rows):
             # Every other description is made from no text, so it must not count.
             text = f"Visual: a red bicycle number {index}" if index % 2 else ""
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, embedding, desc_embedding, descricao_ia,"
                 " file_size, file_mtime, library_id, audio_embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -167,7 +168,7 @@ def test_a_vector_written_over_reaches_the_next_load(tmp_path):
     assert isinstance(before.desc_matrix, np.memmap)
     fresh = np.full(WIDTH, 7, dtype=np.float32)
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE memes SET desc_embedding = ? WHERE id = 2", (fresh.tobytes(),))
+        set_vectors_where(conn, "id = 2", desc_embedding=fresh.tobytes())
 
     after = _engine(tmp_path, db)
     np.testing.assert_array_equal(np.asarray(after.desc_matrix[1]), fresh)
@@ -181,7 +182,7 @@ def test_only_a_change_of_vectors_changes_the_version(tmp_path):
         conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = 1")
     assert _version(db) == start
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE memes SET embedding = ? WHERE arquivo = 'IMG_0100.jpg'", (np.ones(WIDTH, dtype=np.float32).tobytes(),))
+        set_vectors_where(conn, "arquivo = 'IMG_0100.jpg'", embedding=np.ones(WIDTH, dtype=np.float32).tobytes())
     assert _version(db) != start
 
 
@@ -189,8 +190,8 @@ def test_rows_still_without_vectors_are_read_from_sqlite(tmp_path):
     db = _catalogue(tmp_path, rows=3)
     _engine(tmp_path, db)
     with sqlite3.connect(db) as conn:
-        conn.execute("INSERT INTO memes (arquivo, embedding) VALUES ('IMG_0100.jpg', NULL)")
-        vectors = [np.frombuffer(row[0], dtype=np.float32) for row in conn.execute("SELECT embedding FROM memes WHERE embedding IS NOT NULL ORDER BY id")]
+        insert_media(conn, "INSERT INTO memes (arquivo, embedding) VALUES ('IMG_0100.jpg', NULL)")
+        vectors = [np.frombuffer(row[0], dtype=np.float32) for row in conn.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE embedding IS NOT NULL ORDER BY id")]
 
     engine = _engine(tmp_path, db)
     assert len(engine.records) == 4
@@ -246,3 +247,25 @@ def test_opening_one_item_reads_one_row(tmp_path):
     assert engine.records[4].caminho.endswith("IMG_0004.jpg")
     reads = [sql for sql in seen if "storage_path" in sql]
     assert len(reads) == 1 and reads[0].count(",") < 20  # one id asked for
+
+
+def test_a_start_with_current_sidecars_reads_no_vector_from_sqlite(tmp_path, monkeypatch):
+    """Which items have a vector the sidecars' flags say; only audio is read here."""
+    from core import db_manager
+
+    db = _catalogue(tmp_path)
+    _engine(tmp_path, db)  # builds the sidecars
+    seen: list[str] = []
+    connect = db_manager.sqlite3.connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(seen.append)
+        return conn
+
+    monkeypatch.setattr(db_manager.sqlite3, "connect", traced)
+    engine = _engine(tmp_path, db)
+    assert isinstance(engine.image_matrix, np.memmap)
+    reads = [sql for sql in seen if "media_vectors" in sql and sql.lstrip().upper().startswith("SELECT")]
+    assert reads and all("audio_embedding IS NOT NULL" in sql for sql in reads)
+    assert list(engine._image_present()) == [True] * 6

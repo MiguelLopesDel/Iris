@@ -18,6 +18,7 @@ import pytest
 
 from core import ai_jobs, ai_steps
 from core.indexer_db import init_db
+from tests.catalog import set_vectors_where  # noqa: E402
 from tests.test_ai_jobs import MODEL, _result, _vec, iris_ai_worker, iris_sync, server  # noqa: F401
 
 FACE = _result()["faces"][0]
@@ -43,10 +44,11 @@ def _give_ai(conn, *names: str) -> None:
     """Items processed before steps were recorded: vectors and text, no faces."""
     for name in names:
         conn.execute(
-            "UPDATE memes SET embedding = ?, embedding_dim = 768, model_name = ?, "
+            "UPDATE memes SET embedding_dim = 768, model_name = ?, "
             "descricao_ia = 'Tags: x. Visual: uma foto de verdade' WHERE arquivo = ?",
-            (base64.b64decode(_vec(1)), MODEL, name),
+            (MODEL, name),
         )
+        set_vectors_where(conn, "arquivo = ?", (name,), embedding=base64.b64decode(_vec(1)))
     conn.commit()
 
 
@@ -289,7 +291,7 @@ def test_erasing_a_worker_removes_the_faces_it_found_alone(library):
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (item,)).fetchone()[0] == 0
     assert "b.jpg" in _faces_pending(library)
     # Its other AI data was not that worker's: it stays.
-    assert library.execute("SELECT embedding IS NOT NULL FROM memes WHERE id = ?", (item,)).fetchone()[0] == 1
+    assert library.execute("SELECT embedding IS NOT NULL FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (item,)).fetchone()[0] == 1
 
 
 # ── The indexer records what face detection did ─────────────────────────────
@@ -322,8 +324,9 @@ def test_a_worker_finds_the_faces_an_item_never_had(server, tmp_path, monkeypatc
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
         # Imported with a description and vectors, never looked at for faces.
-        conn.execute("UPDATE memes SET embedding = ?, embedding_dim = 768, model_name = ?, "
-                     "descricao_ia = 'Tags: x. Visual: uma selfie'", (base64.b64decode(_vec(1)), MODEL))
+        conn.execute("UPDATE memes SET embedding_dim = 768, model_name = ?, "
+                     "descricao_ia = 'Tags: x. Visual: uma selfie'", (MODEL,))
+        set_vectors_where(conn, "1", embedding=base64.b64decode(_vec(1)))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     client = iris_sync.Client(iris_sync.login(base, "ana", "synthetic password 1", "PC", iris_ai_worker.WorkerConfig))
     looked_at: list[str] = []

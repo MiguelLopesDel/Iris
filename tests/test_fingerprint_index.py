@@ -25,6 +25,7 @@ from core.fingerprint_index import (
     indexed_count,
     slice_count,
 )
+from tests.catalog import insert_media_many, vectors_table
 
 MAX_DISTANCE = 8
 
@@ -183,9 +184,10 @@ def _context(connection, rows):
 
     connection.execute(
         "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
-        " perceptual_hash TEXT, embedding BLOB)"
+        " perceptual_hash TEXT)"
     )
-    connection.executemany(
+    vectors_table(connection)
+    insert_media_many(connection,
         "INSERT INTO memes (id, content_hash, perceptual_hash, embedding)"
         " VALUES (?, ?, ?, NULL)",
         rows,
@@ -263,9 +265,14 @@ def test_the_clip_gate_does_not_hold_three_copies_while_it_builds(conn):
 
     conn.execute(
         "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
-        " perceptual_hash TEXT, embedding BLOB)"
+        " perceptual_hash TEXT)"
     )
-    conn.executemany("INSERT INTO memes VALUES (?, ?, ?, ?)", rows)
+    vectors_table(conn)
+    insert_media_many(
+        conn,
+        "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
+        rows,
+    )
     conn.commit()
 
     context = indexer._build_dedup_context(conn)
@@ -281,10 +288,12 @@ def test_an_embedding_of_another_width_is_skipped_rather_than_crashing(conn):
 
     conn.execute(
         "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
-        " perceptual_hash TEXT, embedding BLOB)"
+        " perceptual_hash TEXT)"
     )
-    conn.executemany(
-        "INSERT INTO memes VALUES (?, ?, ?, ?)",
+    vectors_table(conn)
+    insert_media_many(
+        conn,
+        "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
         [
             (1, "a", None, np.ones(64, dtype=np.float32).tobytes()),
             (2, "b", None, np.ones(32, dtype=np.float32).tobytes()),
