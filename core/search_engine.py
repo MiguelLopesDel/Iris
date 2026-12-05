@@ -8,13 +8,14 @@ import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from deep_translator import GoogleTranslator
 from PIL import Image
 
-from core import compute_device, query_translation, vector_sidecar
+from core import catalog_changes, compute_device, query_translation, vector_sidecar
 from core.db_manager import DatabaseManager
 from core.embedding_models import DEFAULT_MODEL as DEFAULT_MODEL  # historical re-export
 from core.embedding_models import (
@@ -26,6 +27,9 @@ from core.embedding_models import (
 from core.record_catalog import (
     COLD_AS_TEXT,
     COLD_COLUMNS,
+    UNRESOLVED,
+    AlignedVectors,
+    AudioVectors,
     ColdStore,
     LazyPaths,
     RecordCatalog,
@@ -204,6 +208,104 @@ def _top_indices(scores: np.ndarray, limit: int) -> list[int]:
     return finite[np.argsort(-scores[finite], kind="stable")].tolist()
 
 
+# Below this many changes a catalogue is always followed change by change; above
+# it, only while they are under a quarter of it (past that, reading it all again
+# reads less than reading the changes one by one).
+_FOLLOW_MIN = 10_000
+_UNRESOLVED_PATH = UNRESOLVED
+
+
+@dataclass
+class _Rows:
+    """Rows of ``memes`` as aligned columns, in id order."""
+
+    ids: np.ndarray
+    arquivo: np.ndarray
+    file_size: np.ndarray
+    file_mtime: np.ndarray
+    library_id: np.ndarray
+    informative: np.ndarray
+    stamps: np.ndarray
+
+    @classmethod
+    def from_blocks(cls, blocks: list[list[tuple]]) -> _Rows:
+        def column(index: int, dtype) -> np.ndarray:
+            parts = [np.asarray(block[index], dtype=dtype) for block in blocks]
+            return np.concatenate(parts) if parts else np.zeros(0, dtype=dtype)
+
+        arquivo = np.empty(sum(len(block[0]) for block in blocks), dtype=object)
+        offset = 0
+        for block in blocks:
+            arquivo[offset : offset + len(block[1])] = block[1]
+            offset += len(block[1])
+        return cls(
+            ids=column(0, np.int64),
+            arquivo=arquivo,
+            file_size=column(2, np.int64),
+            # None becomes NaN in a float array.
+            file_mtime=np.asarray(
+                [np.nan if value is None else value for block in blocks for value in block[3]],
+                dtype=np.float64,
+            ),
+            library_id=column(4, np.int64),
+            informative=column(5, bool),
+            stamps=column(6, np.int64),
+        )
+
+    @classmethod
+    def empty(cls) -> _Rows:
+        return cls.from_blocks([])
+
+
+def _positions_of(sorted_ids: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    """Where each of ``ids`` sits in ``sorted_ids``, or -1."""
+    ids = np.asarray(ids, dtype=np.int64)
+    if not len(sorted_ids) or not len(ids):
+        return np.full(len(ids), -1, dtype=np.int64)
+    found = np.minimum(np.searchsorted(sorted_ids, ids), len(sorted_ids) - 1)
+    return np.where(sorted_ids[found] == ids, found, -1).astype(np.int64)
+
+
+def _as_object(values) -> np.ndarray:
+    out = np.empty(len(values), dtype=object)
+    out[:] = list(values)
+    return out
+
+
+def _carry_vectors(vectors: AlignedVectors | None, carry):
+    """The vector pointers of the current state moved to the next state's positions."""
+    if vectors is None:
+        return None
+    extra_row = carry(vectors.extra_row, -1)
+    return SimpleNamespace(
+        width=vectors.width,
+        base=vectors.base,
+        base_norms=vectors.base_norms,
+        base_identity=vectors.base_identity,
+        base_row=carry(vectors.base_row, -1),
+        extra=vectors.extra,
+        extra_row=extra_row,
+        extra_positions=np.flatnonzero(extra_row >= 0),
+        present=carry(vectors.present, False),
+    )
+
+
+def _compact_extra(extra: np.ndarray, extra_row: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Drop rows held in memory that no position points at any more, once they are most of it."""
+    used = np.flatnonzero(extra_row >= 0)
+    if len(extra) <= 1024 or 2 * len(used) >= len(extra):
+        return extra, extra_row
+    rows = extra_row[used]
+    extra_row = extra_row.copy()
+    extra_row[used] = np.arange(len(used), dtype=np.int64)
+    return np.ascontiguousarray(extra[rows]), extra_row
+
+
+def _audio_column(audio) -> SimpleNamespace:
+    """What VectorStore.build_audio_index reads: a catalogue-like holder of the audio column."""
+    return SimpleNamespace(columns=SimpleNamespace(audio_embedding=audio))
+
+
 def _ready_event() -> threading.Event:
     event = threading.Event()
     event.set()
@@ -217,6 +319,43 @@ class IrisEngine:
     _model_ready: threading.Event = _ready_event()
     _device: str | None = None
     _device_lock: threading.Lock = threading.Lock()
+    _catch_up_lock: threading.Lock = threading.Lock()
+    _loaded_version: int | None = None
+    _dados_cache: list[dict[str, Any]] | None = None
+
+    # The vectors belong to the catalogue state they were placed for, so one
+    # swap of ``records`` moves all of them at once (see catch_up).
+    @property
+    def image_matrix(self) -> AlignedVectors | None:
+        return getattr(self.records, "image_vectors", None)
+
+    @property
+    def desc_matrix(self) -> AlignedVectors | None:
+        return getattr(self.records, "desc_vectors", None)
+
+    @property
+    def _desc_present(self) -> np.ndarray | None:
+        desc = self.desc_matrix
+        return None if desc is None else desc.present
+
+    @property
+    def _audio(self) -> AudioVectors | None:
+        return getattr(self.records, "audio", None)
+
+    @property
+    def audio_index(self):
+        audio = self._audio
+        return None if audio is None else audio.index
+
+    @property
+    def audio_matrix(self) -> np.ndarray | None:
+        audio = self._audio
+        return None if audio is None else audio.matrix
+
+    @property
+    def audio_record_indices(self) -> list[int]:
+        audio = self._audio
+        return [] if audio is None else audio.positions
 
     def __init__(
         self,
@@ -245,19 +384,12 @@ class IrisEngine:
         self.weights = self._load_weights(Path(weights_path))
         
         self.library_roots = self.db.get_library_roots()
-        self._image_matrix: np.ndarray | None = None
-        self._desc_matrix: np.ndarray | None = None
-        self._desc_present: np.ndarray | None = None
         self._norm_cache: dict[str, np.ndarray] = {}
         self._last_scores: dict[str, tuple[tuple[str, bytes], np.ndarray]] = {}
         self._text_store: TextStore | None = None
-        self.records = self._load_records()
-        self.image_matrix = self._stack_embeddings("embedding")
-        self.desc_matrix = self._stack_embeddings("desc_embedding")
-        
-        self.audio_matrix, self.audio_record_indices = self.vector_store.build_audio_index(self.records)
-        self.audio_index = self.vector_store.audio_index
-        
+        self._catch_up_lock = threading.Lock()
+        self._install(self._load_records(), changed=None)
+
         if not self._model_ready.is_set():
             # Reading the model takes most of a start (seconds, against well
             # under one for the catalogue), and only a search needs it, so it
@@ -270,8 +402,6 @@ class IrisEngine:
         self._clap_model = None
         self._clap_processor = None
 
-        # Lazy cache for backward-compatible .dados property (only computed on demand)
-        self._dados_cache: list[dict[str, Any]] | None = None
         self._catalog_model_checked = False
 
     @property
@@ -341,20 +471,37 @@ class IrisEngine:
             return dict(DEFAULT_WEIGHTS)
 
     def _load_records(self, use_sidecars: bool = True) -> RecordCatalog | list[IndexRecord]:
+        self._loaded_version = None
         if not self.db_path.exists():
             return []
 
         conn = self.db.get_connection()
+        columns = self.db.table_columns("memes")
+        if not columns:
+            # DB file exists but was never indexed (no `memes` table yet) —
+            # treat as empty instead of crashing on the SELECT below.
+            return []
+        # Catalogues are moved to it by init_db; one opened without going
+        # through it has no vectors to offer, rather than failing.
+        vectors_table = bool(self.db.table_columns("media_vectors"))
+        followed = (
+            use_sidecars
+            and vectors_table
+            and {"id", "changed_seq"} <= columns
+            and catalog_changes.current(conn) is not None
+        )
+        if followed:
+            return self._load_followed(conn, columns)
+        return self._load_whole(conn, columns, vectors_table)
+
+    def _load_whole(self, conn, columns: set[str], vectors_table: bool) -> RecordCatalog | list[IndexRecord]:
+        """Read a catalogue that keeps no change numbers, vectors included.
+
+        Catalogues that went through init_db keep them and are loaded by
+        _load_followed; this serves the rest (hand-built ones, very old ones),
+        holding their vectors in memory as every catalogue once did.
+        """
         try:
-            columns = self.db.table_columns("memes")
-            if not columns:
-                # DB file exists but was never indexed (no `memes` table yet) —
-                # treat as empty instead of crashing on the SELECT below.
-                return []
-            # Catalogues are moved to it by init_db; one opened without going
-            # through it has no vectors to offer, rather than failing.
-            vectors_table = bool(self.db.table_columns("media_vectors"))
-            use_sidecars = use_sidecars and vectors_table
             select_columns = ["arquivo"]
             # Text is read by id when the catalogue has one. A schema without
             # `id` -- only very old ones -- has nothing to read it by, so there
@@ -376,55 +523,23 @@ class IrisEngine:
                 select_columns.append("id")
             if {"descricao_ia", "texto_extraido"} <= columns:
                 select_columns.append(f"({_INFORMATIVE_DESCRIPTION}) AS desc_informative")
-            # The sidecars hold every vector when every row has one; whether
-            # they do is settled after the rows are read, by comparing their ids
-            # with the sidecar's (see below), not by counting the table first.
-            image_matrix = desc_matrix = None
-            if use_sidecars and "id" in columns:
-                image_matrix = self._mapped_column(conn, "embedding", None)
-                if image_matrix is not None:
-                    desc_matrix = self._mapped_column(conn, "desc_embedding", image_matrix.shape[0])
-            mapped_image = mapped_desc = image_matrix is not None and desc_matrix is not None
-            if mapped_image:
-                record_count = image_matrix.shape[0]
-                image_width, desc_width = image_matrix.shape[1], desc_matrix.shape[1]
-            else:
-                # Without sidecars the vectors are read from the rows into
-                # matrices sized and shaped by one pass over their lengths.
-                image_matrix = desc_matrix = None
+            if vectors_table:
                 profile = vector_sidecar.catalogue_profile(conn)
                 record_count = profile.records
                 image_width, desc_width = profile.image_width, profile.desc_width
-            # A mapped column already holds every vector, so the rows only say
-            # whether theirs has the expected width: LENGTH() is answered from
-            # the record header, where reading the blob itself pulled ~6 KB
-            # per item off the disk only to throw it away.
-            itemsize = np.dtype(np.float32).itemsize
-            for column, mapped, width in (
-                ("embedding", mapped_image, image_width),
-                ("desc_embedding", mapped_desc, desc_width),
-                ("audio_embedding", False, 0),
-            ):
-                if not vectors_table:
-                    select_columns.append(f"NULL AS {column}")
-                elif mapped:
-                    select_columns.append(f"(LENGTH(v.{column}) = {width * itemsize}) AS {column}")
-                else:
-                    select_columns.append(f"v.{column} AS {column}")
+            else:
+                record_count = image_width = desc_width = 0
+            image_matrix = desc_matrix = None
+            for column in ("embedding", "desc_embedding", "audio_embedding"):
+                select_columns.append(f"v.{column} AS {column}" if vectors_table else f"NULL AS {column}")
             order_column = "id" if "id" in columns else "arquivo"
             source = "memes"
             if vectors_table:
                 source = "memes LEFT JOIN media_vectors v ON v.media_id = memes.rowid"
             sql = f"SELECT {', '.join(select_columns)} FROM {source} ORDER BY memes.{order_column}"
-            # Streamed, not fetched. fetchall held every row -- blobs included --
-            # while the records were being built from copies of the same bytes, so
-            # the embeddings existed three times over at the peak: the rows, the
-            # per-record copies, and the stacked matrices.
-            # The usual case, sidecars mapped on a current schema, is read in
-            # blocks transposed at once: looking each value up by name, row by
-            # row, was most of the load (7 of 12 s for a million items).
-            fast = mapped_image and not eager_text and {"file_size", "file_mtime", "library_id"} <= columns
-            rows = None if fast else conn.execute(sql)
+            # Streamed, not fetched: fetchall held every row, blobs included,
+            # while the matrices were filled from copies of the same bytes.
+            rows = conn.execute(sql)
         finally:
             pass
 
@@ -446,64 +561,25 @@ class IrisEngine:
         # by freeing it: the allocator keeps the arena.
         has_desc: list[bool] = []
         any_desc_vector = False
-        if fast:
-            informative = (
-                f"({_INFORMATIVE_DESCRIPTION})" if {"descricao_ia", "texto_extraido"} <= columns else "1"
-            )
-            cursor = conn.cursor()
-            cursor.row_factory = None
-            # Only `memes`: which items have a vector the sidecars' flags say,
-            # so the vectors' table is not read here at all.
-            cursor.execute(
-                "SELECT id, IFNULL(arquivo, ''), IFNULL(file_size, -1), file_mtime, IFNULL(library_id, -1),"  # noqa: S608
-                f" {informative} FROM memes ORDER BY id"
-            )
-            informative_flags: list[bool] = []
-            while block := cursor.fetchmany(20000):
-                ids, names, sizes, mtimes, libraries, useful = zip(*block, strict=True)
-                db_ids.extend(ids)
-                arquivos.extend(names)
-                file_sizes.extend(sizes)
-                file_mtimes.extend(mtimes)  # None becomes NaN in the float array below
-                library_ids.extend(libraries)
-                informative_flags.extend(map(bool, useful))
-            # Few items have audio; the partial index finds them.
-            audio_by_id = {
-                int(media_id): np.frombuffer(blob, dtype=np.float32).copy()
-                for media_id, blob in conn.execute(
-                    "SELECT media_id, audio_embedding FROM media_vectors"
-                    " WHERE audio_embedding IS NOT NULL AND LENGTH(audio_embedding) > 0"
-                )
-            }
-            audio_embeddings.extend(audio_by_id.get(media_id) for media_id in db_ids)
-            eager_text_values.extend([None] * len(arquivos))
-            rows = ()
         for row in rows:
             position = len(arquivos)
             embedding_blob = row["embedding"]
             desc_blob = row["desc_embedding"]
             has_image = False
-            vector = (
-                (embedding_blob or None) if mapped_image
-                else vector_sidecar.as_vector(embedding_blob, image_width)
-            )
+            vector = vector_sidecar.as_vector(embedding_blob, image_width)
             if vector is not None:
                 if image_matrix is None:
                     image_matrix = np.zeros((record_count, image_width), dtype=np.float32)
-                if not mapped_image:
-                    image_matrix[position] = vector
+                image_matrix[position] = vector
                 has_image = True
             image_present.append(has_image)
 
             has_description = False
-            desc_vector = (
-                (desc_blob or None) if mapped_desc else vector_sidecar.as_vector(desc_blob, desc_width)
-            )
+            desc_vector = vector_sidecar.as_vector(desc_blob, desc_width)
             if desc_vector is not None:
                 if desc_matrix is None:
                     desc_matrix = np.zeros((record_count, desc_width), dtype=np.float32)
-                if not mapped_desc:
-                    desc_matrix[position] = desc_vector
+                desc_matrix[position] = desc_vector
                 has_description = True
                 any_desc_vector = True
             keys = row.keys()
@@ -535,25 +611,12 @@ class IrisEngine:
             )
         if not arquivos:
             return []
-        if mapped_image and not (
-            len(db_ids) == record_count
-            and np.array_equal(vector_sidecar.mapped_ids(self.db_path, "embedding"), db_ids)
-        ):
-            # Some rows have no vector yet (an import still being indexed), so
-            # sidecar positions are not catalogue positions: read them instead.
-            return self._load_records(use_sidecars=False)
-        if fast:
-            image_present = vector_sidecar.mapped_valid(self.db_path, "embedding").tolist()
-            desc_valid = vector_sidecar.mapped_valid(self.db_path, "desc_embedding")
-            any_desc_vector = bool(desc_valid.any())
-            has_desc = (desc_valid & np.asarray(informative_flags, dtype=bool)).tolist()
-        self._image_matrix = image_matrix
         # Kept even when some rows have no description embedding. Returning None
         # for the whole matrix, as this used to, silently switched off
         # description search for the entire catalogue because of one gap; a zero
         # row simply never matches.
-        self._desc_matrix = desc_matrix if any_desc_vector else None
-        self._desc_present = np.array(has_desc, dtype=bool) if any_desc_vector else None
+        desc_matrix = desc_matrix if any_desc_vector else None
+        desc_present = np.array(has_desc, dtype=bool) if any_desc_vector else None
         db_id_array = np.asarray(db_ids, dtype=np.int64)
         if eager_text:
             cold: dict[str, Sequence[Any]] = {
@@ -595,22 +658,448 @@ class IrisEngine:
         return RecordCatalog(
             columns,
             image_matrix=image_matrix,
-            desc_matrix=self._desc_matrix,
-            desc_present=self._desc_present,
+            desc_matrix=desc_matrix,
+            desc_present=desc_present,
             text_store=self._text_store,
+            audio=self._audio_vectors(audio_embeddings),
         )
 
-    def _mapped_column(self, conn, column: str, expected: int | None) -> np.ndarray | None:
-        """The column as a memory map, or None to read it the old way."""
+
+    # -- a catalogue that keeps change numbers ---------------------------------
+
+    def _row_sql(self, columns: set[str]) -> str:
+        """What is kept in memory of each item, in the order _Rows reads it."""
+        informative = (
+            f"({_INFORMATIVE_DESCRIPTION})" if {"descricao_ia", "texto_extraido"} <= columns else "1"
+        )
+
+        def column(name: str, empty: str) -> str:
+            return f"IFNULL({name}, {empty})" if name in columns else empty
+
+        mtime = "file_mtime" if "file_mtime" in columns else "NULL"
+        return (
+            f"SELECT id, {column('arquivo', "''")}, {column('file_size', '-1')}, {mtime},"
+            f" {column('library_id', '-1')}, {informative}, changed_seq FROM memes"
+        )
+
+    def _load_followed(self, conn, columns: set[str]) -> RecordCatalog | list[IndexRecord]:
+        """Read the catalogue's rows, and take its vectors from the sidecars.
+
+        Only ``memes`` is scanned: which items have a vector the sidecars'
+        flags say. Vectors written after the sidecars (items changed since
+        their change number) are read by id, so a catalogue with uploads
+        still waiting for their vectors loads like any other.
+        """
+        vector_sidecar.refresh(self.db_path)
+        self._text_store = TextStore(self.db, columns)
+        conn.execute("BEGIN")
         try:
-            mapped = vector_sidecar.open_map(conn, self.db_path, column)
-        except Exception:
-            return None
-        if mapped is None:
-            return None
-        if expected is not None and mapped.shape[0] != expected:
-            return None
-        return mapped
+            version = catalog_changes.current(conn)
+            mapped = vector_sidecar.open_set(conn, self.db_path)
+            cursor = conn.cursor()
+            cursor.row_factory = None
+            cursor.execute(f"{self._row_sql(columns)} ORDER BY id")
+            blocks = []
+            while block := cursor.fetchmany(20000):
+                blocks.append(list(zip(*block, strict=True)))
+            # Few items have audio; the partial index finds them.
+            audio_by_id = {
+                int(media_id): np.frombuffer(blob, dtype=np.float32).copy()
+                for media_id, blob in conn.execute(
+                    "SELECT media_id, audio_embedding FROM media_vectors"
+                    " WHERE audio_embedding IS NOT NULL AND LENGTH(audio_embedding) > 0"
+                )
+            }
+        finally:
+            conn.execute("COMMIT")
+        self._loaded_version = version
+        if not blocks:
+            return []
+        rows = _Rows.from_blocks(blocks)
+        audio = np.empty(len(rows.ids), dtype=object)
+        if audio_by_id:
+            audio[:] = [audio_by_id.get(int(media_id)) for media_id in rows.ids]
+        vectors = self._place_vectors(
+            conn, rows.ids, rows.stamps, rows.informative, mapped, previous=None, place=None
+        )
+        store = ColdStore(self.db, columns, rows.ids)
+        return self._catalog(
+            rows, audio, vectors, store, LazyPaths.unresolved(len(rows.ids)), version, audio_index=None
+        )
+
+    def _catalog(
+        self,
+        rows: _Rows,
+        audio: np.ndarray,
+        vectors: dict[str, AlignedVectors | None],
+        store: ColdStore,
+        paths: np.ndarray,
+        version: int | None,
+        audio_index: AudioVectors | None,
+    ) -> RecordCatalog:
+        cold = {name: store.view(name) for name in COLD_COLUMNS}
+        library_ids = rows.library_id
+        image = vectors["embedding"]
+        columns = RecordColumns(
+            arquivo=rows.arquivo,
+            caminho=cold["caminho"],
+            # Found on disk when a request first needs the file, not here: one
+            # stat per candidate for every item made it most of the load.
+            resolved_path=LazyPaths(
+                len(rows.ids),
+                lambda index: self.resolve_media_path(
+                    cold["caminho"][index],
+                    cold["relative_path"][index],
+                    storage_path=cold["storage_path"][index],
+                    library_id=int(library_ids[index]) if library_ids[index] >= 0 else None,
+                ),
+                paths,
+            ),
+            relative_path=cold["relative_path"],
+            content_hash=cold["content_hash"],
+            file_size=rows.file_size,
+            file_mtime=rows.file_mtime,
+            library_id=rows.library_id,
+            storage_path=cold["storage_path"],
+            source_path=cold["source_path"],
+            db_id=rows.ids,
+            audio_fingerprint=cold["audio_fingerprint"],
+            audio_embedding=audio,
+            perceptual_hash=cold["perceptual_hash"],
+            thumb_hash=cold["thumb_hash"],
+            eager_text=None,
+            image_present=(
+                image.present if image is not None else np.zeros(len(rows.ids), dtype=bool)
+            ),
+            changed_seq=rows.stamps,
+        )
+        catalog = RecordCatalog(
+            columns,
+            image_matrix=image,
+            desc_matrix=vectors["desc_embedding"],
+            desc_present=None if vectors["desc_embedding"] is None else vectors["desc_embedding"].present,
+            text_store=self._text_store,
+            audio=audio_index if audio_index is not None else self._audio_vectors(audio),
+            version=version,
+        )
+        catalog.cold_store = store
+        return catalog
+
+    def _audio_vectors(self, audio: Sequence[np.ndarray | None]) -> AudioVectors:
+        matrix, positions = self.vector_store.build_audio_index(_audio_column(audio))
+        return AudioVectors(matrix, positions, self.vector_store.audio_index)
+
+    def _place_vectors(
+        self,
+        conn,
+        ids: np.ndarray,
+        stamps: np.ndarray,
+        informative: np.ndarray,
+        mapped: vector_sidecar.MappedSet | None,
+        *,
+        previous: dict[str, AlignedVectors | None] | None,
+        place: np.ndarray | None,
+    ) -> dict[str, AlignedVectors | None]:
+        """Point each position at its vector: a sidecar row, or a row read into memory.
+
+        ``previous`` is the state being followed, already carried over to
+        these positions, and ``place`` the positions to look at again (the
+        items that changed); without them every position is placed. Where
+        the sidecars could not be opened, the previous rows are kept and only
+        the positions placed are read.
+        """
+        size = len(ids)
+        everything = previous is None or place is None
+        place = np.arange(size, dtype=np.int64) if everything else np.asarray(place, dtype=np.int64)
+        result: dict[str, AlignedVectors | None] = {}
+        if mapped is not None:
+            same_file = all(
+                prior is None or prior.base_identity == mapped.identity
+                for prior in (previous or {}).values()
+            )
+            if not same_file:
+                # The files were written whole: rows may have moved, so every
+                # position is placed again; the rows themselves are mapped, not read.
+                place = np.arange(size, dtype=np.int64)
+            # Rows held in memory because the files lagged can now come from them.
+            for prior in (previous or {}).values():
+                if prior is not None and len(prior.extra_positions):
+                    place = np.union1d(place, prior.extra_positions)
+            rows = mapped.rows_of(ids[place])
+            trusted = (rows >= 0) & (stamps[place] <= mapped.seq)
+        else:
+            rows = np.full(len(place), -1, dtype=np.int64)
+            trusted = np.zeros(len(place), dtype=bool)
+        to_read = place[~trusted]
+        widths = {}
+        for column in vector_sidecar.COLUMNS:
+            width = mapped.columns[column].width if mapped is not None else 0
+            prior = (previous or {}).get(column)
+            if width <= 1 and prior is not None:
+                width = prior.width
+            if width <= 1:
+                width = vector_sidecar.dominant_width(conn, column)
+            widths[column] = width
+        read = self._read_vectors(conn, ids[to_read], widths)
+        for column in vector_sidecar.COLUMNS:
+            prior = (previous or {}).get(column)
+            width = widths[column]
+            if prior is not None and prior.width != width and width:
+                prior = None  # another model's vectors: nothing to carry
+            base_row = np.full(size, -1, dtype=np.int64) if prior is None else prior.base_row.copy()
+            extra_row = np.full(size, -1, dtype=np.int64) if prior is None else prior.extra_row.copy()
+            present = np.zeros(size, dtype=bool) if prior is None else prior.present.copy()
+            base = base_norms = None
+            identity = None
+            if mapped is not None:
+                mapped_column = mapped.columns[column]
+                if mapped_column.width == width:
+                    base, base_norms, identity = mapped_column.vectors, mapped_column.norms, mapped.identity
+                    valid = np.zeros(len(place), dtype=bool)
+                    hit = trusted.copy()
+                    valid[hit] = mapped_column.valid[rows[hit]]
+                    base_row[place] = np.where(valid, rows, -1)
+                    extra_row[place] = -1
+                    present[place] = valid
+                else:
+                    base_row[:] = -1
+            elif prior is not None:
+                base, base_norms, identity = prior.base, prior.base_norms, prior.base_identity
+                base_row[place] = -1
+                extra_row[place] = -1
+                present[place] = False
+            else:
+                base_row[:] = -1
+            # Rows read from the catalogue, appended to what is kept in memory.
+            extra = np.zeros((0, max(width, 1)), dtype=np.float32) if prior is None else prior.extra
+            matrix, found = read[column]
+            if len(found):
+                positions = to_read[found]
+                start = len(extra)
+                extra = np.concatenate([extra, matrix]) if len(extra) else matrix
+                extra_row[positions] = np.arange(start, start + len(found), dtype=np.int64)
+                base_row[positions] = -1
+                present[positions] = True
+            if column == "desc_embedding":
+                present[place] &= informative[place]
+            extra, extra_row = _compact_extra(extra, extra_row)
+            if base is None and not len(extra):
+                result[column] = None
+                continue
+            if not present.any() and column == "desc_embedding":
+                result[column] = None
+                continue
+            vectors = AlignedVectors(
+                width or 1, present,
+                base=base, base_norms=base_norms, base_row=base_row,
+                extra=extra, extra_row=extra_row,
+            )
+            vectors.base_identity = identity
+            result[column] = vectors
+        return result
+
+    def _read_vectors(
+        self, conn, ids: np.ndarray, widths: dict[str, int]
+    ) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """The vectors of these items, from the catalogue: per column, the rows
+        found and which of ``ids`` (by index) they belong to. Streamed into
+        matrices sized for the request, never a list of blobs."""
+        out: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        matrices = {
+            column: np.zeros((len(ids), max(width, 1)), dtype=np.float32)
+            for column, width in widths.items()
+        }
+        found = {column: np.zeros(len(ids), dtype=bool) for column in widths}
+        if len(ids):
+            index_of = {int(media_id): index for index, media_id in enumerate(ids.tolist())}
+            for start in range(0, len(ids), 500):
+                chunk = [int(media_id) for media_id in ids[start : start + 500]]
+                marks = ",".join("?" * len(chunk))
+                for media_id, *blobs in conn.execute(
+                    "SELECT media_id, embedding, desc_embedding FROM media_vectors"  # noqa: S608
+                    f" WHERE media_id IN ({marks})",
+                    chunk,
+                ):
+                    index = index_of[int(media_id)]
+                    for column, blob in zip(vector_sidecar.COLUMNS, blobs, strict=True):
+                        vector = vector_sidecar.as_vector(blob, widths[column])
+                        if vector is not None:
+                            matrices[column][index] = vector
+                            found[column][index] = True
+        for column in widths:
+            hits = np.flatnonzero(found[column])
+            out[column] = (matrices[column][hits], hits)
+        return out
+
+    # -- following the catalogue --------------------------------------------------
+
+    def catch_up(self) -> bool:
+        """Apply what changed in the catalogue since it was read. True when something did.
+
+        Reads only the items that changed (core/catalog_changes) and swaps in
+        a new state of the catalogue built from the current one; requests
+        already running keep the state they started with. Reads it all again
+        only when the changes cannot be told or are a large share of it.
+        """
+        if getattr(self, "_loaded_version", None) is None:
+            return False
+        with self._catch_up_lock:
+            conn = self.db.get_connection()
+            now = catalog_changes.current(conn)
+            seen = self._loaded_version
+            if now is None or seen is None or now == seen:
+                return False
+            vector_sidecar.refresh(self.db_path)
+            records = self.records
+            limit = max(_FOLLOW_MIN, len(records) // 4)
+            changes = catalog_changes.since(conn, seen, limit=limit)
+            if changes is None or not isinstance(records, RecordCatalog) or not len(records):
+                self._install(self._load_records(), changed=None)
+                return True
+            self._install(self._apply(conn, records, changes), changed=changes)
+            return True
+
+    def _apply(self, conn, current: RecordCatalog, changes: catalog_changes.Changes) -> RecordCatalog:
+        """The next state of the catalogue: the current one plus ``changes``."""
+        columns = set(self.db.table_columns("memes"))
+        conn.execute("BEGIN")
+        try:
+            mapped = vector_sidecar.open_set(conn, self.db_path)
+            blocks = []
+            for start in range(0, len(changes.changed), 500):
+                chunk = changes.changed[start : start + 500]
+                marks = ",".join("?" * len(chunk))
+                cursor = conn.cursor()
+                cursor.row_factory = None
+                block = cursor.execute(
+                    f"{self._row_sql(columns)} WHERE id IN ({marks}) ORDER BY id", chunk  # noqa: S608
+                ).fetchall()
+                if block:
+                    blocks.append(list(zip(*block, strict=True)))
+            audio_by_id: dict[int, np.ndarray] = {}
+            for start in range(0, len(changes.changed), 500):
+                chunk = changes.changed[start : start + 500]
+                marks = ",".join("?" * len(chunk))
+                for media_id, blob in conn.execute(
+                    "SELECT media_id, audio_embedding FROM media_vectors"  # noqa: S608
+                    f" WHERE media_id IN ({marks}) AND audio_embedding IS NOT NULL"
+                    " AND LENGTH(audio_embedding) > 0",
+                    chunk,
+                ):
+                    audio_by_id[int(media_id)] = np.frombuffer(blob, dtype=np.float32).copy()
+        finally:
+            conn.execute("COMMIT")
+        fresh = _Rows.from_blocks(blocks) if blocks else _Rows.empty()
+        old = current.columns
+        old_ids = np.asarray(old.db_id, dtype=np.int64)
+        gone = np.setdiff1d(
+            np.asarray(changes.removed + changes.changed, dtype=np.int64), fresh.ids
+        )
+        drop = _positions_of(old_ids, gone)
+        drop = drop[drop >= 0]  # added and removed again since: never here
+        update_old = _positions_of(old_ids, fresh.ids)
+        is_new = update_old < 0
+        new_ids = fresh.ids[is_new]
+        size = len(old_ids)
+        if not len(drop) and (not len(new_ids) or not size or new_ids[0] > old_ids[-1]):
+            take = None  # only appended: every position keeps its place
+        else:
+            keep = np.ones(size, dtype=bool)
+            keep[drop] = False
+            kept = np.flatnonzero(keep)
+            joined = np.concatenate([old_ids[kept], new_ids])
+            order = np.argsort(joined, kind="stable")
+            take = np.concatenate([kept, size + np.arange(len(new_ids), dtype=np.int64)])[order]
+
+        def carry(values, fill) -> np.ndarray:
+            values = np.asarray(values) if isinstance(values, np.ndarray) else _as_object(values)
+            added = np.empty(len(new_ids), dtype=values.dtype)
+            added[:] = fill
+            joined = np.concatenate([values, added])
+            return joined if take is None else joined[take]
+
+        old_stamps = old.changed_seq if old.changed_seq is not None else np.zeros(size, dtype=np.int64)
+        # The positions the new items land on, in id order like the items.
+        new_slots = (
+            np.arange(size, size + len(new_ids), dtype=np.int64)
+            if take is None
+            else np.flatnonzero(take >= size)
+        )
+        rows = _Rows(
+            ids=carry(old_ids, 0),
+            arquivo=carry(old.arquivo, ""),
+            file_size=carry(old.file_size, -1),
+            file_mtime=carry(old.file_mtime, np.nan),
+            library_id=carry(old.library_id, -1),
+            informative=np.zeros(0, dtype=bool),
+            stamps=carry(old_stamps, 0),
+        )
+        rows.ids[new_slots] = new_ids
+        # Where each fresh row now is, and its values written over.
+        place = np.searchsorted(rows.ids, fresh.ids)
+        rows.arquivo[place] = fresh.arquivo
+        rows.file_size[place] = fresh.file_size
+        rows.file_mtime[place] = fresh.file_mtime
+        rows.library_id[place] = fresh.library_id
+        rows.stamps[place] = fresh.stamps
+        informative = np.zeros(len(rows.ids), dtype=bool)
+        informative[place] = fresh.informative
+        rows.informative = informative
+
+        audio = carry(old.audio_embedding, None)
+        # The audio index lists positions: rebuilt (it is small) when they move
+        # or when an item with audio changed.
+        audio_changed = take is not None and current.audio is not None and bool(current.audio.positions)
+        for offset, media_id in enumerate(fresh.ids.tolist()):
+            before = audio[place[offset]]
+            after = audio_by_id.get(media_id)
+            if before is not None or after is not None:
+                audio_changed = True
+            audio[place[offset]] = after
+        if len(drop) and any(old.audio_embedding[int(position)] is not None for position in drop):
+            audio_changed = True
+
+        previous = {
+            "embedding": _carry_vectors(current.image_vectors, carry),
+            "desc_embedding": _carry_vectors(current.desc_vectors, carry),
+        }
+        vectors = self._place_vectors(
+            conn, rows.ids, rows.stamps, informative, mapped, previous=previous, place=place
+        )
+        changed_ids = np.concatenate([fresh.ids, gone])
+        base_store = getattr(current, "cold_store", None)
+        store = (
+            base_store.rebind(rows.ids, changed_ids)
+            if base_store is not None
+            else ColdStore(self.db, columns, rows.ids)
+        )
+        paths = carry(current.columns.resolved_path.values, _UNRESOLVED_PATH) if isinstance(
+            current.columns.resolved_path, LazyPaths
+        ) else LazyPaths.unresolved(len(rows.ids))
+        paths[place] = _UNRESOLVED_PATH
+        if self._text_store is not None:
+            self._text_store.forget(changed_ids.tolist())
+        audio_index = None
+        if not audio_changed and take is None and current.audio is not None:
+            audio_index = current.audio
+        return self._catalog(
+            rows, audio, vectors, store, paths, changes.seq, audio_index=audio_index
+        )
+
+    def _install(self, records, *, changed: catalog_changes.Changes | None) -> None:
+        """Make ``records`` the catalogue searches see, dropping what was derived from the last one."""
+        self.records = records
+        if isinstance(records, RecordCatalog) and records.version is not None:
+            self._loaded_version = records.version
+        self._last_scores = {}
+        self._norm_cache = {}
+        self._dados_cache = None
+        faces = catalog_changes.current(self.db.get_connection(), "faces")
+        if faces != getattr(self, "_faces_version", None):
+            self._faces_version = faces
+            self._face_built = False
+        if changed is None:
+            self._face_built = False
 
     def invalidate_table_cache(self) -> None:
         self.db.invalidate_table_cache()
@@ -838,15 +1327,6 @@ class IrisEngine:
         scale = float(image_all.std()) / desc_std
         return ((desc_scores - float(desc_all.mean())) * scale + float(image_all.mean())).astype(np.float32)
 
-    def _row_norms(self, kind: str) -> np.ndarray:
-        """Row lengths of the image or description matrix, computed once per load."""
-        cached = self._norm_cache.get(kind)
-        if cached is None:
-            matrix = self.image_matrix if kind == "image" else self.desc_matrix
-            cached = np.maximum(np.linalg.norm(matrix, axis=1), 1e-12).astype(np.float32)
-            self._norm_cache[kind] = cached
-        return cached
-
     def _has_description(self, record_index: int) -> bool:
         """Whether this record actually has a description embedding.
 
@@ -866,14 +1346,6 @@ class IrisEngine:
             return self.records.has_image_embedding(record_index)
         embedding = self.records[record_index].embedding
         return embedding is not None and np.size(embedding) > 0
-
-    def _stack_embeddings(self, field_name: str) -> np.ndarray | None:
-        """Matrix built while loading; this only hands it over."""
-        if field_name == "embedding":
-            return self._image_matrix
-        if field_name == "desc_embedding":
-            return self._desc_matrix
-        return None
 
     def search_audio_text(self, query: str, top_k: int = 20) -> list[SearchResult]:
         if self.audio_index is None or not self.audio_record_indices:
@@ -1379,23 +1851,17 @@ class IrisEngine:
             return cached[1]
         matrix = self.image_matrix if kind == "image" else self.desc_matrix
         query = query / max(float(np.linalg.norm(query)), 1e-12)
-        scores = (matrix @ query) / self._row_norms(kind)
-        present = self._image_present() if kind == "image" else self._desc_present
-        if present is not None:
-            scores = np.where(present, scores, -np.inf)
-        scores = scores.astype(np.float32, copy=False)
+        scores = matrix.scores(query)
         self._last_scores[kind] = (key, scores)
         return scores
 
     def _image_present(self) -> np.ndarray:
-        """Which rows of the image matrix hold a real embedding, computed once per load."""
-        cached = self._norm_cache.get("image_present")
-        if cached is None:
-            cached = np.array(
-                [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
-            )
-            self._norm_cache["image_present"] = cached
-        return cached
+        """Which positions hold a real image embedding."""
+        if isinstance(self.records, RecordCatalog):
+            return self.records._image_present
+        return np.array(
+            [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
+        )
 
     def _score_candidates(
         self,

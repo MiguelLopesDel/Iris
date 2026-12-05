@@ -170,7 +170,7 @@ def test_rebuilt_indices_are_current_for_the_next_start(library, tmp_path):
     conn = sqlite3.connect(tmp_path / "library.db")
     try:
         # Current: mapped as it is, without a rebuild at the next start.
-        assert vector_sidecar.open_map(conn, tmp_path / "library.db", "embedding", rebuild=False) is not None
+        assert vector_sidecar.open_set(conn, tmp_path / "library.db") is not None
     finally:
         conn.close()
     assert not list(tmp_path.glob("*.faiss"))

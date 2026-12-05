@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, overload
 
@@ -26,6 +26,8 @@ from core.record_text import TEXT_COLUMNS, TextStore
 from core.search_types import IndexRecord
 
 _UNRESOLVED = object()
+# What LazyPaths holds for a path not looked for yet.
+UNRESOLVED = _UNRESOLVED
 
 
 class LazyPaths(Sequence[str | None]):
@@ -34,13 +36,29 @@ class LazyPaths(Sequence[str | None]):
     Finding a file means testing where it may live (library, media folder,
     original path), a stat each. Done for every item at start, that was most
     of the time the server took to open a catalogue; a request needs only the
-    paths of the items it shows. A path once found is kept until the
-    catalogue reloads.
+    paths of the items it shows. A path once found is kept, and carried over
+    to the next state of the catalogue unless its item changed.
     """
 
-    def __init__(self, count: int, resolve: Callable[[int], str | None]) -> None:
+    def __init__(
+        self, count: int, resolve: Callable[[int], str | None], values: np.ndarray | None = None
+    ) -> None:
         self._resolve = resolve
-        self._values: list[Any] = [_UNRESOLVED] * count
+        if values is None:
+            values = np.empty(count, dtype=object)
+            values[:] = _UNRESOLVED
+        self._values = values
+
+    @property
+    def values(self) -> np.ndarray:
+        """What was found so far, ``_UNRESOLVED`` elsewhere (for :meth:`carried`)."""
+        return self._values
+
+    @staticmethod
+    def unresolved(count: int) -> np.ndarray:
+        values = np.empty(count, dtype=object)
+        values[:] = _UNRESOLVED
+        return values
 
     def __len__(self) -> int:
         return len(self._values)
@@ -60,6 +78,170 @@ class LazyPaths(Sequence[str | None]):
         if value is _UNRESOLVED:
             value = self._values[index] = self._resolve(index)
         return value
+
+
+class AlignedVectors:
+    """One kind of vector (image or description), one row per catalogue position.
+
+    Rows come from two places: the sidecar, a memory map the kernel owns, and
+    a small block in memory for the items that changed after the sidecar was
+    written. Each position points into one of them, or into neither when the
+    item has no vector. A change therefore costs its own rows: nothing is
+    re-read or re-stacked, and the catalogue never needs one dense matrix in
+    the process.
+
+    It behaves like the aligned matrix it replaces for the operations callers
+    use -- ``shape``, ``len``, indexing by position or by positions, ``@`` --
+    and :meth:`scores` gives every position's cosine with one query in a
+    single pass over the map. ``np.asarray`` gives a dense matrix: the map
+    itself when the positions are exactly its rows, a copy otherwise.
+    """
+
+    def __init__(
+        self,
+        width: int,
+        present: np.ndarray,
+        *,
+        base: np.ndarray | None = None,
+        base_norms: np.ndarray | None = None,
+        base_row: np.ndarray | None = None,
+        extra: np.ndarray | None = None,
+        extra_norms: np.ndarray | None = None,
+        extra_row: np.ndarray | None = None,
+    ) -> None:
+        size = len(present)
+        self.width = int(width)
+        self.present = np.asarray(present, dtype=bool)
+        self.base = base
+        # Written positive by the sidecar (1 where a row holds no vector), so
+        # used as they are: a floored copy would cost a pass over all of them.
+        self.base_norms = base_norms
+        # Which sidecar file ``base`` maps (vector_sidecar.MappedSet.identity).
+        self.base_identity: tuple[int, ...] | None = None
+        self.base_row = (
+            np.full(size, -1, dtype=np.int64) if base_row is None else np.asarray(base_row, dtype=np.int64)
+        )
+        self.extra = np.zeros((0, self.width), dtype=np.float32) if extra is None else extra
+        if extra_norms is None:
+            extra_norms = np.linalg.norm(self.extra, axis=1) if len(self.extra) else np.zeros(0)
+        self.extra_norms = np.maximum(extra_norms, 1e-12).astype(np.float32)
+        self.extra_row = (
+            np.full(size, -1, dtype=np.int64) if extra_row is None else np.asarray(extra_row, dtype=np.int64)
+        )
+        if len(self.base_row) != size or len(self.extra_row) != size:
+            raise ValueError("Vector rows and catalogue positions must stay aligned.")
+        # Positions served by each source, worked out once per catalogue state
+        # rather than per search.
+        self._base_positions = np.flatnonzero(self.base_row >= 0)
+        self._base_rows = self.base_row[self._base_positions]
+        self._extra_positions = np.flatnonzero(self.extra_row >= 0)
+        self._extra_rows = self.extra_row[self._extra_positions]
+        self._identity = (
+            base is not None
+            and not len(self._extra_positions)
+            and len(self._base_positions) == size == base.shape[0]
+            and bool(np.array_equal(self._base_rows, np.arange(size)))
+        )
+
+    @property
+    def extra_positions(self) -> np.ndarray:
+        """Positions whose vector is held in memory rather than mapped."""
+        return self._extra_positions
+
+    # -- the matrix-like surface -------------------------------------------------
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return (len(self.present), self.width)
+
+    @property
+    def dtype(self) -> np.dtype:
+        return np.dtype(np.float32)
+
+    @property
+    def ndim(self) -> int:
+        return 2
+
+    def __len__(self) -> int:
+        return len(self.present)
+
+    def __getitem__(self, index):
+        if isinstance(index, (int, np.integer)):
+            position = int(index)
+            if position < 0:
+                position += len(self)
+            if not 0 <= position < len(self):
+                raise IndexError("vector index out of range")
+            row = int(self.base_row[position])
+            if row >= 0 and self.base is not None:
+                return np.asarray(self.base[row], dtype=np.float32)
+            row = int(self.extra_row[position])
+            if row >= 0:
+                return self.extra[row]
+            return np.zeros(self.width, dtype=np.float32)
+        positions = np.arange(len(self))[index] if isinstance(index, slice) else np.asarray(index)
+        if positions.dtype == bool:
+            positions = np.flatnonzero(positions)
+        return self.gather(positions.astype(np.int64, copy=False))
+
+    def gather(self, positions: np.ndarray) -> np.ndarray:
+        """The rows of these positions, as a new (len, width) matrix."""
+        out = np.zeros((len(positions), self.width), dtype=np.float32)
+        if not len(positions):
+            return out
+        rows = self.base_row[positions]
+        hit = rows >= 0
+        if hit.any() and self.base is not None:
+            out[hit] = self.base[rows[hit]]
+        rows = self.extra_row[positions]
+        hit = rows >= 0
+        if hit.any():
+            out[hit] = self.extra[rows[hit]]
+        return out
+
+    def __array__(self, dtype=None, copy=None):
+        if self._identity:
+            dense = self.base
+        else:
+            dense = self.gather(np.arange(len(self), dtype=np.int64))
+        return np.asarray(dense, dtype=dtype) if dtype is not None else np.asarray(dense)
+
+    def __matmul__(self, other):
+        """Raw dot products of every position with ``other`` (width,) or (width, k)."""
+        other = np.asarray(other, dtype=np.float32)
+        tail = other.shape[1:] if other.ndim == 2 else ()
+        out = np.zeros((len(self), *tail), dtype=np.float32)
+        if self.base is not None and len(self._base_positions):
+            products = self.base @ other
+            out[self._base_positions] = products[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = (self.extra @ other)[self._extra_rows]
+        return out
+
+    # -- what the search engine needs -------------------------------------------
+
+    def norms(self) -> np.ndarray:
+        """Each position's vector length; 1 where it has none, so a division is harmless."""
+        out = np.ones(len(self), dtype=np.float32)
+        if self.base_norms is not None and len(self._base_positions):
+            out[self._base_positions] = self.base_norms[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = self.extra_norms[self._extra_rows]
+        return out
+
+    def scores(self, query: np.ndarray) -> np.ndarray:
+        """Cosine of a unit ``query`` with every position; -inf where it has no vector."""
+        out = np.full(len(self), -np.inf, dtype=np.float32)
+        if self.base is not None and len(self._base_positions):
+            base = (self.base @ query) / self.base_norms
+            if self._identity:
+                out[:] = base
+            else:
+                out[self._base_positions] = base[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = (self.extra @ query)[self._extra_rows] / self.extra_norms[self._extra_rows]
+        out[~self.present] = -np.inf
+        return out
 
 
 # Columns a request needs only for the items it shows. Kept in memory for every
@@ -89,6 +271,17 @@ class ColdStore:
         self._last = -2
         self._lock = threading.Lock()
         self._empty = tuple("" if name in COLD_AS_TEXT else None for name in COLD_COLUMNS)
+
+    def rebind(self, db_ids: np.ndarray, changed: Iterable[int]) -> ColdStore:
+        """The same store for the catalogue's next state: its cache, less the changed items."""
+        store = ColdStore.__new__(ColdStore)
+        store.__dict__.update(self.__dict__)
+        store._ids = db_ids
+        store._last = -2
+        with self._lock:
+            for db_id in changed:
+                self._cache.pop(int(db_id), None)
+        return store
 
     def __len__(self) -> int:
         return len(self._ids)
@@ -179,8 +372,12 @@ class RecordColumns:
     audio_embedding: tuple[np.ndarray | None, ...]
     perceptual_hash: Sequence[str]
     thumb_hash: Sequence[str]
-    eager_text: tuple[tuple[str, ...] | None, ...]
+    # The text of each item when it was read with the rows (catalogues without
+    # ids); None when text is read by id.
+    eager_text: Sequence[tuple[str, ...] | None] | None
     image_present: np.ndarray | None = None
+    # The change number of each item's last change (core/catalog_changes).
+    changed_seq: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.arquivo)
@@ -198,10 +395,12 @@ class RecordCatalog(Sequence[IndexRecord]):
         self,
         columns: RecordColumns,
         *,
-        image_matrix: np.ndarray | None,
-        desc_matrix: np.ndarray | None,
+        image_matrix: np.ndarray | AlignedVectors | None,
+        desc_matrix: np.ndarray | AlignedVectors | None,
         desc_present: np.ndarray | None,
         text_store: TextStore | None,
+        audio: AudioVectors | None = None,
+        version: int | None = None,
     ) -> None:
         size = len(columns)
         if image_matrix is not None and image_matrix.shape[0] != size:
@@ -211,16 +410,23 @@ class RecordCatalog(Sequence[IndexRecord]):
         if desc_present is not None and len(desc_present) != size:
             raise ValueError("Description presence and record columns must stay aligned.")
         self.columns = columns
-        self._image_matrix = image_matrix
-        self._desc_matrix = desc_matrix
-        self._desc_present = desc_present
         self._text_store = text_store
         if columns.image_present is None:
-            self._image_present = np.full(size, image_matrix is not None, dtype=bool)
+            image_present = np.full(size, image_matrix is not None, dtype=bool)
         else:
             if len(columns.image_present) != size:
                 raise ValueError("Image presence and record columns must stay aligned.")
-            self._image_present = columns.image_present
+            image_present = np.asarray(columns.image_present, dtype=bool)
+        self.image_vectors = _aligned(image_matrix, image_present)
+        if desc_matrix is not None and desc_present is None:
+            desc_present = np.ones(size, dtype=bool)
+        self.desc_vectors = _aligned(desc_matrix, desc_present)
+        self._image_present = image_present if self.image_vectors is None else self.image_vectors.present
+        self._desc_present = None if self.desc_vectors is None else self.desc_vectors.present
+        self.audio = audio
+        # The catalogue's change number this state reflects (core/catalog_changes),
+        # None for one that is not followed.
+        self.version = version
 
     def __len__(self) -> int:
         return len(self.columns)
@@ -247,7 +453,7 @@ class RecordCatalog(Sequence[IndexRecord]):
         if index < 0 or index >= len(self):
             raise IndexError("record index out of range")
 
-        eager_text = self.columns.eager_text[index]
+        eager_text = None if self.columns.eager_text is None else self.columns.eager_text[index]
         text_values: dict[str, str] = {}
         if eager_text is not None:
             text_values = dict(zip(TEXT_COLUMNS, eager_text, strict=True))
@@ -259,11 +465,11 @@ class RecordCatalog(Sequence[IndexRecord]):
             caminho=self.columns.caminho[index],
             resolved_path=self.columns.resolved_path[index],
             embedding=(
-                self._image_matrix[index]
-                if has_image and self._image_matrix is not None
+                self.image_vectors[index]
+                if has_image and self.image_vectors is not None
                 else np.empty(0, dtype=np.float32)
             ),
-            desc_embedding=self._desc_matrix[index] if has_desc and self._desc_matrix is not None else None,
+            desc_embedding=self.desc_vectors[index] if has_desc and self.desc_vectors is not None else None,
             text_store=self._text_store,
             **text_values,
             relative_path=self.columns.relative_path[index],
@@ -291,6 +497,29 @@ class RecordCatalog(Sequence[IndexRecord]):
 
     def has_image_embedding(self, index: int) -> bool:
         return bool(self._image_present[index])
+
+
+def _aligned(matrix: np.ndarray | AlignedVectors | None, present: np.ndarray | None) -> AlignedVectors | None:
+    """A matrix aligned to positions, as :class:`AlignedVectors` (kept as is when it already is)."""
+    if matrix is None or isinstance(matrix, AlignedVectors):
+        return matrix
+    matrix = np.asarray(matrix, dtype=np.float32)
+    size = matrix.shape[0]
+    if present is None:
+        present = np.ones(size, dtype=bool)
+    return AlignedVectors(
+        matrix.shape[1], np.asarray(present, dtype=bool),
+        extra=matrix, extra_row=np.arange(size, dtype=np.int64),
+    )
+
+
+@dataclass(frozen=True)
+class AudioVectors:
+    """The catalogue's audio embeddings, few and searched in memory."""
+
+    matrix: np.ndarray | None  # (n, width), normalised
+    positions: list[int]  # catalogue position of each row
+    index: Any  # a FAISS inner-product index over ``matrix``, or None
 
 
 def _optional_int(value: np.integer[Any]) -> int | None:

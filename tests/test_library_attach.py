@@ -107,12 +107,13 @@ def test_the_command_attaches_the_copied_library_and_every_item_opens(tmp_path: 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "4 itens: 3 serão movidos para a conta 'ana', 1 já não têm arquivo" in result.stdout
 
+    # Checked before the library is opened: opening it brings the sidecars up to date.
+    assert (user.db_path.parent / "iris.embedding.vec").read_bytes() == b"vectors"
     assert _opened(user.db_path, user.media_root) == [b"video", b"library photo", b"media photo", None]
     with sqlite3.connect(user.db_path) as conn:
         assert conn.execute("SELECT root_path FROM media_libraries").fetchone()[0] == str(
             user.media_root / "library" / "default"
         )
-    assert (user.db_path.parent / "iris.embedding.vec").read_bytes() == b"vectors"
     # The account's empty catalog is kept aside, not deleted; the copy is consumed.
     (aside,) = user.db_path.parent.glob("replaced-*")
     assert (aside / "iris.db").is_file()

@@ -22,15 +22,17 @@ logger = logging.getLogger(__name__)
 class BackendRegistry:
     """Create one backend per account and retain only recently used instances.
 
-    A backend loads the whole catalog, which takes seconds on a large library.
-    Two ways to make it see new data:
+    A backend loads the whole catalog, which takes seconds on a large library,
+    so it is built once and then follows the catalogue: what changed is
+    applied to it, item by item (IrisEngine.catch_up).
 
-    - :meth:`invalidate` drops it, so the next request builds a new one. For
-      changes the person just made and expects to see at once.
-    - :meth:`refresh` keeps serving it while a new one is built in the
-      background, then swaps them. For changes arriving on their own (a phone
-      syncing, an index rebuild): a burst of them costs one rebuild, and no
-      request waits for it.
+    - :meth:`catch_up` applies the changes now. For changes the person just
+      made and expects to see at once.
+    - :meth:`refresh` applies them in the background, shortly after. For
+      changes arriving on their own (a phone syncing, AI results): a burst of
+      them is applied in one go, and no request waits for it.
+    - :meth:`invalidate` drops the backend, so the next request builds a new
+      one: for what a catalogue's changes cannot say (another model).
     """
 
     def __init__(
@@ -118,8 +120,39 @@ class BackendRegistry:
             evicted, _ = self._backends.popitem(last=False)
             self._stale.discard(evicted)
 
+    def catch_up(self, user_id: int) -> None:
+        """Apply what changed in this account's catalogue to its backend, now."""
+        with self._lock:
+            backend = self._backends.get(user_id)
+            epoch = self._epochs.get(user_id, 0)
+        if backend is None:
+            return  # nothing cached: the next request builds a fresh one
+        user = self.get_user(user_id)
+        if user is None:
+            return
+        self._follow(user_id, user, backend, epoch)
+
+    def _follow(self, user_id: int, user: IrisUser, backend: SearchBackend, epoch: int) -> None:
+        """Bring ``backend`` up to date: its changes applied, or a new one built."""
+        engine = getattr(backend, "engine", None)
+        model = library_model(user.db_path, user.model_name)
+        if engine is not None and getattr(engine, "model_name", model) == model:
+            try:
+                followed = getattr(engine, "_loaded_version", None) is not None
+                if followed:
+                    if engine.catch_up() and self._on_new_backend is not None:
+                        self._on_new_backend(user.db_path)
+                    return
+            except Exception:
+                logger.exception("applying the library's changes failed; it is read again")
+        rebuilt = self._build(user)
+        with self._lock:
+            # Dropped meanwhile (invalidated, evicted): the next request builds its own.
+            if self._epochs.get(user_id, 0) == epoch and user_id in self._backends:
+                self._install(user_id, user, rebuilt)
+
     def refresh(self, user_id: int) -> None:
-        """Rebuild this account's backend in the background, serving the current one meanwhile."""
+        """Apply this account's changes in the background, serving the current backend meanwhile."""
         with self._lock:
             if user_id not in self._backends:
                 return  # nothing cached: the next request builds a fresh one
@@ -143,14 +176,11 @@ class BackendRegistry:
                         return
                     self._stale.discard(user_id)
                     epoch = self._epochs.get(user_id, 0)
+                    current = self._backends[user_id]
                 user = self.get_user(user_id)
                 if user is None:
                     return
-                backend = self._build(user)
-                with self._lock:
-                    # Dropped meanwhile (invalidated, evicted): the next request builds its own.
-                    if self._epochs.get(user_id, 0) == epoch and user_id in self._backends:
-                        self._install(user_id, user, backend)
+                self._follow(user_id, user, current, epoch)
         except Exception:
             logger.exception("background rebuild of the library failed; it is rebuilt on next use")
             self.invalidate(user_id)

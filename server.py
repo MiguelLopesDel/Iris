@@ -331,7 +331,10 @@ def _backend_cache_key(backend: SearchBackend) -> str:
             if generation is None:
                 generation = next(_backend_generations)
                 backend._iris_view_cache_generation = generation
-    return f"{db_path}#{generation}"
+    # A catalogue followed in place (IrisEngine.catch_up) keeps its backend:
+    # its change number tells its states apart.
+    version = getattr(getattr(engine, "records", None), "version", None)
+    return f"{db_path}#{generation}.{version}"
 
 
 def _fingerprint_coverage(backend: SearchBackend) -> dict[str, Any]:
@@ -648,13 +651,14 @@ def _ensure_web_enrichment_tables(backend: SearchBackend | None = None) -> None:
 
 
 def _refresh_backend_metadata() -> None:
+    """Apply what changed in the catalogue to the running backend: only those items."""
     backend = _get_backend()
     engine = getattr(backend, "engine", None)
     if engine is None:
         return
     engine.db.invalidate_table_cache()
-    engine.records = engine._load_records()
-    engine._dados_cache = None
+    if engine.catch_up():
+        _invalidate_view_caches_for(engine.db_path)
 
 
 def _open_folder_in_file_manager(path: Path) -> None:

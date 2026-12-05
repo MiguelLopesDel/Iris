@@ -50,6 +50,11 @@ def _catalogue(tmp_path: Path, rows: int = 6) -> Path:
     return db
 
 
+def _mapped(vectors) -> bool:
+    """Whether every position's vector is a row of the sidecar map, in order."""
+    return vectors is not None and isinstance(vectors.base, np.memmap) and vectors._identity
+
+
 def _engine(tmp_path: Path, db: Path, **kwargs) -> IrisEngine:
     kwargs.setdefault("load_model", False)
     return IrisEngine(db_path=db, media_root=tmp_path / "media", weights_path=tmp_path / "w.json", **kwargs)
@@ -58,14 +63,18 @@ def _engine(tmp_path: Path, db: Path, **kwargs) -> IrisEngine:
 def test_mapped_vectors_load_the_same_catalogue_as_vectors_read_from_sqlite(tmp_path, monkeypatch):
     db = _catalogue(tmp_path)
     mapped = _engine(tmp_path, db)
-    assert isinstance(mapped.image_matrix, np.memmap) and isinstance(mapped.desc_matrix, np.memmap)
+    assert _mapped(mapped.image_matrix) and _mapped(mapped.desc_matrix)
 
-    monkeypatch.setattr(IrisEngine, "_mapped_column", lambda *_args: None)
+    # Sidecars that cannot be opened (a folder the server may not write to):
+    # every vector is read from the catalogue instead.
+    from core import vector_sidecar
+
+    monkeypatch.setattr(vector_sidecar, "open_set", lambda *_args: None)
     read = _engine(tmp_path, db)
-    assert not isinstance(read.image_matrix, np.memmap)
+    assert read.image_matrix.base is None and len(read.image_matrix.extra) == 6
 
-    np.testing.assert_array_equal(np.asarray(mapped.image_matrix), read.image_matrix)
-    np.testing.assert_array_equal(np.asarray(mapped.desc_matrix), read.desc_matrix)
+    np.testing.assert_array_equal(np.asarray(mapped.image_matrix), np.asarray(read.image_matrix))
+    np.testing.assert_array_equal(np.asarray(mapped.desc_matrix), np.asarray(read.desc_matrix))
     np.testing.assert_array_equal(mapped._image_present(), read._image_present())
     np.testing.assert_array_equal(mapped._desc_present, read._desc_present)
     assert list(mapped._desc_present) == [False, True] * 3
@@ -139,22 +148,17 @@ def test_the_device_is_chosen_only_when_something_needs_it(tmp_path, monkeypatch
     assert chosen == ["cpu"]
 
 
-def _version(db: Path) -> int:
-    with sqlite3.connect(db) as conn:
-        return conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()[0]
-
-
 def test_a_second_start_maps_the_sidecars_without_rebuilding_them(tmp_path, monkeypatch):
     from core import vector_sidecar
 
     db = _catalogue(tmp_path)
     _engine(tmp_path, db)
-    builds: list[str] = []
+    builds: list[Path] = []
     original = vector_sidecar.build
-    monkeypatch.setattr(vector_sidecar, "build", lambda conn, path, column: builds.append(column) or original(conn, path, column))
+    monkeypatch.setattr(vector_sidecar, "build", lambda conn, path: builds.append(path) or original(conn, path))
     engine = _engine(tmp_path, db)
     assert builds == []
-    assert isinstance(engine.image_matrix, np.memmap)
+    assert _mapped(engine.image_matrix)
 
 
 def test_a_vector_written_over_reaches_the_next_load(tmp_path):
@@ -165,7 +169,7 @@ def test_a_vector_written_over_reaches_the_next_load(tmp_path):
     """
     db = _catalogue(tmp_path)
     before = _engine(tmp_path, db)
-    assert isinstance(before.desc_matrix, np.memmap)
+    assert _mapped(before.desc_matrix)
     fresh = np.full(WIDTH, 7, dtype=np.float32)
     with sqlite3.connect(db) as conn:
         set_vectors_where(conn, "id = 2", desc_embedding=fresh.tobytes())
@@ -174,19 +178,9 @@ def test_a_vector_written_over_reaches_the_next_load(tmp_path):
     np.testing.assert_array_equal(np.asarray(after.desc_matrix[1]), fresh)
 
 
-def test_only_a_change_of_vectors_changes_the_version(tmp_path):
-    db = _catalogue(tmp_path, rows=1)
-    start = _version(db)
-    with sqlite3.connect(db) as conn:
-        conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0100.jpg')")
-        conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = 1")
-    assert _version(db) == start
-    with sqlite3.connect(db) as conn:
-        set_vectors_where(conn, "arquivo = 'IMG_0100.jpg'", embedding=np.ones(WIDTH, dtype=np.float32).tobytes())
-    assert _version(db) != start
-
-
-def test_rows_still_without_vectors_are_read_from_sqlite(tmp_path):
+def test_rows_still_without_vectors_leave_the_sidecars_in_use(tmp_path):
+    """An upload waiting for its vectors used to switch the whole catalogue to
+    vectors read into memory: about 6 GB for a million items, at every reload."""
     db = _catalogue(tmp_path, rows=3)
     _engine(tmp_path, db)
     with sqlite3.connect(db) as conn:
@@ -195,7 +189,8 @@ def test_rows_still_without_vectors_are_read_from_sqlite(tmp_path):
 
     engine = _engine(tmp_path, db)
     assert len(engine.records) == 4
-    assert not isinstance(engine.image_matrix, np.memmap)
+    assert isinstance(engine.image_matrix.base, np.memmap)
+    assert len(engine.image_matrix.extra) == 0
     for position, vector in enumerate(vectors):
         np.testing.assert_array_equal(engine.image_matrix[position], vector)
     assert list(engine._image_present()) == [True, True, True, False]
@@ -265,7 +260,7 @@ def test_a_start_with_current_sidecars_reads_no_vector_from_sqlite(tmp_path, mon
 
     monkeypatch.setattr(db_manager.sqlite3, "connect", traced)
     engine = _engine(tmp_path, db)
-    assert isinstance(engine.image_matrix, np.memmap)
+    assert _mapped(engine.image_matrix)
     reads = [sql for sql in seen if "media_vectors" in sql and sql.lstrip().upper().startswith("SELECT")]
     assert reads and all("audio_embedding IS NOT NULL" in sql for sql in reads)
     assert list(engine._image_present()) == [True] * 6

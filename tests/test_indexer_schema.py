@@ -375,16 +375,19 @@ def test_an_older_catalogue_moves_its_vectors_out_of_memes(tmp_path):
     again.close()
 
 
-def test_moving_the_vectors_keeps_the_sidecars_version(tmp_path):
-    """Same vectors, same version: the sidecars on disk stay valid."""
+def test_an_upgraded_catalogue_stamps_each_change_on_its_item(tmp_path):
+    """Moving the vectors leaves a catalogue that says what changed, not only that something did."""
+    from core import catalog_changes
+
     db = tmp_path / "old.db"
     _catalogue_with_vectors_in_memes(db)
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-        conn.execute("INSERT INTO catalog_state VALUES ('vectors', 42)")
     conn = init_db(db)
-    assert conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()[0] == 42
-    # From then on the version follows the vectors' table.
+    start = catalog_changes.current(conn)
+    assert start is not None
+    # The previous scheme (one random version of all the vectors) is gone.
+    assert conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone() is None
     conn.execute("UPDATE media_vectors SET embedding = ? WHERE media_id = 1", (b"\7" * 8,))
-    assert conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()[0] != 42
+    conn.commit()
+    changes = catalog_changes.since(conn, start)
+    assert changes is not None and changes.changed == [1] and changes.removed == []
     conn.close()

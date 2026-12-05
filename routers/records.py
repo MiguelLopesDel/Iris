@@ -68,7 +68,9 @@ def _type_counts(backend) -> dict[str, int]:
     with the catalogue's size: a rebuilt catalogue or a new upload recounts.
     """
     records = backend.get_all_records()
-    size = len(records)
+    # The catalogue's state: a followed catalogue changes in place of being
+    # rebuilt, and a rename keeps its size.
+    size = (getattr(records, "version", None), len(records))
     cached = getattr(backend, "_iris_type_counts", None)
     if cached is not None and cached[0] == size:
         return cached[1]
@@ -335,16 +337,17 @@ _PROMPTS: dict[str, documents.PromptMatrix] = {}
 def _document_kinds(backend) -> dict[int, str]:
     """Catalogue position → document kind, computed once per loaded catalogue.
 
-    Kept on the backend object: a rebuilt catalogue is a new object, so the
-    result never outlives the records it describes.
+    Kept on the backend object with the catalogue state it was computed for,
+    so it never outlives the records it describes.
     """
+    records = backend.get_all_records()
+    state = (getattr(records, "version", None), len(records))
     cached = getattr(backend, "_iris_document_kinds", None)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] == state:
+        return cached[1]
     engine = getattr(backend, "engine", None)
     if engine is None:
         return {}
-    records = backend.get_all_records()
     columns = getattr(records, "columns", None)
     positions = (
         {int(db_id): i for i, db_id in enumerate(columns.db_id)} if columns is not None
@@ -367,9 +370,14 @@ def _document_kinds(backend) -> dict[int, str]:
             prompts = documents.build_prompts(lambda text: engine.encode_text(text, translate=False)[0])
             _PROMPTS[key] = prompts
     present = getattr(columns, "image_present", None) if columns is not None else None
-    kinds = documents.classify(engine.image_matrix, present, prompts, texts)
+    # The vectors of the same catalogue state as ``records``: a catch-up may
+    # have swapped the engine's meanwhile.
+    vectors = getattr(records, "image_vectors", None)
+    if vectors is None and not hasattr(records, "image_vectors"):
+        vectors = engine.image_matrix
+    kinds = documents.classify(vectors, present, prompts, texts)
     try:
-        backend._iris_document_kinds = kinds
+        backend._iris_document_kinds = (state, kinds)
     except AttributeError:
         pass
     return kinds

@@ -103,7 +103,13 @@ def find_duplicate_groups(
     that a frequency hash cannot -- but as ``find_similar_pairs``, which returns
     pairs and asserts nothing transitive.
     """
-    if not engine.records or engine.image_matrix is None:
+    # One state of the catalogue for the whole pass: the engine applies new
+    # changes by swapping its catalogue, vectors included, while this runs.
+    catalog = engine.records
+    image_matrix = getattr(catalog, "image_vectors", None)
+    if image_matrix is None and not hasattr(catalog, "image_vectors"):
+        image_matrix = engine.image_matrix
+    if not catalog or image_matrix is None:
         return []
 
     # Only consider records whose files actually exist on disk.
@@ -111,21 +117,21 @@ def find_duplicate_groups(
     # participate in FAISS clustering and show as broken X images in the UI.
     if require_existing_files:
         live_eng = [
-            i for i, r in enumerate(engine.records)
+            i for i, r in enumerate(catalog)
             if r.resolved_path and os.path.exists(r.resolved_path)
         ]
     else:
-        live_eng = list(range(len(engine.records)))
+        live_eng = list(range(len(catalog)))
     n_live = len(live_eng)
     if n_live < 2:
         return []
 
-    records_live = [engine.records[i] for i in live_eng]
+    records_live = [catalog[i] for i in live_eng]
 
     # Build the full normalized matrix indexed by engine position.
     # Centroid / cosine computations later index into it by engine index, while
     # the FAISS search operates on the live-only slice for performance.
-    matrix = np.asarray(engine.image_matrix, dtype=np.float32).copy()
+    matrix = np.asarray(image_matrix, dtype=np.float32).copy()
     faiss.normalize_L2(matrix)
 
     # DSU and pair_scores use live-local indices (0 … n_live-1)
@@ -785,20 +791,26 @@ def find_similar_pairs(
     what the duplicate finder cannot see -- crops and angles a frequency hash
     misses -- without dressing it up as the same picture.
     """
-    if not engine.records or engine.image_matrix is None:
+    # One state of the catalogue for the whole pass: the engine applies new
+    # changes by swapping its catalogue, vectors included, while this runs.
+    catalog = engine.records
+    image_matrix = getattr(catalog, "image_vectors", None)
+    if image_matrix is None and not hasattr(catalog, "image_vectors"):
+        image_matrix = engine.image_matrix
+    if not catalog or image_matrix is None:
         return []
     if require_existing_files:
         live_eng = [
-            i for i, r in enumerate(engine.records)
+            i for i, r in enumerate(catalog)
             if r.resolved_path and os.path.exists(r.resolved_path)
         ]
     else:
-        live_eng = list(range(len(engine.records)))
+        live_eng = list(range(len(catalog)))
     if len(live_eng) < 2:
         return []
 
-    records_live = [engine.records[i] for i in live_eng]
-    matrix = np.asarray(engine.image_matrix, dtype=np.float32)[live_eng].copy()
+    records_live = [catalog[i] for i in live_eng]
+    matrix = image_matrix[np.asarray(live_eng, dtype=np.int64)]
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     matrix /= norms
