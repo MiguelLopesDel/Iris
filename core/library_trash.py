@@ -141,8 +141,15 @@ def _reinsert(connection: sqlite3.Connection, captured: list[dict]) -> int:
     skipped rather than blocking the photo's return.
     """
     skipped = 0
+    generated: dict[str, set[str]] = {}
     for entry in captured:
-        row = {k: _decode(v) for k, v in entry["row"].items()}
+        table = entry["table"]
+        if table not in generated:
+            # SQLite computes generated columns (hidden 2 and 3) and refuses a value for them.
+            generated[table] = {
+                row[1] for row in connection.execute(f'PRAGMA table_xinfo("{table}")') if row[6] in (2, 3)
+            }
+        row = {k: _decode(v) for k, v in entry["row"].items() if k not in generated[table]}
         columns = ", ".join(f'"{name}"' for name in row)
         marks = ", ".join("?" for _ in row)
         try:

@@ -192,6 +192,16 @@ _MEMES_COLUMNS: list[tuple[str, str]] = [
 _MEMES_FK = "FOREIGN KEY (library_id) REFERENCES media_libraries(id) ON DELETE SET NULL"
 
 
+# The lower-cased extension with its dot, as os.path.splitext gives it, computed
+# by SQLite from `arquivo`: everything after the last dot. It is a virtual
+# generated column, so an insert or a rename can never leave it stale, and it
+# is indexed for the type filter, the albums by extension and the sort by type.
+FILE_EXT_SQL = (
+    "CASE WHEN instr(arquivo, '.') = 0 THEN '' ELSE '.' || lower(substr(arquivo,"
+    " length(rtrim(arquivo, replace(arquivo, '.', ''))) + 1)) END"
+)
+
+
 def _memes_create_sql(table: str) -> str:
     cols = ",\n            ".join(f"{name} {decl}" for name, decl in _MEMES_COLUMNS)
     return (
@@ -233,6 +243,11 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
     for name, decl in _MEMES_COLUMNS:
         if name not in existing:
             conn.execute(f"ALTER TABLE memes ADD COLUMN {name} {decl}")
+    # Generated columns only show up in table_xinfo.
+    if "file_ext" not in {row[1] for row in conn.execute("PRAGMA table_xinfo(memes)")}:
+        conn.execute(
+            f"ALTER TABLE memes ADD COLUMN file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL"
+        )
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS media_libraries (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, root_path TEXT, created_at TEXT)"
@@ -256,6 +271,14 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
     # which without these indexes meant reading the whole table for every photo.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_caminho ON memes(caminho)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_storage_path ON memes(storage_path)")
+    # The gallery reads one page at a time in SQL: each order it offers pairs
+    # its column with the id, so a page is a range scan, ties included.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_mtime_id ON memes(file_mtime, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_size_id ON memes(file_size, id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
     # Concepts: get_references(concept_id) needs concept_id indexed
