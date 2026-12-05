@@ -26,7 +26,7 @@ from tqdm import tqdm
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 from transformers import logging as transformers_logging
 
-from core import compute_device, fingerprint_index, import_review
+from core import compute_device, fingerprint_index, import_review, vector_sidecar
 from core.deleted_registry import load_deleted_content_hashes
 from core.embedding_models import (
     DEFAULT_MODEL,
@@ -1911,63 +1911,15 @@ def run_florence_task(
 
 
 def create_faiss_indices(db_path: Path, model_name: str | None = None) -> None:
-    print(f"Construindo indices FAISS para '{db_path}'")
-    if not db_path.exists():
-        print(f"Banco de dados {db_path} nao encontrado.")
-        return
+    """Refresh the search index after the vectors changed.
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        "SELECT id, arquivo, embedding, desc_embedding, model_name FROM memes ORDER BY id"
-    ).fetchall()
-    conn.close()
-
-    if not rows:
-        print("Banco vazio. Nenhum indice criado.")
-        return
-
-    image_embeddings = np.stack(
-        [np.frombuffer(row["embedding"], dtype=np.float32) for row in rows]
-    ).astype("float32")
-    dimension = int(image_embeddings.shape[1])
-    desc_embeddings = np.stack(
-        [
-            np.frombuffer(row["desc_embedding"], dtype=np.float32)
-            if row["desc_embedding"]
-            else np.zeros(dimension, dtype=np.float32)
-            for row in rows
-        ]
-    ).astype("float32")
-
-    prefix = db_path.with_suffix("")
-    image_path = prefix.with_name(f"{prefix.name}_image.faiss")
-    desc_path = prefix.with_name(f"{prefix.name}_desc.faiss")
-    manifest_path = prefix.with_name(f"{prefix.name}_manifest.json")
-
-    faiss.normalize_L2(image_embeddings)
-    image_index = faiss.IndexFlatIP(dimension)
-    image_index.add(image_embeddings)
-    faiss.write_index(image_index, str(image_path))
-
-    faiss.normalize_L2(desc_embeddings)
-    desc_index = faiss.IndexFlatIP(dimension)
-    desc_index.add(desc_embeddings)
-    faiss.write_index(desc_index, str(desc_path))
-
-    manifest = {
-        "schema_version": SCHEMA_VERSION,
-        "db": str(db_path),
-        "image_index": str(image_path),
-        "desc_index": str(desc_path),
-        "model_name": model_name or rows[0]["model_name"],
-        "embedding_dim": dimension,
-        "count": len(rows),
-        "ids": [row["id"] for row in rows],
-        "files": [row["arquivo"] for row in rows],
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"Indices criados: {image_path}, {desc_path}")
+    The name is kept for its many callers. Search reads the vector sidecars
+    (core/vector_sidecar), not FAISS files, so this brings the sidecars up to
+    date; *_image.faiss, *_desc.faiss and their manifest are no longer written.
+    ``model_name`` is unused and kept for compatibility.
+    """
+    print(f"Atualizando o indice de busca de '{db_path}'")
+    vector_sidecar.refresh(Path(db_path))
 
 
 def run_index_pipeline(config: IndexerConfig) -> None:

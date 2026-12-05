@@ -154,16 +154,23 @@ def test_a_result_for_another_file_is_refused(library):
     assert refused.value.status == 409
 
 
-def test_rebuilt_indices_keep_one_row_per_item(library, tmp_path):
-    import faiss
+def test_rebuilt_indices_are_current_for_the_next_start(library, tmp_path):
+    import sqlite3
+
+    from core import vector_sidecar
 
     job = ai_jobs.claim(library, "pc-1", 1)[0]
     ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, _result())
 
     ai_jobs.rebuild_vector_indices(tmp_path / "library.db")
 
-    index = faiss.read_index(str(tmp_path / "library_image.faiss"))
-    assert index.ntotal == 3  # items still without AI keep their (zero) row
+    conn = sqlite3.connect(tmp_path / "library.db")
+    try:
+        # Current: mapped as it is, without a rebuild at the next start.
+        assert vector_sidecar.open_map(conn, tmp_path / "library.db", "embedding", rebuild=False) is not None
+    finally:
+        conn.close()
+    assert not list(tmp_path.glob("*.faiss"))
 
 
 def test_the_worker_reads_what_the_indexer_wrote(tmp_path):
@@ -279,7 +286,8 @@ def test_a_worker_fills_the_library_and_the_search_indices(server, tmp_path, mon
     assert filled == 4
     assert faces == 4  # grouped into people at the end of each batch
     assert set(seen) <= hashes  # the worker got the library's own bytes
-    assert list(db.parent.glob("*_image.faiss"))
+    # The search index (the vector sidecar) follows the new vectors; no FAISS file.
+    assert list(db.parent.glob("*.embedding.vec")) and not list(db.parent.glob("*.faiss"))
     status, body = client.request("GET", "/api/ai-jobs/status")
     assert (status, body["pending"]) == (200, 0)
 

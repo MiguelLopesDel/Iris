@@ -237,6 +237,23 @@ def open_map(
     return mapped
 
 
+def refresh(db_path: Path) -> None:
+    """Bring both sidecars up to date with the catalogue, rebuilding only a stale one.
+
+    What used to be a FAISS index rebuild after indexing: search reads the
+    sidecars, so they are what has to follow the vectors. Doing it here, when
+    the vectors change, spares the next start the rebuild.
+    """
+    if not Path(db_path).exists():
+        return
+    conn = sqlite3.connect(db_path)
+    try:
+        for column in ("embedding", "desc_embedding"):
+            open_map(conn, Path(db_path), column)
+    finally:
+        conn.close()
+
+
 def mapped_ids(db_path: Path, column: str) -> np.ndarray:
     """The catalogue id of each row of a sidecar, in its order (mapped, not read)."""
     path = sidecar_path(db_path, column)
