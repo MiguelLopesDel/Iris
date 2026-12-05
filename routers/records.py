@@ -144,6 +144,29 @@ async def filter_ids(
     )
 
 
+def _position_mtime(backend) -> Callable[[int], float | None]:
+    """A position's file date, read from the resident column when there is one.
+
+    Loops over the whole catalogue in gallery order used to build each item's
+    record for its date alone; with paths and hashes read by id, that made
+    every item of the loop a query.
+    """
+    columns = getattr(backend.get_all_records(), "columns", None)
+    if columns is not None:
+
+        def from_column(index: int) -> float | None:
+            value = float(columns.file_mtime[index])
+            return None if value != value else value  # NaN: no date
+
+        return from_column
+
+    def from_record(index: int) -> float | None:
+        record = backend.get_record(index)
+        return record.file_mtime if record is not None else None
+
+    return from_record
+
+
 def _position_db_ids(backend) -> Callable[[int], int]:
     columns = getattr(backend.get_all_records(), "columns", None)
     if columns is not None:
@@ -287,11 +310,9 @@ async def get_records_timeline(
             buckets: list[dict[str, Any]] = []
             current: str | None = None
             visible_position = 0
+            mtime_of = _position_mtime(backend)
             for index in record_indices:
-                record = backend.get_record(index)
-                if record is None:
-                    continue
-                mtime = record.file_mtime or 0.0
+                mtime = mtime_of(index) or 0.0
                 month = (
                     dt.datetime.fromtimestamp(mtime).strftime("%Y-%m") if mtime else "desconhecido"
                 )
@@ -465,11 +486,8 @@ async def get_records_on_this_day(
     with trace("api.records.on_this_day"):
 
         def build() -> list[dict[str, Any]]:
-            dated = (
-                (index, record.file_mtime)
-                for index in operations.sorted_records(backend, "data", 0)
-                if (record := backend.get_record(index)) is not None
-            )
+            mtime_of = _position_mtime(backend)
+            dated = ((index, mtime_of(index)) for index in operations.sorted_records(backend, "data", 0))
             years = []
             for year, indices in on_this_day(dated, today):
                 shown = [
@@ -552,10 +570,9 @@ async def get_favorites(
     conn, db_path = _library_database(backend)
     with trace("api.favorites"):
         hearts = favorites.favorite_ids(conn, db_path)
+        db_id_of = _position_db_ids(backend)
         record_indices = [
-            index
-            for index in operations.sorted_records(backend, "data", 0)
-            if (record := backend.get_record(index)) is not None and record.db_id in hearts
+            index for index in operations.sorted_records(backend, "data", 0) if db_id_of(index) in hearts
         ]
         total = len(record_indices)
         total_pages = max(1, (total + per_page - 1) // per_page)

@@ -502,6 +502,10 @@ class VectorSidecarTests(unittest.TestCase):
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
         )
+        # What init_db adds: the version the sidecars are checked against.
+        from core.indexer_db import ensure_vector_version
+
+        ensure_vector_version(conn)
         for position in range(6):
             vector = np.full(8, position + 1, dtype=np.float32).tobytes()
             desc = None if (with_gap and position == 2) else vector

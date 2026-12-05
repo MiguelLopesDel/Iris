@@ -29,16 +29,20 @@ from __future__ import annotations
 
 import ctypes
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 # Written at the head of the file so a map can be validated without reading it.
-_MAGIC = b"IRISVEC1"
+# Layout: header | count x width float32 vectors | count int64 ids, in id order.
+# Version 1 had no ids and was validated by counting rows, a scan of the table.
+_MAGIC = b"IRISVEC2"
 _HEADER_DTYPE = np.dtype(
-    [("magic", "S8"), ("count", "<i8"), ("width", "<i8"), ("first_id", "<i8"), ("last_id", "<i8")]
+    [("magic", "S8"), ("count", "<i8"), ("width", "<i8"), ("version", "<i8")]
 )
+_ID_DTYPE = np.dtype("<i8")
 
 _MADV_RANDOM = 1
 
@@ -68,12 +72,19 @@ def sidecar_path(db_path: Path, column: str) -> Path:
     return db_path.with_name(f"{db_path.stem}.{column}.vec")
 
 
-def _catalogue_shape(conn: sqlite3.Connection) -> tuple[int, int, int]:
-    """The rows every sidecar covers, and the first and last id among them."""
-    row = conn.execute(
-        f"SELECT COUNT(*), MIN(id), MAX(id) FROM memes WHERE {SELECTOR} IS NOT NULL"  # noqa: S608
-    ).fetchone()
-    return (int(row[0] or 0), int(row[1] or 0), int(row[2] or 0))
+def vectors_version(conn: sqlite3.Connection) -> int | None:
+    """The catalogue's vector version (see core/indexer_db.ensure_vector_version).
+
+    Triggers replace it with a random number whenever a vector is added,
+    removed or changed, so a sidecar holding the same number holds the same
+    vectors: checking one is a single-row read instead of a scan. None for a
+    catalogue that never went through init_db; such a one is not mapped.
+    """
+    try:
+        row = conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return int(row[0]) if row else None
 
 
 def dominant_width(conn: sqlite3.Connection, column: str) -> int:
@@ -113,9 +124,11 @@ def catalogue_profile(conn: sqlite3.Connection) -> CatalogueProfile:
     records = embedded = described = 0
     image_sizes: dict[int, int] = {}
     desc_sizes: dict[int, int] = {}
-    for image_size, desc_size, count in conn.execute(
-        "SELECT LENGTH(embedding), LENGTH(desc_embedding), COUNT(*) FROM memes GROUP BY 1, 2"
-    ):
+    # Counted here rather than with GROUP BY: SQLite sorts every row into a
+    # temporary tree to group them, which took seven times as long as handing
+    # the two lengths over and counting the handful of distinct pairs.
+    pairs = Counter(conn.execute("SELECT LENGTH(embedding), LENGTH(desc_embedding) FROM memes"))
+    for (image_size, desc_size), count in pairs.items():
         records += count
         if image_size is not None:
             embedded += count
@@ -149,33 +162,44 @@ def build(conn: sqlite3.Connection, db_path: Path, column: str) -> Path | None:
     """Write every embedding of one column to its sidecar, streaming.
 
     Streamed on purpose: collecting the rows first would need the whole column
-    in memory, which is the cost this exists to remove.
+    in memory, which is the cost this exists to remove. Read inside one
+    transaction, so the version written is the version of the rows read.
     """
-    count, first_id, last_id = _catalogue_shape(conn)
-    if not count:
-        return None
     path = sidecar_path(db_path, column)
     temporary = path.with_suffix(".vec.tmp")
-
-    width = dominant_width(conn, column)
-    written = 0
-    with temporary.open("wb") as handle:
-        handle.write(b"\0" * _HEADER_DTYPE.itemsize)
-        for (blob,) in conn.execute(
-            f"SELECT {column} FROM memes WHERE {SELECTOR} IS NOT NULL ORDER BY id"  # noqa: S608
-        ):
-            vector = as_vector(blob, width)
-            if vector is None:
-                # Absent here, malformed, or left by an older model: a zero row
-                # keeps this file the same length and order as every other
-                # sidecar, which is what lets one position mean one item
-                # across all of them.
-                vector = np.zeros(width or 1, dtype=np.float32)
-            handle.write(vector.tobytes())
-            written += 1
+    opened = not conn.in_transaction
+    if opened:
+        conn.execute("BEGIN")
+    try:
+        version = vectors_version(conn)
+        if version is None:
+            return None
+        width = dominant_width(conn, column)
+        ids: list[int] = []
+        with temporary.open("wb") as handle:
+            handle.write(b"\0" * _HEADER_DTYPE.itemsize)
+            for row_id, blob in conn.execute(
+                f"SELECT id, {column} FROM memes WHERE {SELECTOR} IS NOT NULL ORDER BY id"  # noqa: S608
+            ):
+                vector = as_vector(blob, width)
+                if vector is None:
+                    # Absent here, malformed, or left by an older model: a zero row
+                    # keeps this file the same length and order as every other
+                    # sidecar, which is what lets one position mean one item
+                    # across all of them.
+                    vector = np.zeros(width or 1, dtype=np.float32)
+                handle.write(vector.tobytes())
+                ids.append(int(row_id))
+            handle.write(np.asarray(ids, dtype=_ID_DTYPE).tobytes())
+    finally:
+        if opened:
+            conn.execute("COMMIT")
+    if not ids:
+        temporary.unlink(missing_ok=True)
+        return None
 
     header = np.zeros(1, dtype=_HEADER_DTYPE)
-    header[0] = (_MAGIC, written, width, first_id, last_id)
+    header[0] = (_MAGIC, len(ids), width or 1, version)
     with temporary.open("r+b") as handle:
         handle.write(header.tobytes())
     # Renamed at the end so a reader never sees a half-written map.
@@ -192,19 +216,16 @@ def open_map(
     the column themselves rather than serving an empty matrix.
     """
     path = sidecar_path(db_path, column)
-    expected = _catalogue_shape(conn)
-    if not expected[0]:
+    version = vectors_version(conn)
+    if version is None:
         return None
-
-    if not _matches(path, expected):
-        if not rebuild:
+    header = _header(path, version)
+    if header is None:
+        if not rebuild or build(conn, db_path, column) is None:
             return None
-        if build(conn, db_path, column) is None:
+        header = _header(path, vectors_version(conn))
+        if header is None:
             return None
-        if not _matches(path, expected):
-            return None
-
-    header = np.fromfile(path, dtype=_HEADER_DTYPE, count=1)[0]
     mapped = np.memmap(
         path,
         dtype=np.float32,
@@ -216,27 +237,33 @@ def open_map(
     return mapped
 
 
-def _matches(path: Path, expected: tuple[int, int, int]) -> bool:
-    """Whether the file on disk still describes this catalogue.
+def mapped_ids(db_path: Path, column: str) -> np.ndarray:
+    """The catalogue id of each row of a sidecar, in its order (mapped, not read)."""
+    path = sidecar_path(db_path, column)
+    header = np.fromfile(path, dtype=_HEADER_DTYPE, count=1)[0]
+    count, width = int(header["count"]), int(header["width"])
+    return np.memmap(
+        path, dtype=_ID_DTYPE, mode="r", offset=_HEADER_DTYPE.itemsize + count * width * 4, shape=(count,)
+    )
 
-    Count with first and last id, not a checksum of every id: the point is to
-    catch a sidecar left behind by an earlier catalogue without reading 400 MB
-    of ids to do it. A mismatch costs a rebuild, never a wrong answer, because
-    the file is derived data.
+
+def _header(path: Path, version: int | None) -> np.void | None:
+    """The file's header when it describes this version of the catalogue, else None.
+
+    A mismatch costs a rebuild, never a wrong answer, because the file is
+    derived data.
     """
-    if not path.is_file():
-        return False
+    if version is None or not path.is_file():
+        return None
     try:
         header = np.fromfile(path, dtype=_HEADER_DTYPE, count=1)
     except (OSError, ValueError):
-        return False
+        return None
     if not len(header) or bytes(header[0]["magic"]) != _MAGIC:
-        return False
-    count, first_id, last_id = expected
+        return None
     stored = header[0]
-    if int(stored["count"]) != count:
-        return False
-    if int(stored["first_id"]) != first_id or int(stored["last_id"]) != last_id:
-        return False
+    if int(stored["version"]) != version:
+        return None
+    count, width = int(stored["count"]), int(stored["width"])
     body = path.stat().st_size - _HEADER_DTYPE.itemsize
-    return body == count * int(stored["width"]) * 4
+    return stored if body == count * (width * 4 + _ID_DTYPE.itemsize) else None
