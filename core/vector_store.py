@@ -13,16 +13,10 @@ class VectorStore:
 
     def __init__(self, db_path: Path):
         self.db_path = db_path
-        self.image_index, self.desc_index = self._load_faiss_indices()
+        # Image and description search read the catalogue's mapped matrices
+        # (IrisEngine._full_scores). Loading the *_image/_desc.faiss files here
+        # held a second, private copy of every vector for the same exact scan.
         self.audio_index = None
-
-    def _load_faiss_indices(self) -> tuple[Any | None, Any | None]:
-        prefix = self.db_path.with_suffix("")
-        image_path = prefix.with_name(f"{prefix.name}_image.faiss")
-        desc_path = prefix.with_name(f"{prefix.name}_desc.faiss")
-        image_index = faiss.read_index(str(image_path)) if image_path.exists() else None
-        desc_index = faiss.read_index(str(desc_path)) if desc_path.exists() else None
-        return image_index, desc_index
 
     def build_audio_index(self, records: Sequence[Any]) -> tuple[np.ndarray | None, list[int]]:
         """Build in-memory audio FAISS index from CLAP embeddings stored in records."""

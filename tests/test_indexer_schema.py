@@ -120,6 +120,52 @@ def _register_library(conn: sqlite3.Connection, root: str) -> None:
     conn.commit()
 
 
+def test_file_ext_matches_splitext_and_follows_renames(tmp_path):
+    db = tmp_path / "ext.db"
+    init_db(db)
+    names = ["IMG_0001.JPG", "clip.final.MP4", "song.mp3", "noext", "archive.", "a.b.c.Webp"]
+    with sqlite3.connect(db) as conn:
+        conn.executemany("INSERT INTO memes (arquivo) VALUES (?)", [(n,) for n in names])
+        got = dict(conn.execute("SELECT arquivo, file_ext FROM memes"))
+        assert got == {n: os.path.splitext(n)[1].lower() for n in names}
+        conn.execute("UPDATE memes SET arquivo = 'IMG_0001.png' WHERE arquivo = 'IMG_0001.JPG'")
+        assert conn.execute(
+            "SELECT file_ext FROM memes WHERE arquivo = 'IMG_0001.png'"
+        ).fetchone() == (".png",)
+
+
+def test_file_ext_is_added_to_an_older_db_once(tmp_path):
+    db = tmp_path / "old.db"
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP INDEX idx_memes_ext_id")
+        conn.execute("ALTER TABLE memes DROP COLUMN file_ext")
+        conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0001.gif')")
+    init_db(db)
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT file_ext FROM memes").fetchone() == (".gif",)
+
+
+@pytest.mark.parametrize(
+    ("order", "index"),
+    [
+        ("file_mtime DESC, id DESC", "idx_memes_mtime_id"),
+        ("file_size, id", "idx_memes_size_id"),
+        ("arquivo COLLATE NOCASE, id", "idx_memes_name_id"),
+        ("file_ext DESC, id DESC", "idx_memes_ext_id"),
+    ],
+)
+def test_gallery_orders_read_a_page_from_an_index(tmp_path, order, index):
+    db = tmp_path / "plan.db"
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        plan = " ".join(
+            row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN SELECT id FROM memes ORDER BY {order} LIMIT 50")
+        )
+    assert index in plan and "TEMP B-TREE" not in plan
+
+
 def test_heal_relinks_missing_library_root(tmp_path):
     # A moved project leaves media_libraries.root_path pointing at a dead absolute path;
     # heal must re-point it to the local data/library/<name> so media resolves again.

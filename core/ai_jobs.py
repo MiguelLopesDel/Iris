@@ -23,9 +23,7 @@ import base64
 import binascii
 import io
 import math
-import os
 import sqlite3
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -561,53 +559,16 @@ def store_faces_result(
 
 
 def rebuild_vector_indices(db_path: Path) -> None:
-    """Rewrite the image/description FAISS files from the catalogue.
+    """Bring the search index up to date after vectors were stored.
 
-    Search uses these files only when they hold one row per item, so filling
-    in embeddings of existing items (same count) would leave an index that
-    still answers with the old placeholders. Items still without a vector get
-    a zero row, which scores nothing, so the row count stays aligned. Each
-    file is written beside the old one and renamed over it.
+    Search reads the vector sidecars, whose version changes with every vector
+    written (see core/indexer_db.ensure_vector_version), so a stale one is
+    rebuilt here rather than at the next start. FAISS files are no longer
+    written.
     """
-    import faiss
+    from core import vector_sidecar
 
-    conn = sqlite3.connect(db_path)
-    try:
-        rows = conn.execute("SELECT embedding, desc_embedding FROM memes ORDER BY id").fetchall()
-    finally:
-        conn.close()
-    widths = [len(r[0]) // 4 for r in rows if r[0]]
-    prefix = db_path.with_suffix("")
-    if not widths:
-        # No vectors left (all forgotten): an old index must not keep answering.
-        for suffix in ("image", "desc"):
-            prefix.with_name(f"{prefix.name}_{suffix}.faiss").unlink(missing_ok=True)
-        return
-    dim = max(set(widths), key=widths.count)
-
-    def matrix(column: int) -> np.ndarray:
-        out = np.zeros((len(rows), dim), dtype=np.float32)
-        for i, row in enumerate(rows):
-            blob = row[column]
-            if blob and len(blob) == dim * 4:
-                out[i] = np.frombuffer(blob, dtype=np.float32)
-        return out
-
-    for column, suffix in ((0, "image"), (1, "desc")):
-        data = matrix(column)
-        norms = np.linalg.norm(data, axis=1, keepdims=True)
-        data = data / np.maximum(norms, 1e-12)
-        index = faiss.IndexFlatIP(dim)
-        index.add(data)
-        target = prefix.with_name(f"{prefix.name}_{suffix}.faiss")
-        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-        os.close(fd)
-        try:
-            faiss.write_index(index, temporary)
-            os.replace(temporary, target)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+    vector_sidecar.refresh(db_path)
 
 
 # Columns the AI fills; forgetting a library's AI data empties them.

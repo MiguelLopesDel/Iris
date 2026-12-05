@@ -14,7 +14,9 @@ The engine itself can read the scalar columns directly on hot paths.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, overload
 
@@ -23,26 +25,159 @@ import numpy as np
 from core.record_text import TEXT_COLUMNS, TextStore
 from core.search_types import IndexRecord
 
+_UNRESOLVED = object()
+
+
+class LazyPaths(Sequence[str | None]):
+    """Each item's file path, worked out the first time it is asked for.
+
+    Finding a file means testing where it may live (library, media folder,
+    original path), a stat each. Done for every item at start, that was most
+    of the time the server took to open a catalogue; a request needs only the
+    paths of the items it shows. A path once found is kept until the
+    catalogue reloads.
+    """
+
+    def __init__(self, count: int, resolve: Callable[[int], str | None]) -> None:
+        self._resolve = resolve
+        self._values: list[Any] = [_UNRESOLVED] * count
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    @overload
+    def __getitem__(self, index: int) -> str | None: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[str | None]: ...
+
+    def __getitem__(self, index: int | slice) -> str | None | list[str | None]:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self._values)
+        value = self._values[index]
+        if value is _UNRESOLVED:
+            value = self._values[index] = self._resolve(index)
+        return value
+
+
+# Columns a request needs only for the items it shows. Kept in memory for every
+# item they were most of the catalogue: 560 of 630 MB for a million items, three
+# spellings of each path and four hashes. They are read by id instead.
+COLD_COLUMNS = (
+    "caminho", "relative_path", "storage_path", "source_path",
+    "content_hash", "perceptual_hash", "thumb_hash", "audio_fingerprint",
+)
+# Read as "" when empty, like the columns they replace; the others keep None.
+COLD_AS_TEXT = frozenset({"caminho", "content_hash", "perceptual_hash", "thumb_hash", "audio_fingerprint"})
+# A run of consecutive positions (a loop over the catalogue) reads this many
+# rows per statement; a lone item (a gallery page, a detail) reads one.
+_READ_AHEAD = 512
+_COLD_CACHE = 16384
+
+
+class ColdStore:
+    """The :data:`COLD_COLUMNS` of each item, read from SQLite by id when asked for."""
+
+    def __init__(self, db, present: Sequence[str], db_ids: np.ndarray) -> None:
+        self._db = db
+        self._present = tuple(name for name in COLD_COLUMNS if name in present)
+        self._ids = db_ids
+        self._cache: OrderedDict[int, tuple[Any, ...]] = OrderedDict()
+        self._last = -2
+        self._lock = threading.Lock()
+        self._empty = tuple("" if name in COLD_AS_TEXT else None for name in COLD_COLUMNS)
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    def view(self, name: str) -> ColdView:
+        return ColdView(self, COLD_COLUMNS.index(name))
+
+    def row(self, index: int) -> tuple[Any, ...]:
+        db_id = int(self._ids[index])
+        with self._lock:
+            cached = self._cache.get(db_id)
+            sequential = index == self._last + 1
+            self._last = index
+            if cached is not None:
+                self._cache.move_to_end(db_id)
+                return cached
+        stop = min(index + _READ_AHEAD, len(self._ids)) if sequential else index + 1
+        self._read([int(db_id) for db_id in self._ids[index:stop]])
+        with self._lock:
+            return self._cache.get(db_id, self._empty)
+
+    def _read(self, db_ids: list[int]) -> None:
+        rows: list[Any] = []
+        if self._present:
+            marks = ",".join("?" * len(db_ids))
+            sql = f"SELECT id, {', '.join(self._present)} FROM memes WHERE id IN ({marks})"  # noqa: S608
+            try:
+                rows = self._db.get_connection().execute(sql, db_ids).fetchall()
+            except Exception:
+                rows = []  # an unreadable row shows as empty rather than failing the page
+        found: dict[int, tuple[Any, ...]] = {}
+        for row in rows:
+            by_name = dict(zip(self._present, row[1:], strict=True))
+            found[int(row[0])] = tuple(
+                (by_name.get(name) or "") if name in COLD_AS_TEXT else by_name.get(name)
+                for name in COLD_COLUMNS
+            )
+        with self._lock:
+            for db_id in db_ids:
+                self._cache[db_id] = found.get(db_id, self._empty)
+                self._cache.move_to_end(db_id)
+            while len(self._cache) > max(_COLD_CACHE, len(db_ids)):
+                self._cache.popitem(last=False)
+
+
+class ColdView(Sequence[Any]):
+    """One cold column, indexed by catalogue position like the resident ones."""
+
+    def __init__(self, store: ColdStore, position: int) -> None:
+        self._store = store
+        self._position = position
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    @overload
+    def __getitem__(self, index: int) -> Any: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[Any]: ...
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError("record index out of range")
+        return self._store.row(index)[self._position]
+
 
 @dataclass(frozen=True, slots=True)
 class RecordColumns:
     """Aligned scalar columns for one searchable record per position."""
 
     arquivo: tuple[str, ...]
-    caminho: tuple[str, ...]
-    resolved_path: tuple[str | None, ...]
-    relative_path: tuple[str | None, ...]
-    content_hash: tuple[str, ...]
+    caminho: Sequence[str]
+    resolved_path: Sequence[str | None]
+    relative_path: Sequence[str | None]
+    content_hash: Sequence[str]
     file_size: np.ndarray
     file_mtime: np.ndarray
     library_id: np.ndarray
-    storage_path: tuple[str | None, ...]
-    source_path: tuple[str | None, ...]
+    storage_path: Sequence[str | None]
+    source_path: Sequence[str | None]
     db_id: np.ndarray
-    audio_fingerprint: tuple[str, ...]
+    audio_fingerprint: Sequence[str]
     audio_embedding: tuple[np.ndarray | None, ...]
-    perceptual_hash: tuple[str, ...]
-    thumb_hash: tuple[str, ...]
+    perceptual_hash: Sequence[str]
+    thumb_hash: Sequence[str]
     eager_text: tuple[tuple[str, ...] | None, ...]
     image_present: np.ndarray | None = None
 

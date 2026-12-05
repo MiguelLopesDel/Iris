@@ -40,6 +40,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     rebuild_memes_if_legacy_unique(conn)
     migrate_schema(conn)
     ensure_memes_indexes(conn)
+    ensure_vector_version(conn)
     heal_library_roots(conn, db_path.parent / "library")
     repair_device_upload_dates_once(conn)
     repair_metadata_capture_dates_once(conn)
@@ -192,6 +193,16 @@ _MEMES_COLUMNS: list[tuple[str, str]] = [
 _MEMES_FK = "FOREIGN KEY (library_id) REFERENCES media_libraries(id) ON DELETE SET NULL"
 
 
+# The lower-cased extension with its dot, as os.path.splitext gives it, computed
+# by SQLite from `arquivo`: everything after the last dot. It is a virtual
+# generated column, so an insert or a rename can never leave it stale, and it
+# is indexed for the type filter, the albums by extension and the sort by type.
+FILE_EXT_SQL = (
+    "CASE WHEN instr(arquivo, '.') = 0 THEN '' ELSE '.' || lower(substr(arquivo,"
+    " length(rtrim(arquivo, replace(arquivo, '.', ''))) + 1)) END"
+)
+
+
 def _memes_create_sql(table: str) -> str:
     cols = ",\n            ".join(f"{name} {decl}" for name, decl in _MEMES_COLUMNS)
     return (
@@ -233,6 +244,11 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
     for name, decl in _MEMES_COLUMNS:
         if name not in existing:
             conn.execute(f"ALTER TABLE memes ADD COLUMN {name} {decl}")
+    # Generated columns only show up in table_xinfo.
+    if "file_ext" not in {row[1] for row in conn.execute("PRAGMA table_xinfo(memes)")}:
+        conn.execute(
+            f"ALTER TABLE memes ADD COLUMN file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL"
+        )
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS media_libraries (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, root_path TEXT, created_at TEXT)"
@@ -256,10 +272,49 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
     # which without these indexes meant reading the whole table for every photo.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_caminho ON memes(caminho)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_storage_path ON memes(storage_path)")
+    # The gallery reads one page at a time in SQL: each order it offers pairs
+    # its column with the id, so a page is a range scan, ties included.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_mtime_id ON memes(file_mtime, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_size_id ON memes(file_size, id)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
     # Concepts: get_references(concept_id) needs concept_id indexed
     conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_references_concept_id ON concept_references(concept_id)")
+
+
+# What changes a catalogue's vectors: a row arriving or leaving with one, or
+# one being written over (a model switch, a remote AI job, a description
+# backfill). Rows without vectors, and edits of other columns, leave it alone,
+# so an upload of a file not yet indexed does not rebuild the sidecars.
+_VECTOR_TRIGGERS = {
+    "insert": "AFTER INSERT ON memes WHEN NEW.embedding IS NOT NULL OR NEW.desc_embedding IS NOT NULL",
+    "delete": "AFTER DELETE ON memes WHEN OLD.embedding IS NOT NULL OR OLD.desc_embedding IS NOT NULL",
+    "update": (
+        "AFTER UPDATE OF embedding, desc_embedding ON memes"
+        " WHEN OLD.embedding IS NOT NEW.embedding OR OLD.desc_embedding IS NOT NEW.desc_embedding"
+    ),
+}
+
+
+def ensure_vector_version(conn: sqlite3.Connection) -> None:
+    """Keep a version of the catalogue's vectors that the sidecars are checked against.
+
+    A random number rather than a counter: restoring a backup brings back an
+    older value, and a counter would then reach again, with other vectors, a
+    number a sidecar on disk was written for. Checking it is one row read,
+    where comparing counts and ids was a scan of the whole table at every start.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+    conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('vectors', random())")
+    for name, event in _VECTOR_TRIGGERS.items():
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS memes_vectors_{name} {event}"
+            " BEGIN UPDATE catalog_state SET value = random() WHERE key = 'vectors'; END"
+        )
 
 
 def now_iso() -> str:
