@@ -561,3 +561,60 @@ def test_an_update_shows_on_every_tab_and_the_page_reloads_into_the_new_version(
         sync_api.expect(page.locator("#update-progress-bar")).to_have_count(0)
         assert phase["applies"] == 1
         browser.close()
+
+
+def _found(indices: list[int]) -> str:
+    results = [
+        {"index": i, "id": i, "arquivo": f"IMG_{i:04}.jpg", "thumbnail_url": "", "media_type": "image",
+         "score": 0.9}
+        for i in indices
+    ]
+    return json.dumps({"source_index": 1, "total": len(results), "results": results})
+
+
+def _start_similar(page, index: int) -> None:
+    # Started, not awaited: an answer held back would keep evaluate waiting.
+    page.evaluate(f"() => {{ import('/static/gallery.js?v=63').then((m) => m.runGallerySimilar({index})); }}")
+
+
+def test_similar_items_come_quickly_and_the_exact_answer_only_moves_what_is_below_the_screen(server) -> None:
+    base, _media = server
+    first = list(range(100, 160))
+    exact = [500, *reversed(first)]
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+        held: list = []
+
+        def answer(route) -> None:
+            url = route.request.url
+            if "/similar/7" in url and "stage=first" not in url:
+                held.append(route)  # the first search's exact answer comes last
+            elif "stage=first" in url:
+                route.fulfill(content_type="application/json", body=_found(first if "/similar/1" in url else [7, 8]))
+            else:
+                route.fulfill(content_type="application/json", body=_found(exact))
+
+        page.route("**/api/search/similar/**", answer)
+        _start_similar(page, 1)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 61")
+        shown = page.evaluate("""() => [...document.querySelectorAll('#gallery-grid .media-card')]
+            .map((card) => [Number(card.dataset.index), card.getBoundingClientRect().top < window.innerHeight])""")
+        in_view = [index for index, visible in shown if visible]
+        assert 0 < len(in_view) < len(first)
+        # What was in view stays in place, in the order first shown...
+        assert [index for index, _ in shown][: len(in_view)] == first[: len(in_view)]
+        # ...and below it the exact order, without repeating anything.
+        below = [index for index, _ in shown][len(in_view):]
+        assert below == [i for i in exact if i not in in_view]
+
+        # An exact answer that arrives after another search started is dropped.
+        _start_similar(page, 7)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 2")
+        _start_similar(page, 1)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 61")
+        held[0].fulfill(content_type="application/json", body=_found([900]))
+        page.wait_for_timeout(300)
+        assert page.locator('#gallery-grid .media-card[data-index="900"]').count() == 0
+        browser.close()

@@ -225,3 +225,58 @@ def test_a_missing_or_stale_summary_is_not_used_and_is_written_again(tmp_path):
     assert path.exists()
     assert engine.image_matrix.summary is not None and engine.desc_matrix.summary is not None
     _check_engine(engine, np.random.default_rng(6))
+
+
+def _assert_rows_in_their_nearest_region(db: Path) -> None:
+    conn = sqlite3.connect(db)
+    for column in ("embedding", "desc_embedding"):
+        summary = vector_sidecar.open_set(conn, db).columns[column].summary
+        assert summary is not None and summary.centres is not None and len(summary.centres) > 1
+        region = np.asarray(summary.region)
+        alive = np.isfinite(np.asarray(summary.bound))
+        np.testing.assert_array_equal(region[~alive], -1)
+        expected = vector_sidecar._assign(np.asarray(summary.codes), summary.scale, summary.centres)
+        np.testing.assert_array_equal(region[alive], expected[alive])
+    conn.close()
+
+
+def test_every_row_sits_in_its_nearest_region_after_a_build_and_after_changes(tmp_path):
+    db = _catalogue(tmp_path)
+    engine = _engine(tmp_path, db)
+    _assert_rows_in_their_nearest_region(db)
+
+    conn = init_db(db)
+    rng = np.random.default_rng(7)
+    for item_id in range(50, 80):
+        media_vectors.store(conn, item_id, {"embedding": _clustered(rng, 1)[0].tobytes()})
+    conn.execute("DELETE FROM memes WHERE id BETWEEN 90 AND 95")
+    conn.commit()
+    conn.close()
+    assert engine.catch_up()
+    _assert_rows_in_their_nearest_region(db)
+
+
+def test_a_first_answer_reads_only_the_nearest_regions(tmp_path, monkeypatch):
+    monkeypatch.setattr(record_catalog, "_DIRECT_ROWS", 0)
+    engine = _engine(tmp_path, _catalogue(tmp_path))
+    matrix = engine.image_matrix
+    rng = np.random.default_rng(8)
+    rows_of = matrix._row_positions()
+    for _ in range(10):
+        query = _unit(rng.standard_normal(WIDTH).astype(np.float32))
+        region_rows = matrix.summary.nearest_regions(query, 0.2)
+        assert 0 < len(region_rows) < len(matrix)
+        got = matrix.nearest_first(query, 25, share=0.2)
+        assert set(got.tolist()) <= set(rows_of[region_rows].tolist())
+        mask = rng.random(len(matrix)) < 0.5
+        assert mask[matrix.nearest_first(query, 25, mask, share=0.2)].all()
+
+
+def test_a_first_answer_over_every_region_is_the_exact_one(tmp_path, monkeypatch):
+    """Read whole, the approximate ranking puts each item's own vector first."""
+    monkeypatch.setattr(record_catalog, "_DIRECT_ROWS", 0)
+    engine = _engine(tmp_path, _catalogue(tmp_path))
+    matrix = engine.image_matrix
+    for position in (1, 5, 200, 777):
+        query = _unit(np.asarray(matrix[position], dtype=np.float32))
+        assert matrix.nearest_first(query, 1, share=1.0)[0] == matrix.nearest(query, 1)[0] == position

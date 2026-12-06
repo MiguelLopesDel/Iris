@@ -237,6 +237,8 @@
   "persons.unnamed": "Unnamed",
   "gallery.finding_similar": "Finding similar items…",
   "gallery.loading_random": "Loading random items…",
+  "gallery.similar_count.one": "{count} similar item",
+  "gallery.similar_count.other": "{count} similar items",
   "gallery.random_count.one": "{count} random",
   "gallery.random_count.other": "{count} random",
   "gallery.random": "Random exploration",

@@ -7,9 +7,9 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from fastapi import (
@@ -347,10 +347,13 @@ async def search_similar(
     text_bonus: float = Query(1.0),
     lexical_weight: float = Query(0.25),
     media_type: str = Query("all"),
+    # "first": a quick answer from the regions of the vector summary nearest
+    # the item, for a screen to show while the exact one ("full") is asked.
+    stage: Literal["first", "full"] = Query("full"),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
-    with trace("api.search.similar"):
+    with trace(f"api.search.similar.{stage}"):
         options = ops.options_from_params(
             top_k=top_k,
             threshold=threshold,
@@ -359,6 +362,7 @@ async def search_similar(
             lexical_weight=lexical_weight,
             media_type=media_type,
         )
+        options = replace(options, first_stage=stage == "first")
         results = await _run_search(ops, backend.search_similar, idx, options)
         return {
             "source_index": idx,
