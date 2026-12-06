@@ -81,6 +81,33 @@ _TRIGGERS = {
         "UPDATE catalog_state SET value = value + 1 WHERE key = 'faces';",
     ),
 }
+# How many items there are and how many carry an image vector, kept by the
+# same writes: the AI settings show both on every visit, and counting them read
+# every item and the vector row behind it (seconds at a million items).
+_COUNT = "UPDATE catalog_state SET value = value %s WHERE key = '%s';"
+_HAS_VECTOR = "COALESCE(length(%s.embedding), 0) > 0"
+_COUNT_TRIGGERS = {
+    "count_items_insert": ("AFTER INSERT ON memes", _COUNT % ("+ 1", "items")),
+    "count_items_delete": ("AFTER DELETE ON memes", _COUNT % ("- 1", "items")),
+    "count_vectors_insert": (
+        f"AFTER INSERT ON media_vectors WHEN {_HAS_VECTOR % 'NEW'}", _COUNT % ("+ 1", "with_vector")
+    ),
+    "count_vectors_delete": (
+        f"AFTER DELETE ON media_vectors WHEN {_HAS_VECTOR % 'OLD'}", _COUNT % ("- 1", "with_vector")
+    ),
+    "count_vectors_update": (
+        "AFTER UPDATE OF embedding ON media_vectors",
+        _COUNT % (f"+ ({_HAS_VECTOR % 'NEW'}) - ({_HAS_VECTOR % 'OLD'})", "with_vector"),
+    ),
+}
+# Counted once, when the counters are created; the triggers keep them after.
+_COUNT_START = {
+    "items": "SELECT COUNT(*) FROM memes",
+    "with_vector": (
+        "SELECT COUNT(*) FROM media_vectors v JOIN memes m ON m.id = v.media_id"
+        f" WHERE {_HAS_VECTOR % 'v'}"
+    ),
+}
 # What the previous scheme left: one random version of all the vectors, which
 # said that something changed and never what.
 _RETIRED_TRIGGERS = (
@@ -118,6 +145,34 @@ def ensure(conn: sqlite3.Connection) -> None:
         if name.startswith("faces_") and "faces" not in tables:
             continue
         conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {body} END")
+    # Triggers first: a write between them and the first count lands in the
+    # count, and one after it in the triggers, so none is lost or doubled.
+    for name, (event, body) in _COUNT_TRIGGERS.items():
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {body} END")
+    for key, count in _COUNT_START.items():
+        conn.execute(
+            f"INSERT OR IGNORE INTO catalog_state (key, value) SELECT ?, ({count})"  # noqa: S608
+            " WHERE NOT EXISTS (SELECT 1 FROM catalog_state WHERE key = ?)",
+            (key, key),
+        )
+
+
+def item_counts(conn: sqlite3.Connection) -> tuple[int, int] | None:
+    """(items, items with an image vector), or None when the catalogue does not count them."""
+    try:
+        triggers = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'count_%'"
+            )
+        }
+        values = dict(conn.execute(
+            "SELECT key, value FROM catalog_state WHERE key IN ('items', 'with_vector')"
+        ).fetchall())
+    except sqlite3.OperationalError:
+        return None
+    if not set(_COUNT_TRIGGERS) <= triggers or len(values) != 2:
+        return None
+    return int(values["items"]), int(values["with_vector"])
 
 
 def current(conn: sqlite3.Connection, key: str = "seq") -> int | None:

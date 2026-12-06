@@ -229,3 +229,31 @@ def test_forgetting_erases_what_ai_derived_and_keeps_the_photos(server, tmp_path
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*), SUM(texto_extraido != '') FROM memes").fetchone() == (2, 0)
     assert _processed(data, 0) == 0
+
+
+def test_the_counts_on_the_ai_screens_come_from_the_kept_counters(tmp_path, monkeypatch):
+    from core import media_vectors
+    from core.indexer_db import init_db
+    from routers import ai_settings
+
+    db = tmp_path / "iris.db"
+    conn = init_db(db)
+    for index in range(3):
+        conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"IMG_{index:04}.jpg",))
+    media_vectors.store(conn, 1, {"embedding": np.ones(4, dtype=np.float32).tobytes()})
+    conn.commit()
+    conn.close()
+
+    statements: list[str] = []
+    connect = sqlite3.connect
+
+    def traced(*args, **kwargs):
+        opened = connect(*args, **kwargs)
+        opened.set_trace_callback(statements.append)
+        return opened
+
+    monkeypatch.setattr(ai_settings.sqlite3, "connect", traced)
+    counts = ai_settings._library_counts(SimpleNamespace(db_path=db, model_name="clip-ViT-L-14"))
+    assert (counts["items"], counts["without_ai"]) == (3, 2)
+    # Counting them would read every item and the vector row behind it.
+    assert not [s for s in statements if "media_vectors" in s or "FROM memes" in s]
