@@ -242,6 +242,9 @@ function updateBrowseInfo() {
 
 // Records currently rendered in the grid — the detail modal navigates this list.
 let currentRecords = [];
+// Bumped by every search and by leaving one: an answer that arrives after
+// that belongs to nothing on screen.
+let searchRun = 0;
 
 function getCurrentRecords() {
   return currentRecords;
@@ -509,18 +512,54 @@ export async function runGalleryPerson(personId) {
 
 // Renders a similar / random query into the gallery grid. Sets searchActive
 // synchronously so a concurrent switchTab → initGallery won't trigger a page load.
+// Two answers: a quick one from the regions of the library nearest the item,
+// then the exact one, which only reorders what is below the screen -- the
+// items already in view never move.
 export async function runGallerySimilar(index) {
   enterSearchMode();
+  const run = searchRun;
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_similar')}</p>`;
+  const options = gallerySearchOptions();
   try {
-    const data = await searchSimilar(index, gallerySearchOptions());
-    document.getElementById('gallery-page-info').textContent = `${data.total} similares`;
-    setGalleryContext(`${t('duplicates.similar')} · ${tn('common.items', data.total)}`);
-    renderGrid(data.results);
+    const first = await searchSimilar(index, { ...options, stage: 'first' });
+    if (run !== searchRun) return;
+    renderGrid(first.results);
+    showSimilarCount();
+    const exact = await searchSimilar(index, options);
+    if (run !== searchRun) return;
+    mergeBelowScreen(exact.results);
+    showSimilarCount();
   } catch (error) {
+    if (run !== searchRun) return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
+}
+
+function showSimilarCount() {
+  const total = currentRecords.length;
+  document.getElementById('gallery-page-info').textContent = tn('gallery.similar_count', total);
+  setGalleryContext(`${t('duplicates.similar')} · ${tn('common.items', total)}`);
+}
+
+// Keeps the cards whose top is on screen (or above it) where they are and
+// lays out ``results`` after them, without repeating any.
+function mergeBelowScreen(results) {
+  const grid = document.getElementById('gallery-grid');
+  const cards = [...grid.querySelectorAll('.media-card')];
+  if (!cards.length || grid.offsetParent === null) {
+    renderGrid(results);  // nothing in view to keep
+    return;
+  }
+  let kept = 0;
+  while (kept < cards.length && cards[kept].getBoundingClientRect().top < window.innerHeight) kept++;
+  const shown = currentRecords.slice(0, kept);
+  const seen = new Set(shown.map((record) => record.index));
+  const rest = (results || []).filter((record) => !seen.has(record.index));
+  for (const card of cards.slice(kept)) card.remove();
+  currentRecords = shown.concat(rest);
+  grid.insertAdjacentHTML('beforeend', rest.map(renderCard).join(''));
+  observeLazyImages(grid);
 }
 
 export async function runGalleryRandom(n = 50) {
@@ -572,6 +611,7 @@ function setBrowseControlsDisabled(disabled) {
 }
 
 function enterSearchMode() {
+  searchRun++;
   searchActive = true;
   setPersonView(null);
   browseToken++;  // a batch still in flight belongs to the listing, not the results
@@ -603,6 +643,7 @@ function setPersonView(person) {
 }
 
 function resetGallerySearchState() {
+  searchRun++;
   searchActive = false;
   document.getElementById('gallery-search').value = '';
   document.getElementById('gallery-image-search').value = '';
