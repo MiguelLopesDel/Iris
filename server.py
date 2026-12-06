@@ -884,16 +884,27 @@ async def lifespan(app: FastAPI):
             startup_delay=float(os.environ.get("IRIS_UPDATE_STARTUP_DELAY", "60"))
         )
         if os.environ.get("IRIS_THUMBNAIL_WARMUP", "1").lower() not in {"0", "false", "no"}:
-            from core.thumbnail_warmer import Library, ThumbnailWarmer
+            from core.search_engine import stored_path_resolver
+            from core.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
 
             registry = app.state.backend_registry
+
+            def _warmup_records(registry, account):
+                cached = registry.records_of(account.id)
+                if cached is not None:
+                    return cached
+                # Read a page at a time rather than loading the account's catalogue.
+                init_db(account.db_path).close()
+                return StoredOriginals(
+                    account.db_path, stored_path_resolver(account.db_path, account.media_root)
+                )
 
             def warmup_libraries():
                 for account in list_users(app.state.users_db_path):
                     yield Library(
                         str(account.id),
                         account.db_path.parent / "thumbnails",
-                        lambda account_id=account.id: registry.records_of(account_id),
+                        lambda account=account: _warmup_records(registry, account),
                     )
 
             app.state.thumbnail_warmer = ThumbnailWarmer(

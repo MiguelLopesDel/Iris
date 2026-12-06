@@ -122,3 +122,47 @@ def test_an_original_without_a_thumbnail_is_read_once_not_on_every_restart(tmp_p
     # The key follows the content: an edited file gets another chance.
     restart(key=lambda path: _key(path + " edited"))
     assert len(read) == 2
+
+
+def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path: Path) -> None:
+    from core.indexer_db import init_db
+    from core.search_engine import stored_path_resolver
+    from core.thumbnail_warmer import StoredOriginals
+
+    db = tmp_path / "iris.db"
+    media = tmp_path / "media"
+    library_root = tmp_path / "library"
+    conn = init_db(db)
+    conn.execute("INSERT INTO media_libraries (id, name, root_path) VALUES (7, 'lib', ?)", (str(library_root),))
+    rows = [
+        ("old.jpg", 100.0, None, None),
+        ("new.jpg", 300.0, None, None),
+        ("tie-a.jpg", 200.0, None, None),
+        ("tie-b.jpg", 200.0, None, None),
+        ("undated-1.jpg", None, None, None),
+        ("stored.jpg", 250.0, "2026/stored.jpg", 7),
+        ("undated-2.jpg", None, None, None),
+    ]
+    for name, mtime, storage_path, library_id in rows:
+        conn.execute(
+            "INSERT INTO memes (arquivo, caminho, file_mtime, storage_path, library_id) VALUES (?, ?, ?, ?, ?)",
+            (name, f"/photos/{name}", mtime, storage_path, library_id),
+        )
+    conn.commit()
+    conn.close()
+
+    originals = StoredOriginals(db, stored_path_resolver(db, media), page=2)
+    assert list(originals.newest_first()) == [
+        "/photos/new.jpg",
+        str(library_root.resolve() / "2026/stored.jpg"),
+        "/photos/tie-b.jpg",
+        "/photos/tie-a.jpg",
+        "/photos/old.jpg",
+        "/photos/undated-1.jpg",
+        "/photos/undated-2.jpg",
+    ]
+    made: list[str] = []
+    warmer = ThumbnailWarmer(
+        lambda: [Library("ana", tmp_path / "t", lambda: originals)], _key, _generate(made), pause=0
+    )
+    assert warmer.run_once() == 7

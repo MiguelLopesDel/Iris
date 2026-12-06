@@ -12,13 +12,17 @@ key changes with the file, and a request for the thumbnail still tries.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import math
+import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from core.polite import PressureGate, make_current_thread_polite
 
@@ -31,34 +35,112 @@ class Library:
 
     label: str
     thumb_dir: Path
-    records: Callable[[], Sequence[Any]]  # objects with resolved_path and file_mtime
+    # Objects with resolved_path and file_mtime, a catalogue, or StoredOriginals.
+    records: Callable[[], Any]
+
+
+class StoredOriginals:
+    """An account's originals read from its database, a page at a time.
+
+    For an account whose catalogue is not loaded: loading it whole (its rows,
+    vector maps and views) for a list of paths cost as much memory as the
+    account being browsed. Each page is a short query on the date index, so no
+    read transaction is held open while thumbnails are built.
+    """
+
+    def __init__(self, db_path: Path, resolve: Callable[..., str | None], page: int = 500):
+        self.db_path = Path(db_path)
+        self.resolve = resolve
+        self.page = page
+
+    def newest_first(self) -> Iterator[str | None]:
+        select = "SELECT id, file_mtime, caminho, relative_path, storage_path, library_id FROM memes"
+        # A row-value bound walks the (file_mtime, id) index from where the last
+        # page stopped; the same bound written with OR made SQLite sort the
+        # whole table for every page (seconds each on a large library).
+        dated = (
+            f"{select} WHERE file_mtime IS NOT NULL AND (file_mtime, id) < (?, ?)"
+            " ORDER BY file_mtime DESC, id DESC LIMIT ?"
+        )
+        undated = f"{select} WHERE file_mtime IS NULL AND id > ? ORDER BY id LIMIT ?"
+        after: tuple[float, int] = (math.inf, 0)
+        while rows := self._read(dated, (after[0], after[1], self.page)):
+            yield from self._paths(rows)
+            after = (rows[-1][1], rows[-1][0])
+        last = 0
+        while rows := self._read(undated, (last, self.page)):
+            yield from self._paths(rows)
+            last = rows[-1][0]
+
+    def _read(self, sql: str, args: tuple) -> list[tuple]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(sql, args).fetchall()
+        finally:
+            conn.close()
+
+    def _paths(self, rows: list[tuple]) -> Iterator[str | None]:
+        for _id, _mtime, caminho, relative_path, storage_path, library_id in rows:
+            yield self.resolve(
+                caminho or "", relative_path,
+                storage_path=storage_path, library_id=library_id,
+            )
 
 
 def _no_thumbnail_marker(target: Path) -> Path:
     return target.with_suffix(".none")
 
 
-def missing_thumbnails(
-    records: Iterable[Any], thumb_dir: Path, key: Callable[[str], str]
-) -> list[tuple[str, Path]]:
-    """(source, thumbnail) pairs still to build, newest first; each thumbnail once."""
-    def newest_first(record: Any) -> float:
-        mtime = getattr(record, "file_mtime", None)
-        return -mtime if mtime is not None and not math.isnan(mtime) else math.inf
+def _originals_newest_first(records: Any) -> Iterator[str | None]:
+    """Each record's original, newest first and undated last, one at a time.
 
-    pending: list[tuple[str, Path]] = []
-    seen: set[Path] = set()
-    for record in sorted(records, key=newest_first):
-        source = getattr(record, "resolved_path", None) or ""
+    A catalogue is ordered from its columns and its paths are looked up
+    without being kept: sorting the records themselves built every item's
+    object (vectors included) and kept them all for the length of the sort,
+    hundreds of megabytes for a large library.
+    """
+    if isinstance(records, StoredOriginals):
+        yield from records.newest_first()
+        return
+    columns = getattr(records, "columns", None)
+    if columns is not None and hasattr(columns, "file_mtime"):
+        mtimes = np.asarray(columns.file_mtime, dtype=np.float64)
+        paths = columns.resolved_path
+        path_at = getattr(paths, "peek", paths.__getitem__)
+    else:
+        mtimes = np.array([_mtime(record) for record in records], dtype=np.float64)
+
+        def path_at(position: int) -> str | None:
+            return getattr(records[position], "resolved_path", None)
+
+    newest_first = np.where(np.isnan(mtimes), np.inf, -mtimes)
+    for position in np.argsort(newest_first, kind="stable"):
+        yield path_at(int(position))
+
+
+def _mtime(record: Any) -> float:
+    mtime = getattr(record, "file_mtime", None)
+    return math.nan if mtime is None else float(mtime)
+
+
+def missing_thumbnails(
+    records: Any, thumb_dir: Path, key: Callable[[str], str]
+) -> Iterator[tuple[str, Path]]:
+    """(source, thumbnail) pairs still to build, newest first, found as they are asked for.
+
+    Lazy, so the list of what is missing is never held whole: a library
+    without thumbnails would otherwise keep a path pair per item. A file the
+    catalogue holds twice is offered again only if its thumbnail is still
+    missing when the second copy comes up.
+    """
+    for source in _originals_newest_first(records):
         name = key(source) if source else ""
         if not name:
             continue  # no file to read: the gallery shows it as missing anyway
         target = thumb_dir / f"{name}.jpg"
-        if target in seen or target.exists() or _no_thumbnail_marker(target).exists():
+        if target.exists() or _no_thumbnail_marker(target).exists():
             continue
-        seen.add(target)
-        pending.append((source, target))
-    return pending
+        yield source, target
 
 
 class ThumbnailWarmer:
@@ -86,15 +168,13 @@ class ThumbnailWarmer:
             if self._stop.is_set():
                 break
             pending = missing_thumbnails(library.records(), library.thumb_dir, self._key)
-            if not pending:
+            first = next(pending, None)
+            if first is None:
                 continue
             library.thumb_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            logger.info(
-                "thumbnail_warmup_started",
-                extra={"event": "thumbnail_warmup_started", "item_count": len(pending)},
-            )
+            logger.info("thumbnail_warmup_started", extra={"event": "thumbnail_warmup_started"})
             done = 0
-            for source, target in pending:
+            for source, target in itertools.chain([first], pending):
                 if self._stop.wait(self._pause):
                     break
                 if self._gate is not None:

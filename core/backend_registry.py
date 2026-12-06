@@ -58,6 +58,10 @@ class BackendRegistry:
         # Accounts whose backend is outdated and is (or will be) rebuilt.
         self._stale: set[int] = set()
         self._refreshing: set[int] = set()
+        # Accounts a preload is building now, set when it is done: their
+        # first request waits for it rather than loading a second catalogue
+        # alongside (twice the memory and the work, one copy thrown away).
+        self._preloading: dict[int, threading.Event] = {}
         # Bumped by invalidate(): a background build started before it may
         # miss what the person just did, so it is discarded.
         self._epochs: dict[int, int] = {}
@@ -69,17 +73,24 @@ class BackendRegistry:
         return get_user_by_id(self.users_db_path, user_id)
 
     def get(self, user_id: int) -> SearchBackend:
-        with self._lock:
-            existing = self._backends.pop(user_id, None)
-            if existing is not None:
-                self._backends[user_id] = existing
-                return existing
-            user = self.get_user(user_id)
-            if user is None:
-                raise KeyError(user_id)
-            backend = self._build(user)
-            self._install(user_id, user, backend)
-            return backend
+        while True:
+            with self._lock:
+                existing = self._backends.pop(user_id, None)
+                if existing is not None:
+                    self._backends[user_id] = existing
+                    return existing
+                pending = self._preloading.get(user_id)
+                if pending is None:
+                    user = self.get_user(user_id)
+                    if user is None:
+                        raise KeyError(user_id)
+                    backend = self._build(user)
+                    self._install(user_id, user, backend)
+                    return backend
+            # Outside the lock, so other accounts are served meanwhile. A
+            # preload that failed or was invalidated installs nothing: the
+            # next turn builds here.
+            pending.wait()
 
     def _build(self, user: IrisUser) -> SearchBackend:
         # Bring the library's schema and data repairs up to date before the
@@ -196,45 +207,44 @@ class BackendRegistry:
     def preload(self, user_ids) -> None:
         """Build these accounts' backends ahead of their first request.
 
-        Built outside the lock, like a refresh: a request arriving meanwhile
-        builds its own instead of waiting, and the preloaded one is dropped.
+        Built outside the lock, like a refresh: a request for another account
+        is served meanwhile, and one for this account waits for the build
+        instead of making its own.
         """
         for user_id in list(user_ids)[: self.cache_size]:
             with self._lock:
-                if user_id in self._backends:
+                if user_id in self._backends or user_id in self._preloading:
                     continue
                 epoch = self._epochs.get(user_id, 0)
-            user = self.get_user(user_id)
-            if user is None:
-                continue
+                done = self._preloading[user_id] = threading.Event()
             try:
-                backend = self._build(user)
-            except Exception:
-                logger.exception("preloading the library failed; it is built on first use")
-                continue
-            with self._lock:
-                if self._epochs.get(user_id, 0) == epoch and user_id not in self._backends:
-                    self._install(user_id, user, backend)
+                user = self.get_user(user_id)
+                if user is None:
+                    continue
+                try:
+                    backend = self._build(user)
+                except Exception:
+                    logger.exception("preloading the library failed; it is built on first use")
+                    continue
+                with self._lock:
+                    if self._epochs.get(user_id, 0) == epoch and user_id not in self._backends:
+                        self._install(user_id, user, backend)
+            finally:
+                with self._lock:
+                    self._preloading.pop(user_id, None)
+                done.set()
 
     def records_of(self, user_id: int):
-        """The account's records for background work, without disturbing the cache.
+        """The account's cached catalogue for background work, or None.
 
-        The cached backend when there is one; otherwise a detached one built
-        just for this call (no model), so a busy account is never evicted.
+        Never builds one: loading a whole catalogue for background work cost
+        as much memory as the account being browsed, and evicted it when the
+        cache holds one. Without it the caller reads what it needs from the
+        database.
         """
         with self._lock:
             cached = self._backends.get(user_id)
-        if cached is not None:
-            return cached.get_all_records()
-        user = self.get_user(user_id)
-        if user is None:
-            return []
-        init_db(user.db_path).close()
-        detached = create_backend(
-            db_path=str(user.db_path), media_root=str(user.media_root),
-            model_name=library_model(user.db_path, user.model_name), load_model=False,
-        )
-        return detached.get_all_records()
+        return None if cached is None else cached.get_all_records()
 
     def invalidate(self, user_id: int) -> None:
         with self._lock:

@@ -5,7 +5,7 @@ import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,33 +253,105 @@ class _Rows:
     stamps: np.ndarray
 
     @classmethod
-    def from_blocks(cls, blocks: list[list[tuple]]) -> _Rows:
-        def column(index: int, dtype) -> np.ndarray:
-            parts = [np.asarray(block[index], dtype=dtype) for block in blocks]
-            return np.concatenate(parts) if parts else np.zeros(0, dtype=dtype)
-
-        arquivo = np.empty(sum(len(block[0]) for block in blocks), dtype=object)
-        offset = 0
-        for block in blocks:
-            arquivo[offset : offset + len(block[1])] = block[1]
-            offset += len(block[1])
+    def from_fetched(cls, block: list[tuple]) -> _Rows:
+        """Columns of one ``fetchmany`` block, so its row tuples can go at once."""
+        if not block:
+            return cls.empty()
+        ids, names, sizes, mtimes, libraries, informative, stamps = zip(*block, strict=True)
+        del block
+        arquivo = np.empty(len(names), dtype=object)
+        arquivo[:] = names
         return cls(
-            ids=column(0, np.int64),
+            ids=np.asarray(ids, dtype=np.int64),
             arquivo=arquivo,
-            file_size=column(2, np.int64),
+            file_size=np.asarray(sizes, dtype=np.int64),
             # None becomes NaN in a float array.
             file_mtime=np.asarray(
-                [np.nan if value is None else value for block in blocks for value in block[3]],
-                dtype=np.float64,
+                [np.nan if value is None else value for value in mtimes], dtype=np.float64
             ),
-            library_id=column(4, np.int64),
-            informative=column(5, bool),
-            stamps=column(6, np.int64),
+            library_id=np.asarray(libraries, dtype=np.int64),
+            informative=np.asarray(informative, dtype=bool),
+            stamps=np.asarray(stamps, dtype=np.int64),
         )
 
     @classmethod
+    def concat(cls, parts: list[_Rows]) -> _Rows:
+        if not parts:
+            return cls.empty()
+        if len(parts) == 1:
+            return parts[0]
+        return cls(
+            **{
+                field: np.concatenate([getattr(part, field) for part in parts])
+                for field in cls.__dataclass_fields__
+            }
+        )
+
+    @classmethod
+    def read(cls, cursor, size: int = 20000) -> _Rows:
+        """Every row of an executed cursor, converted block by block.
+
+        Holding all row tuples until the end made the load's peak about twice
+        the catalogue, and left the heap fragmented after they were freed.
+        """
+        parts = []
+        while block := cursor.fetchmany(size):
+            parts.append(cls.from_fetched(block))
+            del block
+        return cls.concat(parts)
+
+    @classmethod
     def empty(cls) -> _Rows:
-        return cls.from_blocks([])
+        return cls(
+            ids=np.zeros(0, dtype=np.int64),
+            arquivo=np.empty(0, dtype=object),
+            file_size=np.zeros(0, dtype=np.int64),
+            file_mtime=np.zeros(0, dtype=np.float64),
+            library_id=np.zeros(0, dtype=np.int64),
+            informative=np.zeros(0, dtype=bool),
+            stamps=np.zeros(0, dtype=np.int64),
+        )
+
+
+def resolve_media_path(
+    library_roots: dict[int, Path],
+    media_root: Path,
+    caminho: str,
+    relative_path: str | None = None,
+    *,
+    storage_path: str | None = None,
+    library_id: int | None = None,
+) -> str | None:
+    """Where an item's file is: the first candidate found on disk, else the first candidate."""
+    candidates: list[Path] = []
+    if storage_path and library_id is not None:
+        library_root = library_roots.get(int(library_id))
+        if library_root:
+            candidates.append(library_root / storage_path)
+    if relative_path:
+        candidates.append(media_root / relative_path)
+    if caminho:
+        path = Path(caminho)
+        candidates.append(path if path.is_absolute() else Path.cwd() / path)
+        candidates.append(media_root / path.name)
+
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return str(candidates[0]) if candidates else None
+
+
+def stored_path_resolver(db_path: Path | str, media_root: Path | str) -> Callable[..., str | None]:
+    """:func:`resolve_media_path` for a library whose catalogue is not loaded."""
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute("SELECT id, root_path FROM media_libraries").fetchall()
+    finally:
+        conn.close()
+    # As DatabaseManager reads them for a loaded catalogue.
+    library_roots = {int(library_id): Path(str(root_path)).resolve() for library_id, root_path in rows}
+    root = Path(media_root)
+    return lambda *args, **kwargs: resolve_media_path(library_roots, root, *args, **kwargs)
 
 
 def _positions_of(sorted_ids: np.ndarray, ids: np.ndarray) -> np.ndarray:
@@ -777,9 +849,7 @@ class IrisEngine:
             cursor = conn.cursor()
             cursor.row_factory = None
             cursor.execute(f"{self._row_sql(columns)} ORDER BY id")
-            blocks = []
-            while block := cursor.fetchmany(20000):
-                blocks.append(list(zip(*block, strict=True)))
+            rows = _Rows.read(cursor)
             # Few items have audio; the partial index finds them.
             audio_by_id = {
                 int(media_id): np.frombuffer(blob, dtype=np.float32).copy()
@@ -791,9 +861,8 @@ class IrisEngine:
         finally:
             conn.execute("COMMIT")
         self._loaded_version = version
-        if not blocks:
+        if not len(rows.ids):
             return []
-        rows = _Rows.from_blocks(blocks)
         audio = np.empty(len(rows.ids), dtype=object)
         if audio_by_id:
             audio[:] = [audio_by_id.get(int(media_id)) for media_id in rows.ids]
@@ -1043,7 +1112,7 @@ class IrisEngine:
         conn.execute("BEGIN")
         try:
             mapped = vector_sidecar.open_set(conn, self.db_path)
-            blocks = []
+            parts = []
             for start in range(0, len(changes.changed), 500):
                 chunk = changes.changed[start : start + 500]
                 marks = ",".join("?" * len(chunk))
@@ -1053,7 +1122,7 @@ class IrisEngine:
                     f"{self._row_sql(columns)} WHERE id IN ({marks}) ORDER BY id", chunk  # noqa: S608
                 ).fetchall()
                 if block:
-                    blocks.append(list(zip(*block, strict=True)))
+                    parts.append(_Rows.from_fetched(block))
             audio_by_id: dict[int, np.ndarray] = {}
             for start in range(0, len(changes.changed), 500):
                 chunk = changes.changed[start : start + 500]
@@ -1067,7 +1136,7 @@ class IrisEngine:
                     audio_by_id[int(media_id)] = np.frombuffer(blob, dtype=np.float32).copy()
         finally:
             conn.execute("COMMIT")
-        fresh = _Rows.from_blocks(blocks) if blocks else _Rows.empty()
+        fresh = _Rows.concat(parts)
         old = current.columns
         old_ids = np.asarray(old.db_id, dtype=np.int64)
         gone = np.setdiff1d(
@@ -1368,22 +1437,10 @@ class IrisEngine:
         storage_path: str | None = None,
         library_id: int | None = None,
     ) -> str | None:
-        candidates: list[Path] = []
-        if storage_path and library_id is not None:
-            library_root = self.library_roots.get(int(library_id))
-            if library_root:
-                candidates.append(library_root / storage_path)
-        if relative_path:
-            candidates.append(self.media_root / relative_path)
-        if caminho:
-            path = Path(caminho)
-            candidates.append(path if path.is_absolute() else Path.cwd() / path)
-            candidates.append(self.media_root / path.name)
-
-        for candidate in candidates:
-            if candidate.exists():
-                return str(candidate)
-        return str(candidates[0]) if candidates else None
+        return resolve_media_path(
+            self.library_roots, self.media_root, caminho, relative_path,
+            storage_path=storage_path, library_id=library_id,
+        )
 
     def _on_image_scale(self, desc_scores: np.ndarray, query_embedding: np.ndarray) -> np.ndarray:
         """Description scores moved onto the image scores' scale for this query.

@@ -79,6 +79,16 @@ class LazyPaths(Sequence[str | None]):
             value = self._values[index] = self._resolve(index)
         return value
 
+    def peek(self, index: int) -> str | None:
+        """The path of one item, found if needed but not kept.
+
+        For a pass over every item (a scan for missing files, the thumbnail
+        warm-up): keeping each path it found held a string per item, more
+        than a hundred megabytes for a million, for paths no request asked for.
+        """
+        value = self._values[index]
+        return self._resolve(index) if value is _UNRESOLVED else value
+
 
 class AlignedVectors:
     """One kind of vector (image or description), one row per catalogue position.
