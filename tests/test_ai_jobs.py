@@ -84,6 +84,41 @@ def test_an_expired_lease_goes_back_to_the_queue(library):
     assert len(ai_jobs.claim(library, "pc-2", 3, now=later)) == 3
 
 
+def _memes_scans(conn, call):
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        result = call()
+    finally:
+        conn.set_trace_callback(None)
+    return result, [sql for sql in statements if "FROM memes m" in sql]
+
+
+def test_an_idle_queue_is_answered_without_reading_the_library(library):
+    leased = ai_jobs.claim(library, "pc-1", 3, now=1000)
+    assert len(leased) == 3
+    # Everything is leased to pc-1: pc-2 finds nothing, once by looking.
+    assert ai_jobs.claim(library, "pc-2", 3, now=1001) == []
+    again, scans = _memes_scans(library, lambda: ai_jobs.claim(library, "pc-2", 3, now=1002))
+    assert again == [] and scans == []
+    count = ai_jobs.pending_count(library)
+    assert _memes_scans(library, lambda: ai_jobs.pending_count(library)) == (count, [])
+
+    # A lease running out gives items back without any write.
+    later = 1000 + ai_jobs.LEASE_SECONDS + 1
+    assert len(ai_jobs.claim(library, "pc-2", 5, now=later)) == 3
+
+    # A new item is a change of the catalogue: it is found at once.
+    assert ai_jobs.claim(library, "pc-3", 3, now=later + 1) == []
+    library.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES ('IMG_0009.jpg', '/m', 2e9, ?)",
+        ("9" * 64,),
+    )
+    library.commit()
+    assert [job.filename for job in ai_jobs.claim(library, "pc-3", 3, now=later + 2)] == ["IMG_0009.jpg"]
+    assert ai_jobs.pending_count(library) == count + 1
+
+
 def test_a_file_that_keeps_failing_stops_being_offered(library):
     for _ in range(ai_jobs.MAX_ATTEMPTS):
         job = ai_jobs.claim(library, "pc-1", 1)[0]

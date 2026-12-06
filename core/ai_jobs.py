@@ -24,6 +24,7 @@ import binascii
 import io
 import math
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +32,7 @@ from typing import Any
 
 import numpy as np
 
-from core import ai_steps, media_vectors, model_migration
+from core import ai_steps, catalog_changes, media_vectors, model_migration
 
 LEASE_SECONDS = 15 * 60
 MAX_ATTEMPTS = 3
@@ -100,6 +101,80 @@ def ensure_table(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_device ON ai_producers(device_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_time ON ai_producers(producer, produced_at)")
+    _ensure_queue_counter(conn)
+
+
+# -- Knowing there is nothing to do without looking at every item -----------
+# Which items are pending is a question about every item of the library (its
+# vectors, its caption, its steps). An idle worker asks it every few seconds,
+# and so does the status it shows; on a library with nothing left to do the
+# answer was a full pass each time. What the answer depends on is counted:
+# the catalogue's changes (core/catalog_changes) and, here, every write to the
+# leases, the steps and the next model's vectors. While those counts stand
+# still, the last answer stands too; an empty claim also until the next lease
+# runs out, which gives an item back without any write.
+_QUEUE_TABLES = ("ai_jobs", "ai_steps", "embedding_next")
+_QUEUE_EVENTS = ("INSERT", "UPDATE", "DELETE")
+_QUEUE_BUMP = "UPDATE catalog_state SET value = value + 1 WHERE key = 'ai_queue';"
+_quiet_lock = threading.Lock()
+_quiet: dict[tuple, tuple[tuple, float, Any]] = {}
+_QUIET_MAX = 256
+
+
+def _ensure_queue_counter(conn: sqlite3.Connection) -> None:
+    started = conn.in_transaction
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+    )
+    if conn.execute("SELECT 1 FROM catalog_state WHERE key = 'ai_queue'").fetchone() is None:
+        conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('ai_queue', 0)")
+    for table in _QUEUE_TABLES:
+        for event in _QUEUE_EVENTS:
+            conn.execute(
+                f"CREATE TRIGGER IF NOT EXISTS ai_queue_count_{table}_{event.lower()}"
+                f" AFTER {event} ON {table} BEGIN {_QUEUE_BUMP} END"
+            )
+    if not started and conn.in_transaction:
+        conn.commit()
+
+
+def _queue_state(conn: sqlite3.Connection) -> tuple | None:
+    """What the pending items depend on, as one comparable value; None when not all of it is counted."""
+    triggers = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'ai_queue_count_%'"
+    ).fetchone()[0]
+    if triggers < len(_QUEUE_TABLES) * len(_QUEUE_EVENTS):
+        return None
+    seq = catalog_changes.current(conn)
+    queue = catalog_changes.current(conn, "ai_queue")
+    if seq is None or queue is None:
+        return None
+    database = next((str(r[2]) for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+    return (database, seq, queue, _faces_allowed(conn))
+
+
+def _remembered(key: tuple, state: tuple | None, now: float) -> tuple[bool, Any]:
+    if state is None:
+        return False, None
+    with _quiet_lock:
+        entry = _quiet.get(key)
+    if entry is not None and entry[0] == state and now < entry[1]:
+        return True, entry[2]
+    return False, None
+
+
+def _remember(key: tuple, state: tuple | None, until: float, value: Any) -> None:
+    if state is None:
+        return
+    with _quiet_lock:
+        _quiet[key] = (state, until, value)
+        while len(_quiet) > _QUIET_MAX:
+            _quiet.pop(next(iter(_quiet)))
+
+
+def _next_lease_end(conn: sqlite3.Connection, now: float) -> float:
+    row = conn.execute("SELECT MIN(lease_expires_at) FROM ai_jobs WHERE lease_expires_at > ?", (now,)).fetchone()
+    return float(row[0]) if row and row[0] is not None else math.inf
 
 
 #: A worker signed in by an administrator: the instance's own processing.
@@ -179,14 +254,22 @@ def pending_count(
 ) -> int:
     """Items waiting for a worker; with ``faces``, also those waiting for face detection alone."""
     ensure_table(conn)
+    key = ("count", target, only, bool(captions), bool(faces))
+    state = _queue_state(conn)
+    known, count = _remembered(key, state, 0.0)
+    if known:
+        return count
     where, params = _pending_where(target, only, captions)
     if faces and not target and only == "" and _faces_allowed(conn):
         where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
-    return conn.execute(
+    count = conn.execute(
         f"""SELECT COUNT(*) FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
             WHERE {where} AND COALESCE(j.attempts, 0) < ?""",
         (*params, MAX_ATTEMPTS),
     ).fetchone()[0]
+    # The count does not depend on time: attempts change only by a write.
+    _remember(key, state, math.inf, count)
+    return count
 
 
 def claim(
@@ -210,6 +293,10 @@ def claim(
     now = time.time() if now is None else now
     limit = max(1, min(MAX_CLAIM, int(limit)))
     ensure_table(conn)
+    quiet_key = ("claim", target, only, bool(captions), bool(faces), device_id, bool(ahead))
+    state = _queue_state(conn)
+    if _remembered(quiet_key, state, now)[0]:
+        return []
     where, params = _pending_where(target, only, captions)
     free = "COALESCE(j.attempts, 0) < ? AND (j.meme_id IS NULL OR j.lease_expires_at < ?"
     free_params: tuple = (MAX_ATTEMPTS, now)
@@ -251,6 +338,8 @@ def claim(
                    lease_expires_at = excluded.lease_expires_at""",
             [(job.media_id, device_id, now + LEASE_SECONDS) for job in jobs],
         )
+    if not jobs:
+        _remember(quiet_key, state, _next_lease_end(conn, now), None)
     return jobs
 
 
