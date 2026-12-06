@@ -744,6 +744,34 @@ class RecordCatalog(Sequence[IndexRecord]):
             thumb_hash=self.columns.thumb_hash[index],
         )
 
+    def text_record(self, index: int) -> IndexRecord:
+        """A record holding only what ranking reads: its id and its text.
+
+        ``record_at`` also fills the file columns (one query of the item's row),
+        finds the file on disk (a few stats) and reads its vectors; ranking
+        several thousand candidates spent most of its time there for fields it
+        never looks at.
+        """
+        if index < 0:
+            index += len(self)
+        if index < 0 or index >= len(self):
+            raise IndexError("record index out of range")
+        eager_text = None if self.columns.eager_text is None else self.columns.eager_text[index]
+        text_values: dict[str, str] = {}
+        if eager_text is not None:
+            text_values = dict(zip(TEXT_COLUMNS, eager_text, strict=True))
+        return IndexRecord(
+            index=index,
+            arquivo=self.columns.arquivo[index],
+            caminho="",
+            resolved_path=None,
+            embedding=np.empty(0, dtype=np.float32),
+            desc_embedding=None,
+            text_store=self._text_store,
+            **text_values,
+            db_id=int(self.columns.db_id[index]),
+        )
+
     def db_id_at(self, index: int) -> int:
         return int(self.columns.db_id[index])
 
