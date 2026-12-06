@@ -1,7 +1,9 @@
 """HTTP adapters for authenticated device synchronization workflows."""
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 import time
 from pathlib import Path
 
@@ -211,6 +213,30 @@ async def known(request: Request):
 KNOWN_SIZES_MAX = 20000
 
 
+def held_sizes(conn: sqlite3.Connection, wanted: set[int]) -> dict:
+    """Which of ``wanted`` some hashed content has, and whether that answer is complete.
+
+    Both questions go through the file_size index: a lookup per asked size,
+    and two ranges for content without a size. The pass over the whole
+    library this replaced ran once per batch a phone sent.
+    """
+    hashed = "content_hash IS NOT NULL AND content_hash != ''"
+    unsized = conn.execute(
+        f"SELECT 1 FROM memes WHERE file_size IS NULL AND {hashed} "  # noqa: S608
+        f"UNION ALL SELECT 1 FROM memes WHERE file_size <= 0 AND {hashed} LIMIT 1"
+    ).fetchone()
+    held: set[int] = set()
+    if wanted:
+        held = {
+            int(row[0]) for row in conn.execute(
+                "SELECT j.value FROM json_each(?) j WHERE EXISTS ("
+                f"SELECT 1 FROM memes m WHERE m.file_size = j.value AND {hashed})",  # noqa: S608
+                (json.dumps(sorted(wanted)),),
+            )
+        }
+    return {"known": sorted(held), "complete": unsized is None}
+
+
 @router.post("/known-sizes")
 async def known_sizes(request: Request):
     """Which of these file sizes some content of the library has.
@@ -233,19 +259,7 @@ async def known_sizes(request: Request):
 
     def read() -> dict:
         with _connection(request) as conn:
-            unsized = conn.execute(
-                "SELECT 1 FROM memes WHERE content_hash IS NOT NULL AND content_hash != '' "
-                "AND COALESCE(file_size, 0) <= 0 LIMIT 1"
-            ).fetchone()
-            # One pass over the library: cheaper than many IN queries, and
-            # file_size has no index.
-            held = {
-                row[0] for row in conn.execute(
-                    "SELECT DISTINCT file_size FROM memes WHERE content_hash IS NOT NULL "
-                    "AND content_hash != '' AND file_size > 0"
-                )
-            } if wanted else set()
-            return {"known": sorted(wanted & held), "complete": unsized is None}
+            return held_sizes(conn, wanted)
 
     return await run_in_threadpool(read)
 

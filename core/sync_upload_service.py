@@ -175,6 +175,18 @@ class SyncUploadService:
             raise SyncUploadError(503, "Servidor ocupado; tente novamente em instantes") from exc
 
     @staticmethod
+    def remaining_quota(user: IrisUser, quota_bytes: int) -> int:
+        """Bytes the account may still add: the quota less what it holds and has reserved.
+
+        Read from the catalogue's usage counter, in constant time.
+        """
+        connection = SyncUploadService.open_connection(user)
+        try:
+            return UploadReservationStore.remaining_bytes(connection, quota_bytes)
+        finally:
+            connection.close()
+
+    @staticmethod
     def open_connection(user: IrisUser) -> sqlite3.Connection:
         identity = _database_identity(user.db_path)
         if identity is not None and identity in _prepared_databases:

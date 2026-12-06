@@ -36,9 +36,12 @@ with TestClient(server.app) as client:
         listed = client.get("/api/records", params={"sort_by": sort_by}).json()["records"]
         assert [r["arquivo"] for r in listed] == ["antiga.jpg"]
 
-    # What finishing a device upload does: a new row, then the account's backend is replaced.
+    # What finishing a device upload does: a new row, then the account's backend
+    # applies it in place, without reading the library again.
+    before = server.app.state.backend_registry.get(alice.id)
     add("nova.jpg", 1_800_000_000.0)
-    server.app.state.backend_registry.invalidate(alice.id)
+    server.app.state.backend_registry.catch_up(alice.id)
+    assert server.app.state.backend_registry.get(alice.id) is before
 
     listed = client.get("/api/records", params={"sort_by": "data"}).json()["records"]
     assert [r["arquivo"] for r in listed] == ["nova.jpg", "antiga.jpg"], listed
