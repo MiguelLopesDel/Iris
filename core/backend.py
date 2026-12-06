@@ -230,6 +230,15 @@ class LocalBackend(SearchBackend):
         import core.faces as faces
         return faces.list_persons(conn, include_single=include_single)
 
+    def person_name(self, person_id: int) -> str | None:
+        # One row by key: listing everyone counts every face of the library.
+        if not self.has_face_tables():
+            return None
+        row = self.engine.db.get_connection().execute(
+            "SELECT name FROM persons WHERE id = ?", (person_id,)
+        ).fetchone()
+        return None if row is None else (row[0] or "")
+
     def get_person_media(self, person_id: int) -> list[SearchResult]:
         return self.engine.get_person_media(person_id)
 

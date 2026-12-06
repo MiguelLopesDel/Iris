@@ -234,7 +234,7 @@ class DescriptionMatrixGapTests(unittest.TestCase):
         self.assertIsInstance(engine.records, RecordCatalog)
         self.assertIsNot(engine.records[0], engine.records[0])
         for position, record in enumerate(engine.records):
-            self.assertIs(record.embedding.base, engine.image_matrix)
+            self.assertTrue(np.shares_memory(record.embedding, engine.image_matrix.extra))
             self.assertTrue((record.embedding == engine.image_matrix[position]).all())
 
     def test_an_item_without_a_description_is_judged_on_its_image_alone(self) -> None:
@@ -506,10 +506,10 @@ class VectorSidecarTests(unittest.TestCase):
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
-        # What init_db adds: the version the sidecars are checked against.
-        from core.indexer_db import ensure_vector_version
+        # What init_db adds: the change numbers the sidecars follow.
+        from core import catalog_changes
 
-        ensure_vector_version(conn)
+        catalog_changes.ensure(conn)
         for position in range(6):
             vector = np.full(8, position + 1, dtype=np.float32).tobytes()
             desc = None if (with_gap and position == 2) else vector
@@ -655,6 +655,26 @@ class FilteredSearchTests(unittest.TestCase):
 
         self.assertTrue(results)
         self.assertFalse({0, 1} & {r.index for r in results})
+
+    def test_a_filter_scores_the_nearest_within_it_not_all_it_keeps(self) -> None:
+        import numpy as np
+
+        engine = self._engine()
+        scored: list[int] = []
+        original = engine._score_candidates
+
+        def counting(**kwargs):
+            scored.append(len(kwargs["candidate_indices"]))
+            return original(**kwargs)
+
+        engine._score_candidates = counting
+        query = np.ones((1, 8), dtype=np.float32)
+        options = SearchOptions(candidate_pool=2, media_type="image", threshold=-10.0)
+
+        results = engine.search_by_embedding(query, options)
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(scored, [2])
 
 
 class ExactCandidateTests(unittest.TestCase):

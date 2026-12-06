@@ -406,3 +406,40 @@ def test_people_seen_once_and_unnamed_are_left_out_unless_asked_for(conn):
     assert sorted(p["media_count"] for p in shown) == [1, 2]
     assert any(p["name"] == "Alice" for p in shown)
     assert len(faces.list_persons(conn)) == 3
+
+
+def test_the_face_index_reads_only_new_faces_and_drops_gone_ones(tmp_path):
+    from core.search_engine import IrisEngine
+
+    db = tmp_path / "search.db"
+    conn = init_db(db)
+    alice, bob, carol = _unit([1.0, 0.0, 0.0]), _unit([0.0, 1.0, 0.0]), _unit([0.0, 0.0, 1.0])
+    m1, m2, m3 = (_add_meme(conn, name) for name in ("IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg"))
+    gone = _add_face(conn, m1, alice)
+    _add_face(conn, m2, bob)
+    engine = IrisEngine(db_path=str(db), load_model=False)
+    assert [r.index for r in engine.search_face(alice, top_k=5)] == [0]
+
+    # Grouping moves faces between people: the index stays as it is.
+    faces.cluster_faces(conn, threshold=0.5)
+    engine.catch_up()
+    seen: list[str] = []
+    engine.db.get_connection().set_trace_callback(seen.append)
+    engine.search_face(bob, top_k=5)
+    assert not [sql for sql in seen if "embedding FROM faces" in sql]
+
+    # A face found again replaces its row; a new face comes in.
+    conn.execute("DELETE FROM faces WHERE id = ?", (gone,))
+    _add_face(conn, m3, carol)
+    engine.catch_up()
+    seen.clear()
+    assert engine.search_face(alice, top_k=5) == []
+    assert [r.index for r in engine.search_face(carol, top_k=5)] == [2]
+    # One read, of the one new face.
+    reads = [sql for sql in seen if "embedding FROM faces WHERE id IN" in sql]
+    assert len(reads) == 1 and "," not in reads[0].split("IN (")[1].split(")")[0]
+    assert engine._face_index.ntotal == 2
+    fresh = IrisEngine(db_path=str(db), load_model=False)
+    fresh.search_face(alice, top_k=5)
+    assert sorted(fresh._face_meme_ids) == sorted(engine._face_meme_ids)
+    conn.close()

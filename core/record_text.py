@@ -184,6 +184,14 @@ class TextStore:
     def fetch(self, db_id: int) -> tuple[str, ...]:
         return self._scoring.get(db_id)
 
+    def forget(self, db_ids: Iterable[int]) -> None:
+        """Drop what is remembered of these items: they changed."""
+        for db_id in db_ids:
+            key = int(db_id)
+            self._scoring._cache.pop(key, None)
+            self._detail._cache.pop(key, None)
+            self._normalized.pop(key, None)
+
     def fetch_detail(self, db_id: int) -> str:
         return self._detail.get(db_id)[0]
 

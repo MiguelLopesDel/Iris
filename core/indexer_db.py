@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import core.catalog_changes as catalog_changes
 from core.concepts import create_concept_tables
 from core.faces import create_face_tables
 from core.import_review import ensure_tables as ensure_import_review_tables
@@ -15,6 +16,7 @@ from core.media_dates import (
 from core.media_vectors import copy_out_of_memes, pending_split
 from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
+from core.search_types import LOCATION_LABEL_SQL
 from core.web_enrichment import create_web_enrichment_tables
 
 
@@ -43,7 +45,8 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     rebuild_memes_if_outdated(conn)
     migrate_schema(conn)
     ensure_memes_indexes(conn)
-    ensure_vector_version(conn)
+    catalog_changes.ensure(conn)
+    catalog_changes.ensure_origins(conn)
     heal_library_roots(conn, db_path.parent / "library")
     repair_device_upload_dates_once(conn)
     repair_metadata_capture_dates_once(conn)
@@ -189,6 +192,8 @@ _MEMES_COLUMNS: list[tuple[str, str]] = [
     ("perceptual_hash", "TEXT DEFAULT NULL"),
     ("metadata_json", "TEXT DEFAULT ''"),
     ("thumb_hash", "TEXT DEFAULT ''"),
+    # The number of the item's last change (see core/catalog_changes).
+    ("changed_seq", "INTEGER NOT NULL DEFAULT 0"),
 ]
 _MEMES_FK = "FOREIGN KEY (library_id) REFERENCES media_libraries(id) ON DELETE SET NULL"
 
@@ -339,6 +344,8 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
     # row points to it, by absolute or relative path. The usual answer is "none",
     # which without these indexes meant reading the whole table for every photo.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_caminho ON memes(caminho)")
+    # An import asks per file whether its path is already in the catalogue.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_relative_path ON memes(relative_path)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_storage_path ON memes(storage_path)")
     # The gallery reads one page at a time in SQL: each order it offers pairs
     # its column with the id, so a page is a range scan, ties included.
@@ -348,47 +355,14 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
+    # The search filter's places: listing them and narrowing to one read this
+    # index instead of parsing every item's metadata (core/search_filters).
+    if "metadata_json" in {row[1] for row in conn.execute("PRAGMA table_info(memes)")}:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_memes_location ON memes({LOCATION_LABEL_SQL})")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
     # Concepts: get_references(concept_id) needs concept_id indexed
     conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_references_concept_id ON concept_references(concept_id)")
-
-
-# What changes a catalogue's vectors: a row arriving or leaving with one, or
-# one being written over (a model switch, a remote AI job, a description
-# backfill). Rows without vectors, and edits of other columns, leave it alone,
-# so an upload of a file not yet indexed does not rebuild the sidecars.
-_VECTOR_TRIGGERS = {
-    "insert": (
-        "AFTER INSERT ON media_vectors"
-        " WHEN NEW.embedding IS NOT NULL OR NEW.desc_embedding IS NOT NULL"
-    ),
-    "delete": (
-        "AFTER DELETE ON media_vectors"
-        " WHEN OLD.embedding IS NOT NULL OR OLD.desc_embedding IS NOT NULL"
-    ),
-    "update": (
-        "AFTER UPDATE OF embedding, desc_embedding ON media_vectors"
-        " WHEN OLD.embedding IS NOT NEW.embedding OR OLD.desc_embedding IS NOT NEW.desc_embedding"
-    ),
-}
-
-
-def ensure_vector_version(conn: sqlite3.Connection) -> None:
-    """Keep a version of the catalogue's vectors that the sidecars are checked against.
-
-    A random number rather than a counter: restoring a backup brings back an
-    older value, and a counter would then reach again, with other vectors, a
-    number a sidecar on disk was written for. Checking it is one row read,
-    where comparing counts and ids was a scan of the whole table at every start.
-    """
-    conn.execute("CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
-    conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('vectors', random())")
-    for name, event in _VECTOR_TRIGGERS.items():
-        conn.execute(
-            f"CREATE TRIGGER IF NOT EXISTS media_vectors_version_{name} {event}"
-            " BEGIN UPDATE catalog_state SET value = random() WHERE key = 'vectors'; END"
-        )
 
 
 def now_iso() -> str:
@@ -408,13 +382,6 @@ def get_or_create_library(conn: sqlite3.Connection, name: str, root_path: Path) 
     )
     conn.commit()
     return int(cursor.lastrowid)
-
-
-def existing_hashes(conn: sqlite3.Connection) -> set[str]:
-    return {
-        row[0]
-        for row in conn.execute("SELECT content_hash FROM memes WHERE content_hash IS NOT NULL")
-    }
 
 
 def ensure_unique_destination(

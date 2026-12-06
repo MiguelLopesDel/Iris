@@ -15,7 +15,10 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 from core import smart_albums
+from core.search_types import LOCATION_LABEL_SQL
 
 # Origins a search can be narrowed to (the smart albums made from folders).
 SOURCES = ("camera", "screenshots", "whatsapp", "downloads")
@@ -79,11 +82,22 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
 def _location_ids(conn: sqlite3.Connection, label: str) -> set[int]:
     return {
         int(row[0])
-        for row in conn.execute(
-            "SELECT id FROM memes WHERE metadata_json LIKE '%location_label%'"
-            " AND json_valid(metadata_json) AND json_extract(metadata_json, '$.location_label') = ?",
-            (label,),
-        )
+        for row in conn.execute(f"SELECT id FROM memes WHERE {LOCATION_LABEL_SQL} = ?", (label,))  # noqa: S608
+    }
+
+
+def _date_ids(conn: sqlite3.Connection, start: float, end: float) -> set[int]:
+    """Items dated in [start, end), through the file_mtime index."""
+    clauses, params = ["file_mtime IS NOT NULL", "file_mtime != 0"], []
+    if start != float("-inf"):
+        clauses.append("file_mtime >= ?")
+        params.append(start)
+    if end != float("inf"):
+        clauses.append("file_mtime < ?")
+        params.append(end)
+    return {
+        int(row[0])
+        for row in conn.execute(f"SELECT id FROM memes WHERE {' AND '.join(clauses)}", params)  # noqa: S608
     }
 
 
@@ -106,8 +120,7 @@ def allowed_ids(conn: sqlite3.Connection, records, filters: SearchFilters) -> fr
     if filters.date_from is not None or filters.date_to is not None:
         start = _local_epoch(filters.date_from) if filters.date_from else float("-inf")
         end = _local_epoch(filters.date_to + dt.timedelta(days=1)) if filters.date_to else float("inf")
-        ids, mtimes = _dates(records)
-        narrow({db_id for db_id, when in zip(ids, mtimes, strict=True) if when and start <= when < end})
+        narrow(_date_ids(conn, start, end))
     if filters.location:
         narrow(_location_ids(conn, filters.location))
     if filters.source:
@@ -117,18 +130,25 @@ def allowed_ids(conn: sqlite3.Connection, records, filters: SearchFilters) -> fr
     return frozenset(allowed or ())
 
 
-def facets(conn: sqlite3.Connection, records) -> dict[str, Any]:
-    """What the filter panel offers, each with how many items it holds."""
-    _ids, mtimes = _dates(records)
-    years = Counter(dt.datetime.fromtimestamp(when).year for when in mtimes if when and when == when)
-    locations = Counter(
-        str(row[0])
-        for row in conn.execute(
-            "SELECT json_extract(metadata_json, '$.location_label') FROM memes"
-            " WHERE metadata_json LIKE '%location_label%' AND json_valid(metadata_json)"
-            " AND COALESCE(json_extract(metadata_json, '$.location_label'), '') != ''"
+def facets(conn: sqlite3.Connection, records, days: np.ndarray | None = None) -> dict[str, Any]:
+    """What the filter panel offers, each with how many items it holds.
+
+    ``days`` is each position's local day as YYYYMMDD (0: none), as the
+    gallery follows it; without it the years are worked out from the dates.
+    """
+    if days is not None:
+        values, counts = np.unique(days[days > 0] // 10000, return_counts=True)
+        years = Counter(dict(zip(values.tolist(), counts.tolist(), strict=True)))
+    else:
+        _ids, mtimes = _dates(records)
+        years = Counter(dt.datetime.fromtimestamp(when).year for when in mtimes if when and when == when)
+    locations = Counter({
+        str(label): int(count)
+        for label, count in conn.execute(
+            f"SELECT {LOCATION_LABEL_SQL} AS label, COUNT(*) FROM memes"  # noqa: S608
+            f" WHERE {LOCATION_LABEL_SQL} > '' GROUP BY label"
         )
-    )
+    })
     sources = smart_albums.source_album_ids(conn)
     return {
         "years": [{"year": year, "count": count} for year, count in sorted(years.items(), reverse=True)],

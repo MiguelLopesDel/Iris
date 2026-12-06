@@ -91,14 +91,9 @@ async def get_collection_members(col_id: int, ops: CollectionRouteOperations = _
         db_ids = backend.get_collection_members(col_id)
 
         def _build() -> list[dict[str, Any]]:
-            records_by_id = {
-                record.db_id: record
-                for record in backend.get_all_records()
-                if record.db_id is not None
-            }
-            return [
-                ops.record_to_json(records_by_id[db_id]) for db_id in db_ids if db_id in records_by_id
-            ]
+            # Each member looked up by id, not a pass over the whole library.
+            found = (ops.record_for_db_id(db_id) for db_id in db_ids)
+            return [ops.record_to_json(record) for record in found if record is not None]
 
         records = await run_in_threadpool(_build)
         return {"db_ids": db_ids, "records": records}

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime
 
+from core.catalog_changes import ensure_origins
 from core.library_quota import ensure_tables as ensure_library_quota_tables
 
 
@@ -75,6 +76,7 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
         WHERE client_upload_id IS NOT NULL"""
     )
     ensure_library_quota_tables(conn)
+    ensure_origins(conn)
 
 
 def append_change(conn: sqlite3.Connection, entity_type: str, entity_id: str, operation: str, revision: int, payload: dict) -> int:

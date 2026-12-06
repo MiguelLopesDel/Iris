@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import faiss
 import numpy as np
 
+from core.catalog_views import FollowedValue
 from core.fingerprint_index import FingerprintProbeMasks
 from core.search_engine import IndexRecord, IrisEngine
 
@@ -103,30 +104,49 @@ def find_duplicate_groups(
     that a frequency hash cannot -- but as ``find_similar_pairs``, which returns
     pairs and asserts nothing transitive.
     """
-    if not engine.records or engine.image_matrix is None:
+    # One state of the catalogue for the whole pass: the engine applies new
+    # changes by swapping its catalogue, vectors included, while this runs.
+    catalog = engine.records
+    image_matrix = getattr(catalog, "image_vectors", None)
+    if image_matrix is None and not hasattr(catalog, "image_vectors"):
+        image_matrix = engine.image_matrix
+    if not catalog or image_matrix is None:
         return []
 
     # Only consider records whose files actually exist on disk.
     # Trashed files linger in SQLite until the next sync; without this filter they
     # participate in FAISS clustering and show as broken X images in the UI.
-    if require_existing_files:
-        live_eng = [
-            i for i, r in enumerate(engine.records)
-            if r.resolved_path and os.path.exists(r.resolved_path)
-        ]
+    signals = (
+        None if include_embedding_similarity else _identity_candidates(engine, catalog, require_existing_files)
+    )
+    if signals is not None:
+        # Identity groups only: the items that can be in one are read from
+        # SQLite and only they are checked on disk (see _identity_candidates).
+        live_eng = [signal.position for signal in signals]
+        records_live = signals
     else:
-        live_eng = list(range(len(engine.records)))
+        if require_existing_files:
+            live_eng = [
+                i for i, r in enumerate(catalog)
+                if r.resolved_path and os.path.exists(r.resolved_path)
+            ]
+        else:
+            live_eng = list(range(len(catalog)))
+        records_live = [catalog[i] for i in live_eng]
     n_live = len(live_eng)
     if n_live < 2:
         return []
 
-    records_live = [engine.records[i] for i in live_eng]
-
-    # Build the full normalized matrix indexed by engine position.
-    # Centroid / cosine computations later index into it by engine index, while
-    # the FAISS search operates on the live-only slice for performance.
-    matrix = np.asarray(engine.image_matrix, dtype=np.float32).copy()
-    faiss.normalize_L2(matrix)
+    if include_embedding_similarity:
+        # Build the full normalized matrix indexed by engine position.
+        # Centroid / cosine computations later index into it by engine index, while
+        # the FAISS search operates on the live-only slice for performance.
+        matrix = np.asarray(image_matrix, dtype=np.float32).copy()
+        faiss.normalize_L2(matrix)
+    else:
+        # Rows normalised as they are read: copying and normalising the whole
+        # library to score the members of a few groups cost its size.
+        matrix = _UnitRows(image_matrix)
 
     # DSU and pair_scores use live-local indices (0 … n_live-1)
     pair_scores: dict[tuple[int, int], float] = {}
@@ -178,14 +198,20 @@ def find_duplicate_groups(
         for other in indices[1:]:
             dsu.union(indices[0], other)
 
-    live_matrix = matrix[live_eng]
-    faiss_idx = faiss.IndexFlatIP(live_matrix.shape[1])
-    faiss_idx.add(live_matrix)
-    limit = min(max_neighbors + 1, n_live)
-    scores, neighbors = faiss_idx.search(live_matrix, limit)
-
     # Pre-compute media types once to avoid repeated os.path.splitext in the inner loop
     media_types = [_media_type(r.arquivo) for r in records_live]
+
+    # Every item against every other only when resemblance may join groups.
+    # Identity groups do not depend on it, and it cost the square of the
+    # library for the score shown next to each member, which is measured
+    # directly below instead.
+    neighbors = np.empty((0, 0), dtype=np.int64)
+    if include_embedding_similarity:
+        live_matrix = matrix[live_eng]
+        faiss_idx = faiss.IndexFlatIP(live_matrix.shape[1])
+        faiss_idx.add(live_matrix)
+        limit = min(max_neighbors + 1, n_live)
+        scores, neighbors = faiss_idx.search(live_matrix, limit)
 
     for row_local, row_neighbors in enumerate(neighbors):
         mt_row = media_types[row_local]
@@ -227,7 +253,12 @@ def find_duplicate_groups(
                 score = 1.0
             else:
                 left, right = sorted((anchor_local, loc_i))
-                score = pair_scores.get((left, right)) or signal_score(left, right)
+                score = pair_scores.get((left, right))
+                if score is None and not include_embedding_similarity:
+                    direct = float(np.dot(matrix[anchor_eng], matrix[eng_i]))
+                    if direct >= threshold and media_types[left] == media_types[right]:
+                        score = direct
+                score = score or signal_score(left, right)
                 if score is None:
                     score = cosine(matrix[anchor_eng], matrix[eng_i])
                 if score < _min_direct:
@@ -785,42 +816,91 @@ def find_similar_pairs(
     what the duplicate finder cannot see -- crops and angles a frequency hash
     misses -- without dressing it up as the same picture.
     """
-    if not engine.records or engine.image_matrix is None:
+    # One state of the catalogue for the whole pass: the engine applies new
+    # changes by swapping its catalogue, vectors included, while this runs.
+    catalog = engine.records
+    if getattr(catalog, "columns", None) is None or not require_existing_files:
+        return _similar_pairs_scan(engine, catalog, threshold, max_neighbors, require_existing_files, limit)
+    # Comparing every item with every other costs the square of the library:
+    # done once per state of the catalogue and kept on the engine. A file can
+    # leave the disk without the catalogue changing, so the pairs shown are
+    # checked again (two stats each) every time they are served.
+    followed = getattr(engine, "_iris_similar_pairs", None)
+    if followed is None:
+        followed = FollowedValue(
+            lambda records, eng, *args: _similar_pairs_scan(eng, records, *args)
+        )
+        try:
+            engine._iris_similar_pairs = followed
+        except AttributeError:
+            return _similar_pairs_scan(engine, catalog, threshold, max_neighbors, True, limit)
+    pairs = followed.get(
+        (threshold, max_neighbors, limit), catalog, engine, threshold, max_neighbors, True, limit
+    )
+    paths = catalog.columns.resolved_path
+
+    def on_disk(position: int) -> bool:
+        path = paths[position]
+        return bool(path) and os.path.exists(path)
+
+    return [pair for pair in pairs if on_disk(pair.left_index) and on_disk(pair.right_index)]
+
+
+def _similar_pairs_scan(
+    engine, catalog, threshold: float, max_neighbors: int, require_existing_files: bool, limit: int
+) -> list[SimilarPair]:
+    image_matrix = getattr(catalog, "image_vectors", None)
+    if image_matrix is None and not hasattr(catalog, "image_vectors"):
+        image_matrix = engine.image_matrix
+    if not catalog or image_matrix is None:
         return []
-    if require_existing_files:
+    columns = getattr(catalog, "columns", None)
+    if columns is not None:
+        names = [str(columns.arquivo[i]) for i in range(len(catalog))]
+        paths = columns.resolved_path
         live_eng = [
-            i for i, r in enumerate(engine.records)
+            i for i in range(len(catalog))
+            if not require_existing_files or (paths[i] and os.path.exists(paths[i]))
+        ]
+    elif require_existing_files:
+        live_eng = [
+            i for i, r in enumerate(catalog)
             if r.resolved_path and os.path.exists(r.resolved_path)
         ]
     else:
-        live_eng = list(range(len(engine.records)))
+        live_eng = list(range(len(catalog)))
     if len(live_eng) < 2:
         return []
-
-    records_live = [engine.records[i] for i in live_eng]
-    matrix = np.asarray(engine.image_matrix, dtype=np.float32)[live_eng].copy()
+    if columns is None:
+        records_live = [catalog[i] for i in live_eng]
+        names = {i: r.arquivo for i, r in zip(live_eng, records_live, strict=True)}
+    matrix = image_matrix[np.asarray(live_eng, dtype=np.int64)]
     norms = np.linalg.norm(matrix, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     matrix /= norms
 
+    # Pairs an identity signal already explains, in live-local indices. With
+    # columns the signals are read from SQLite instead of from every record.
+    signals = _identity_candidates(engine, catalog, False) if columns is not None else None
+    if signals is not None:
+        local_of = {position: local for local, position in enumerate(live_eng)}
+        identity = [s for s in signals if s.position in local_of]
+        locals_of = [local_of[s.position] for s in identity]
+    else:
+        identity = records_live
+        locals_of = list(range(len(live_eng)))
     already: set[tuple[int, int]] = set()
-    for indices in exact_hash_groups(records_live).values():
-        already.update(
-            (min(a, b), max(a, b))
-            for i, a in enumerate(indices)
-            for b in indices[i + 1 :]
-        )
-    for indices in phash_groups(records_live).values():
-        already.update(
-            (min(a, b), max(a, b))
-            for i, a in enumerate(indices)
-            for b in indices[i + 1 :]
-        )
+    for groups in (exact_hash_groups(identity), phash_groups(identity)):
+        for indices in groups.values():
+            members = sorted(locals_of[i] for i in indices)
+            already.update(
+                (a, b) for n, a in enumerate(members) for b in members[n + 1 :]
+            )
 
     index = faiss.IndexFlatIP(matrix.shape[1])
     index.add(matrix)
     scores, neighbors = index.search(matrix, min(max_neighbors + 1, len(live_eng)))
-    media_types = [_media_type(r.arquivo) for r in records_live]
+    media_types = [_media_type(names[i]) for i in live_eng]
 
     seen: dict[tuple[int, int], float] = {}
     for row, row_neighbors in enumerate(neighbors):
@@ -840,8 +920,8 @@ def find_similar_pairs(
         SimilarPair(
             left_index=live_eng[left],
             right_index=live_eng[right],
-            left_arquivo=records_live[left].arquivo,
-            right_arquivo=records_live[right].arquivo,
+            left_arquivo=names[live_eng[left]],
+            right_arquivo=names[live_eng[right]],
             score=round(score, 4),
         )
         for (left, right), score in ordered
@@ -862,3 +942,100 @@ def cosine(left: np.ndarray, right: np.ndarray) -> float:
     if denom == 0:
         return 0.0
     return float(np.dot(left, right) / denom)
+
+
+class _UnitRows:
+    """Rows of a vector matrix, each normalised to unit length when read."""
+
+    def __init__(self, matrix) -> None:
+        self._matrix = matrix
+
+    def __getitem__(self, index):
+        rows = np.asarray(self._matrix[index], dtype=np.float32)
+        if rows.ndim == 1:
+            norm = float(np.linalg.norm(rows))
+            return rows / norm if norm > 0 else rows
+        norms = np.linalg.norm(rows, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        return rows / norms
+
+
+@dataclass(frozen=True)
+class _Signals:
+    """What identity grouping reads of an item, at its catalogue position."""
+
+    position: int
+    arquivo: str
+    resolved_path: str | None
+    content_hash: str
+    perceptual_hash: str
+    audio_fingerprint: str
+
+
+def _identity_candidates(engine, catalog, require_existing_files: bool) -> list[_Signals] | None:
+    """Items that can share an identity group, live on disk, in catalogue order.
+
+    Read in one query from SQLite (an exact hash some other item has, a
+    perceptual hash, an audio fingerprint) instead of building every item's
+    record. Grouping all of them first and checking on disk only the members
+    of some group gives the same groups as checking every item first: an item
+    with no partner among all items has none among the live ones either.
+    None for a catalogue without resident columns (the caller reads it whole).
+    """
+    columns = getattr(catalog, "columns", None)
+    lookup = getattr(catalog, "id_positions", None)
+    db = getattr(engine, "db", None)
+    if columns is None or lookup is None or db is None:
+        return None
+    conn = db.get_connection()
+    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+
+    def column(name: str) -> str:
+        return f"COALESCE({name}, '')" if name in present else "''"
+
+    where = []
+    if "perceptual_hash" in present:
+        where.append("COALESCE(perceptual_hash, '') != ''")
+    if "audio_fingerprint" in present:
+        where.append("COALESCE(audio_fingerprint, '') != ''")
+    if "content_hash" in present:
+        where.append(
+            "content_hash IN (SELECT content_hash FROM memes WHERE COALESCE(content_hash, '') != ''"
+            " GROUP BY content_hash HAVING COUNT(*) > 1)"
+        )
+    if not where:
+        return []
+    rows = conn.execute(
+        f"SELECT id, {column('content_hash')}, {column('perceptual_hash')},"  # noqa: S608
+        f" {column('audio_fingerprint')} FROM memes WHERE {' OR '.join(where)}"
+    ).fetchall()
+    if not rows:
+        return []
+    positions = (
+        lookup.positions([int(row[0]) for row in rows])
+        if hasattr(lookup, "positions")
+        else [lookup.get(int(row[0]), -1) for row in rows]
+    )
+    signals = sorted(
+        (
+            _Signals(
+                position=int(position),
+                arquivo=str(columns.arquivo[int(position)]),
+                resolved_path=columns.resolved_path[int(position)],
+                content_hash=str(row[1]),
+                perceptual_hash=str(row[2]),
+                audio_fingerprint=str(row[3]),
+            )
+            for row, position in zip(rows, list(positions), strict=True)
+            if int(position) >= 0
+        ),
+        key=lambda signal: signal.position,
+    )
+    grouped: set[int] = set()
+    for groups in (exact_hash_groups(signals), phash_groups(signals), chromaprint_groups(signals)):
+        for indices in groups.values():
+            grouped.update(indices)
+    candidates = [signals[i] for i in sorted(grouped)]
+    if require_existing_files:
+        candidates = [s for s in candidates if s.resolved_path and os.path.exists(s.resolved_path)]
+    return candidates

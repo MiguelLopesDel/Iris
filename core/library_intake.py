@@ -20,6 +20,7 @@ from core.fs_clone import clone_file
 from core.indexer_db import init_db
 from core.sync_db import append_change, ensure_tables, now_iso
 from core.upload_processing_workers import UploadProcessingWorkers
+from core.upload_reservations import UploadReservationStore
 from core.users_db import IrisUser
 
 _SAFE_NAME = re.compile(r"[^\w.\- ]+")
@@ -36,10 +37,6 @@ class Intake:
     media_id: int | None
     path: Path | None
     created: bool = False
-
-
-def _library_usage_bytes(root: Path) -> int:
-    return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
 
 
 def _known(conn: sqlite3.Connection, sha256: str) -> Intake | None:
@@ -80,7 +77,9 @@ def save_copy(
         known = _known(conn, sha256)
         if known is not None:
             return known
-        if size > quota_bytes - _library_usage_bytes(user.media_root):
+        # The catalogue's counter plus the uploads still queued: O(1), where
+        # walking the media folder stat()ed every file of the library.
+        if size > UploadReservationStore.remaining_bytes(conn, quota_bytes):
             raise LibraryQuotaExceeded
         name = _SAFE_NAME.sub("_", Path(filename).name).strip() or "item"
         month = now_iso()[:7]

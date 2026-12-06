@@ -60,7 +60,9 @@ async def get_duplicates(
 ):
     backend = ops.get_backend()
     with trace("api.duplicates"):
-        groups = backend.find_duplicate_groups(threshold, max_neighbors)
+        # Off the event loop: grouping reads the library's fingerprints, and
+        # every other request waited for it.
+        groups = await run_in_threadpool(backend.find_duplicate_groups, threshold, max_neighbors)
         groups = [group for group in groups if len(group.items) >= min_group_size]
         similar = await run_in_threadpool(_similar_pairs, backend, threshold, max_neighbors)
         return {

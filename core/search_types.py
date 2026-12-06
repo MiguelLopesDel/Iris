@@ -267,3 +267,11 @@ def parse_query_terms(query: str) -> tuple[str, list[str]]:
         else:
             positive.append(word)
     return " ".join(positive).strip(), [term for term in negative if term]
+
+
+# An item's place name, as the location index stores it; queries must spell it
+# the same way to use the index.
+LOCATION_LABEL_SQL = (
+    "(CASE WHEN json_valid(metadata_json)"
+    " THEN json_extract(metadata_json, '$.location_label') END)"
+)
