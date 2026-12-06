@@ -291,7 +291,7 @@ python -m core.indexer --dir /path/to/media --db data/library.db
 python -m core.indexer --dir /path/to/media --db data/library.db \
   --device cuda --recursive --caption-model none
 
-# Rebuild FAISS index only (after manual DB edits)
+# Refresh the search index only (the .vec vector sidecars) after manual DB edits
 python -m core.indexer --db data/library.db --rebuild-faiss-only
 
 # Older CPU / integrated graphics: creates a smaller, CPU-only semantic index.

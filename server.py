@@ -82,7 +82,7 @@ from core.device_tokens import read_access_token
 from core.embedding_models import resolve_embedding_model
 from core.file_durability import FileDurabilityService
 from core.file_ops import move_to_trash
-from core.indexer_db import init_db
+from core.indexer_db import init_db, needs_rebuild
 from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
@@ -396,8 +396,14 @@ def _extension_counts(backend: SearchBackend) -> dict[str, int]:
     cached = _extension_counts_cache.get(key)
     if cached is None:
         cached = {}
-        for record in backend.get_all_records():
-            extension = Path(record.arquivo).suffix.lower() or "(sem extensão)"
+        records = backend.get_all_records()
+        # Names only: building each record for its name read its paths too.
+        names = records.columns.arquivo if isinstance(records, RecordCatalog) else (r.arquivo for r in records)
+        for name in names:
+            extension = os.path.splitext(name)[1].lower()
+            # Path.suffix, which this replaces (it costs a Path per item), has none for "name."
+            extension = extension if extension != "." else ""
+            extension = extension or "(sem extensão)"
             cached[extension] = cached.get(extension, 0) + 1
         _extension_counts_cache[key] = cached
     return cached
@@ -592,7 +598,12 @@ def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
             # before opening the backend. Without this, launching the server on a
             # fresh DB (before any indexing) leaves it without a `memes` table,
             # which crashes the engine on the next start. init_db is idempotent.
-            init_db(Path(_active_config["db_path"])).close()
+            db_path = Path(_active_config["db_path"])
+            if needs_rebuild(db_path):
+                # Moving the vectors out of `memes` leaves a catalogue an older
+                # Iris cannot read: keep the way back, when backups are on.
+                maybe_auto_snapshot("before-vector-split")
+            init_db(db_path).close()
             backend = create_backend(
                 db_path=str(_active_config["db_path"]),
                 media_root=str(_active_config["media_root"]),
@@ -2535,19 +2546,28 @@ def _filter_records(
         backend.get_concept_db_ids(options.concept_ids) if options.concept_ids else None
     )
     allowed_extensions = media_type_extensions(options.media_type)
+    # Name and id come from the resident columns: building each record for
+    # them made every item of the catalogue a query once paths were read by id.
+    records = backend.get_all_records()
+    columns = records.columns if isinstance(records, RecordCatalog) else None
+
+    def name_and_id(index: int) -> tuple[str, int] | None:
+        if columns is not None:
+            return columns.arquivo[index], int(columns.db_id[index])
+        record = backend.get_record(index)
+        return (record.arquivo, record.db_id) if record is not None else None
+
     filtered: list[int] = []
     for index in record_indices:
-        record = backend.get_record(index)
-        if record is None:
+        found = name_and_id(index)
+        if found is None:
             continue
-        if (
-            allowed_extensions
-            and os.path.splitext(record.arquivo)[1].lower() not in allowed_extensions
-        ):
+        name, db_id = found
+        if allowed_extensions and os.path.splitext(name)[1].lower() not in allowed_extensions:
             continue
-        if allowed_collections is not None and record.db_id not in allowed_collections:
+        if allowed_collections is not None and db_id not in allowed_collections:
             continue
-        if allowed_concepts is not None and record.db_id not in allowed_concepts:
+        if allowed_concepts is not None and db_id not in allowed_concepts:
             continue
         filtered.append(index)
     return filtered

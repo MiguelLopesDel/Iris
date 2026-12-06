@@ -15,6 +15,7 @@ from core.duplicates import (
     find_duplicate_groups,
 )
 from core.search_engine import IrisEngine
+from tests.catalog import insert_media, vectors_table
 
 
 def make_duplicate_db(path: Path) -> None:
@@ -28,12 +29,11 @@ def make_duplicate_db(path: Path) -> None:
             texto_extraido TEXT,
             descricao_ia TEXT,
             tags TEXT,
-            content_hash TEXT,
-            embedding BLOB,
-            desc_embedding BLOB
+            content_hash TEXT
         )
         """
     )
+    vectors_table(conn)
     rows = [
         ("a.jpg", "hash-a", np.array([1.0, 0.0, 0.0], dtype=np.float32)),
         ("b.jpg", "hash-b", np.array([0.999, 0.02, 0.0], dtype=np.float32)),
@@ -41,7 +41,7 @@ def make_duplicate_db(path: Path) -> None:
         ("d.jpg", "hash-c", np.array([0.0, 0.95, 0.05], dtype=np.float32)),
     ]
     for name, content_hash, embedding in rows:
-        conn.execute(
+        insert_media(conn,
             """
             INSERT INTO memes (
                 arquivo, caminho, texto_extraido, descricao_ia, tags,
@@ -176,11 +176,12 @@ def _make_db(path: Path, rows: list[tuple[str, str, list[float]]]) -> None:
     conn.execute(
         "CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE,"
         " caminho TEXT, texto_extraido TEXT, descricao_ia TEXT, tags TEXT,"
-        " content_hash TEXT, embedding BLOB, desc_embedding BLOB)"
+        " content_hash TEXT)"
     )
+    vectors_table(conn)
     for name, content_hash, vector in rows:
         blob = np.array(vector, dtype=np.float32).tobytes()
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,"
             " content_hash, embedding, desc_embedding) VALUES (?, ?, '', '', '', ?, ?, ?)",
             (name, name, content_hash, blob, blob),

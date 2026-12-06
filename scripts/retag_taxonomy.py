@@ -48,8 +48,9 @@ def retag_library(db_path: Path, prompt_embeddings: np.ndarray, prompt_rows, app
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
-            f"""SELECT id, arquivo, texto_extraido, embedding, {", ".join(COLUMNS)} FROM memes
-                WHERE embedding IS NOT NULL AND length(embedding) > 0 AND model_name = ?""",
+            f"""SELECT id, arquivo, texto_extraido, v.embedding AS embedding, {", ".join(COLUMNS)}
+                FROM memes JOIN media_vectors v ON v.media_id = memes.id
+                WHERE length(v.embedding) > 0 AND model_name = ?""",
             (DEFAULT_MODEL,),
         ).fetchall()
         updates = []

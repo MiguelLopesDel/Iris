@@ -326,7 +326,7 @@ with TestClient(server.app) as client:
     assert record["thumbnail_url"].startswith("/thumbs/0/")
     assert client.get(record["thumbnail_url"], headers=headers).status_code == 200
     db = sqlite3.connect(data / "users" / "1" / "iris.db")
-    row = db.execute("SELECT embedding, desc_embedding FROM memes").fetchone()
+    row = db.execute("SELECT embedding, desc_embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id").fetchone()
     assert row == (None, None), row
     stored_bytes = db.execute("SELECT SUM(file_size) FROM memes").fetchone()[0]
     assert stored_bytes == len(body) + len(recovery_body) + len(second_body), stored_bytes

@@ -23,9 +23,7 @@ import base64
 import binascii
 import io
 import math
-import os
 import sqlite3
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-from core import ai_steps, model_migration
+from core import ai_steps, media_vectors, model_migration
 
 LEASE_SECONDS = 15 * 60
 MAX_ATTEMPTS = 3
@@ -118,7 +116,10 @@ MEMBER_FACES_PER_HOUR = 40_000
 _HOUR = 3600.0
 
 
-_NO_AI = "(m.embedding IS NULL OR length(m.embedding) = 0)"
+_NO_AI = (
+    "NOT EXISTS (SELECT 1 FROM media_vectors v"
+    " WHERE v.media_id = m.id AND length(v.embedding) > 0)"
+)
 
 
 SELECTIONS = ("", "new", "processed")
@@ -413,7 +414,8 @@ def store_result(
     require_lease(conn, media_id, device_id)
     columns, faces = _validated(payload, model_name)
     current = conn.execute(
-        "SELECT content_hash, embedding IS NOT NULL AND length(embedding) > 0 FROM memes WHERE id = ?",
+        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM memes m"
+        " LEFT JOIN media_vectors v ON v.media_id = m.id WHERE m.id = ?",
         (media_id,),
     ).fetchone()
     if current is None:
@@ -434,9 +436,12 @@ def store_result(
             columns = {name: value for name, value in columns.items() if name in keep}
             if not had_ai and current_model:
                 columns.update(_current_vectors(payload.get("current_vectors"), current_model))
+        vectors = {name: columns.pop(name) for name in media_vectors.VECTOR_COLUMNS if name in columns}
         if columns:
             assignments = ", ".join(f"{name} = ?" for name in columns)
             conn.execute(f"UPDATE memes SET {assignments} WHERE id = ?", [*columns.values(), media_id])
+        if vectors:
+            media_vectors.store(conn, media_id, vectors)
         has_faces = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
         ).fetchone()
@@ -561,58 +566,21 @@ def store_faces_result(
 
 
 def rebuild_vector_indices(db_path: Path) -> None:
-    """Rewrite the image/description FAISS files from the catalogue.
+    """Bring the search index up to date after vectors were stored.
 
-    Search uses these files only when they hold one row per item, so filling
-    in embeddings of existing items (same count) would leave an index that
-    still answers with the old placeholders. Items still without a vector get
-    a zero row, which scores nothing, so the row count stays aligned. Each
-    file is written beside the old one and renamed over it.
+    Search reads the vector sidecars, whose version changes with every vector
+    written (see core/indexer_db.ensure_vector_version), so a stale one is
+    rebuilt here rather than at the next start. FAISS files are no longer
+    written.
     """
-    import faiss
+    from core import vector_sidecar
 
-    conn = sqlite3.connect(db_path)
-    try:
-        rows = conn.execute("SELECT embedding, desc_embedding FROM memes ORDER BY id").fetchall()
-    finally:
-        conn.close()
-    widths = [len(r[0]) // 4 for r in rows if r[0]]
-    prefix = db_path.with_suffix("")
-    if not widths:
-        # No vectors left (all forgotten): an old index must not keep answering.
-        for suffix in ("image", "desc"):
-            prefix.with_name(f"{prefix.name}_{suffix}.faiss").unlink(missing_ok=True)
-        return
-    dim = max(set(widths), key=widths.count)
-
-    def matrix(column: int) -> np.ndarray:
-        out = np.zeros((len(rows), dim), dtype=np.float32)
-        for i, row in enumerate(rows):
-            blob = row[column]
-            if blob and len(blob) == dim * 4:
-                out[i] = np.frombuffer(blob, dtype=np.float32)
-        return out
-
-    for column, suffix in ((0, "image"), (1, "desc")):
-        data = matrix(column)
-        norms = np.linalg.norm(data, axis=1, keepdims=True)
-        data = data / np.maximum(norms, 1e-12)
-        index = faiss.IndexFlatIP(dim)
-        index.add(data)
-        target = prefix.with_name(f"{prefix.name}_{suffix}.faiss")
-        fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-        os.close(fd)
-        try:
-            faiss.write_index(index, temporary)
-            os.replace(temporary, target)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+    vector_sidecar.refresh(db_path)
 
 
 # Columns the AI fills; forgetting a library's AI data empties them.
 FORGET_COLUMNS = {
-    "embedding": None, "desc_embedding": None, "embedding_dim": 0, "model_name": "",
+    "embedding_dim": 0, "model_name": "",
     **{name: "" for name in TEXT_COLUMNS},
 }
 
@@ -626,12 +594,13 @@ def forget(conn: sqlite3.Connection) -> int:
     """
     ensure_table(conn)
     had = conn.execute(
-        "SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL AND length(embedding) > 0"
+        "SELECT COUNT(*) FROM media_vectors WHERE length(embedding) > 0"
     ).fetchone()[0]
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     with conn:
         assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
         conn.execute(f"UPDATE memes SET {assignments}", list(FORGET_COLUMNS.values()))
+        conn.execute("UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL")
         for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
             if table in tables:
                 conn.execute(f"DELETE FROM {table}")
@@ -696,6 +665,10 @@ def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
             marks = ",".join("?" * len(chunk))
             conn.execute(f"UPDATE memes SET {assignments} WHERE id IN ({marks})",
                          [*FORGET_COLUMNS.values(), *chunk])
+            conn.execute(
+                "UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL"
+                f" WHERE media_id IN ({marks})", chunk,
+            )
             for table in ("faces", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
                 if table in tables:
                     conn.execute(f"DELETE FROM {table} WHERE meme_id IN ({marks})", chunk)

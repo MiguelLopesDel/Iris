@@ -23,7 +23,7 @@ init_db(alice.db_path).close()
 def add(name, mtime):
     with sqlite3.connect(alice.db_path) as conn:
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, embedding) VALUES (?, ?, ?, NULL)",
+            "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
             (name, str(alice.media_root / name), mtime),
         )
 
@@ -69,7 +69,7 @@ init_db(alice.db_path).close()
 def add(name, mtime):
     with sqlite3.connect(alice.db_path) as conn:
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, embedding) VALUES (?, ?, ?, NULL)",
+            "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
             (name, str(alice.media_root / name), mtime),
         )
 

@@ -14,6 +14,7 @@ import pytest
 
 from core import ai_jobs, ai_steps, faces
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 from tests.test_ai_jobs import MODEL, _result, _vec, iris_ai_worker
 from tests.test_ai_result_producers import _client, instance  # noqa: F401
 
@@ -24,7 +25,7 @@ FACE = _result()["faces"][0]
 def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i, name in enumerate(["a.jpg", "b.jpg"]):
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash, embedding, embedding_dim, model_name)"
             " VALUES (?, ?, ?, ?, ?, 768, ?)",
             (name, f"/media/{name}", 1.7e9 + i, f"{i:064x}", base64.b64decode(_vec(i)), MODEL),
@@ -88,7 +89,7 @@ def test_off_no_face_work_goes_to_processing_computers(library):
 
 
 def test_off_a_whole_item_tells_the_computer_to_skip_faces(library):
-    library.execute("UPDATE memes SET embedding = NULL WHERE id = 2")
+    library.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = 2")
     library.commit()
     faces.set_faces_allowed(library, False)
 
@@ -98,7 +99,7 @@ def test_off_a_whole_item_tells_the_computer_to_skip_faces(library):
 
 
 def test_off_faces_a_computer_sends_are_not_kept(library):
-    library.execute("UPDATE memes SET embedding = NULL WHERE id = 2")
+    library.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = 2")
     library.commit()
     job = ai_jobs.claim(library, "pc", 10, faces=True)[0]
     faces.set_faces_allowed(library, False)

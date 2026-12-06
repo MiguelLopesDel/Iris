@@ -4,7 +4,8 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Iterable
+import threading
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -22,7 +23,14 @@ from core.embedding_models import (
     load_encoder,
     resolve_embedding_model,
 )
-from core.record_catalog import RecordCatalog, RecordColumns
+from core.record_catalog import (
+    COLD_AS_TEXT,
+    COLD_COLUMNS,
+    ColdStore,
+    LazyPaths,
+    RecordCatalog,
+    RecordColumns,
+)
 from core.record_text import TEXT_COLUMNS, TextStore
 from core.search_types import (
     STOP_WORDS,
@@ -186,7 +194,30 @@ def _weighted_mean(signals: list[tuple[float, bool, float]]) -> float | None:
     return total / weight_sum
 
 
+def _top_indices(scores: np.ndarray, limit: int) -> list[int]:
+    """Positions of the ``limit`` highest finite scores, best first."""
+    finite = np.flatnonzero(np.isfinite(scores))
+    if finite.size == 0 or limit <= 0:
+        return []
+    if finite.size > limit:
+        finite = finite[np.argpartition(-scores[finite], limit - 1)[:limit]]
+    return finite[np.argsort(-scores[finite], kind="stable")].tolist()
+
+
+def _ready_event() -> threading.Event:
+    event = threading.Event()
+    event.set()
+    return event
+
+
 class IrisEngine:
+    # Defaults for an engine made without __init__ (tests build bare ones):
+    # no model being read, no device chosen yet.
+    _model: EmbeddingEncoder | None = None
+    _model_ready: threading.Event = _ready_event()
+    _device: str | None = None
+    _device_lock: threading.Lock = threading.Lock()
+
     def __init__(
         self,
         db_path: str | os.PathLike[str] | None = None,
@@ -203,7 +234,14 @@ class IrisEngine:
         
         self.model_name = model_name or resolve_embedding_model()
         self.media_root = Path(media_root or ".").resolve()
-        self.device = device or self._detect_device()
+        self._device = device
+        self._device_lock = threading.Lock()
+        # A model already loaded for this checkpoint and device is reused: reading
+        # it again costs seconds of disk and, while both live, its memory twice.
+        self._model = encoder
+        self._model_ready = threading.Event()
+        if encoder is not None or not load_model:
+            self._model_ready.set()
         self.weights = self._load_weights(Path(weights_path))
         
         self.library_roots = self.db.get_library_roots()
@@ -211,25 +249,64 @@ class IrisEngine:
         self._desc_matrix: np.ndarray | None = None
         self._desc_present: np.ndarray | None = None
         self._norm_cache: dict[str, np.ndarray] = {}
+        self._last_scores: dict[str, tuple[tuple[str, bytes], np.ndarray]] = {}
         self._text_store: TextStore | None = None
         self.records = self._load_records()
         self.image_matrix = self._stack_embeddings("embedding")
         self.desc_matrix = self._stack_embeddings("desc_embedding")
         
-        self.image_index = self.vector_store.image_index
-        self.desc_index = self.vector_store.desc_index
         self.audio_matrix, self.audio_record_indices = self.vector_store.build_audio_index(self.records)
         self.audio_index = self.vector_store.audio_index
         
+        if not self._model_ready.is_set():
+            # Reading the model takes most of a start (seconds, against well
+            # under one for the catalogue), and only a search needs it, so it
+            # is read after the catalogue, while the server already answers; a
+            # search made before it is ready waits in the model property. It
+            # starts last on purpose: importing torch and assembling weights
+            # is Python work that holds the GIL, and running it alongside the
+            # catalogue load made both slow (0.6 s became 3.5 s for 40k items).
+            threading.Thread(target=self._load_model_in_background, name="iris-model", daemon=True).start()
         self._clap_model = None
         self._clap_processor = None
-        # A model already loaded for this checkpoint and device is reused: reading
-        # it again costs seconds of disk and, while both live, its memory twice.
-        self.model = (encoder if encoder is not None else self._load_model()) if load_model else None
 
         # Lazy cache for backward-compatible .dados property (only computed on demand)
         self._dados_cache: list[dict[str, Any]] | None = None
         self._catalog_model_checked = False
+
+    @property
+    def device(self) -> str:
+        """The compute device, chosen the first time it is needed (it imports torch)."""
+        if self._device is None:
+            with self._device_lock:
+                if self._device is None:
+                    self._device = self._detect_device()
+        return self._device
+
+    @device.setter
+    def device(self, value: str) -> None:
+        self._device = value
+
+    @property
+    def model(self) -> EmbeddingEncoder | None:
+        """The embedding model, waiting for it while it is still being read."""
+        self._model_ready.wait()
+        return self._model
+
+    @model.setter
+    def model(self, value: EmbeddingEncoder | None) -> None:
+        self._model = value
+        self._model_ready.set()
+
+    def _load_model_in_background(self) -> None:
+        try:
+            self._model = self._load_model()
+        except Exception:
+            # The same state as a server started without a model: searches
+            # answer "model not loaded" instead of the server failing to start.
+            logger.exception("Could not load the search model %s", self.model_name)
+        finally:
+            self._model_ready.set()
 
     @staticmethod
     def _detect_device() -> str:
@@ -263,7 +340,7 @@ class IrisEngine:
         except (OSError, ValueError, TypeError):
             return dict(DEFAULT_WEIGHTS)
 
-    def _load_records(self) -> RecordCatalog | list[IndexRecord]:
+    def _load_records(self, use_sidecars: bool = True) -> RecordCatalog | list[IndexRecord]:
         if not self.db_path.exists():
             return []
 
@@ -274,12 +351,11 @@ class IrisEngine:
                 # DB file exists but was never indexed (no `memes` table yet) —
                 # treat as empty instead of crashing on the SELECT below.
                 return []
-            select_columns = [
-                "arquivo",
-                "caminho",
-                "embedding",
-                "desc_embedding",
-            ]
+            # Catalogues are moved to it by init_db; one opened without going
+            # through it has no vectors to offer, rather than failing.
+            vectors_table = bool(self.db.table_columns("media_vectors"))
+            use_sidecars = use_sidecars and vectors_table
+            select_columns = ["arquivo"]
             # Text is read by id when the catalogue has one. A schema without
             # `id` -- only very old ones -- has nothing to read it by, so there
             # the columns still come along with the row.
@@ -288,20 +364,11 @@ class IrisEngine:
             self._text_store = None if eager_text else TextStore(self.db, columns)
             if eager_text:
                 select_columns.extend(text_columns)
-            if "relative_path" in columns:
-                select_columns.append("relative_path")
-            for optional in [
-                "content_hash",
-                "file_size",
-                "file_mtime",
-                "library_id",
-                "storage_path",
-                "source_path",
-                "audio_fingerprint",
-                "audio_embedding",
-                "perceptual_hash",
-                "thumb_hash",
-            ]:
+            # Paths and hashes are read by id too (see ColdStore), for the same
+            # reason and with the same exception.
+            if eager_text:
+                select_columns.extend(name for name in COLD_COLUMNS if name in columns)
+            for optional in ["file_size", "file_mtime", "library_id"]:
                 if optional in columns:
                     select_columns.append(optional)
 
@@ -309,13 +376,55 @@ class IrisEngine:
                 select_columns.append("id")
             if {"descricao_ia", "texto_extraido"} <= columns:
                 select_columns.append(f"({_INFORMATIVE_DESCRIPTION}) AS desc_informative")
+            # The sidecars hold every vector when every row has one; whether
+            # they do is settled after the rows are read, by comparing their ids
+            # with the sidecar's (see below), not by counting the table first.
+            image_matrix = desc_matrix = None
+            if use_sidecars and "id" in columns:
+                image_matrix = self._mapped_column(conn, "embedding", None)
+                if image_matrix is not None:
+                    desc_matrix = self._mapped_column(conn, "desc_embedding", image_matrix.shape[0])
+            mapped_image = mapped_desc = image_matrix is not None and desc_matrix is not None
+            if mapped_image:
+                record_count = image_matrix.shape[0]
+                image_width, desc_width = image_matrix.shape[1], desc_matrix.shape[1]
+            else:
+                # Without sidecars the vectors are read from the rows into
+                # matrices sized and shaped by one pass over their lengths.
+                image_matrix = desc_matrix = None
+                profile = vector_sidecar.catalogue_profile(conn)
+                record_count = profile.records
+                image_width, desc_width = profile.image_width, profile.desc_width
+            # A mapped column already holds every vector, so the rows only say
+            # whether theirs has the expected width: LENGTH() is answered from
+            # the record header, where reading the blob itself pulled ~6 KB
+            # per item off the disk only to throw it away.
+            itemsize = np.dtype(np.float32).itemsize
+            for column, mapped, width in (
+                ("embedding", mapped_image, image_width),
+                ("desc_embedding", mapped_desc, desc_width),
+                ("audio_embedding", False, 0),
+            ):
+                if not vectors_table:
+                    select_columns.append(f"NULL AS {column}")
+                elif mapped:
+                    select_columns.append(f"(LENGTH(v.{column}) = {width * itemsize}) AS {column}")
+                else:
+                    select_columns.append(f"v.{column} AS {column}")
             order_column = "id" if "id" in columns else "arquivo"
-            sql = f"SELECT {', '.join(select_columns)} FROM memes ORDER BY {order_column}"
+            source = "memes"
+            if vectors_table:
+                source = "memes LEFT JOIN media_vectors v ON v.media_id = memes.rowid"
+            sql = f"SELECT {', '.join(select_columns)} FROM {source} ORDER BY memes.{order_column}"
             # Streamed, not fetched. fetchall held every row -- blobs included --
             # while the records were being built from copies of the same bytes, so
             # the embeddings existed three times over at the peak: the rows, the
             # per-record copies, and the stacked matrices.
-            rows = conn.execute(sql)
+            # The usual case, sidecars mapped on a current schema, is read in
+            # blocks transposed at once: looking each value up by name, row by
+            # row, was most of the load (7 of 12 s for a million items).
+            fast = mapped_image and not eager_text and {"file_size", "file_mtime", "library_id"} <= columns
+            rows = None if fast else conn.execute(sql)
         finally:
             pass
 
@@ -323,64 +432,61 @@ class IrisEngine:
         # row costs an object plus a long run of pointers per item; the adapter
         # created below materialises one only when a caller asks for it.
         arquivos: list[str] = []
-        caminhos: list[str] = []
-        resolved_paths: list[str | None] = []
-        relative_paths: list[str | None] = []
-        content_hashes: list[str] = []
+        eager_cold: list[tuple[Any, ...]] = []
         file_sizes: list[int] = []
         file_mtimes: list[float] = []
         library_ids: list[int] = []
-        storage_paths: list[str | None] = []
-        source_paths: list[str | None] = []
         db_ids: list[int] = []
-        audio_fingerprints: list[str] = []
         audio_embeddings: list[np.ndarray | None] = []
-        perceptual_hashes: list[str] = []
-        thumb_hashes: list[str] = []
         eager_text_values: list[tuple[str, ...] | None] = []
         image_present: list[bool] = []
         # Written straight into the matrices as rows stream past. Collecting the
         # vectors in a list first would have kept a second copy of every
         # embedding alive until the stacking finished, and a peak is not undone
         # by freeing it: the allocator keeps the arena.
-        profile = vector_sidecar.catalogue_profile(conn)
-        record_count = profile.records
-        embedded_count = profile.embedded
-        described_count = profile.described
-        # A sidecar only maps the dense case. When some media has not been
-        # embedded yet, build aligned zero-filled matrices for the vector-bearing
-        # rows while keeping every media row in the gallery catalog.
-        image_matrix = (
-            self._mapped_column(conn, "embedding", record_count)
-            if record_count and embedded_count == record_count
-            else None
-        )
-        desc_matrix = (
-            self._mapped_column(conn, "desc_embedding", record_count)
-            if record_count and described_count == record_count
-            else None
-        )
-        mapped_image = image_matrix is not None
-        mapped_desc = desc_matrix is not None
-        # The width most vectors have; a row of another width counts as not embedded.
-        image_width = image_matrix.shape[1] if mapped_image else profile.image_width
-        desc_width = desc_matrix.shape[1] if mapped_desc else profile.desc_width
         has_desc: list[bool] = []
         any_desc_vector = False
+        if fast:
+            informative = (
+                f"({_INFORMATIVE_DESCRIPTION})" if {"descricao_ia", "texto_extraido"} <= columns else "1"
+            )
+            cursor = conn.cursor()
+            cursor.row_factory = None
+            # Only `memes`: which items have a vector the sidecars' flags say,
+            # so the vectors' table is not read here at all.
+            cursor.execute(
+                "SELECT id, IFNULL(arquivo, ''), IFNULL(file_size, -1), file_mtime, IFNULL(library_id, -1),"  # noqa: S608
+                f" {informative} FROM memes ORDER BY id"
+            )
+            informative_flags: list[bool] = []
+            while block := cursor.fetchmany(20000):
+                ids, names, sizes, mtimes, libraries, useful = zip(*block, strict=True)
+                db_ids.extend(ids)
+                arquivos.extend(names)
+                file_sizes.extend(sizes)
+                file_mtimes.extend(mtimes)  # None becomes NaN in the float array below
+                library_ids.extend(libraries)
+                informative_flags.extend(map(bool, useful))
+            # Few items have audio; the partial index finds them.
+            audio_by_id = {
+                int(media_id): np.frombuffer(blob, dtype=np.float32).copy()
+                for media_id, blob in conn.execute(
+                    "SELECT media_id, audio_embedding FROM media_vectors"
+                    " WHERE audio_embedding IS NOT NULL AND LENGTH(audio_embedding) > 0"
+                )
+            }
+            audio_embeddings.extend(audio_by_id.get(media_id) for media_id in db_ids)
+            eager_text_values.extend([None] * len(arquivos))
+            rows = ()
         for row in rows:
             position = len(arquivos)
             embedding_blob = row["embedding"]
-            relative_path = row["relative_path"] if "relative_path" in row.keys() else None
-            caminho = row["caminho"] or ""
-            resolved_path = self.resolve_media_path(
-                caminho,
-                relative_path,
-                storage_path=row["storage_path"] if "storage_path" in row.keys() else None,
-                library_id=row["library_id"] if "library_id" in row.keys() else None,
-            )
             desc_blob = row["desc_embedding"]
             has_image = False
-            vector = vector_sidecar.as_vector(embedding_blob, image_width)
+            vector = (
+                (embedding_blob or None) if mapped_image
+                else vector_sidecar.as_vector(embedding_blob, image_width)
+            )
             if vector is not None:
                 if image_matrix is None:
                     image_matrix = np.zeros((record_count, image_width), dtype=np.float32)
@@ -390,7 +496,9 @@ class IrisEngine:
             image_present.append(has_image)
 
             has_description = False
-            desc_vector = vector_sidecar.as_vector(desc_blob, desc_width)
+            desc_vector = (
+                (desc_blob or None) if mapped_desc else vector_sidecar.as_vector(desc_blob, desc_width)
+            )
             if desc_vector is not None:
                 if desc_matrix is None:
                     desc_matrix = np.zeros((record_count, desc_width), dtype=np.float32)
@@ -405,24 +513,21 @@ class IrisEngine:
                 has_description = False
             has_desc.append(has_description)
             arquivos.append(row["arquivo"] or "")
-            caminhos.append(caminho)
-            resolved_paths.append(resolved_path)
-            relative_paths.append(relative_path)
-            content_hashes.append(row["content_hash"] if "content_hash" in keys else "")
+            if eager_text:
+                eager_cold.append(tuple(
+                    ((row[name] if name in keys else None) or "") if name in COLD_AS_TEXT
+                    else (row[name] if name in keys else None)
+                    for name in COLD_COLUMNS
+                ))
             file_sizes.append(int(row["file_size"]) if "file_size" in keys and row["file_size"] is not None else -1)
             file_mtimes.append(float(row["file_mtime"]) if "file_mtime" in keys and row["file_mtime"] is not None else float("nan"))
             library_ids.append(int(row["library_id"]) if "library_id" in keys and row["library_id"] is not None else -1)
-            storage_paths.append(row["storage_path"] if "storage_path" in keys else None)
-            source_paths.append(row["source_path"] if "source_path" in keys else None)
             db_ids.append(int(row["id"]) if "id" in keys and row["id"] is not None else 0)
-            audio_fingerprints.append(row["audio_fingerprint"] if "audio_fingerprint" in keys and row["audio_fingerprint"] else "")
             audio_embeddings.append(
                 np.frombuffer(row["audio_embedding"], dtype=np.float32).copy()
                 if "audio_embedding" in keys and row["audio_embedding"]
                 else None
             )
-            perceptual_hashes.append(row["perceptual_hash"] if "perceptual_hash" in keys and row["perceptual_hash"] else "")
-            thumb_hashes.append(row["thumb_hash"] if "thumb_hash" in keys and row["thumb_hash"] else "")
             eager_text_values.append(
                 tuple(row[name] or "" if name in text_columns else "" for name in TEXT_COLUMNS)
                 if eager_text
@@ -430,6 +535,18 @@ class IrisEngine:
             )
         if not arquivos:
             return []
+        if mapped_image and not (
+            len(db_ids) == record_count
+            and np.array_equal(vector_sidecar.mapped_ids(self.db_path, "embedding"), db_ids)
+        ):
+            # Some rows have no vector yet (an import still being indexed), so
+            # sidecar positions are not catalogue positions: read them instead.
+            return self._load_records(use_sidecars=False)
+        if fast:
+            image_present = vector_sidecar.mapped_valid(self.db_path, "embedding").tolist()
+            desc_valid = vector_sidecar.mapped_valid(self.db_path, "desc_embedding")
+            any_desc_vector = bool(desc_valid.any())
+            has_desc = (desc_valid & np.asarray(informative_flags, dtype=bool)).tolist()
         self._image_matrix = image_matrix
         # Kept even when some rows have no description embedding. Returning None
         # for the whole matrix, as this used to, silently switched off
@@ -437,22 +554,41 @@ class IrisEngine:
         # row simply never matches.
         self._desc_matrix = desc_matrix if any_desc_vector else None
         self._desc_present = np.array(has_desc, dtype=bool) if any_desc_vector else None
+        db_id_array = np.asarray(db_ids, dtype=np.int64)
+        if eager_text:
+            cold: dict[str, Sequence[Any]] = {
+                name: tuple(row[position] for row in eager_cold)
+                for position, name in enumerate(COLD_COLUMNS)
+            }
+        else:
+            store = ColdStore(self.db, columns, db_id_array)
+            cold = {name: store.view(name) for name in COLD_COLUMNS}
         columns = RecordColumns(
             arquivo=tuple(arquivos),
-            caminho=tuple(caminhos),
-            resolved_path=tuple(resolved_paths),
-            relative_path=tuple(relative_paths),
-            content_hash=tuple(content_hashes),
+            caminho=cold["caminho"],
+            # Found on disk when a request first needs the file, not here: one
+            # stat per candidate for every item made it most of the load.
+            resolved_path=LazyPaths(
+                len(arquivos),
+                lambda index: self.resolve_media_path(
+                    cold["caminho"][index],
+                    cold["relative_path"][index],
+                    storage_path=cold["storage_path"][index],
+                    library_id=library_ids[index] if library_ids[index] >= 0 else None,
+                ),
+            ),
+            relative_path=cold["relative_path"],
+            content_hash=cold["content_hash"],
             file_size=np.asarray(file_sizes, dtype=np.int64),
-            file_mtime=np.asarray(file_mtimes, dtype=np.float64),
+            file_mtime=np.asarray(file_mtimes, dtype=np.float64),  # None -> NaN
             library_id=np.asarray(library_ids, dtype=np.int64),
-            storage_path=tuple(storage_paths),
-            source_path=tuple(source_paths),
-            db_id=np.asarray(db_ids, dtype=np.int64),
-            audio_fingerprint=tuple(audio_fingerprints),
+            storage_path=cold["storage_path"],
+            source_path=cold["source_path"],
+            db_id=db_id_array,
+            audio_fingerprint=cold["audio_fingerprint"],
             audio_embedding=tuple(audio_embeddings),
-            perceptual_hash=tuple(perceptual_hashes),
-            thumb_hash=tuple(thumb_hashes),
+            perceptual_hash=cold["perceptual_hash"],
+            thumb_hash=cold["thumb_hash"],
             eager_text=tuple(eager_text_values),
             image_present=np.asarray(image_present, dtype=bool),
         )
@@ -627,13 +763,10 @@ class IrisEngine:
 
         already_decided = confirmed_db_ids | rejected_db_ids
 
-        if (
-            self.image_index is not None
-            and self.image_index.ntotal == len(self.records)
-        ):
+        if self.image_matrix is not None and self.image_matrix.shape[1] == centroid.shape[-1]:
             limit = min(top_k * 4, len(self.records))
-            _, idxs = self.image_index.search(centroid, limit)
-            candidates = [i for i in idxs[0].tolist() if i >= 0]
+            scores = self._full_scores("image", centroid.reshape(1, -1))
+            candidates = _top_indices(scores, limit)
         else:
             candidates = list(range(len(self.records)))
 
@@ -692,31 +825,26 @@ class IrisEngine:
         """
         if self.image_matrix is None or self.desc_matrix is None or self._desc_present is None:
             return desc_scores
-        image_present = np.array(
-            [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
-        ) if "image" not in self._norm_cache else self._norm_cache["image_present"]
+        image_present = self._image_present()
         if int(image_present.sum()) < _CALIBRATION_MIN or int(self._desc_present.sum()) < _CALIBRATION_MIN:
             return desc_scores
-        query = query_embedding[0] / max(float(np.linalg.norm(query_embedding[0])), 1e-12)
-        # The whole matrix times the query, then the rows that count: indexing
-        # first would copy the matrix on every search.
-        image_all = (self.image_matrix @ query / self._row_norms("image", image_present))[image_present]
-        desc_all = (self.desc_matrix @ query / self._row_norms("desc"))[self._desc_present]
+        # The whole column of scores, then the rows that count: indexing the
+        # matrix first would copy it on every search.
+        image_all = self._full_scores("image", query_embedding)[image_present]
+        desc_all = self._full_scores("desc", query_embedding)[self._desc_present]
         desc_std = float(desc_all.std())
         if desc_std < 1e-6:
             return desc_scores
         scale = float(image_all.std()) / desc_std
         return ((desc_scores - float(desc_all.mean())) * scale + float(image_all.mean())).astype(np.float32)
 
-    def _row_norms(self, kind: str, image_present: np.ndarray | None = None) -> np.ndarray:
+    def _row_norms(self, kind: str) -> np.ndarray:
         """Row lengths of the image or description matrix, computed once per load."""
         cached = self._norm_cache.get(kind)
         if cached is None:
             matrix = self.image_matrix if kind == "image" else self.desc_matrix
             cached = np.maximum(np.linalg.norm(matrix, axis=1), 1e-12).astype(np.float32)
             self._norm_cache[kind] = cached
-            if kind == "image" and image_present is not None:
-                self._norm_cache["image_present"] = image_present
         return cached
 
     def _has_description(self, record_index: int) -> bool:
@@ -1201,11 +1329,11 @@ class IrisEngine:
             return
         try:
             rows = self.db.get_connection().execute(
-                "SELECT DISTINCT model_name FROM memes "
-                "WHERE embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
+                "SELECT DISTINCT model_name FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+                "WHERE v.embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
             ).fetchall()
         except sqlite3.OperationalError as exc:
-            if "no such column" not in str(exc).lower():
+            if "no such" not in str(exc).lower():
                 raise
             self._catalog_model_checked = True
             return
@@ -1220,29 +1348,54 @@ class IrisEngine:
         self._catalog_model_checked = True
 
     def _candidate_indices(self, query_embedding: np.ndarray, candidate_pool: int) -> list[int]:
-        if self.image_matrix is None:
-            return list(range(len(self.records)))
-        use_faiss = (
-            self.image_index is not None
-            and self.image_index.d == query_embedding.shape[1]
-            and self.image_index.ntotal == len(self.records)
-        )
-        if not use_faiss:
-            return list(range(len(self.records)))
+        """The nearest items by image, joined with the nearest by description.
 
+        Exact cosine over the catalogue's matrices, the same answer a flat FAISS
+        index gave. The matrices are memory maps the kernel owns; a FAISS index
+        was a second, private copy of the same vectors, costing about 6 KB per
+        item of process memory for a scan every search already makes (see
+        _full_scores).
+        """
+        if self.image_matrix is None or self.image_matrix.shape[1] != query_embedding.shape[1]:
+            return list(range(len(self.records)))
         limit = min(max(candidate_pool, 1), len(self.records))
-        _, image_indices = self.image_index.search(query_embedding, limit)
-        candidates = {idx for idx in image_indices[0].tolist() if idx >= 0}
-
-        if (
-            self.desc_index is not None
-            and self.desc_index.d == query_embedding.shape[1]
-            and self.desc_index.ntotal == len(self.records)
-        ):
-            _, desc_indices = self.desc_index.search(query_embedding, limit)
-            candidates.update(idx for idx in desc_indices[0].tolist() if idx >= 0)
-
+        candidates = set(_top_indices(self._full_scores("image", query_embedding), limit))
+        if self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
+            candidates.update(_top_indices(self._full_scores("desc", query_embedding), limit))
         return sorted(candidates)
+
+    def _full_scores(self, kind: str, query_embedding: np.ndarray) -> np.ndarray:
+        """Cosine of the query with every row of the image or description matrix.
+
+        Rows with no vector (no image embedding, no informative description)
+        score -inf, so they are never taken as nearest. Kept for the last query:
+        choosing candidates and calibrating the description scale both need the
+        whole column, and one pass over the map serves both.
+        """
+        query = np.ascontiguousarray(query_embedding[0], dtype=np.float32)
+        key = (kind, query.tobytes())
+        cached = self._last_scores.get(kind)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        matrix = self.image_matrix if kind == "image" else self.desc_matrix
+        query = query / max(float(np.linalg.norm(query)), 1e-12)
+        scores = (matrix @ query) / self._row_norms(kind)
+        present = self._image_present() if kind == "image" else self._desc_present
+        if present is not None:
+            scores = np.where(present, scores, -np.inf)
+        scores = scores.astype(np.float32, copy=False)
+        self._last_scores[kind] = (key, scores)
+        return scores
+
+    def _image_present(self) -> np.ndarray:
+        """Which rows of the image matrix hold a real embedding, computed once per load."""
+        cached = self._norm_cache.get("image_present")
+        if cached is None:
+            cached = np.array(
+                [self._has_image_embedding(i) for i in range(len(self.records))], dtype=bool
+            )
+            self._norm_cache["image_present"] = cached
+        return cached
 
     def _score_candidates(
         self,

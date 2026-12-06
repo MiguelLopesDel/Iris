@@ -17,6 +17,7 @@ from core.media_dates import (
     capture_timestamp,
     metadata_capture_timestamp,
 )
+from tests.catalog import insert_media
 
 SEPT_29 = datetime(2026, 9, 29, 22, 7, 22, tzinfo=UTC).timestamp()
 UPLOADED = datetime(2026, 10, 2, 20, 2, 8, tzinfo=UTC)
@@ -42,7 +43,7 @@ def _as_from_before_the_fix(conn):
 
 
 def _insert(conn, library_id, name, file_mtime, captured_at):
-    conn.execute(
+    insert_media(conn,
         "INSERT INTO memes (arquivo, caminho, library_id, imported_at, file_mtime, metadata_json, embedding) "
         "VALUES (?, ?, ?, ?, ?, ?, NULL)",
         (name, f"/media/{name}", library_id, UPLOADED.isoformat(), file_mtime,
@@ -119,7 +120,7 @@ def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
         ("host-import.jpg", "/pc/host-import.jpg", computer, "b" * 64),
     )
     for name, path, library, digest in rows:
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, caminho, library_id, imported_at, file_mtime, content_hash, embedding) "
             "VALUES (?, ?, ?, ?, ?, ?, NULL)",
             (name, path, library, UPLOADED.isoformat(), arrival, digest),

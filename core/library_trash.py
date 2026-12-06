@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core.deleted_registry import register_deleted_hashes
+from core.media_vectors import VECTOR_COLUMNS
 
 DEFAULT_TRASH_DAYS = 30
 MAX_PAGE = 200
@@ -141,8 +142,21 @@ def _reinsert(connection: sqlite3.Connection, captured: list[dict]) -> int:
     skipped rather than blocking the photo's return.
     """
     skipped = 0
+    generated: dict[str, set[str]] = {}
     for entry in captured:
-        row = {k: _decode(v) for k, v in entry["row"].items()}
+        table = entry["table"]
+        if table not in generated:
+            # SQLite computes generated columns (hidden 2 and 3) and refuses a value for them.
+            generated[table] = {
+                row[1] for row in connection.execute(f'PRAGMA table_xinfo("{table}")') if row[6] in (2, 3)
+            }
+        row = {k: _decode(v) for k, v in entry["row"].items() if k not in generated[table]}
+        # Trashed before the vectors left `memes`: they go back to their table.
+        vectors = {k: row.pop(k) for k in VECTOR_COLUMNS if k in row} if table == "memes" else {}
+        if any(value is not None for value in vectors.values()):
+            captured.append({"table": "media_vectors", "row": {
+                "media_id": row["id"], **{k: _encode(v) for k, v in vectors.items()},
+            }})
         columns = ", ".join(f'"{name}"' for name in row)
         marks = ", ".join("?" for _ in row)
         try:

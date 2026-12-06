@@ -75,9 +75,9 @@ def main() -> None:
     rows = conn.execute(
         """
         SELECT id, arquivo, texto_extraido, descricao_ia, tags, visual_json,
-               style, source_work, humor, context, embedding
-        FROM memes
-        WHERE embedding IS NOT NULL
+               style, source_work, humor, context, v.embedding AS embedding
+        FROM memes JOIN media_vectors v ON v.media_id = memes.id
+        WHERE v.embedding IS NOT NULL
         ORDER BY id
         """
     ).fetchall()

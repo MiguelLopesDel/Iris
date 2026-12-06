@@ -16,6 +16,7 @@ from core.search_engine import (
     normalize_text,
     parse_query_terms,
 )
+from tests.catalog import insert_media, vectors_table
 
 
 def make_db(path: Path, media_root: Path) -> None:
@@ -48,12 +49,11 @@ def make_db(path: Path, media_root: Path) -> None:
             library_id INTEGER,
             texto_extraido TEXT,
             descricao_ia TEXT,
-            tags TEXT,
-            embedding BLOB,
-            desc_embedding BLOB
+            tags TEXT
         )
         """
     )
+    vectors_table(conn)
     rows = [
         (
             "cat.jpg",
@@ -81,7 +81,7 @@ def make_db(path: Path, media_root: Path) -> None:
         ),
     ]
     for row in rows:
-        conn.execute(
+        insert_media(conn,
             """
             INSERT INTO memes (
                 arquivo, caminho, relative_path, storage_path, library_id,
@@ -197,8 +197,9 @@ class DescriptionMatrixGapTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         conn.execute(
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
-            " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
+            " texto_extraido TEXT, descricao_ia TEXT)"
         )
+        vectors_table(conn)
         vector = np.ones(8, dtype=np.float32).tobytes()
         rows = [
             ("a.jpg", vector, vector),
@@ -206,7 +207,7 @@ class DescriptionMatrixGapTests(unittest.TestCase):
             ("c.jpg", vector, vector),
         ]
         for name, emb, desc in rows:
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
                 " embedding, desc_embedding) VALUES (?, ?, '', 'Visual: a cat on a sofa', ?, ?)",
                 (name, name, emb, desc),
@@ -288,10 +289,11 @@ class EmptyDescriptionTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         conn.execute(
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
-            " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
+            " texto_extraido TEXT, descricao_ia TEXT)"
         )
+        vectors_table(conn)
         for name, description, text, image, desc in self.ROWS:
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
                 " desc_embedding) VALUES (?, ?, ?, ?, ?, ?)",
                 (name, name, text, description, np.asarray(image, dtype=np.float32).tobytes(),
@@ -352,10 +354,11 @@ class DescriptionScaleTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         conn.execute(
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
-            " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
+            " texto_extraido TEXT, descricao_ia TEXT)"
         )
+        vectors_table(conn)
         for name, description, image, desc in rows:
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
                 " desc_embedding) VALUES (?, ?, '', ?, ?, ?)",
                 (name, name, description, np.asarray(image, dtype=np.float32).tobytes(),
@@ -500,12 +503,17 @@ class VectorSidecarTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         conn.execute(
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
-            " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
+            " texto_extraido TEXT, descricao_ia TEXT)"
         )
+        vectors_table(conn)
+        # What init_db adds: the version the sidecars are checked against.
+        from core.indexer_db import ensure_vector_version
+
+        ensure_vector_version(conn)
         for position in range(6):
             vector = np.full(8, position + 1, dtype=np.float32).tobytes()
             desc = None if (with_gap and position == 2) else vector
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
                 " embedding, desc_embedding) VALUES (?, ?, '', 'Visual: a cat on a sofa', ?, ?)",
                 (f"{position}.jpg", f"{position}.jpg", vector, desc),
@@ -554,7 +562,7 @@ class VectorSidecarTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         import numpy as np
 
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
             " embedding, desc_embedding) VALUES ('new.jpg', 'new.jpg', '', '', ?, ?)",
             (np.full(8, 99, dtype=np.float32).tobytes(),) * 2,
@@ -585,7 +593,6 @@ class FilteredSearchTests(unittest.TestCase):
     """A filter narrows the whole catalogue, not just the nearest neighbours."""
 
     def _engine(self):
-        import faiss
         import numpy as np
 
         from core.search_engine import IrisEngine
@@ -595,24 +602,23 @@ class FilteredSearchTests(unittest.TestCase):
         conn = sqlite3.connect(db_path)
         conn.execute(
             "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
-            " texto_extraido TEXT, descricao_ia TEXT, embedding BLOB, desc_embedding BLOB)"
+            " texto_extraido TEXT, descricao_ia TEXT)"
         )
+        vectors_table(conn)
         near = np.ones(8, dtype=np.float32)
         far = -near
         rows = [(f"img{i}.jpg", near) for i in range(5)] + [("clip.mp4", far)]
         for name, vector in rows:
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding)"
                 " VALUES (?, ?, '', '', ?)",
                 (name, name, vector.tobytes()),
             )
         conn.commit()
         conn.close()
-        engine = IrisEngine(db_path=db_path, load_model=False)
-        index = faiss.IndexFlatIP(engine.image_matrix.shape[1])
-        index.add(engine.image_matrix)
-        engine.image_index = index
-        return engine
+        # The candidate pool comes from the matrices themselves: the five near
+        # items fill a pool of two, leaving the far video outside it.
+        return IrisEngine(db_path=db_path, load_model=False)
 
     def test_media_type_filter_reaches_items_outside_the_candidate_pool(self) -> None:
         import numpy as np
@@ -649,3 +655,79 @@ class FilteredSearchTests(unittest.TestCase):
 
         self.assertTrue(results)
         self.assertFalse({0, 1} & {r.index for r in results})
+
+
+class ExactCandidateTests(unittest.TestCase):
+    """Candidates come from the mapped matrices, not from a private FAISS copy."""
+
+    def _engine(self, root: Path, described: bool = True):
+        from core.search_engine import IrisEngine
+
+        db_path = root / "catalogue.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            " texto_extraido TEXT, descricao_ia TEXT)"
+        )
+        vectors_table(conn)
+        rng = np.random.default_rng(3)
+        for i in range(60):
+            image = rng.standard_normal(8).astype(np.float32)
+            desc = rng.standard_normal(8).astype(np.float32)
+            insert_media(conn,
+                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
+                " desc_embedding) VALUES (?, ?, '', ?, ?, ?)",
+                (
+                    f"item{i}.jpg",
+                    f"item{i}.jpg",
+                    "Visual: a red bicycle by a wall" if described else "",
+                    image.tobytes(),
+                    desc.tobytes(),
+                ),
+            )
+        conn.commit()
+        conn.close()
+        return IrisEngine(db_path=db_path, load_model=False)
+
+    @staticmethod
+    def _nearest(matrix: np.ndarray, query: np.ndarray, limit: int) -> set[int]:
+        cosine = (matrix @ query) / (np.linalg.norm(matrix, axis=1) * np.linalg.norm(query))
+        return set(np.argsort(-cosine)[:limit].tolist())
+
+    def test_candidates_are_the_exact_nearest_by_image_and_by_description(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(Path(tmp))
+            query = np.random.default_rng(9).standard_normal((1, 8)).astype(np.float32)
+
+            candidates = set(engine._candidate_indices(query, 5))
+
+            image = np.asarray(engine.image_matrix, dtype=np.float32)
+            desc = np.asarray(engine.desc_matrix, dtype=np.float32)
+            expected = self._nearest(image, query[0], 5) | self._nearest(desc, query[0], 5)
+            self.assertEqual(candidates, expected)
+
+    def test_a_description_made_from_no_text_brings_no_candidate(self) -> None:
+        # Its vector was computed from nothing, and scoring already ignores it.
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = self._engine(Path(tmp), described=False)
+            query = np.random.default_rng(9).standard_normal((1, 8)).astype(np.float32)
+
+            candidates = set(engine._candidate_indices(query, 5))
+
+            image = np.asarray(engine.image_matrix, dtype=np.float32)
+            self.assertEqual(candidates, self._nearest(image, query[0], 5))
+
+    def test_faiss_files_beside_the_catalogue_are_not_loaded(self) -> None:
+        import faiss
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            index = faiss.IndexFlatIP(8)
+            index.add(np.ones((60, 8), dtype=np.float32))
+            faiss.write_index(index, str(root / "catalogue_image.faiss"))
+            faiss.write_index(index, str(root / "catalogue_desc.faiss"))
+
+            engine = self._engine(root)
+
+            self.assertFalse(hasattr(engine, "image_index"))
+            self.assertFalse(hasattr(engine.vector_store, "image_index"))

@@ -11,6 +11,7 @@ import pytest
 
 from core.indexer_db import init_db
 from core.search_engine import IrisEngine
+from tests.catalog import insert_media_many
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,7 +27,7 @@ def _catalogue(db: Path, malformed: bytes | None = None, at: int = 0) -> None:
     if malformed is not None:
         rows.insert(at, ("BAD.jpg", malformed))
     conn = init_db(db)
-    conn.executemany(
+    insert_media_many(conn,
         "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
         [(name, f"/media/{name}", blob) for name, blob in rows],
     )

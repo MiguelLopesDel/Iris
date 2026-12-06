@@ -45,8 +45,9 @@ for name, admin in (("ana", True), ("bruno", False)):
     image = user.media_root / f"{name}.jpg"
     Image.new("RGB", (32, 24), (200, 80, 40)).save(image)
     with sqlite3.connect(user.db_path) as conn:
-        conn.execute("INSERT INTO memes (arquivo, caminho, embedding, descricao_ia) VALUES (?, ?, ?, ?)",
-                     (image.name, str(image), b"\0" * 16, "praia ao pôr do sol"))
+        conn.execute("INSERT INTO memes (arquivo, caminho, descricao_ia) VALUES (?, ?, ?)",
+                     (image.name, str(image), "praia ao pôr do sol"))
+        conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\0" * 16,))
 
 import server
 

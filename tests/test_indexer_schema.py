@@ -27,7 +27,7 @@ INSERT_COLUMNS = {
     "imported_at", "file_size", "file_mtime", "texto_extraido", "descricao_ia", "tags",
     "content_hash", "ocr_normalized", "visual_json", "objects", "style", "source_work",
     "humor", "context", "error_message", "model_name", "embedding_dim", "schema_version",
-    "embedding", "desc_embedding", "audio_fingerprint", "audio_embedding", "perceptual_hash",
+    "audio_fingerprint", "perceptual_hash",
     "metadata_json", "thumb_hash",
 }
 
@@ -118,6 +118,52 @@ def _register_library(conn: sqlite3.Connection, root: str) -> None:
         (root,),
     )
     conn.commit()
+
+
+def test_file_ext_matches_splitext_and_follows_renames(tmp_path):
+    db = tmp_path / "ext.db"
+    init_db(db)
+    names = ["IMG_0001.JPG", "clip.final.MP4", "song.mp3", "noext", "archive.", "a.b.c.Webp"]
+    with sqlite3.connect(db) as conn:
+        conn.executemany("INSERT INTO memes (arquivo) VALUES (?)", [(n,) for n in names])
+        got = dict(conn.execute("SELECT arquivo, file_ext FROM memes"))
+        assert got == {n: os.path.splitext(n)[1].lower() for n in names}
+        conn.execute("UPDATE memes SET arquivo = 'IMG_0001.png' WHERE arquivo = 'IMG_0001.JPG'")
+        assert conn.execute(
+            "SELECT file_ext FROM memes WHERE arquivo = 'IMG_0001.png'"
+        ).fetchone() == (".png",)
+
+
+def test_file_ext_is_added_to_an_older_db_once(tmp_path):
+    db = tmp_path / "old.db"
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP INDEX idx_memes_ext_id")
+        conn.execute("ALTER TABLE memes DROP COLUMN file_ext")
+        conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0001.gif')")
+    init_db(db)
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT file_ext FROM memes").fetchone() == (".gif",)
+
+
+@pytest.mark.parametrize(
+    ("order", "index"),
+    [
+        ("file_mtime DESC, id DESC", "idx_memes_mtime_id"),
+        ("file_size, id", "idx_memes_size_id"),
+        ("arquivo COLLATE NOCASE, id", "idx_memes_name_id"),
+        ("file_ext DESC, id DESC", "idx_memes_ext_id"),
+    ],
+)
+def test_gallery_orders_read_a_page_from_an_index(tmp_path, order, index):
+    db = tmp_path / "plan.db"
+    init_db(db)
+    with sqlite3.connect(db) as conn:
+        plan = " ".join(
+            row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN SELECT id FROM memes ORDER BY {order} LIMIT 50")
+        )
+    assert index in plan and "TEMP B-TREE" not in plan
 
 
 def test_heal_relinks_missing_library_root(tmp_path):
@@ -257,3 +303,88 @@ def test_an_indexed_photo_is_dated_by_when_it_was_taken(tmp_path, monkeypatch):
 
     stored = sqlite3.connect(db).execute("SELECT file_mtime FROM memes").fetchone()[0]
     assert stored == datetime(2021, 6, 15, 10, 30, tzinfo=UTC).timestamp()
+
+
+def _catalogue_with_vectors_in_memes(db: Path) -> None:
+    """A catalogue as Iris wrote them before ``media_vectors``."""
+    old = sqlite3.connect(db)
+    old.executescript(
+        """
+        CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT, caminho TEXT,
+            content_hash TEXT, embedding BLOB, desc_embedding BLOB, audio_embedding BLOB);
+        CREATE INDEX idx_memes_content_hash ON memes(content_hash);
+        CREATE TRIGGER memes_vectors_insert AFTER INSERT ON memes
+            WHEN NEW.embedding IS NOT NULL BEGIN SELECT 1; END;
+        CREATE TABLE media_collections (meme_id INTEGER NOT NULL, collection_id INTEGER NOT NULL,
+            added_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (meme_id, collection_id),
+            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE);
+        """
+    )
+    rows = [
+        ("IMG_0001.jpg", b"\1" * 8, b"\2" * 8, None),
+        ("IMG_0002.jpg", None, None, None),
+        ("song.mp3", b"\3" * 8, None, b"\4" * 8),
+        ("IMG_0004.jpg", b"\5" * 8, b"\6" * 8, None),
+    ]
+    old.executemany(
+        "INSERT INTO memes (arquivo, caminho, content_hash, embedding, desc_embedding, audio_embedding)"
+        " VALUES (?, '/' || ?, 'h-' || ?, ?, ?, ?)",
+        [(name, name, name, *vectors) for name, *vectors in rows],
+    )
+    # The newest item was deleted: its id must not be handed out again.
+    old.execute("DELETE FROM memes WHERE id = 4")
+    old.execute("INSERT INTO media_collections (meme_id, collection_id) VALUES (1, 7)")
+    old.commit()
+    old.close()
+
+
+def test_an_older_catalogue_moves_its_vectors_out_of_memes(tmp_path):
+    from core.indexer_db import needs_rebuild
+
+    db = tmp_path / "old.db"
+    _catalogue_with_vectors_in_memes(db)
+    assert needs_rebuild(db)
+
+    conn = init_db(db)
+    assert not needs_rebuild(db)
+    assert _columns(conn) == CANONICAL
+    assert [tuple(r) for r in conn.execute("SELECT id, arquivo, content_hash FROM memes ORDER BY id")] == [
+        (1, "IMG_0001.jpg", "h-IMG_0001.jpg"), (2, "IMG_0002.jpg", "h-IMG_0002.jpg"), (3, "song.mp3", "h-song.mp3"),
+    ]
+    # Only items with some vector get a row; each keeps its own vectors.
+    assert [tuple(r) for r in conn.execute("SELECT * FROM media_vectors ORDER BY media_id")] == [
+        (1, b"\1" * 8, b"\2" * 8, None), (3, b"\3" * 8, None, b"\4" * 8),
+    ]
+    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memes'").fetchone()[0] == 4
+    assert [tuple(r) for r in conn.execute("SELECT meme_id, collection_id FROM media_collections")] == [(1, 7)]
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'memes'")}
+    assert "idx_memes_content_hash" in names and "memes_vectors_insert" not in names
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    # A new item gets a new id, and deleting an item takes its vectors along.
+    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0005.jpg')")
+    assert conn.execute("SELECT max(id) FROM memes").fetchone()[0] == 5
+    conn.execute("DELETE FROM memes WHERE id = 1")
+    assert [r[0] for r in conn.execute("SELECT media_id FROM media_vectors")] == [3]
+    conn.commit()
+    conn.close()
+
+    # Opening it again changes nothing.
+    again = init_db(db)
+    assert again.execute("SELECT COUNT(*) FROM media_vectors").fetchone()[0] == 1
+    again.close()
+
+
+def test_moving_the_vectors_keeps_the_sidecars_version(tmp_path):
+    """Same vectors, same version: the sidecars on disk stay valid."""
+    db = tmp_path / "old.db"
+    _catalogue_with_vectors_in_memes(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")
+        conn.execute("INSERT INTO catalog_state VALUES ('vectors', 42)")
+    conn = init_db(db)
+    assert conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()[0] == 42
+    # From then on the version follows the vectors' table.
+    conn.execute("UPDATE media_vectors SET embedding = ? WHERE media_id = 1", (b"\7" * 8,))
+    assert conn.execute("SELECT value FROM catalog_state WHERE key = 'vectors'").fetchone()[0] != 42
+    conn.close()
