@@ -77,7 +77,9 @@ _CHUNK = 1024 * 1024
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
 # Rebuildable or transient: never part of the recovery unit.
-_EXCLUDED_SUFFIXES = (".faiss", ".vec", ".vec.tmp", ".vec.lock", ".part", "-wal", "-shm", "-journal")
+_EXCLUDED_SUFFIXES = (
+    ".faiss", ".vec", ".vec.tmp", ".vec.lock", ".sq8", ".sq8.tmp", ".part", "-wal", "-shm", "-journal",
+)
 _EXCLUDED_DIRS = {"thumbnails", "incoming", "sync_uploads", "__pycache__"}
 
 

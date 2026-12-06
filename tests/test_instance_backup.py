@@ -66,6 +66,7 @@ def instance(tmp_path: Path) -> dict[str, Path]:
     (data / "users" / "1" / "thumbnails" / "t.jpg").write_bytes(b"thumb")
     (data / "users" / "1" / "iris_image.faiss").write_bytes(b"index")
     (data / "users" / "1" / "iris.embedding.vec").write_bytes(b"vectors")
+    (data / "users" / "1" / "iris.embedding.sq8").write_bytes(b"summary")
     (data / "users" / "1" / "sync_uploads").mkdir()
     (data / "users" / "1" / "sync_uploads" / "x.part").write_bytes(b"half")
     return {"data": data, "media": media, "space_id": Path(str(space.id))}
@@ -153,7 +154,7 @@ def test_snapshot_holds_the_recovery_unit_and_nothing_rebuildable(
     ):
         assert expected in paths, expected
     assert any(p.startswith(f"data/spaces/{space}/media/") for p in paths)
-    for rebuildable in ("thumbnails", ".faiss", ".vec", ".part", "-wal", "-shm"):
+    for rebuildable in ("thumbnails", ".faiss", ".vec", ".sq8", ".part", "-wal", "-shm"):
         assert not any(rebuildable in p for p in paths), rebuildable
     assert summary.warnings == []
     assert instance_backup.verify(summary.snapshot) == []
