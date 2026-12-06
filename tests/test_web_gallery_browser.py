@@ -386,6 +386,8 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         page.evaluate("window.location.hash = 'system'")
         nav = page.locator(".settings-nav")
         sync_api.expect(nav.get_by_role("link", name="Processamento por IA")).to_be_visible()
+        # The stored settings arrive after the page; a choice made before them is overwritten.
+        sync_api.expect(page.locator("#instance-storage-report")).not_to_be_empty()
 
         # Administrator: the cards set the mode; saving keeps it.
         nav.get_by_role("link", name="Processamento por IA").click()

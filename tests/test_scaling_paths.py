@@ -6,6 +6,7 @@ reading its cold columns from SQLite) to answer with a page or a handful.
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -361,3 +362,62 @@ def test_similar_pairs_are_compared_once_per_catalogue_state(tmp_path, monkeypat
     assert duplicates.find_similar_pairs(engine, threshold=0.98) == []
     assert len(scans) == 1
 
+
+def test_ranking_similar_items_builds_records_for_results_only(tmp_path, built):
+    """Thousands of candidates are ranked by their text alone; only the answer is built."""
+    import numpy as np
+
+    from core import media_vectors
+    from core.search_engine import IrisEngine
+
+    rng = np.random.default_rng(0)
+    db = tmp_path / "iris.db"
+    conn = init_db(db)
+    for number in range(400):
+        item_id = conn.execute(
+            "INSERT INTO memes (arquivo, caminho, descricao_ia) VALUES (?, ?, 'Visual: a red kite')",
+            (f"IMG_{number:04}.jpg", f"/library/IMG_{number:04}.jpg"),
+        ).lastrowid
+        vectors = rng.standard_normal((2, 16)).astype(np.float32)
+        media_vectors.store(conn, item_id, {"embedding": vectors[0].tobytes(), "desc_embedding": vectors[1].tobytes()})
+    conn.commit()
+    conn.close()
+    engine = IrisEngine(db_path=db, media_root=tmp_path / "media", weights_path=tmp_path / "w.json", load_model=False)
+
+    built.clear()
+    results = engine.search_similar(0, SearchOptions(top_k=5))
+
+    assert len(results) == 5
+    assert len(built) <= 2 * len(results)
+
+
+@pytest.mark.parametrize("other_has_vectors", [True, False])
+def test_only_vectors_of_another_model_are_refused(tmp_path, other_has_vectors):
+    import numpy as np
+
+    from core import media_vectors
+    from core.search_engine import IrisEngine
+
+    db = tmp_path / "iris.db"
+    conn = init_db(db)
+    rng = np.random.default_rng(1)
+    for number in range(20):
+        item_id = conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"IMG_{number:04}.jpg",)).lastrowid
+        media_vectors.store(conn, item_id, {"embedding": rng.standard_normal(16).astype(np.float32).tobytes()})
+    conn.commit()
+    conn.close()
+    engine = IrisEngine(db_path=db, media_root=tmp_path / "media", weights_path=tmp_path / "w.json", load_model=False)
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE memes SET model_name = ?", (engine.model_name,))
+    other = conn.execute("INSERT INTO memes (arquivo, model_name) VALUES ('IMG_9999.jpg', 'other-model')").lastrowid
+    if other_has_vectors:
+        media_vectors.store(conn, other, {"embedding": rng.standard_normal(16).astype(np.float32).tobytes()})
+    conn.commit()
+    conn.close()
+
+    engine = IrisEngine(db_path=db, media_root=tmp_path / "media", weights_path=tmp_path / "w.json", load_model=False)
+    if other_has_vectors:
+        with pytest.raises(ValueError, match="other-model"):
+            engine.search_similar(0, SearchOptions(top_k=5))
+    else:
+        assert len(engine.search_similar(0, SearchOptions(top_k=5))) == 5

@@ -7,12 +7,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-import torch
 
 from core.search_engine import (
     IrisEngine,
     SearchOptions,
-    _torch_cosine_similarity,
     normalize_text,
     parse_query_terms,
 )
@@ -96,14 +94,6 @@ def make_db(path: Path, media_root: Path) -> None:
 
 
 class SearchEngineTests(unittest.TestCase):
-    def test_local_torch_cosine_similarity_matches_expected_scores(self) -> None:
-        query = torch.tensor([[3.0, 4.0]], dtype=torch.float32)
-        candidates = torch.tensor([[3.0, 4.0], [4.0, -3.0]], dtype=torch.float32)
-
-        scores = _torch_cosine_similarity(query, candidates)
-
-        np.testing.assert_allclose(scores.numpy(), [[1.0, 0.0]], atol=1e-6)
-
     def test_device_detection_is_cached_for_multiple_library_engines(self) -> None:
         from core import compute_device
 

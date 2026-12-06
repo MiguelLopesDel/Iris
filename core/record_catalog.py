@@ -14,6 +14,8 @@ The engine itself can read the scalar columns directly on hot paths.
 
 from __future__ import annotations
 
+import mmap
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -118,9 +120,14 @@ class AlignedVectors:
         extra: np.ndarray | None = None,
         extra_norms: np.ndarray | None = None,
         extra_row: np.ndarray | None = None,
+        summary: Any = None,
     ) -> None:
         size = len(present)
         self.width = int(width)
+        # The sidecar's compact copy (vector_sidecar.VectorSummary), rows
+        # aligned with ``base``; None to read the vectors themselves.
+        self.summary = summary if base is not None else None
+        self._moment_fix: tuple[int, np.ndarray, np.ndarray] | None = None
         self.present = np.asarray(present, dtype=bool)
         self.base = base
         # Written positive by the sidecar (1 where a row holds no vector), so
@@ -202,7 +209,7 @@ class AlignedVectors:
         rows = self.base_row[positions]
         hit = rows >= 0
         if hit.any() and self.base is not None:
-            out[hit] = self.base[rows[hit]]
+            out[hit] = self._take(rows[hit])
         rows = self.extra_row[positions]
         hit = rows >= 0
         if hit.any():
@@ -222,11 +229,69 @@ class AlignedVectors:
         tail = other.shape[1:] if other.ndim == 2 else ()
         out = np.zeros((len(self), *tail), dtype=np.float32)
         if self.base is not None and len(self._base_positions):
-            products = self.base @ other
+            products = self._base_product(other)
             out[self._base_positions] = products[self._base_rows]
         if len(self._extra_positions):
             out[self._extra_positions] = (self.extra @ other)[self._extra_rows]
         return out
+
+    # -- reading the mapped rows ------------------------------------------------
+
+    def _base_product(self, other: np.ndarray) -> np.ndarray:
+        """``base @ other`` over every mapped row.
+
+        The map is advised for random access (no read-ahead), which suits
+        picking rows and starves a pass over all of them: a cold pass then
+        faults in one page at a time. Asking for the whole range first lets
+        the kernel read it ahead; already cached, the request costs nothing.
+        (Reading the file in blocks instead copied every row and took 3-4 s
+        per pass where the mapped pass takes 0.1 s.)
+        """
+        base = self.base
+        filename = getattr(base, "filename", None)
+        if isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    os.posix_fadvise(fd, base.offset, base.nbytes, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return base @ other
+
+    def _take(self, rows: np.ndarray) -> np.ndarray:
+        """These mapped rows, asked of the disk together before any is read.
+
+        Touched one by one, scattered rows are read one by one, each waiting
+        for the last: tens of thousands of them take seconds.
+        Announced first, the disk serves them in parallel.
+        """
+        base = self.base
+        rows = np.asarray(rows, dtype=np.int64)
+        filename = getattr(base, "filename", None)
+        if len(rows) > 1 and isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            row_bytes = self.width * base.dtype.itemsize
+            starts = np.unique(base.offset + rows * row_bytes)
+            first = starts - starts % _PAGE
+            last = starts + row_bytes
+            # Runs of overlapping or touching pages become one request.
+            breaks = np.flatnonzero(first[1:] > last[:-1]) + 1
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    for run_first, run_last in zip(
+                        first[np.r_[0, breaks]].tolist(), last[np.r_[breaks - 1, len(last) - 1]].tolist(),
+                        strict=True,
+                    ):
+                        os.posix_fadvise(fd, run_first, run_last - run_first, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return np.asarray(base[rows], dtype=np.float32)
 
     # -- what the search engine needs -------------------------------------------
 
@@ -243,7 +308,7 @@ class AlignedVectors:
         """Cosine of a unit ``query`` with every position; -inf where it has no vector."""
         out = np.full(len(self), -np.inf, dtype=np.float32)
         if self.base is not None and len(self._base_positions):
-            base = (self.base @ query) / self.base_norms
+            base = self._base_product(query) / self.base_norms
             if self._identity:
                 out[:] = base
             else:
@@ -252,6 +317,143 @@ class AlignedVectors:
             out[self._extra_positions] = (self.extra @ query)[self._extra_rows] / self.extra_norms[self._extra_rows]
         out[~self.present] = -np.inf
         return out
+
+
+    # -- nearest items, exactly, without reading every vector -------------------
+
+    def nearest(self, query: np.ndarray, limit: int, mask: np.ndarray | None = None) -> np.ndarray:
+        """The ``limit`` positions with the highest cosine to a unit ``query``, best first.
+
+        Among positions with a vector (and in ``mask`` when given); ties go to
+        the lower position. With a summary, every row is scored from it
+        first; a row's true score lies within its bound of that, so only the
+        rows whose bound still reaches the ``limit``-th best lower end are
+        read and scored exactly. The answer is the full scan's.
+        """
+        query = np.asarray(query, dtype=np.float32).reshape(-1)
+        allowed = self.present if mask is None else self.present & np.asarray(mask, dtype=bool)
+        limit = max(int(limit), 0)
+        base_keep = allowed[self._base_positions] if len(self._base_positions) else np.zeros(0, dtype=bool)
+        positions = self._base_positions[base_keep]
+        rows = self._base_rows[base_keep]
+        extra_positions = self._extra_positions[allowed[self._extra_positions]]
+        if self.summary is None or len(positions) <= max(4 * limit, _DIRECT_ROWS):
+            # Few rows (or no summary): scoring them all reads no more.
+            return self._best_of(positions, rows, extra_positions, query, limit)
+        approximate = self.summary.approximate(query)[rows]
+        bound = np.asarray(self.summary.bound)[rows]
+        extra_scores = self._extra_scores(extra_positions, query)
+        lower = np.concatenate([approximate - bound, extra_scores])
+        k = min(limit, len(lower))
+        if k == 0:
+            return np.zeros(0, dtype=np.int64)
+        threshold = np.partition(lower, len(lower) - k)[len(lower) - k]
+        upper = approximate + bound
+        reread = np.flatnonzero(upper >= threshold)
+        # Twice ``limit`` rows with the highest upper ends first: the
+        # ``limit``-th best of their exact scores is a lower bound of the true
+        # cut, and usually right at it, so the rest is read only past it.
+        first = reread[np.argsort(-upper[reread], kind="stable")[: 2 * k]]
+        exact = self._exact(rows[first], query)
+        if len(exact) >= k:
+            known = np.concatenate([exact, extra_scores])
+            threshold = max(threshold, float(np.partition(known, len(known) - k)[len(known) - k]))
+        rest = reread[upper[reread] >= threshold]
+        rest = np.setdiff1d(rest, first, assume_unique=True)
+        return self._best_of(
+            np.concatenate([positions[first], positions[rest]]),
+            np.concatenate([rows[first], rows[rest]]),
+            extra_positions, query, limit, extra_scores,
+            known=np.concatenate([exact, self._exact(rows[rest], query)]),
+        )
+
+    def _exact(self, rows: np.ndarray, query: np.ndarray) -> np.ndarray:
+        """Exact cosines of these mapped rows (read in file order)."""
+        if not len(rows) or self.base is None:
+            return np.zeros(0, dtype=np.float32)
+        order = np.argsort(rows, kind="stable")
+        scores = np.empty(len(rows), dtype=np.float32)
+        sorted_rows = rows[order]
+        scores[order] = (self._take(sorted_rows) @ query) / self.base_norms[sorted_rows]
+        return scores
+
+    def _extra_scores(self, positions: np.ndarray, query: np.ndarray) -> np.ndarray:
+        if not len(positions):
+            return np.zeros(0, dtype=np.float32)
+        rows = self.extra_row[positions]
+        return (self.extra[rows] @ query) / self.extra_norms[rows]
+
+    def _best_of(
+        self, positions: np.ndarray, rows: np.ndarray, extra_positions: np.ndarray,
+        query: np.ndarray, limit: int, extra_scores: np.ndarray | None = None,
+        known: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Score these rows exactly (unless ``known``) and keep the ``limit`` best (ties: lower position)."""
+        scores = self._exact(rows, query) if known is None else known
+        if extra_scores is None:
+            extra_scores = self._extra_scores(extra_positions, query)
+        positions = np.concatenate([positions, extra_positions]).astype(np.int64)
+        scores = np.concatenate([scores, extra_scores]).astype(np.float32)
+        finite = np.isfinite(scores)
+        positions, scores = positions[finite], scores[finite]
+        return positions[np.lexsort((positions, -scores))[:limit]]
+
+    def score_moments(self, query: np.ndarray) -> tuple[float, float] | None:
+        """Mean and standard deviation of a unit ``query``'s cosine over every position with a vector.
+
+        From the summary's sums (mean = q.S/n, mean square = q'Oq/n), with
+        the few rows this state holds differently from the summary added or
+        taken out; None without a summary.
+        """
+        if self.summary is None:
+            return None
+        count, total, outer = self._moment_correction()
+        count += int(self.summary.total)
+        if count <= 0:
+            return None
+        q = np.asarray(query, dtype=np.float64).reshape(-1)
+        total = np.asarray(self.summary.sum, dtype=np.float64) + total
+        outer = np.asarray(self.summary.outer, dtype=np.float64) + outer
+        mean = float(q @ total) / count
+        square = float(q @ outer @ q) / count
+        return mean, float(np.sqrt(max(square - mean * mean, 0.0)))
+
+    def _moment_correction(self) -> tuple[int, np.ndarray, np.ndarray]:
+        """What turns the summary's sums into this state's: rows in one and not the other."""
+        if self._moment_fix is None:
+            summary = self.summary
+            counted = np.asarray(summary.counted, dtype=bool)
+            held = np.zeros(len(counted), dtype=bool)
+            present_rows = self._base_rows[self.present[self._base_positions]]
+            held[present_rows[present_rows < len(held)]] = True
+            add = np.flatnonzero(held & ~counted)
+            drop = np.flatnonzero(counted & ~held)
+            extra = self._extra_positions[self.present[self._extra_positions]]
+            units = []
+            signs = []
+            if len(add) or len(drop):
+                rows = np.concatenate([add, drop])
+                units.append(np.asarray(self.base[rows], dtype=np.float64) / self.base_norms[rows][:, None])
+                signs.append(np.concatenate([np.ones(len(add)), -np.ones(len(drop))]))
+            if len(extra):
+                rows = self.extra_row[extra]
+                units.append(np.asarray(self.extra[rows], dtype=np.float64) / self.extra_norms[rows][:, None])
+                signs.append(np.ones(len(extra)))
+            if units:
+                stacked, weight = np.concatenate(units), np.concatenate(signs)
+                total = weight @ stacked
+                outer = (stacked * weight[:, None]).T @ stacked
+            else:
+                total = np.zeros(self.width)
+                outer = np.zeros((self.width, self.width))
+            self._moment_fix = (len(add) - len(drop) + len(extra), total, outer)
+        return self._moment_fix
+
+
+# Below this many candidate rows a search scores them all directly.
+_DIRECT_ROWS = 20000
+# The kernel's page size: scattered reads are announced to it in whole pages.
+_PAGE = mmap.PAGESIZE
 
 
 # Columns a request needs only for the items it shows. Kept in memory for every
@@ -540,6 +742,34 @@ class RecordCatalog(Sequence[IndexRecord]):
             audio_embedding=self.columns.audio_embedding[index],
             perceptual_hash=self.columns.perceptual_hash[index],
             thumb_hash=self.columns.thumb_hash[index],
+        )
+
+    def text_record(self, index: int) -> IndexRecord:
+        """A record holding only what ranking reads: its id and its text.
+
+        ``record_at`` also fills the file columns (one query of the item's row),
+        finds the file on disk (a few stats) and reads its vectors; ranking
+        several thousand candidates spent most of its time there for fields it
+        never looks at.
+        """
+        if index < 0:
+            index += len(self)
+        if index < 0 or index >= len(self):
+            raise IndexError("record index out of range")
+        eager_text = None if self.columns.eager_text is None else self.columns.eager_text[index]
+        text_values: dict[str, str] = {}
+        if eager_text is not None:
+            text_values = dict(zip(TEXT_COLUMNS, eager_text, strict=True))
+        return IndexRecord(
+            index=index,
+            arquivo=self.columns.arquivo[index],
+            caminho="",
+            resolved_path=None,
+            embedding=np.empty(0, dtype=np.float32),
+            desc_embedding=None,
+            text_store=self._text_store,
+            **text_values,
+            db_id=int(self.columns.db_id[index]),
         )
 
     def db_id_at(self, index: int) -> int:

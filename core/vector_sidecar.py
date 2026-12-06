@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import mmap
 import os
 import sqlite3
 from collections import Counter
@@ -81,14 +82,31 @@ _CHANGE_SHARE = 0.25
 
 _MADV_RANDOM = 1
 
+# Whether an item's description says something: the description vector of an
+# item without one is not searched, and not counted in its statistics.
+INFORMATIVE_DESCRIPTION = (
+    "(instr(coalesce(descricao_ia, ''), 'Visual:') > 0"
+    " AND length(trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7))) > 3"
+    " AND trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7)) NOT LIKE 'N/A%')"
+    " OR length(trim(coalesce(texto_extraido, ''))) >= 10"
+)
+
 
 def _advise_random(array: np.ndarray) -> None:
-    """Tell the kernel not to read ahead. Silently skipped where unsupported."""
+    """Tell the kernel not to read ahead. Silently skipped where unsupported.
+
+    madvise takes a page-aligned address, and the vectors start just after the
+    file's header: given the array's own address it failed (EINVAL) and the
+    advice was never applied, so every scattered row read pulled megabytes
+    of read-ahead with it (measured: 4-5 GB read from disk for one search
+    that needed 150 MB).
+    """
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        start = array.ctypes.data - array.ctypes.data % mmap.PAGESIZE
         libc.madvise(
-            ctypes.c_void_p(array.ctypes.data),
-            ctypes.c_size_t(array.nbytes),
+            ctypes.c_void_p(start),
+            ctypes.c_size_t(array.nbytes + (array.ctypes.data - start)),
             ctypes.c_int(_MADV_RANDOM),
         )
     except Exception:
@@ -272,6 +290,9 @@ class MappedColumn:
     norms: np.ndarray  # (count,) float32, 0 where the row holds no vector
     valid: np.ndarray  # (count,) bool
     width: int
+    # Its compact copy for exact nearest-neighbour search; None when missing
+    # or behind, and then searches read the vectors themselves.
+    summary: VectorSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -337,7 +358,8 @@ def open_set(conn: sqlite3.Connection, db_path: Path) -> MappedSet | None:
             valid = _region(path, layout.flags, count, _FLAG_DTYPE).view(bool)
             if ids is None:
                 ids = _region(path, layout.ids, count, _ID_DTYPE)
-            columns[column] = MappedColumn(vectors, norms, valid, layout.width)
+            summary = _open_summary(db_path, column, header) if count else None
+            columns[column] = MappedColumn(vectors, norms, valid, layout.width, summary)
             stat = path.stat()
             identity += [stat.st_dev, stat.st_ino]
     assert ids is not None
@@ -450,7 +472,10 @@ def refresh(db_path: Path, conn: sqlite3.Connection | None = None) -> bool:
     assert connection is not None
     try:
         with _locked(db_path, exclusive=True):
-            return _follow(connection, db_path) or build(connection, db_path)
+            held = _follow(connection, db_path) or build(connection, db_path)
+            if held:
+                _ensure_summaries(connection, db_path)
+            return held
     except (OSError, sqlite3.Error):
         logger.warning("could not bring the vector sidecars up to date", exc_info=True)
         return False
@@ -512,10 +537,14 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
     ])
     write_ids = np.concatenate([touched[rows >= 0], np.asarray(new_ids, dtype=np.int64)])
     if not len(write_rows):
+        current_summaries = _SummaryUpdate.prepare(
+            conn, db_path, headers, layouts, count, write_rows, write_ids, {}
+        )
         token = catalog_changes.set_mark(conn, _MARK, changes.seq)
         for column in COLUMNS:
             _write_header(paths[column], count=count, layout=layouts[column], seq=changes.seq,
                           token=token, dead=dead, ordered=bool(first["sorted"]))
+        current_summaries.commit(count=count, seq=changes.seq, token=token)
         return True
 
     alive_before = np.zeros(len(write_rows), dtype=bool)
@@ -546,6 +575,9 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
         not new_ids or not count or int(new_ids[0]) > int(known_ids[-1])
     )
 
+    summaries = _SummaryUpdate.prepare(
+        conn, db_path, headers, layouts, count, write_rows, write_ids, staged
+    )
     for column in COLUMNS:
         vectors, norms, valid = staged[column]
         layout = layouts[column]
@@ -561,6 +593,7 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
     for column in COLUMNS:
         _write_header(paths[column], count=new_count, layout=layouts[column], seq=changes.seq,
                       token=token, dead=dead, ordered=ordered)
+    summaries.commit(count=new_count, seq=changes.seq, token=token)
     return True
 
 
@@ -587,3 +620,404 @@ def _scatter(path: Path, offset: int, shape: tuple[int, ...], dtype: np.dtype,
             os.pwrite(fd, values[run[0] : run[-1] + 1].tobytes(), offset + first * row_bytes)
     finally:
         os.close(fd)
+
+
+# ---------------------------------------------------------------------------
+# The summary: each sidecar in a quarter of the space, for exact search
+# ---------------------------------------------------------------------------
+# Finding a query's nearest items read every vector: two float32 matrices,
+# about 6 GB for a million items, on every search. The summary keeps each
+# unit vector as one signed byte per dimension, in a basis rotated so the
+# dimensions carry decreasing variance (they then quantize far better: on real
+# CLIP vectors a reread of 0.6-0.8% of the rows, against 2-5% unrotated), and
+# with each row the most its approximate score can be off. A search scans the
+# summary, then reads exactly only the rows whose score could still reach the
+# best ones -- the same rows, in the same order, a full scan finds.
+#
+# It also keeps the sums of the counted unit vectors and of their outer
+# products, from which the mean and spread of any query's scores over the
+# whole catalogue follow without reading a vector.
+#
+# Layout: header | rotation (width x width float32) | scale (width float32) |
+# sum (width float64) | outer sum (width x width float64) | codes (capacity x
+# width int8) | bound (capacity float32) | counted (capacity uint8). Its rows
+# are the sidecar's rows, and it carries the sidecar's change number and token:
+# a summary that disagrees with its sidecar is not used, and is written again.
+_SUMMARY_MAGIC = b"IRISSQ81"
+_SUMMARY_HEADER = np.dtype([
+    ("magic", "S8"), ("count", "<i8"), ("capacity", "<i8"), ("width", "<i8"),
+    ("seq", "<i8"), ("token", "<i8"), ("counted", "<i8"), ("reserved", "<i8"),
+])
+_CODE_DTYPE = np.dtype("i1")
+_SUM_DTYPE = np.dtype("<f8")
+_LEVELS = 127
+# Rows the rotation and scale are worked out from, spread over the file.
+_TRAIN_ROWS = 32768
+# Rows scored at once: their decoded block stays in the CPU cache (measured,
+# 4096 rows took 0.22 s per million, 16384 rows 3 s).
+_SCAN_ROWS = 4096
+# Added to every row's bound: covers float32 rounding in the scores and the
+# rotation's distance from exactly orthogonal. It can only widen the reread.
+_BOUND_SLACK = 1e-3
+
+
+@dataclass(frozen=True)
+class _SummaryLayout:
+    capacity: int
+    width: int
+
+    @property
+    def rotation(self) -> int:
+        return _SUMMARY_HEADER.itemsize
+
+    @property
+    def scale(self) -> int:
+        return self.rotation + self.width * self.width * _VECTOR_DTYPE.itemsize
+
+    @property
+    def sum(self) -> int:
+        return self.scale + self.width * _VECTOR_DTYPE.itemsize
+
+    @property
+    def outer(self) -> int:
+        return self.sum + self.width * _SUM_DTYPE.itemsize
+
+    @property
+    def codes(self) -> int:
+        return self.outer + self.width * self.width * _SUM_DTYPE.itemsize
+
+    @property
+    def bound(self) -> int:
+        return self.codes + self.capacity * self.width * _CODE_DTYPE.itemsize
+
+    @property
+    def counted(self) -> int:
+        return self.bound + self.capacity * _VECTOR_DTYPE.itemsize
+
+    @property
+    def size(self) -> int:
+        return self.counted + self.capacity * _FLAG_DTYPE.itemsize
+
+
+def summary_path(db_path: Path, column: str) -> Path:
+    return db_path.with_name(f"{db_path.stem}.{column}.sq8")
+
+
+@dataclass(frozen=True)
+class VectorSummary:
+    """One sidecar's summary, mapped; its sums read into memory."""
+
+    codes: np.ndarray  # (count, width) int8
+    bound: np.ndarray  # (count,) float32: how far a row's approximate score can be from its score
+    counted: np.ndarray  # (count,) bool: rows in the sums
+    rotation: np.ndarray  # (width, width) float32, orthonormal rows
+    scale: np.ndarray  # (width,) float32
+    sum: np.ndarray  # (width,) float64
+    outer: np.ndarray  # (width, width) float64
+    total: int  # rows in the sums
+
+    def approximate(self, query: np.ndarray) -> np.ndarray:
+        """Each row's approximate cosine with a unit ``query``, a block at a time."""
+        weights = ((self.rotation @ np.asarray(query, dtype=np.float32)) * self.scale).astype(np.float32)
+        out = np.empty(len(self.codes), dtype=np.float32)
+        for start in range(0, len(self.codes), _SCAN_ROWS):
+            block = self.codes[start : start + _SCAN_ROWS]
+            out[start : start + len(block)] = block.astype(np.float32) @ weights
+        return out
+
+
+def _summary_matches(header: np.void, vec_header: np.void) -> bool:
+    return bytes(header["magic"]) == _SUMMARY_MAGIC and all(
+        int(header[key]) == int(vec_header[key]) for key in ("count", "capacity", "width", "seq", "token")
+    )
+
+
+def _read_summary_header(path: Path) -> np.void | None:
+    if not path.is_file():
+        return None
+    try:
+        header = np.fromfile(path, dtype=_SUMMARY_HEADER, count=1)
+        size = path.stat().st_size
+    except (OSError, ValueError):
+        return None
+    if not len(header) or bytes(header[0]["magic"]) != _SUMMARY_MAGIC:
+        return None
+    stored = header[0]
+    layout = _SummaryLayout(int(stored["capacity"]), int(stored["width"]))
+    return stored if size == layout.size else None
+
+
+def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSummary | None:
+    """The column's summary when it holds the sidecar as ``vec_header`` describes it."""
+    path = summary_path(db_path, column)
+    header = _read_summary_header(path)
+    if header is None or not _summary_matches(header, vec_header) or int(header["width"]) <= 1:
+        return None
+    count, width = int(header["count"]), int(header["width"])
+    layout = _SummaryLayout(int(header["capacity"]), width)
+    try:
+        codes = np.memmap(path, dtype=_CODE_DTYPE, mode="r", offset=layout.codes, shape=(count, width))
+        return VectorSummary(
+            codes=codes,
+            bound=_region(path, layout.bound, count, _VECTOR_DTYPE),
+            counted=_region(path, layout.counted, count, _FLAG_DTYPE).view(bool),
+            rotation=np.memmap(path, dtype=_VECTOR_DTYPE, mode="r", offset=layout.rotation, shape=(width, width)),
+            scale=np.fromfile(path, dtype=_VECTOR_DTYPE, count=width, offset=layout.scale),
+            # Copied: a later update writes them in place, and the rows this
+            # state reads are the ones they describe.
+            sum=np.fromfile(path, dtype=_SUM_DTYPE, count=width, offset=layout.sum),
+            outer=np.fromfile(path, dtype=_SUM_DTYPE, count=width * width, offset=layout.outer).reshape(width, width),
+            total=int(header["counted"]),
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def _train(sample: np.ndarray, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """A rotation to the sample's principal axes, and a step per rotated dimension."""
+    if len(sample) < 2:
+        rotation = np.eye(width, dtype=np.float64)
+    else:
+        centered = sample - sample.mean(axis=0, dtype=np.float64).astype(np.float32)
+        _, axes = np.linalg.eigh((centered.T @ centered).astype(np.float64))
+        del centered
+        rotation = axes[:, ::-1].T  # rows: axes of decreasing variance
+    rotation = rotation.astype(np.float32)
+    rotated = sample.astype(np.float32) @ rotation.T if len(sample) else np.zeros((0, width), np.float32)
+    peak = np.abs(rotated).max(axis=0) if len(rotated) else np.zeros(width, np.float32)
+    # Values past the sample's peak are clipped; the row's bound counts that too.
+    scale = np.maximum(peak, 1e-6) / _LEVELS
+    return rotation, scale.astype(np.float32)
+
+
+def _quantize(units: np.ndarray, rotation: np.ndarray, scale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Codes of unit rows, and how far a cosine read from them can be from the true one.
+
+    For a unit query q: cos = (Rq).(Rx) up to R's rounding, and the code
+    gives (Rq).c, so the two differ by at most |Rx - c| (Cauchy-Schwarz).
+    """
+    # float32 is enough: its rounding (about 1e-6 here) is far inside the slack.
+    rotated = np.asarray(units, dtype=np.float32) @ np.asarray(rotation, dtype=np.float32).T
+    codes = np.clip(np.rint(rotated / scale), -_LEVELS, _LEVELS)
+    error = np.linalg.norm(rotated - codes * scale, axis=1)
+    return codes.astype(_CODE_DTYPE), (error + _BOUND_SLACK).astype(_VECTOR_DTYPE)
+
+
+def _units(vectors: np.ndarray, norms: np.ndarray) -> np.ndarray:
+    """Rows divided by the norms the sidecar keeps, as every score divides them."""
+    return np.asarray(vectors, dtype=np.float32) / np.asarray(norms, dtype=np.float32)[:, None]
+
+
+def _informative(conn: sqlite3.Connection, ids: np.ndarray) -> np.ndarray:
+    """Whether each item's description says something (INFORMATIVE_DESCRIPTION)."""
+    ids = np.asarray(ids, dtype=np.int64)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    if not {"descricao_ia", "texto_extraido"} <= columns:
+        return np.ones(len(ids), dtype=bool)
+    out = np.zeros(len(ids), dtype=bool)
+    if not len(ids):
+        return out
+    order = np.argsort(ids, kind="stable")
+    sorted_ids = ids[order]
+    low, high = int(sorted_ids[0]), int(sorted_ids[-1])
+    if len(ids) > 2000:
+        # Most of the catalogue: one pass in id order.
+        cursor = conn.execute(
+            f"SELECT id FROM memes WHERE id BETWEEN ? AND ? AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
+            (low, high),
+        )
+        found = np.fromiter((row[0] for row in cursor), dtype=np.int64)
+    else:
+        found_list: list[int] = []
+        for start in range(0, len(sorted_ids), 500):
+            chunk = sorted_ids[start : start + 500].tolist()
+            marks = ",".join("?" * len(chunk))
+            found_list += [row[0] for row in conn.execute(
+                f"SELECT id FROM memes WHERE id IN ({marks}) AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
+                chunk,
+            )]
+        found = np.asarray(found_list, dtype=np.int64)
+    out[order] = np.isin(sorted_ids, found)
+    return out
+
+
+def _counted(conn: sqlite3.Connection, column: str, ids: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Rows a search of this column scores: a vector, and for descriptions, an informative one."""
+    valid = np.asarray(valid, dtype=bool)
+    if column != "desc_embedding":
+        return valid.copy()
+    return valid & _informative(conn, ids)
+
+
+def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_header: np.void) -> None:
+    """Write the column's summary whole from its sidecar, streaming."""
+    count, capacity, width = int(vec_header["count"]), int(vec_header["capacity"]), int(vec_header["width"])
+    path = summary_path(db_path, column)
+    if width <= 1:
+        path.unlink(missing_ok=True)
+        return
+    vec_layout = _Layout(capacity, width)
+    vec_path = sidecar_path(db_path, column)
+    def read(start: int, end: int) -> np.ndarray:
+        # Read, not mapped: a pass over the whole file would otherwise count
+        # every page of it as this process's memory.
+        return np.fromfile(
+            vec_path, dtype=_VECTOR_DTYPE, count=(end - start) * width,
+            offset=vec_layout.vectors + start * width * _VECTOR_DTYPE.itemsize,
+        ).reshape(end - start, width)
+
+    norms = np.array(_region(vec_path, vec_layout.norms, count, _VECTOR_DTYPE))
+    valid = np.array(_region(vec_path, vec_layout.flags, count, _FLAG_DTYPE)).astype(bool)
+    ids = np.array(_region(vec_path, vec_layout.ids, count, _ID_DTYPE))
+    counted = _counted(conn, column, ids, valid)
+    rows = np.flatnonzero(valid)
+    if len(rows) > _TRAIN_ROWS:
+        rows = rows[np.linspace(0, len(rows) - 1, _TRAIN_ROWS).astype(np.int64)]
+    sample = np.stack([read(int(row), int(row) + 1)[0] for row in rows]) if len(rows) else np.zeros((0, width), np.float32)
+    rotation, scale = _train(_units(sample, norms[rows]), width)
+    del sample
+
+    layout = _SummaryLayout(capacity, width)
+    temporary = path.with_suffix(".sq8.tmp")
+    total = np.zeros(width, dtype=np.float64)
+    outer = np.zeros((width, width), dtype=np.float64)
+    try:
+        with temporary.open("wb") as handle:
+            handle.truncate(layout.size)
+            handle.seek(layout.rotation)
+            handle.write(rotation.astype(_VECTOR_DTYPE).tobytes())
+            handle.write(scale.astype(_VECTOR_DTYPE).tobytes())
+            bounds = np.empty(count, dtype=_VECTOR_DTYPE)
+            handle.seek(layout.codes)
+            for start in range(0, count, _SCAN_ROWS * 4):
+                end = min(start + _SCAN_ROWS * 4, count)
+                units = _units(read(start, end), norms[start:end])
+                codes, bound = _quantize(units, rotation, scale)
+                alive = valid[start:end]
+                codes[~alive] = 0
+                bound[~alive] = np.inf  # never trusted: no vector to compare
+                bounds[start:end] = bound
+                handle.write(codes.tobytes())
+                # Products of a block in float32, sums across blocks in float64.
+                summed = units[counted[start:end]]
+                total += summed.sum(axis=0, dtype=np.float64)
+                outer += (summed.T @ summed).astype(np.float64)
+            handle.seek(layout.sum)
+            handle.write(total.astype(_SUM_DTYPE).tobytes())
+            handle.write(outer.astype(_SUM_DTYPE).tobytes())
+            handle.seek(layout.bound)
+            handle.write(bounds.tobytes())
+            handle.seek(layout.counted)
+            handle.write(counted.astype(_FLAG_DTYPE).tobytes())
+        _write_summary_header(temporary, vec_header, int(np.count_nonzero(counted)))
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _write_summary_header(path: Path, vec_header: np.void, counted: int, *, count: int | None = None,
+                          seq: int | None = None, token: int | None = None) -> None:
+    header = np.zeros(1, dtype=_SUMMARY_HEADER)
+    header[0] = (
+        _SUMMARY_MAGIC,
+        int(vec_header["count"]) if count is None else count,
+        int(vec_header["capacity"]), int(vec_header["width"]),
+        int(vec_header["seq"]) if seq is None else seq,
+        int(vec_header["token"]) if token is None else token,
+        counted, 0,
+    )
+    with path.open("r+b") as handle:
+        handle.write(header.tobytes())
+
+
+def _ensure_summaries(conn: sqlite3.Connection, db_path: Path) -> None:
+    """Write whole any summary that does not hold its sidecar (missing, older, a crash)."""
+    headers = _headers(db_path)
+    if headers is None:
+        return
+    for column, vec_header in headers.items():
+        header = _read_summary_header(summary_path(db_path, column))
+        if header is not None and _summary_matches(header, vec_header):
+            continue
+        try:
+            _build_summary(conn, db_path, column, vec_header)
+        except (OSError, sqlite3.Error, ValueError, MemoryError):
+            # Searches read the vectors themselves meanwhile.
+            logger.warning("could not write the vector summary", exc_info=True)
+
+
+class _SummaryUpdate:
+    """The summaries' share of one in-place update of the sidecars.
+
+    Prepared before the sidecar rows are overwritten (it needs the vectors
+    they held, to take them out of the sums), written after their headers.
+    A summary that did not hold its sidecar before is left alone: the
+    refresh writes it whole afterwards.
+    """
+
+    def __init__(self, rows: np.ndarray) -> None:
+        self.rows = rows
+        self.writes: dict[str, tuple] = {}
+
+    @classmethod
+    def prepare(cls, conn, db_path: Path, headers, layouts, count: int, write_rows: np.ndarray,
+                write_ids: np.ndarray, staged: dict[str, tuple]) -> _SummaryUpdate:
+        update = cls(write_rows)
+        for column, vec_header in headers.items():
+            path = summary_path(db_path, column)
+            header = _read_summary_header(path)
+            if header is None or not _summary_matches(header, vec_header):
+                continue
+            layout = _SummaryLayout(int(header["capacity"]), int(header["width"]))
+            width = layout.width
+            total = np.fromfile(path, dtype=_SUM_DTYPE, count=width, offset=layout.sum)
+            outer = np.fromfile(path, dtype=_SUM_DTYPE, count=width * width, offset=layout.outer).reshape(width, width)
+            counted_total = int(header["counted"])
+            codes = bound = counted = None
+            if column in staged and len(write_rows):
+                vectors, norms, valid = staged[column]
+                vec_layout = layouts[column]
+                existing = np.flatnonzero(write_rows < count)
+                if len(existing):
+                    rows = write_rows[existing]
+                    was = np.fromfile(path, dtype=_FLAG_DTYPE, count=count, offset=layout.counted)[rows].astype(bool)
+                    if was.any():
+                        vec_path = sidecar_path(db_path, column)
+                        old = np.memmap(vec_path, dtype=_VECTOR_DTYPE, mode="r", offset=vec_layout.vectors,
+                                        shape=(count, width))[rows[was]]
+                        old_norms = np.fromfile(vec_path, dtype=_VECTOR_DTYPE, count=count,
+                                                offset=vec_layout.norms)[rows[was]]
+                        units = _units(old, old_norms).astype(np.float64)
+                        total -= units.sum(axis=0)
+                        outer -= units.T @ units
+                        counted_total -= len(units)
+                rotation = np.fromfile(path, dtype=_VECTOR_DTYPE, count=width * width,
+                                       offset=layout.rotation).reshape(width, width)
+                scale = np.fromfile(path, dtype=_VECTOR_DTYPE, count=width, offset=layout.scale)
+                units = _units(vectors, norms)
+                codes, bound = _quantize(units, rotation, scale)
+                codes[~valid] = 0
+                bound[~valid] = np.inf
+                counted = _counted(conn, column, write_ids, valid)
+                added = units[counted].astype(np.float64)
+                total += added.sum(axis=0)
+                outer += added.T @ added
+                counted_total += len(added)
+            update.writes[column] = (path, layout, vec_header, total, outer, counted_total, codes, bound, counted)
+        return update
+
+    def commit(self, *, count: int, seq: int, token: int) -> None:
+        for path, layout, vec_header, total, outer, counted_total, codes, bound, counted in self.writes.values():
+            if codes is not None:
+                _scatter(path, layout.codes, (layout.capacity, layout.width), _CODE_DTYPE, self.rows, codes)
+                _scatter(path, layout.bound, (layout.capacity,), _VECTOR_DTYPE, self.rows, bound)
+                _scatter(path, layout.counted, (layout.capacity,), _FLAG_DTYPE, self.rows,
+                         counted.astype(_FLAG_DTYPE))
+            fd = os.open(path, os.O_RDWR)
+            try:
+                os.pwrite(fd, total.astype(_SUM_DTYPE).tobytes(), layout.sum)
+                os.pwrite(fd, outer.astype(_SUM_DTYPE).tobytes(), layout.outer)
+            finally:
+                os.close(fd)
+            _write_summary_header(path, vec_header, counted_total, count=count, seq=seq, token=token)

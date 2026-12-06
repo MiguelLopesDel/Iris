@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 from deep_translator import GoogleTranslator
@@ -47,11 +47,6 @@ from core.search_types import (
 )
 from core.vector_store import VectorStore
 
-if TYPE_CHECKING:
-    # Imported where it is used: importing torch takes most of a server start,
-    # and a model-free server (IRIS_LOAD_MODEL=0) never needs it.
-    import torch
-
 logger = logging.getLogger("iris")
 
 # Fewer items than this on either side and the score statistics used to put
@@ -65,12 +60,7 @@ _CALIBRATION_MIN = 50
 # "pombo" on thousands of items, while a photo that matched by image scored
 # 0.26 and fell out of the results. A description counts when it has a real
 # caption after "Visual:" or the item has extracted text.
-_INFORMATIVE_DESCRIPTION = (
-    "(instr(coalesce(descricao_ia, ''), 'Visual:') > 0"
-    " AND length(trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7))) > 3"
-    " AND trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7)) NOT LIKE 'N/A%')"
-    " OR length(trim(coalesce(texto_extraido, ''))) >= 10"
-)
+_INFORMATIVE_DESCRIPTION = vector_sidecar.INFORMATIVE_DESCRIPTION
 
 # A smaller checkpoint for machines with few CPU cores and shared video memory.
 # The index and query encoder must always use the same checkpoint.
@@ -155,22 +145,6 @@ class _QueryText:
 # How many records are warmed at once when the whole catalogue is walked.
 # Smaller than the store's cache so a chunk survives until it has been read.
 _TEXT_CHUNK = 512
-
-
-def _torch_cosine_similarity(query: torch.Tensor, candidates: torch.Tensor) -> torch.Tensor:
-    """Calculate row-wise cosine scores without importing an encoder package.
-
-    ``sentence-transformers`` is required to load and run an embedding model,
-    but importing it during server startup made a model-free development server
-    depend on its full optional dependency stack. Keep this small tensor
-    operation local so gallery, accounts, and API development work with
-    ``IRIS_LOAD_MODEL=0``.
-    """
-    import torch
-
-    query_normalized = torch.nn.functional.normalize(query, p=2, dim=1)
-    candidates_normalized = torch.nn.functional.normalize(candidates, p=2, dim=1)
-    return query_normalized @ candidates_normalized.T
 
 
 def _weighted_mean(signals: list[tuple[float, bool, float]]) -> float | None:
@@ -996,12 +970,13 @@ class IrisEngine:
             base_row = np.full(size, -1, dtype=np.int64) if prior is None else prior.base_row.copy()
             extra_row = np.full(size, -1, dtype=np.int64) if prior is None else prior.extra_row.copy()
             present = np.zeros(size, dtype=bool) if prior is None else prior.present.copy()
-            base = base_norms = None
+            base = base_norms = summary = None
             identity = None
             if mapped is not None:
                 mapped_column = mapped.columns[column]
                 if mapped_column.width == width:
                     base, base_norms, identity = mapped_column.vectors, mapped_column.norms, mapped.identity
+                    summary = mapped_column.summary
                     valid = np.zeros(len(place), dtype=bool)
                     hit = trusted.copy()
                     valid[hit] = mapped_column.valid[rows[hit]]
@@ -1012,6 +987,7 @@ class IrisEngine:
                     base_row[:] = -1
             elif prior is not None:
                 base, base_norms, identity = prior.base, prior.base_norms, prior.base_identity
+                summary = prior.summary
                 base_row[place] = -1
                 extra_row[place] = -1
                 present[place] = False
@@ -1039,7 +1015,7 @@ class IrisEngine:
             vectors = AlignedVectors(
                 width or 1, present,
                 base=base, base_norms=base_norms, base_row=base_row,
-                extra=extra, extra_row=extra_row,
+                extra=extra, extra_row=extra_row, summary=summary,
             )
             vectors.base_identity = identity
             result[column] = vectors
@@ -1413,8 +1389,7 @@ class IrisEngine:
 
         if self.image_matrix is not None and self.image_matrix.shape[1] == centroid.shape[-1]:
             limit = min(top_k * 4, len(self.records))
-            scores = self._full_scores("image", centroid.reshape(1, -1))
-            candidates = _top_indices(scores, limit)
+            candidates = self._nearest("image", centroid.reshape(1, -1), limit)
         else:
             candidates = list(range(len(self.records)))
 
@@ -1464,6 +1439,13 @@ class IrisEngine:
         image_present = self._image_present()
         if int(image_present.sum()) < _CALIBRATION_MIN or int(self._desc_present.sum()) < _CALIBRATION_MIN:
             return desc_scores
+        moments = self._score_moments(query_embedding)
+        if moments is not None:
+            (image_mean, image_std), (desc_mean, desc_std) = moments
+            if desc_std < 1e-6:
+                return desc_scores
+            scale = image_std / desc_std
+            return ((desc_scores - desc_mean) * scale + image_mean).astype(np.float32)
         # The whole column of scores, then the rows that count: indexing the
         # matrix first would copy it on every search.
         image_all = self._full_scores("image", query_embedding)[image_present]
@@ -1473,6 +1455,20 @@ class IrisEngine:
             return desc_scores
         scale = float(image_all.std()) / desc_std
         return ((desc_scores - float(desc_all.mean())) * scale + float(image_all.mean())).astype(np.float32)
+
+    def _score_moments(self, query_embedding: np.ndarray):
+        """Mean and spread of the query's image and description scores, from the summaries' sums."""
+        image, desc = self.image_matrix, self.desc_matrix
+        if not (isinstance(image, AlignedVectors) and isinstance(desc, AlignedVectors)):
+            return None
+        if image.summary is None or desc.summary is None:
+            return None
+        query = np.asarray(query_embedding, dtype=np.float32).reshape(-1)
+        query = query / max(float(np.linalg.norm(query)), 1e-12)
+        image_moments, desc_moments = image.score_moments(query), desc.score_moments(query)
+        if image_moments is None or desc_moments is None:
+            return None
+        return image_moments, desc_moments
 
     def _has_description(self, record_index: int) -> bool:
         """Whether this record actually has a description embedding.
@@ -2023,17 +2019,31 @@ class IrisEngine:
         """Reject catalogs containing embeddings from any other model."""
         if self._catalog_model_checked:
             return
+        # The models named in the catalogue first, then, for any other than
+        # this one, whether one of its items has a vector at all. Joining the
+        # vectors to every row read all of them (gigabytes at a million items)
+        # to answer the first search after a start.
         try:
-            rows = self.db.get_connection().execute(
-                "SELECT DISTINCT model_name FROM memes JOIN media_vectors v ON v.media_id = memes.id "
-                "WHERE v.embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
-            ).fetchall()
+            conn = self.db.get_connection()
+            named = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''"
+                )
+            ]
+            catalog_models = {self.model_name} & set(named)
+            for model in named:
+                if model != self.model_name and conn.execute(
+                    "SELECT 1 FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+                    "WHERE memes.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
+                    (model,),
+                ).fetchone():
+                    catalog_models.add(model)
         except sqlite3.OperationalError as exc:
             if "no such" not in str(exc).lower():
                 raise
             self._catalog_model_checked = True
             return
-        catalog_models = {row[0] for row in rows}
         if catalog_models and catalog_models != {self.model_name}:
             raise ValueError(
                 f"The catalog contains embeddings from {', '.join(sorted(catalog_models))}, "
@@ -2090,14 +2100,26 @@ class IrisEngine:
             return list(range(len(self.records))) if mask is None else np.flatnonzero(mask).tolist()
         limit = min(max(candidate_pool, 1), len(self.records))
 
-        def nearest(kind: str) -> list[int]:
-            scores = self._full_scores(kind, query_embedding)
-            return _top_indices(scores if mask is None else np.where(mask, scores, -np.inf), limit)
-
-        candidates = set(nearest("image"))
+        candidates = set(self._nearest("image", query_embedding, limit, mask))
         if self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
-            candidates.update(nearest("desc"))
+            candidates.update(self._nearest("desc", query_embedding, limit, mask))
         return sorted(candidates)
+
+    def _nearest(
+        self, kind: str, query_embedding: np.ndarray, limit: int, mask: np.ndarray | None = None
+    ) -> list[int]:
+        """The ``limit`` positions nearest the query in one matrix, best first.
+
+        A matrix with a summary (core/vector_sidecar) answers without reading
+        every vector, with the same positions; otherwise every row is scored.
+        """
+        matrix = self.image_matrix if kind == "image" else self.desc_matrix
+        if isinstance(matrix, AlignedVectors) and matrix.summary is not None:
+            query = np.ascontiguousarray(query_embedding.reshape(-1), dtype=np.float32)
+            query = query / max(float(np.linalg.norm(query)), 1e-12)
+            return matrix.nearest(query, limit, mask).tolist()
+        scores = self._full_scores(kind, query_embedding)
+        return _top_indices(scores if mask is None else np.where(mask, scores, -np.inf), limit)
 
     def _full_scores(self, kind: str, query_embedding: np.ndarray) -> np.ndarray:
         """Cosine of the query with every row of the image or description matrix.
@@ -2135,44 +2157,23 @@ class IrisEngine:
         translated_query: str,
         negative_terms: list[str],
     ) -> tuple[dict[int, float], dict[int, dict[str, float | str]]]:
-        candidate_image_matrix = (
-            self.image_matrix[candidate_indices] if self.image_matrix is not None else None
-        )
-        if candidate_image_matrix is None:
-            image_scores = np.zeros(len(candidate_indices), dtype=np.float32)
-            desc_scores: np.ndarray | None = None
-        elif self.device == "cpu":
-            # FAISS already runs on CPU. Avoiding Torch allocations here keeps
-            # ranking responsive on low-end APUs.
-            query_norm = np.linalg.norm(query_embedding[0])
-            image_scores = (candidate_image_matrix @ query_embedding[0]) / np.maximum(
+        # A few thousand rows: plain numpy, whatever the device. Choosing the
+        # device imported torch on the first search (about a second) to save
+        # a millisecond.
+        query_vector = np.asarray(query_embedding[0], dtype=np.float32)
+        query_norm = np.linalg.norm(query_vector)
+        image_scores = np.zeros(len(candidate_indices), dtype=np.float32)
+        desc_scores: np.ndarray | None = None
+        if self.image_matrix is not None:
+            candidate_image_matrix = np.asarray(self.image_matrix[candidate_indices], dtype=np.float32)
+            image_scores = (candidate_image_matrix @ query_vector) / np.maximum(
                 np.linalg.norm(candidate_image_matrix, axis=1) * query_norm, 1e-12
             )
-            desc_scores: np.ndarray | None = None
             if self.desc_matrix is not None:
-                candidate_desc_matrix = self.desc_matrix[candidate_indices]
-                desc_scores = (candidate_desc_matrix @ query_embedding[0]) / np.maximum(
+                candidate_desc_matrix = np.asarray(self.desc_matrix[candidate_indices], dtype=np.float32)
+                desc_scores = (candidate_desc_matrix @ query_vector) / np.maximum(
                     np.linalg.norm(candidate_desc_matrix, axis=1) * query_norm, 1e-12
                 )
-        else:
-            import torch
-
-            query_tensor = torch.from_numpy(query_embedding).to(self.device)
-            image_tensor = torch.from_numpy(candidate_image_matrix).to(self.device).to(
-                query_tensor.dtype
-            )
-            image_scores = _torch_cosine_similarity(
-                query_tensor, image_tensor
-            )[0].detach().cpu().numpy()
-
-            desc_scores = None
-            if self.desc_matrix is not None:
-                desc_tensor = torch.from_numpy(self.desc_matrix[candidate_indices]).to(
-                    self.device
-                ).to(query_tensor.dtype)
-                desc_scores = _torch_cosine_similarity(
-                    query_tensor, desc_tensor
-                )[0].detach().cpu().numpy()
 
         if desc_scores is not None:
             desc_scores = self._on_image_scale(np.asarray(desc_scores, dtype=np.float32), query_embedding)
@@ -2185,8 +2186,9 @@ class IrisEngine:
 
         scores: dict[int, float] = {}
         details: dict[int, dict[str, float | str]] = {}
+        text_record = getattr(self.records, "text_record", self.records.__getitem__)
         for local_idx, record_idx in enumerate(candidate_indices):
-            record = self.records[record_idx]
+            record = text_record(record_idx)
             if self._matches_negative(record, negative_terms):
                 continue
 
