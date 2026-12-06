@@ -517,6 +517,17 @@ class TestSearchValidation:
             server._backend.get_record.return_value = original_record
 
 
+    def test_similar_asks_a_first_answer_only_when_told(self, client):
+        import server
+
+        server._backend.search_similar.reset_mock()
+        for query, first in (("", False), ("?stage=full", False), ("?stage=first", True)):
+            r = client.get(f"/api/search/similar/3{query}")
+            assert r.status_code == 200
+            assert server._backend.search_similar.call_args.args[1].first_stage is first
+        assert client.get("/api/search/similar/3?stage=later").status_code == 422
+
+
 class TestCollectionsValidation:
     def test_create_needs_name(self, client):
         r = client.post("/api/collections")

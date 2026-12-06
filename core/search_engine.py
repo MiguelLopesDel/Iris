@@ -52,6 +52,11 @@ logger = logging.getLogger("iris")
 # Fewer items than this on either side and the score statistics used to put
 # descriptions on the image scale say little; see IrisEngine._on_image_scale.
 _CALIBRATION_MIN = 50
+# Fewest candidates a first answer takes from each kind of vector. Measured on
+# real vectors (similar search, 10% of the regions): 100 candidates put a
+# median 90% of the final ten on the first screen and at worst none; 600, a
+# median 100% and at worst six.
+_FIRST_STAGE_POOL = 600
 
 # Whether a description embedding was made from any text. Items processed
 # without a caption model carry "Tags: N/A. Visual: N/A", an empty caption or
@@ -1911,7 +1916,9 @@ class IrisEngine:
             # The nearest items *within* the filter, so a filter never empties
             # the pool; scoring every item that passes it (the previous way)
             # gathered their vectors and text and cost the library's size.
-            candidate_indices = self._candidate_indices(query_embedding, options.candidate_pool, mask)
+            candidate_indices = self._candidate_indices(
+                query_embedding, self._pool(options), mask, first=options.first_stage
+            )
             if text_query:
                 # Items without vectors are found by their text alone.
                 unvectored = mask & ~self._vector_present()
@@ -1920,7 +1927,7 @@ class IrisEngine:
         else:
             # Exclusions remove items from the pool, so ask for that many more.
             candidate_indices = self._candidate_indices(
-                query_embedding, options.candidate_pool + len(options.excluded_db_ids)
+                query_embedding, self._pool(options) + len(options.excluded_db_ids), first=options.first_stage
             )
         if not candidate_indices:
             return []
@@ -2085,8 +2092,16 @@ class IrisEngine:
             present[:] = True
         return present
 
+    @staticmethod
+    def _pool(options: SearchOptions) -> int:
+        """Candidates taken by each kind of vector: fewer for a first answer, which shows one screen."""
+        if options.first_stage:
+            return min(options.candidate_pool, max(2 * options.top_k, _FIRST_STAGE_POOL))
+        return options.candidate_pool
+
     def _candidate_indices(
-        self, query_embedding: np.ndarray, candidate_pool: int, mask: np.ndarray | None = None
+        self, query_embedding: np.ndarray, candidate_pool: int, mask: np.ndarray | None = None,
+        first: bool = False,
     ) -> list[int]:
         """The nearest items by image, joined with the nearest by description.
 
@@ -2100,23 +2115,27 @@ class IrisEngine:
             return list(range(len(self.records))) if mask is None else np.flatnonzero(mask).tolist()
         limit = min(max(candidate_pool, 1), len(self.records))
 
-        candidates = set(self._nearest("image", query_embedding, limit, mask))
+        candidates = set(self._nearest("image", query_embedding, limit, mask, first))
         if self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
-            candidates.update(self._nearest("desc", query_embedding, limit, mask))
+            candidates.update(self._nearest("desc", query_embedding, limit, mask, first))
         return sorted(candidates)
 
     def _nearest(
-        self, kind: str, query_embedding: np.ndarray, limit: int, mask: np.ndarray | None = None
+        self, kind: str, query_embedding: np.ndarray, limit: int, mask: np.ndarray | None = None,
+        first: bool = False,
     ) -> list[int]:
         """The ``limit`` positions nearest the query in one matrix, best first.
 
         A matrix with a summary (core/vector_sidecar) answers without reading
         every vector, with the same positions; otherwise every row is scored.
+        ``first`` asks only the regions nearest the query, for a quick guess.
         """
         matrix = self.image_matrix if kind == "image" else self.desc_matrix
         if isinstance(matrix, AlignedVectors) and matrix.summary is not None:
             query = np.ascontiguousarray(query_embedding.reshape(-1), dtype=np.float32)
             query = query / max(float(np.linalg.norm(query)), 1e-12)
+            if first:
+                return matrix.nearest_first(query, limit, mask).tolist()
             return matrix.nearest(query, limit, mask).tolist()
         scores = self._full_scores(kind, query_embedding)
         return _top_indices(scores if mask is None else np.where(mask, scores, -np.inf), limit)

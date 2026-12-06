@@ -638,16 +638,29 @@ def _scatter(path: Path, offset: int, shape: tuple[int, ...], dtype: np.dtype,
 # products, from which the mean and spread of any query's scores over the
 # whole catalogue follow without reading a vector.
 #
+# And it splits the rows into regions of similar vectors (about the square
+# root of their number), so a first answer can come from the regions nearest
+# a query before the whole summary is read. Regions only order the reading:
+# the exact answer never depends on them.
+#
 # Layout: header | rotation (width x width float32) | scale (width float32) |
 # sum (width float64) | outer sum (width x width float64) | codes (capacity x
-# width int8) | bound (capacity float32) | counted (capacity uint8). Its rows
-# are the sidecar's rows, and it carries the sidecar's change number and token:
-# a summary that disagrees with its sidecar is not used, and is written again.
-_SUMMARY_MAGIC = b"IRISSQ81"
+# width int8) | bound (capacity float32) | counted (capacity uint8) | region
+# (capacity int32, -1 without a vector) | centres (regions x _REGION_DIMS
+# float32). Its rows are the sidecar's rows, and it carries the sidecar's
+# change number and token: a summary that disagrees with its sidecar is not
+# used, and is written again.
+_SUMMARY_MAGIC = b"IRISSQ82"
 _SUMMARY_HEADER = np.dtype([
     ("magic", "S8"), ("count", "<i8"), ("capacity", "<i8"), ("width", "<i8"),
-    ("seq", "<i8"), ("token", "<i8"), ("counted", "<i8"), ("reserved", "<i8"),
+    ("seq", "<i8"), ("token", "<i8"), ("counted", "<i8"), ("regions", "<i8"),
 ])
+_REGION_DTYPE = np.dtype("<i4")
+# Regions are told apart in the first rotated dimensions (those of most
+# variance): the whole width would make assigning a million rows cost a
+# minute, these a few seconds.
+_REGION_DIMS = 64
+_REGION_ROUNDS = 8
 _CODE_DTYPE = np.dtype("i1")
 _SUM_DTYPE = np.dtype("<f8")
 _LEVELS = 127
@@ -665,6 +678,7 @@ _BOUND_SLACK = 1e-3
 class _SummaryLayout:
     capacity: int
     width: int
+    regions: int = 0
 
     @property
     def rotation(self) -> int:
@@ -695,8 +709,20 @@ class _SummaryLayout:
         return self.bound + self.capacity * _VECTOR_DTYPE.itemsize
 
     @property
-    def size(self) -> int:
+    def region(self) -> int:
         return self.counted + self.capacity * _FLAG_DTYPE.itemsize
+
+    @property
+    def centres(self) -> int:
+        return self.region + self.capacity * _REGION_DTYPE.itemsize
+
+    @property
+    def dims(self) -> int:
+        return min(self.width, _REGION_DIMS)
+
+    @property
+    def size(self) -> int:
+        return self.centres + self.regions * self.dims * _VECTOR_DTYPE.itemsize
 
 
 def summary_path(db_path: Path, column: str) -> Path:
@@ -715,15 +741,47 @@ class VectorSummary:
     sum: np.ndarray  # (width,) float64
     outer: np.ndarray  # (width, width) float64
     total: int  # rows in the sums
+    region: np.ndarray | None = None  # (count,) int32, -1 for rows without a vector
+    centres: np.ndarray | None = None  # (regions, dims) float32, in the rotated basis
+
+    def _weights(self, query: np.ndarray) -> np.ndarray:
+        return ((self.rotation @ np.asarray(query, dtype=np.float32)) * self.scale).astype(np.float32)
 
     def approximate(self, query: np.ndarray) -> np.ndarray:
         """Each row's approximate cosine with a unit ``query``, a block at a time."""
-        weights = ((self.rotation @ np.asarray(query, dtype=np.float32)) * self.scale).astype(np.float32)
+        weights = self._weights(query)
         out = np.empty(len(self.codes), dtype=np.float32)
         for start in range(0, len(self.codes), _SCAN_ROWS):
             block = self.codes[start : start + _SCAN_ROWS]
             out[start : start + len(block)] = block.astype(np.float32) @ weights
         return out
+
+    def approximate_rows(self, query: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """The approximate cosine of these rows only."""
+        weights = self._weights(query)
+        rows = np.asarray(rows, dtype=np.int64)
+        out = np.empty(len(rows), dtype=np.float32)
+        for start in range(0, len(rows), _SCAN_ROWS):
+            chunk = rows[start : start + _SCAN_ROWS]
+            out[start : start + len(chunk)] = self.codes[chunk].astype(np.float32) @ weights
+        return out
+
+    def nearest_regions(self, query: np.ndarray, share: float) -> np.ndarray | None:
+        """Rows of the regions nearest ``query``, as few as reach ``share`` of the rows.
+
+        None when the summary has no regions.
+        """
+        if self.region is None or self.centres is None or not len(self.centres):
+            return None
+        rotated = self.rotation[: self.centres.shape[1]] @ np.asarray(query, dtype=np.float32)
+        region = np.asarray(self.region)
+        sizes = np.bincount(region[region >= 0], minlength=len(self.centres))
+        order = np.argsort(-(self.centres @ rotated), kind="stable")
+        enough = int(np.ceil(share * sizes.sum()))
+        taken = order[: int(np.searchsorted(np.cumsum(sizes[order]), enough)) + 1]
+        chosen = np.zeros(len(self.centres) + 1, dtype=bool)
+        chosen[taken + 1] = True  # shifted by one: region -1 maps to the unchosen slot 0
+        return np.flatnonzero(chosen[region + 1])
 
 
 def _summary_matches(header: np.void, vec_header: np.void) -> bool:
@@ -743,8 +801,11 @@ def _read_summary_header(path: Path) -> np.void | None:
     if not len(header) or bytes(header[0]["magic"]) != _SUMMARY_MAGIC:
         return None
     stored = header[0]
-    layout = _SummaryLayout(int(stored["capacity"]), int(stored["width"]))
-    return stored if size == layout.size else None
+    return stored if size == _layout_of(stored).size else None
+
+
+def _layout_of(header: np.void) -> _SummaryLayout:
+    return _SummaryLayout(int(header["capacity"]), int(header["width"]), int(header["regions"]))
 
 
 def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSummary | None:
@@ -754,7 +815,7 @@ def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSumm
     if header is None or not _summary_matches(header, vec_header) or int(header["width"]) <= 1:
         return None
     count, width = int(header["count"]), int(header["width"])
-    layout = _SummaryLayout(int(header["capacity"]), width)
+    layout = _layout_of(header)
     try:
         codes = np.memmap(path, dtype=_CODE_DTYPE, mode="r", offset=layout.codes, shape=(count, width))
         return VectorSummary(
@@ -768,6 +829,10 @@ def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSumm
             sum=np.fromfile(path, dtype=_SUM_DTYPE, count=width, offset=layout.sum),
             outer=np.fromfile(path, dtype=_SUM_DTYPE, count=width * width, offset=layout.outer).reshape(width, width),
             total=int(header["counted"]),
+            region=_region(path, layout.region, count, _REGION_DTYPE),
+            centres=np.fromfile(
+                path, dtype=_VECTOR_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
+            ).reshape(layout.regions, layout.dims),
         )
     except (OSError, ValueError):
         return None
@@ -788,6 +853,38 @@ def _train(sample: np.ndarray, width: int) -> tuple[np.ndarray, np.ndarray]:
     # Values past the sample's peak are clipped; the row's bound counts that too.
     scale = np.maximum(peak, 1e-6) / _LEVELS
     return rotation, scale.astype(np.float32)
+
+
+def _train_regions(sample: np.ndarray, rotation: np.ndarray, rows: int) -> np.ndarray:
+    """Centres of about sqrt(rows) regions of the sample, in the first rotated dimensions.
+
+    Spherical k-means: a row belongs to the centre it has the highest dot
+    product with, and a centre is the normalised mean of its rows.
+    """
+    dims = min(rotation.shape[0], _REGION_DIMS)
+    if not len(sample):
+        return np.zeros((0, dims), dtype=np.float32)
+    points = np.asarray(sample, dtype=np.float32) @ np.asarray(rotation[:dims], dtype=np.float32).T
+    points /= np.maximum(np.linalg.norm(points, axis=1, keepdims=True), 1e-12)
+    count = int(min(len(points), max(1, round(np.sqrt(max(rows, 1))))))
+    picks = np.linspace(0, len(points) - 1, count).astype(np.int64)
+    centres = points[picks].copy()
+    for _ in range(_REGION_ROUNDS):
+        owner = np.argmax(points @ centres.T, axis=1)
+        sums = np.zeros_like(centres)
+        np.add.at(sums, owner, points)
+        filled = np.linalg.norm(sums, axis=1) > 0
+        centres[filled] = sums[filled] / np.linalg.norm(sums[filled], axis=1, keepdims=True)
+    return centres.astype(np.float32)
+
+
+def _assign(codes: np.ndarray, scale: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """The region of each coded row: the centre nearest its first rotated dimensions."""
+    if not len(centres):
+        return np.full(len(codes), -1, dtype=_REGION_DTYPE)
+    dims = centres.shape[1]
+    weights = (np.asarray(centres, dtype=np.float32) * np.asarray(scale[:dims], dtype=np.float32)).T
+    return np.argmax(np.asarray(codes[:, :dims], dtype=np.float32) @ weights, axis=1).astype(_REGION_DTYPE)
 
 
 def _quantize(units: np.ndarray, rotation: np.ndarray, scale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -874,10 +971,13 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
     if len(rows) > _TRAIN_ROWS:
         rows = rows[np.linspace(0, len(rows) - 1, _TRAIN_ROWS).astype(np.int64)]
     sample = np.stack([read(int(row), int(row) + 1)[0] for row in rows]) if len(rows) else np.zeros((0, width), np.float32)
-    rotation, scale = _train(_units(sample, norms[rows]), width)
+    units_sample = _units(sample, norms[rows])
     del sample
+    rotation, scale = _train(units_sample, width)
+    centres = _train_regions(units_sample, rotation, len(np.flatnonzero(valid)))
+    del units_sample
 
-    layout = _SummaryLayout(capacity, width)
+    layout = _SummaryLayout(capacity, width, len(centres))
     temporary = path.with_suffix(".sq8.tmp")
     total = np.zeros(width, dtype=np.float64)
     outer = np.zeros((width, width), dtype=np.float64)
@@ -888,6 +988,7 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
             handle.write(rotation.astype(_VECTOR_DTYPE).tobytes())
             handle.write(scale.astype(_VECTOR_DTYPE).tobytes())
             bounds = np.empty(count, dtype=_VECTOR_DTYPE)
+            regions = np.empty(count, dtype=_REGION_DTYPE)
             handle.seek(layout.codes)
             for start in range(0, count, _SCAN_ROWS * 4):
                 end = min(start + _SCAN_ROWS * 4, count)
@@ -897,6 +998,9 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
                 codes[~alive] = 0
                 bound[~alive] = np.inf  # never trusted: no vector to compare
                 bounds[start:end] = bound
+                region = _assign(codes, scale, centres)
+                region[~alive] = -1
+                regions[start:end] = region
                 handle.write(codes.tobytes())
                 # Products of a block in float32, sums across blocks in float64.
                 summed = units[counted[start:end]]
@@ -909,15 +1013,19 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
             handle.write(bounds.tobytes())
             handle.seek(layout.counted)
             handle.write(counted.astype(_FLAG_DTYPE).tobytes())
-        _write_summary_header(temporary, vec_header, int(np.count_nonzero(counted)))
+            handle.seek(layout.region)
+            handle.write(regions.tobytes())
+            handle.seek(layout.centres)
+            handle.write(centres.astype(_VECTOR_DTYPE).tobytes())
+        _write_summary_header(temporary, vec_header, int(np.count_nonzero(counted)), regions=len(centres))
         temporary.replace(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
 
 
-def _write_summary_header(path: Path, vec_header: np.void, counted: int, *, count: int | None = None,
-                          seq: int | None = None, token: int | None = None) -> None:
+def _write_summary_header(path: Path, vec_header: np.void, counted: int, *, regions: int,
+                          count: int | None = None, seq: int | None = None, token: int | None = None) -> None:
     header = np.zeros(1, dtype=_SUMMARY_HEADER)
     header[0] = (
         _SUMMARY_MAGIC,
@@ -925,7 +1033,7 @@ def _write_summary_header(path: Path, vec_header: np.void, counted: int, *, coun
         int(vec_header["capacity"]), int(vec_header["width"]),
         int(vec_header["seq"]) if seq is None else seq,
         int(vec_header["token"]) if token is None else token,
-        counted, 0,
+        counted, regions,
     )
     with path.open("r+b") as handle:
         handle.write(header.tobytes())
@@ -969,12 +1077,12 @@ class _SummaryUpdate:
             header = _read_summary_header(path)
             if header is None or not _summary_matches(header, vec_header):
                 continue
-            layout = _SummaryLayout(int(header["capacity"]), int(header["width"]))
+            layout = _layout_of(header)
             width = layout.width
             total = np.fromfile(path, dtype=_SUM_DTYPE, count=width, offset=layout.sum)
             outer = np.fromfile(path, dtype=_SUM_DTYPE, count=width * width, offset=layout.outer).reshape(width, width)
             counted_total = int(header["counted"])
-            codes = bound = counted = None
+            codes = bound = counted = region = None
             if column in staged and len(write_rows):
                 vectors, norms, valid = staged[column]
                 vec_layout = layouts[column]
@@ -999,25 +1107,37 @@ class _SummaryUpdate:
                 codes, bound = _quantize(units, rotation, scale)
                 codes[~valid] = 0
                 bound[~valid] = np.inf
+                centres = np.fromfile(
+                    path, dtype=_VECTOR_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
+                ).reshape(layout.regions, layout.dims)
+                region = _assign(codes, scale, centres)
+                region[~valid] = -1
                 counted = _counted(conn, column, write_ids, valid)
                 added = units[counted].astype(np.float64)
                 total += added.sum(axis=0)
                 outer += added.T @ added
                 counted_total += len(added)
-            update.writes[column] = (path, layout, vec_header, total, outer, counted_total, codes, bound, counted)
+            update.writes[column] = (
+                path, layout, vec_header, total, outer, counted_total, codes, bound, counted, region,
+            )
         return update
 
     def commit(self, *, count: int, seq: int, token: int) -> None:
-        for path, layout, vec_header, total, outer, counted_total, codes, bound, counted in self.writes.values():
+        for path, layout, vec_header, total, outer, counted_total, codes, bound, counted, region in (
+            self.writes.values()
+        ):
             if codes is not None:
                 _scatter(path, layout.codes, (layout.capacity, layout.width), _CODE_DTYPE, self.rows, codes)
                 _scatter(path, layout.bound, (layout.capacity,), _VECTOR_DTYPE, self.rows, bound)
                 _scatter(path, layout.counted, (layout.capacity,), _FLAG_DTYPE, self.rows,
                          counted.astype(_FLAG_DTYPE))
+                _scatter(path, layout.region, (layout.capacity,), _REGION_DTYPE, self.rows, region)
             fd = os.open(path, os.O_RDWR)
             try:
                 os.pwrite(fd, total.astype(_SUM_DTYPE).tobytes(), layout.sum)
                 os.pwrite(fd, outer.astype(_SUM_DTYPE).tobytes(), layout.outer)
             finally:
                 os.close(fd)
-            _write_summary_header(path, vec_header, counted_total, count=count, seq=seq, token=token)
+            _write_summary_header(
+                path, vec_header, counted_total, regions=layout.regions, count=count, seq=seq, token=token,
+            )

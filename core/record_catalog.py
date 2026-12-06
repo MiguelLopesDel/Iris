@@ -367,6 +367,46 @@ class AlignedVectors:
             known=np.concatenate([exact, self._exact(rows[rest], query)]),
         )
 
+    def nearest_first(
+        self, query: np.ndarray, limit: int, mask: np.ndarray | None = None, share: float | None = None,
+    ) -> np.ndarray:
+        """A first, quick answer to ``nearest``: the regions nearest ``query`` only.
+
+        Rows of the regions that make up ``share`` of the summary, ranked by
+        their approximate score (rows held in memory are scored exactly). Not
+        the exact answer, which ``nearest`` gives: a guess at its top for a
+        screen to show while that is worked out. Without regions, it is
+        ``nearest``.
+        """
+        query = np.asarray(query, dtype=np.float32).reshape(-1)
+        summary = self.summary
+        share = _FIRST_SHARE if share is None else share
+        candidates = None if summary is None else summary.nearest_regions(query, share)
+        if candidates is None or len(self._base_positions) <= _DIRECT_ROWS:
+            return self.nearest(query, limit, mask)
+        allowed = self.present if mask is None else self.present & np.asarray(mask, dtype=bool)
+        positions = self._row_positions()[candidates]
+        keep = positions >= 0
+        keep[keep] = allowed[positions[keep]]
+        rows, positions = candidates[keep], positions[keep]
+        extra_positions = self._extra_positions[allowed[self._extra_positions]]
+        scores = np.concatenate([
+            summary.approximate_rows(query, rows), self._extra_scores(extra_positions, query),
+        ])
+        positions = np.concatenate([positions, extra_positions])
+        order = np.lexsort((positions, -scores))[: max(int(limit), 0)]
+        return positions[order]
+
+    def _row_positions(self) -> np.ndarray:
+        """Catalogue position of each mapped row, -1 for rows no position uses."""
+        cached = self.__dict__.get("_row_position")
+        if cached is None:
+            rows = 0 if self.base is None else self.base.shape[0]
+            cached = np.full(rows, -1, dtype=np.int64)
+            cached[self._base_rows] = self._base_positions
+            self.__dict__["_row_position"] = cached
+        return cached
+
     def _exact(self, rows: np.ndarray, query: np.ndarray) -> np.ndarray:
         """Exact cosines of these mapped rows (read in file order)."""
         if not len(rows) or self.base is None:
@@ -452,6 +492,10 @@ class AlignedVectors:
 
 # Below this many candidate rows a search scores them all directly.
 _DIRECT_ROWS = 20000
+# How much of the summary a first answer reads: the regions nearest the query
+# until they hold this share of the rows. On real CLIP vectors, 10% held all
+# of an image's ten nearest images for most queries (at worst five of them).
+_FIRST_SHARE = 0.10
 # The kernel's page size: scattered reads are announced to it in whole pages.
 _PAGE = mmap.PAGESIZE
 

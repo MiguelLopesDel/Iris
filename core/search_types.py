@@ -39,6 +39,9 @@ class SearchOptions:
     excluded_db_ids: frozenset[int] = frozenset()
     # Only these media ids (the search filters: period, place, origin, person); None = all.
     allowed_db_ids: frozenset[int] | None = None
+    # A quick first answer, read from the regions of the vector summary nearest
+    # the query, for a screen to show while the exact one is worked out.
+    first_stage: bool = False
 
 
 class IndexRecord:
