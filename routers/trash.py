@@ -44,7 +44,6 @@ class TrashRouteOperations:
     current_user: Any
     generate_thumbnail: Any
     get_backend: Any
-    invalidate_view_caches: Any
     library_trash_days: Any
     mark_removed_in_graph: Any
     maybe_auto_snapshot: Any
@@ -94,7 +93,6 @@ def _catalog_changed(ops: TrashRouteOperations) -> None:
     engine = getattr(ops.get_backend(), "engine", None)
     if engine is not None and getattr(engine, "_loaded_version", None) is not None:
         engine.catch_up()
-        ops.invalidate_view_caches()
         return
     ops.reload_backend()
 

@@ -656,6 +656,26 @@ class FilteredSearchTests(unittest.TestCase):
         self.assertTrue(results)
         self.assertFalse({0, 1} & {r.index for r in results})
 
+    def test_a_filter_scores_the_nearest_within_it_not_all_it_keeps(self) -> None:
+        import numpy as np
+
+        engine = self._engine()
+        scored: list[int] = []
+        original = engine._score_candidates
+
+        def counting(**kwargs):
+            scored.append(len(kwargs["candidate_indices"]))
+            return original(**kwargs)
+
+        engine._score_candidates = counting
+        query = np.ones((1, 8), dtype=np.float32)
+        options = SearchOptions(candidate_pool=2, media_type="image", threshold=-10.0)
+
+        results = engine.search_by_embedding(query, options)
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(scored, [2])
+
 
 class ExactCandidateTests(unittest.TestCase):
     """Candidates come from the mapped matrices, not from a private FAISS copy."""

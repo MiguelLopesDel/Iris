@@ -224,3 +224,68 @@ def has_mark(conn: sqlite3.Connection, name: str, seq: int, token: int) -> bool:
     if row is None or int(row[0]) != seq or int(row[1]) != token:
         return False
     return can_follow(conn, seq)
+
+
+# Where each item came from (the phone folder it was backed up from, or the
+# path it was imported from) is counted apart: it is read whole to make the
+# albums by origin, and those change far less often than the items.
+_ORIGINS_BUMP = "UPDATE catalog_state SET value = value + 1 WHERE key = 'origins';"
+_ORIGIN_TRIGGERS = {
+    "origins_seq_media_origins_insert": ("media_origins", "AFTER INSERT ON media_origins"),
+    "origins_seq_media_origins_update": ("media_origins", "AFTER UPDATE ON media_origins"),
+    "origins_seq_media_origins_delete": ("media_origins", "AFTER DELETE ON media_origins"),
+    "origins_seq_device_sources_insert": ("device_sources", "AFTER INSERT ON device_sources"),
+    "origins_seq_device_sources_update": ("device_sources", "AFTER UPDATE ON device_sources"),
+    "origins_seq_device_sources_delete": ("device_sources", "AFTER DELETE ON device_sources"),
+    "origins_seq_memes_insert": (
+        "memes", "AFTER INSERT ON memes WHEN COALESCE(NEW.source_path, '') != ''"
+    ),
+    "origins_seq_memes_update": ("memes", "AFTER UPDATE OF source_path ON memes"),
+    "origins_seq_memes_delete": (
+        "memes", "AFTER DELETE ON memes WHEN COALESCE(OLD.source_path, '') != ''"
+    ),
+}
+
+
+def _origin_tables(conn: sqlite3.Connection) -> set[str]:
+    tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('media_origins', 'device_sources', 'memes')"
+        )
+    }
+    if "memes" in tables and "source_path" not in {
+        row[1] for row in conn.execute("PRAGMA table_info(memes)")
+    }:
+        tables.discard("memes")
+    return tables
+
+
+def ensure_origins(conn: sqlite3.Connection) -> None:
+    """Count origin changes with triggers, for the tables present. Idempotent."""
+    tables = _origin_tables(conn)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+    )
+    conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES ('origins', 0)")
+    for name, (table, event) in _ORIGIN_TRIGGERS.items():
+        if table in tables:
+            conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {_ORIGINS_BUMP} END")
+
+
+def origins_version(conn: sqlite3.Connection) -> int | None:
+    """The count of origin changes; None when a table that matters is not counted.
+
+    A restored backup can bring the count back; a cache that outlived the
+    restore is only wrong if the count reaches its number again, with other
+    data, before anyone reads it.
+    """
+    tables = _origin_tables(conn)
+    present = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'origins_seq_%'"
+        )
+    }
+    if any(table in tables and name not in present for name, (table, _e) in _ORIGIN_TRIGGERS.items()):
+        return None
+    return current(conn, "origins")

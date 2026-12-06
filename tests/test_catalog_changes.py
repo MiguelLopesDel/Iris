@@ -309,3 +309,32 @@ def test_an_empty_or_small_catalogue_can_be_followed(tmp_path, rows):
 
     assert engine.catch_up()
     assert _state(engine) == _state(_engine(tmp_path, db))
+
+
+def test_the_audio_index_follows_changes_without_reading_the_whole_column(tmp_path, monkeypatch):
+    from core.vector_store import VectorStore
+
+    db = _catalogue(tmp_path, rows=10)
+    conn = sqlite3.connect(db)
+    for media_id, value in ((2, 0.2), (5, 0.5), (9, 0.9)):
+        media_vectors.store(conn, media_id, {"audio_embedding": _vector(value) + _vector(1 - value)})
+    conn.commit()
+    engine = _engine(tmp_path, db)
+    builds: list[bool] = []
+    original = VectorStore.build_audio_index
+    monkeypatch.setattr(VectorStore, "build_audio_index", lambda self, records: builds.append(True) or original(self, records))
+
+    conn.execute("DELETE FROM memes WHERE id = 3")  # every later position moves
+    conn.commit()
+    assert engine.catch_up()
+    media_vectors.store(conn, 7, {"audio_embedding": _vector(0.7) + _vector(0.3)})
+    conn.execute("DELETE FROM memes WHERE id = 5")  # one with audio leaves
+    conn.commit()
+    assert engine.catch_up()
+
+    assert builds == []
+    fresh = _engine(tmp_path, db)
+    assert engine.audio_record_indices == fresh.audio_record_indices
+    assert [int(engine.records.columns.db_id[p]) for p in engine.audio_record_indices] == [2, 7, 9]
+    query = np.ones((1, 2 * WIDTH), dtype=np.float32) / np.sqrt(2 * WIDTH)
+    assert engine.audio_index.search(query, 3)[0].tolist() == fresh.audio_index.search(query, 3)[0].tolist()

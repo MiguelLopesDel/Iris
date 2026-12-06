@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 import warnings
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from core import (
     ai_jobs,
     ai_policy,
     app_config,
+    catalog_views,
     compat,
     compute_device,
     equivalence_graph,
@@ -88,7 +90,7 @@ from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate
-from core.record_catalog import RecordCatalog
+from core.record_catalog import IdPositions, RecordCatalog, records_by_ids
 from core.search_backend import SearchBackend
 from core.search_engine import (
     DEFAULT_MODEL,
@@ -134,6 +136,8 @@ from routers.persons import PersonRouteOperations
 from routers.persons import router as persons_router
 from routers.records import RecordRouteOperations
 from routers.records import filter_ids as _filter_ids
+from routers.records import keep_mask as _keep_mask
+from routers.records import narrowed as _narrowed
 from routers.records import router as records_router
 from routers.search import SearchRouteOperations
 from routers.search import router as search_router
@@ -256,57 +260,72 @@ _forced_worker_running = False
 # Gallery sorting used to pin a second full catalogue of IndexRecord objects in
 # memory for every sort order.  Positions are enough to preserve the ordering;
 # materialise records only for the requested page.
-_sorted_records_cache: dict[tuple[str, str, int], list[int]] = {}
-# /api/info missing-file scan is O(N) syscalls; cache by (db_path, total_records).
-_missing_count_cache: dict[tuple[str, int], int] = {}
+#
+# Each of these follows the catalogue (core/catalog_views): after a catch-up
+# only the items that came in or changed are worked out, not the whole library.
+_sorted_records_cache = catalog_views.followed_order(
+    lambda records, positions, sort_by: _order_keys(records, positions, sort_by)
+)
+# /api/info missing-file scan is one stat per item: done once, then only for new items.
+_missing_count_cache = catalog_views.followed_labels(
+    lambda records, positions: _missing_labels(records, positions)
+)
 # db_id -> catalogue position. Looking a record up by database id used to walk
 # the whole library, and several callers did it once per item, turning a page
 # of results into a full scan per row. Keep positions rather than IndexRecord
 # instances: the engine's catalogue is intentionally columnar and materialises
 # a record only for the item being handled.
-_record_positions_by_db_id_cache: dict[str, dict[int, int]] = {}
+_record_positions_by_db_id_cache: dict[str, Mapping[int, int]] = {}
+# The records those positions index, as get_all_records handed them out.
+_record_sequence_cache: dict[str, Sequence[IndexRecord]] = {}
 # Paths /media/ is allowed to serve. Rebuilding this per request cost one
 # Path.resolve() syscall per record — measured at 330 ms for a 17k library, paid
 # on the event loop, on every single original the gallery opened.
-_allowed_media_paths_cache: dict[str, frozenset[str]] = {}
+_allowed_media_paths_cache = catalog_views.followed_array(
+    lambda records, positions: _media_path_hashes(records, positions), np.int64, 0
+)
 # Extension histogram for /api/info, which the sidebar polls.
-_extension_counts_cache: dict[str, dict[str, int]] = {}
-# Fingerprint coverage per detector; one grouped scan, same lifetime.
-_fingerprint_coverage_cache: dict[str, dict[str, Any]] = {}
+_extension_counts_cache = catalog_views.followed_labels(
+    lambda records, positions: _extension_labels(records, positions)
+)
+# Fingerprint coverage per detector: one grouped scan, then only the items that changed.
+_fingerprint_coverage_cache = catalog_views.followed_labels(
+    lambda records, positions, conn: _phash_labels(records, positions, conn)
+)
+_FOLLOWED_VIEWS = (
+    _sorted_records_cache,
+    _missing_count_cache,
+    _allowed_media_paths_cache,
+    _extension_counts_cache,
+    _fingerprint_coverage_cache,
+)
 
 
 def _invalidate_view_caches() -> None:
-    _sorted_records_cache.clear()
-    _missing_count_cache.clear()
     _record_positions_by_db_id_cache.clear()
-    _allowed_media_paths_cache.clear()
-    _extension_counts_cache.clear()
-    _fingerprint_coverage_cache.clear()
+    _record_sequence_cache.clear()
+    for view in _FOLLOWED_VIEWS:
+        view.drop()
 
 
 def _invalidate_view_caches_for(db_path: Path | str) -> None:
     """Drops one library's view caches when its backend is replaced.
 
-    They are keyed by database path, which outlives a backend: an account's
-    backend is rebuilt after every upload, and positions cached for the old
-    catalogue left everything added since out of the gallery (and out of the
-    paths /media/ may serve) until the server restarted.
+    Each backend has its own keys (its generation) and each catalogue state
+    its own token, so nothing stale is served; this only lets go of what the
+    replaced backend computed. A catch-up keeps the backend and its views,
+    which follow the new state.
     """
     prefix = f"{db_path}#"
-    for cache in (
-        _sorted_records_cache,
-        _missing_count_cache,
-        _record_positions_by_db_id_cache,
-        _allowed_media_paths_cache,
-        _extension_counts_cache,
-        _fingerprint_coverage_cache,
-    ):
-        for key in [
-            key
-            for key in cache
-            if str(key[0] if isinstance(key, tuple) else key).startswith(prefix)
-        ]:
-            cache.pop(key, None)
+
+    def of_library(key) -> bool:
+        return str(key[0] if isinstance(key, tuple) else key).startswith(prefix)
+
+    for key in [key for key in _record_positions_by_db_id_cache if of_library(key)]:
+        _record_positions_by_db_id_cache.pop(key, None)
+        _record_sequence_cache.pop(key, None)
+    for view in _FOLLOWED_VIEWS:
+        view.drop(of_library)
 
 
 _backend_generations = itertools.count(1)
@@ -314,6 +333,13 @@ _backend_generation_lock = threading.Lock()
 
 
 def _backend_cache_key(backend: SearchBackend) -> str:
+    """The view-cache key of one backend's current catalogue state (see _backend_base_key)."""
+    engine = getattr(backend, "engine", None)
+    version = getattr(getattr(engine, "records", None), "version", None)
+    return f"{_backend_base_key(backend)}.{version}"
+
+
+def _backend_base_key(backend: SearchBackend) -> str:
     """The view-cache key of one backend instance: its database and its generation.
 
     A path alone is not enough. A request still holding the backend that was
@@ -331,10 +357,9 @@ def _backend_cache_key(backend: SearchBackend) -> str:
             if generation is None:
                 generation = next(_backend_generations)
                 backend._iris_view_cache_generation = generation
-    # A catalogue followed in place (IrisEngine.catch_up) keeps its backend:
-    # its change number tells its states apart.
-    version = getattr(getattr(engine, "records", None), "version", None)
-    return f"{db_path}#{generation}.{version}"
+    # A catalogue followed in place (IrisEngine.catch_up) keeps its backend;
+    # the followed views tell its states apart by their change numbers.
+    return f"{db_path}#{generation}"
 
 
 def _fingerprint_coverage(backend: SearchBackend) -> dict[str, Any]:
@@ -350,32 +375,28 @@ def _fingerprint_coverage(backend: SearchBackend) -> dict[str, Any]:
     meanings: a value, an empty string for "examined, no hash possible" (solid
     colours, blank screens), and null for "never examined".
     """
-    key = _backend_cache_key(backend)
-    cached = _fingerprint_coverage_cache.get(key)
-    if cached is not None:
-        return cached
     engine = getattr(backend, "engine", None)
     if engine is None:
         return {}
     try:
-        row = (
-            engine.db.get_connection()
-            .execute(
-                "SELECT COUNT(*),"
-                " SUM(CASE WHEN perceptual_hash IS NOT NULL AND perceptual_hash != '' THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN perceptual_hash = '' THEN 1 ELSE 0 END),"
-                " SUM(CASE WHEN perceptual_hash IS NULL THEN 1 ELSE 0 END)"
-                " FROM memes"
+        conn = engine.db.get_connection()
+        records = getattr(engine, "records", None)
+        if isinstance(records, RecordCatalog):
+            counts = _fingerprint_coverage_cache.get(_backend_base_key(backend), records, conn).counts
+        else:
+            counts = dict(
+                conn.execute(f"SELECT {_PHASH_STATE_SQL}, COUNT(*) FROM memes GROUP BY 1").fetchall()  # noqa: S608
             )
-            .fetchone()
-        )
-        # Unpacked inside the guard on purpose: a backend that answers something
+        # Read inside the guard on purpose: a backend that answers something
         # unexpected must degrade to "no coverage reported", never take down the
         # endpoint that the sidebar polls.
-        total, evaluated, unavailable, pending = (int(value or 0) for value in row)
+        evaluated, unavailable, pending = (
+            int(counts.get(state, 0)) for state in ("evaluated", "unavailable", "pending")
+        )
     except Exception:
         return {}
-    coverage = {
+    total = evaluated + unavailable + pending
+    return {
         "total": total,
         "phash": {
             "evaluated": evaluated,
@@ -384,32 +405,116 @@ def _fingerprint_coverage(backend: SearchBackend) -> dict[str, Any]:
             "ratio": round(evaluated / total, 4) if total else 0.0,
         },
     }
-    _fingerprint_coverage_cache[key] = coverage
-    return coverage
+
+
+_PHASH_STATE_SQL = (
+    "CASE WHEN perceptual_hash IS NULL THEN 'pending'"
+    " WHEN perceptual_hash = '' THEN 'unavailable' ELSE 'evaluated' END"
+)
+
+
+def _phash_labels(records, positions: np.ndarray, conn) -> list[str | None]:
+    """Each position's perceptual-hash state, read from the catalogue's rows."""
+    records = _unwrapped(records)
+    if isinstance(records, RecordCatalog):
+        ids = records.columns.db_id[positions].tolist()
+    else:
+        ids = [records[p].db_id for p in positions.tolist()]
+    state: dict[int, str] = {}
+    known = [int(i) for i in ids if i]
+    low, high = (min(known), max(known)) if known else (0, -1)
+    if known and high - low < 2 * len(known):
+        # A run of the catalogue (kept in id order) is one range read.
+        query = f"SELECT id, {_PHASH_STATE_SQL} FROM memes WHERE id BETWEEN ? AND ?"  # noqa: S608
+        state = {int(i): label for i, label in conn.execute(query, (low, high))}
+    else:
+        for start in range(0, len(ids), 500):
+            chunk = [int(i) for i in ids[start : start + 500] if i]
+            marks = ",".join("?" * len(chunk))
+            query = f"SELECT id, {_PHASH_STATE_SQL} FROM memes WHERE id IN ({marks})"  # noqa: S608
+            state.update((int(i), label) for i, label in conn.execute(query, chunk))
+    return [state.get(int(i)) if i else None for i in ids]
+
+
+class _BackendRecords(Sequence):
+    """The records of a backend without a followed catalogue, asked for only when needed.
+
+    Such a backend's records do not change: it is replaced instead, and the
+    view caches are keyed by backend.
+    """
+
+    def __init__(self, backend: SearchBackend) -> None:
+        self._backend = backend
+        self._records: Sequence[IndexRecord] | None = None
+        self.view_token = ("backend", id(backend))
+
+    def _all(self) -> Sequence[IndexRecord]:
+        if self._records is None:
+            self._records = self._backend.get_all_records()
+        return self._records
+
+    @property
+    def records(self) -> Sequence[IndexRecord]:
+        return self._all()
+
+    def __len__(self) -> int:
+        return len(self._all())
+
+    def __getitem__(self, index):
+        return self._all()[index]
+
+
+def _catalogue(backend: SearchBackend):
+    """The backend's catalogue state, read from its engine without asking for every record."""
+    records = getattr(getattr(backend, "engine", None), "records", None)
+    return records if isinstance(records, RecordCatalog) else _BackendRecords(backend)
+
+
+def _unwrapped(records):
+    """The records behind a :class:`_BackendRecords`, so a catalogue's columns are read as such."""
+    return records.records if isinstance(records, _BackendRecords) else records
 
 
 def _extension_counts(backend: SearchBackend) -> dict[str, int]:
-    """Extension histogram for /api/info, cached per backend load.
+    """Extension histogram for /api/info, following the catalogue.
 
-    The sidebar polls this endpoint, and the loop ran on the event loop: 25 ms
-    of Path() construction per call for a 17k library, blocking every other
-    request for that long. The value only changes when the catalog does.
+    The sidebar polls this endpoint. Worked out once for the whole library,
+    then only for the items each catch-up brings in (core/catalog_views).
     """
-    key = _backend_cache_key(backend)
-    cached = _extension_counts_cache.get(key)
-    if cached is None:
-        cached = {}
-        records = backend.get_all_records()
-        # Names only: building each record for its name read its paths too.
-        names = records.columns.arquivo if isinstance(records, RecordCatalog) else (r.arquivo for r in records)
-        for name in names:
-            extension = os.path.splitext(name)[1].lower()
-            # Path.suffix, which this replaces (it costs a Path per item), has none for "name."
-            extension = extension if extension != "." else ""
-            extension = extension or "(sem extensão)"
-            cached[extension] = cached.get(extension, 0) + 1
-        _extension_counts_cache[key] = cached
-    return cached
+    return _extension_counts_cache.get(_backend_base_key(backend), _catalogue(backend)).counts
+
+
+def _extension_labels(records, positions: np.ndarray) -> list[str]:
+    labels = []
+    for name in _names_at(records, positions):
+        extension = os.path.splitext(name)[1].lower()
+        # Path.suffix, which this replaced (it costs a Path per item), has none for "name."
+        extension = extension if extension != "." else ""
+        labels.append(extension or "(sem extensão)")
+    return labels
+
+
+def _names_at(records, positions: np.ndarray) -> list[str]:
+    """The file names at these catalogue positions, from the resident column when there is one."""
+    records = _unwrapped(records)
+    if isinstance(records, RecordCatalog):
+        names = records.columns.arquivo
+        return [str(names[position]) for position in positions.tolist()]
+    return [records[position].arquivo for position in positions.tolist()]
+
+
+def _paths_at(records, positions: np.ndarray) -> Iterator[str | None]:
+    """The paths at these positions, one at a time and not kept by the catalogue.
+
+    Callers pass over many items once (missing files, the /media/ allow-list);
+    keeping every path they found cost a string per item for good.
+    """
+    records = _unwrapped(records)
+    if isinstance(records, RecordCatalog):
+        paths = records.columns.resolved_path
+        path_at = getattr(paths, "peek", paths.__getitem__)
+        return (path_at(position) for position in positions.tolist())
+    return (records[position].resolved_path for position in positions.tolist())
 
 
 def _media_path_key(path: str, cwd: str) -> str:
@@ -425,27 +530,61 @@ def _media_path_key(path: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd, path))
 
 
-def _allowed_media_paths() -> frozenset[str]:
-    """The set of originals /media/ may serve, resolved once per backend load.
+class _MediaAllowList:
+    """The paths /media/ may serve, for ``in``: one number per item, the paths read when asked.
+
+    Holding every item's path as a string cost about 200 bytes per item;
+    each item keeps a hash of its path instead, and a request's path is
+    compared exactly with the paths of the few items whose hash matches.
+    """
+
+    def __init__(self, records, hashes: np.ndarray) -> None:
+        self._records = records
+        self._hashes = hashes
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, str):
+            return False
+        candidates = np.flatnonzero(self._hashes == _media_path_hash(key))
+        if not len(candidates):
+            return False
+        cwd = os.getcwd()
+        return any(path and _media_path_key(path, cwd) == key for path in _paths_at(self._records, candidates))
+
+    def __len__(self) -> int:
+        return int(np.count_nonzero(self._hashes))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _MediaAllowList):
+            return NotImplemented
+        return bool(np.array_equal(self._hashes, other._hashes))
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def _media_path_hash(key: str) -> int:
+    """A non-zero number for a path key (0 stands for an item without a path)."""
+    return hash(key) or 1
+
+
+def _allowed_media_paths() -> _MediaAllowList:
+    """The originals /media/ may serve (a container of path keys), following the catalogue.
 
     The check itself is a security boundary -- it is what stops the route from
     serving any file on disk -- so it stays exact: a request must name, after
-    normalisation, a path the catalogue holds. It no longer touches the disk to
-    build (see ``_media_path_key``), and it is not rebuilt per request.
+    normalisation, a path the catalogue holds. It does not touch the disk to
+    build (see ``_media_path_key``), and after a catch-up only the paths of
+    the items that came in or changed are worked out; those of the items that
+    left are no longer allowed.
     """
     backend = _get_backend()
-    key = _backend_cache_key(backend)
-    cached = _allowed_media_paths_cache.get(key)
-    if cached is None:
-        cwd = os.getcwd()
-        records = backend.get_all_records()
-        if isinstance(records, RecordCatalog):
-            paths = records.columns.resolved_path
-        else:
-            paths = (record.resolved_path for record in records)
-        cached = frozenset(_media_path_key(path, cwd) for path in paths if path)
-        _allowed_media_paths_cache[key] = cached
-    return cached
+    records = _catalogue(backend)
+    return _MediaAllowList(records, _allowed_media_paths_cache.get(_backend_base_key(backend), records))
+
+
+def _media_path_hashes(records, positions: np.ndarray) -> list[int]:
+    cwd = os.getcwd()
+    return [_media_path_hash(_media_path_key(path, cwd)) if path else 0 for path in _paths_at(records, positions)]
 
 
 def _media_request_path(file_path: str) -> str | None:
@@ -462,19 +601,20 @@ def _media_request_path(file_path: str) -> str | None:
     return normalised
 
 
-def _record_positions_by_db_id() -> dict[int, int]:
-    """Index database ids to catalogue positions once per backend load."""
+def _record_positions_by_db_id() -> Mapping[int, int]:
+    """Database id -> position, for a backend whose catalogue the engine does not hold.
+
+    A followed catalogue finds an id by binary search (RecordCatalog.id_positions);
+    this indexes, once per backend load, what ``get_all_records`` hands out.
+    Positions, not records: a catalogue materialises only the item asked for.
+    """
     backend = _get_backend()
     key = _backend_cache_key(backend)
     cached = _record_positions_by_db_id_cache.get(key)
     if cached is None:
         records = backend.get_all_records()
         if isinstance(records, RecordCatalog):
-            cached = {
-                int(db_id): position
-                for position, db_id in enumerate(records.columns.db_id)
-                if db_id > 0
-            }
+            cached = records.id_positions
         else:
             cached = {
                 record.db_id: position
@@ -482,13 +622,20 @@ def _record_positions_by_db_id() -> dict[int, int]:
                 if record.db_id is not None
             }
         _record_positions_by_db_id_cache[key] = cached
+        _record_sequence_cache[key] = records
     return cached
 
 
 def _record_for_db_id(db_id: int) -> IndexRecord | None:
     """Materialise the one catalogue record identified by ``db_id``."""
+    records = _catalogue(_get_backend())
+    if isinstance(records, RecordCatalog):
+        return records_by_ids(records, (db_id,)).get(int(db_id))
     position = _record_positions_by_db_id().get(db_id)
-    return _get_backend().get_record(position) if position is not None else None
+    if position is None:
+        return None
+    held = _record_sequence_cache.get(_backend_cache_key(_get_backend()))
+    return held[position] if held is not None else _get_backend().get_record(position)
 
 
 def _import_db() -> sqlite3.Connection:
@@ -526,13 +673,6 @@ def _thumbnail_dir() -> Path:
     if user is None:
         return _THUMB_DIR
     return user.db_path.parent / "thumbnails"
-
-
-def _library_usage_bytes(root: Path) -> int:
-    try:
-        return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
-    except OSError:
-        return 0
 
 
 async def _write_upload_limited(upload: UploadFile, destination: Path, remaining_bytes: int) -> int:
@@ -657,8 +797,8 @@ def _refresh_backend_metadata() -> None:
     if engine is None:
         return
     engine.db.invalidate_table_cache()
-    if engine.catch_up():
-        _invalidate_view_caches_for(engine.db_path)
+    # The views follow the new catalogue state themselves (core/catalog_views).
+    engine.catch_up()
 
 
 def _open_folder_in_file_manager(path: Path) -> None:
@@ -1592,10 +1732,14 @@ def _run_import_job(
             total_imported += int(result.get("imported", 0))
             total_quarantined += int(result.get("quarantined", 0))
         create_faiss_indices(db_path, str(settings["model_name"]))
+        # Apply only the imported items to the running backend; rebuild it only
+        # when the import switched the library to another model.
         if _multiuser_enabled():
             user = _current_user()
             if user is not None:
-                app.state.backend_registry.invalidate(user.id)
+                app.state.backend_registry.catch_up(user.id)
+        elif str(settings["model_name"]) == str(_active_config.get("model_name")) and _backend is not None:
+            _refresh_backend_metadata()
         else:
             _reload_backend({"model_name": str(settings["model_name"])})
         done_msg = (
@@ -1802,18 +1946,16 @@ async def serve_index():
 
 
 def _missing_count(backend: SearchBackend, total: int) -> int:
-    """Count records whose file is gone. O(N) syscalls — cached per (backend, total)."""
-    key = (_backend_cache_key(backend), total)
-    cached = _missing_count_cache.get(key)
-    if cached is not None:
-        return cached
-    count = sum(
-        1
-        for r in backend.get_all_records()
-        if not r.resolved_path or not os.path.exists(r.resolved_path)
-    )
-    _missing_count_cache[key] = count
-    return count
+    """Count records whose file is gone: one stat per item once, then only for new items."""
+    del total  # kept for callers; the followed catalogue state tells states apart
+    return int(_missing_count_cache.get(_backend_base_key(backend), _catalogue(backend)).counts.get(True, 0))
+
+
+def _missing_labels(records, positions: np.ndarray) -> list[bool | None]:
+    return [
+        True if not path or not os.path.exists(path) else None
+        for path in _paths_at(records, positions)
+    ]
 
 
 @app.get("/api/info", response_model=ServerInfoOut)
@@ -2052,8 +2194,11 @@ async def start_import(
         )
         upload_root.mkdir(parents=True, exist_ok=True)
         cleanup = Path(tempfile.mkdtemp(prefix="iris-", dir=upload_root))
-        used_bytes = _library_usage_bytes(user.media_root) if user else 0
-        remaining_bytes = max(0, _ACCOUNT_QUOTA_BYTES - used_bytes)
+        # The usage counter, not a walk of the media folder (constant time).
+        remaining_bytes = (
+            max(0, SyncUploadService.remaining_quota(user, _ACCOUNT_QUOTA_BYTES))
+            if user else _ACCOUNT_QUOTA_BYTES
+        )
         try:
             for upload in files:
                 filename = Path(upload.filename or "upload").name
@@ -2132,7 +2277,9 @@ async def import_review_list(
         items = import_review.list_items(
             conn, detection=detection or None, limit=max(1, min(limit, 500)), offset=max(0, offset)
         )
-    records_by_id = {r.db_id: r for r in _get_backend().get_all_records()}
+    records_by_id = records_by_ids(
+        _get_backend().get_all_records(), (item.get("match_meme_id") for item in items)
+    )
     enriched = []
     for item in items:
         match = records_by_id.get(item.get("match_meme_id")) if item.get("match_meme_id") else None
@@ -2490,45 +2637,47 @@ def _sort_key_for(sort_by: str):
     return _key
 
 
-def _sorted_records(backend: SearchBackend, sort_by: str, sort_asc: int) -> list[int]:
-    """Catalogue positions sorted by the given criteria — cached per view.
+def _sorted_records(backend: SearchBackend, sort_by: str, sort_asc: int) -> Sequence[int]:
+    """Catalogue positions sorted by the given criteria, following the catalogue.
 
     The sort is the O(N log N) cost paid on every page nav (the gallery prefetches
-    ±1 page); memoising it makes subsequent pages of the same view ~O(page). Safe
-    because records are immutable between backend reloads (which clear the cache).
+    ±1 page). It is made once per view; after a catch-up only the items that
+    came in or changed are placed (core/catalog_views). The import order of a
+    catalogue kept in id order is its positions, and needs no sort at all.
     """
-    key = (_backend_cache_key(backend), sort_by, int(bool(sort_asc)))
-    cached = _sorted_records_cache.get(key)
-    if cached is not None:
-        return cached
-    records = backend.get_all_records()
-    if isinstance(records, RecordCatalog):
-        columns = records.columns
+    records = _catalogue(backend)
+    if (
+        isinstance(records, RecordCatalog)
+        and sort_by not in _ORDERED_COLUMNS
+        and isinstance(records.id_positions, IdPositions)
+        and (not len(records) or int(records.columns.db_id[0]) > 0)
+    ):
+        return range(len(records)) if sort_asc else range(len(records) - 1, -1, -1)
+    order = _sorted_records_cache.get(
+        (_backend_base_key(backend), sort_by, int(bool(sort_asc))), records, not bool(sort_asc), sort_by
+    )
+    return order.listed()
 
-        def _column_key(index: int) -> object:
-            if sort_by == "nome":
-                return columns.arquivo[index].lower()
-            if sort_by == "data":
-                value = columns.file_mtime[index]
-                return 0.0 if np.isnan(value) else float(value)
-            if sort_by == "tamanho":
-                return max(int(columns.file_size[index]), 0)
-            if sort_by == "tipo":
-                return os.path.splitext(columns.arquivo[index])[1].lower()
-            return int(columns.db_id[index]) or index
 
-        positions = list(range(len(records)))
-        positions.sort(key=_column_key, reverse=not bool(sort_asc))
-    else:
-        indexed_records = list(enumerate(records))
+_ORDERED_COLUMNS = frozenset({"nome", "data", "tamanho", "tipo"})
+
+
+def _order_keys(records, positions: np.ndarray, sort_by: str) -> list[object]:
+    """The sort key of each position, as the gallery orders by it."""
+    records = _unwrapped(records)
+    if not isinstance(records, RecordCatalog):
         record_key = _sort_key_for(sort_by)
-        indexed_records.sort(
-            key=lambda item: record_key(item[1]),
-            reverse=not bool(sort_asc),
-        )
-        positions = [position for position, _record in indexed_records]
-    _sorted_records_cache[key] = positions
-    return positions
+        return [record_key(records[position]) for position in positions.tolist()]
+    columns = records.columns
+    if sort_by == "nome":
+        return [str(columns.arquivo[p]).lower() for p in positions.tolist()]
+    if sort_by == "data":
+        return [0.0 if value != value else float(value) for value in columns.file_mtime[positions].tolist()]
+    if sort_by == "tamanho":
+        return [max(int(value), 0) for value in columns.file_size[positions].tolist()]
+    if sort_by == "tipo":
+        return [os.path.splitext(str(columns.arquivo[p]))[1].lower() for p in positions.tolist()]
+    return [int(db_id) or int(p) for db_id, p in zip(columns.db_id[positions].tolist(), positions.tolist(), strict=True)]
 
 
 def _filter_records(
@@ -2550,6 +2699,13 @@ def _filter_records(
         backend.get_concept_db_ids(options.concept_ids) if options.concept_ids else None
     )
     allowed_extensions = media_type_extensions(options.media_type)
+    # One vectorised mask over the catalogue (routers/records.keep_mask): a
+    # filtered page asked a Python function about every item of the library.
+    mask = _keep_mask(
+        backend, extensions=allowed_extensions or None, id_sets=(allowed_collections, allowed_concepts)
+    )
+    if mask is not None:
+        return _narrowed(record_indices, mask)
     # Name and id come from the resident columns: building each record for
     # them made every item of the catalogue a query once paths were read by id.
     records = backend.get_all_records()
@@ -2935,11 +3091,11 @@ app.state.record_route_operations = RecordRouteOperations(
     get_backend=_get_backend,
     options_from_params=_options_from_params,
     sorted_records=_sorted_records,
+    extension_counts=_extension_counts,
     filter_records=_filter_records,
     record_to_json=_record_to_json,
     attach_persons=_attach_persons,
     backend_connection=_backend_connection,
-    invalidate_view_caches=_invalidate_view_caches,
     refresh_backend_metadata=_refresh_backend_metadata,
 )
 app.state.collection_route_operations = CollectionRouteOperations(
@@ -2968,7 +3124,6 @@ app.state.trash_route_operations = TrashRouteOperations(
     current_user=_current_user,
     generate_thumbnail=_generate_thumbnail,
     get_backend=_get_backend,
-    invalidate_view_caches=_invalidate_view_caches,
     library_trash_days=_library_trash_days,
     mark_removed_in_graph=_mark_removed_in_graph,
     maybe_auto_snapshot=maybe_auto_snapshot,

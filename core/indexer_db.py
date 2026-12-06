@@ -16,6 +16,7 @@ from core.media_dates import (
 from core.media_vectors import copy_out_of_memes, pending_split
 from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
+from core.search_types import LOCATION_LABEL_SQL
 from core.web_enrichment import create_web_enrichment_tables
 
 
@@ -45,6 +46,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     migrate_schema(conn)
     ensure_memes_indexes(conn)
     catalog_changes.ensure(conn)
+    catalog_changes.ensure_origins(conn)
     heal_library_roots(conn, db_path.parent / "library")
     repair_device_upload_dates_once(conn)
     repair_metadata_capture_dates_once(conn)
@@ -353,6 +355,10 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
+    # The search filter's places: listing them and narrowing to one read this
+    # index instead of parsing every item's metadata (core/search_filters).
+    if "metadata_json" in {row[1] for row in conn.execute("PRAGMA table_info(memes)")}:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_memes_location ON memes({LOCATION_LABEL_SQL})")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
     # Concepts: get_references(concept_id) needs concept_id indexed

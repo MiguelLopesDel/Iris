@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, overload
 
@@ -383,6 +383,49 @@ class RecordColumns:
         return len(self.arquivo)
 
 
+class IdPositions(Mapping[int, int]):
+    """Database id -> catalogue position, by binary search on the ids.
+
+    The catalogue keeps its rows in id order, so finding one item needs no
+    dictionary of every item (building one cost a pass over the whole
+    catalogue for each lookup). Ids that are not positive are not items.
+    """
+
+    def __init__(self, sorted_ids: np.ndarray) -> None:
+        self._ids = np.asarray(sorted_ids, dtype=np.int64)
+
+    def positions(self, ids: Iterable[int]) -> np.ndarray:
+        """Where each of ``ids`` sits, or -1."""
+        wanted = np.fromiter((int(i) for i in ids), dtype=np.int64)
+        if not len(self._ids) or not len(wanted):
+            return np.full(len(wanted), -1, dtype=np.int64)
+        found = np.minimum(np.searchsorted(self._ids, wanted), len(self._ids) - 1)
+        hit = (self._ids[found] == wanted) & (wanted > 0)
+        return np.where(hit, found, -1).astype(np.int64)
+
+    def get(self, key, default=None):
+        try:
+            position = int(self.positions((int(key),))[0])
+        except (TypeError, ValueError):
+            return default
+        return default if position < 0 else position
+
+    def __getitem__(self, key: int) -> int:
+        position = self.get(key)
+        if position is None:
+            raise KeyError(key)
+        return position
+
+    def __contains__(self, key: object) -> bool:
+        return self.get(key) is not None
+
+    def __iter__(self) -> Iterator[int]:
+        return (int(i) for i in self._ids if i > 0)
+
+    def __len__(self) -> int:
+        return int(np.count_nonzero(self._ids > 0))
+
+
 class RecordCatalog(Sequence[IndexRecord]):
     """Read-only sequence adapter over :class:`RecordColumns`.
 
@@ -427,6 +470,9 @@ class RecordCatalog(Sequence[IndexRecord]):
         # The catalogue's change number this state reflects (core/catalog_changes),
         # None for one that is not followed.
         self.version = version
+        # How this state was made from the previous one (core/catalog_views),
+        # set by IrisEngine.catch_up; None for a catalogue read whole.
+        self.step = None
 
     def __len__(self) -> int:
         return len(self.columns)
@@ -489,6 +535,19 @@ class RecordCatalog(Sequence[IndexRecord]):
     def db_id_at(self, index: int) -> int:
         return int(self.columns.db_id[index])
 
+    @property
+    def id_positions(self) -> Mapping[int, int]:
+        """Database id -> position. Binary search when the rows are in id order, as loaded."""
+        cached = self.__dict__.get("_id_positions")
+        if cached is None:
+            ids = np.asarray(self.columns.db_id, dtype=np.int64)
+            if len(ids) < 2 or bool(np.all(ids[1:] > ids[:-1])):
+                cached = IdPositions(ids)
+            else:  # a catalogue read in another order (no id column)
+                cached = {int(db_id): position for position, db_id in enumerate(ids) if db_id > 0}
+            self.__dict__["_id_positions"] = cached
+        return cached
+
     def filename_at(self, index: int) -> str:
         return self.columns.arquivo[index]
 
@@ -530,3 +589,21 @@ def _optional_int(value: np.integer[Any]) -> int | None:
 def _optional_float(value: np.floating[Any]) -> float | None:
     number = float(value)
     return None if np.isnan(number) else number
+
+
+def records_by_ids(records: Sequence[IndexRecord], db_ids: Iterable[int]) -> dict[int, IndexRecord]:
+    """The records with these database ids, read from one catalogue state; missing ones left out.
+
+    Looks each id up instead of going through every record of the catalogue.
+    """
+    wanted = [int(db_id) for db_id in db_ids if db_id is not None]
+    if isinstance(records, RecordCatalog):
+        positions = records.id_positions
+        found = {}
+        for db_id in wanted:
+            position = positions.get(db_id)
+            if position is not None:
+                found[db_id] = records.record_at(position)
+        return found
+    wanted_set = set(wanted)
+    return {record.db_id: record for record in records if record.db_id in wanted_set}

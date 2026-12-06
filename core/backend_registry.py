@@ -140,8 +140,10 @@ class BackendRegistry:
             try:
                 followed = getattr(engine, "_loaded_version", None) is not None
                 if followed:
-                    if engine.catch_up() and self._on_new_backend is not None:
-                        self._on_new_backend(user.db_path)
+                    # The same backend, a newer catalogue state: what is derived
+                    # from it follows the state (core/catalog_views), so nothing
+                    # is dropped here, only when a backend replaces another.
+                    engine.catch_up()
                     return
             except Exception:
                 logger.exception("applying the library's changes failed; it is read again")
