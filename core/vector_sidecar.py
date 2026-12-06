@@ -38,6 +38,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import mmap
 import os
 import sqlite3
 from collections import Counter
@@ -83,12 +84,20 @@ _MADV_RANDOM = 1
 
 
 def _advise_random(array: np.ndarray) -> None:
-    """Tell the kernel not to read ahead. Silently skipped where unsupported."""
+    """Tell the kernel not to read ahead. Silently skipped where unsupported.
+
+    madvise takes a page-aligned address, and the vectors start just after the
+    file's header: given the array's own address it failed (EINVAL) and the
+    advice was never applied, so every scattered row read pulled megabytes
+    of read-ahead with it (measured: 4-5 GB read from disk for one search
+    that needed 150 MB).
+    """
     try:
         libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        start = array.ctypes.data - array.ctypes.data % mmap.PAGESIZE
         libc.madvise(
-            ctypes.c_void_p(array.ctypes.data),
-            ctypes.c_size_t(array.nbytes),
+            ctypes.c_void_p(start),
+            ctypes.c_size_t(array.nbytes + (array.ctypes.data - start)),
             ctypes.c_int(_MADV_RANDOM),
         )
     except Exception:

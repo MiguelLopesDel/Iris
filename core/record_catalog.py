@@ -14,6 +14,8 @@ The engine itself can read the scalar columns directly on hot paths.
 
 from __future__ import annotations
 
+import mmap
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -202,7 +204,7 @@ class AlignedVectors:
         rows = self.base_row[positions]
         hit = rows >= 0
         if hit.any() and self.base is not None:
-            out[hit] = self.base[rows[hit]]
+            out[hit] = self._take(rows[hit])
         rows = self.extra_row[positions]
         hit = rows >= 0
         if hit.any():
@@ -222,11 +224,69 @@ class AlignedVectors:
         tail = other.shape[1:] if other.ndim == 2 else ()
         out = np.zeros((len(self), *tail), dtype=np.float32)
         if self.base is not None and len(self._base_positions):
-            products = self.base @ other
+            products = self._base_product(other)
             out[self._base_positions] = products[self._base_rows]
         if len(self._extra_positions):
             out[self._extra_positions] = (self.extra @ other)[self._extra_rows]
         return out
+
+    # -- reading the mapped rows ------------------------------------------------
+
+    def _base_product(self, other: np.ndarray) -> np.ndarray:
+        """``base @ other`` over every mapped row.
+
+        The map is advised for random access (no read-ahead), which suits
+        picking rows and starves a pass over all of them: a cold pass then
+        faults in one page at a time. Asking for the whole range first lets
+        the kernel read it ahead; already cached, the request costs nothing.
+        (Reading the file in blocks instead copied every row and took 3-4 s
+        per pass where the mapped pass takes 0.1 s.)
+        """
+        base = self.base
+        filename = getattr(base, "filename", None)
+        if isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    os.posix_fadvise(fd, base.offset, base.nbytes, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return base @ other
+
+    def _take(self, rows: np.ndarray) -> np.ndarray:
+        """These mapped rows, asked of the disk together before any is read.
+
+        Touched one by one, scattered rows are read one by one, each waiting
+        for the last: tens of thousands of them take seconds.
+        Announced first, the disk serves them in parallel.
+        """
+        base = self.base
+        rows = np.asarray(rows, dtype=np.int64)
+        filename = getattr(base, "filename", None)
+        if len(rows) > 1 and isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            row_bytes = self.width * base.dtype.itemsize
+            starts = np.unique(base.offset + rows * row_bytes)
+            first = starts - starts % _PAGE
+            last = starts + row_bytes
+            # Runs of overlapping or touching pages become one request.
+            breaks = np.flatnonzero(first[1:] > last[:-1]) + 1
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    for run_first, run_last in zip(
+                        first[np.r_[0, breaks]].tolist(), last[np.r_[breaks - 1, len(last) - 1]].tolist(),
+                        strict=True,
+                    ):
+                        os.posix_fadvise(fd, run_first, run_last - run_first, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return np.asarray(base[rows], dtype=np.float32)
 
     # -- what the search engine needs -------------------------------------------
 
@@ -243,7 +303,7 @@ class AlignedVectors:
         """Cosine of a unit ``query`` with every position; -inf where it has no vector."""
         out = np.full(len(self), -np.inf, dtype=np.float32)
         if self.base is not None and len(self._base_positions):
-            base = (self.base @ query) / self.base_norms
+            base = self._base_product(query) / self.base_norms
             if self._identity:
                 out[:] = base
             else:
@@ -252,6 +312,10 @@ class AlignedVectors:
             out[self._extra_positions] = (self.extra @ query)[self._extra_rows] / self.extra_norms[self._extra_rows]
         out[~self.present] = -np.inf
         return out
+
+
+# The kernel's page size: scattered reads are announced to it in whole pages.
+_PAGE = mmap.PAGESIZE
 
 
 # Columns a request needs only for the items it shows. Kept in memory for every
