@@ -342,6 +342,8 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
     # row points to it, by absolute or relative path. The usual answer is "none",
     # which without these indexes meant reading the whole table for every photo.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_caminho ON memes(caminho)")
+    # An import asks per file whether its path is already in the catalogue.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_relative_path ON memes(relative_path)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_storage_path ON memes(storage_path)")
     # The gallery reads one page at a time in SQL: each order it offers pairs
     # its column with the id, so a page is a range scan, ties included.
@@ -374,13 +376,6 @@ def get_or_create_library(conn: sqlite3.Connection, name: str, root_path: Path) 
     )
     conn.commit()
     return int(cursor.lastrowid)
-
-
-def existing_hashes(conn: sqlite3.Connection) -> set[str]:
-    return {
-        row[0]
-        for row in conn.execute("SELECT content_hash FROM memes WHERE content_hash IS NOT NULL")
-    }
 
 
 def ensure_unique_destination(

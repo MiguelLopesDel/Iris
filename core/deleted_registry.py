@@ -77,20 +77,6 @@ def register_deleted_hashes(conn: sqlite3.Connection, content_hashes: list[str])
     )
 
 
-def load_deleted_content_hashes(conn: sqlite3.Connection) -> set[str]:
-    """Return all content_hash values from deleted_media (empty set if table missing)."""
-    try:
-        _ensure_table(conn)
-        return {
-            row[0]
-            for row in conn.execute(
-                "SELECT content_hash FROM deleted_media WHERE content_hash IS NOT NULL"
-            )
-        }
-    except sqlite3.OperationalError:
-        return set()
-
-
 def load_deleted_phashes(conn: sqlite3.Connection) -> list:
     """Return imagehash objects for all stored perceptual hashes.
 
