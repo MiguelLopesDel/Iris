@@ -123,6 +123,62 @@ def record_origin(
     )
 
 
+def _source_path(source_id: str) -> str:
+    """The folder of an iris-sync source id, ``pc:<computer>:<folder>``; "" for others."""
+    parts = source_id.split(":", 2)
+    return parts[2] if len(parts) == 3 and parts[0] == "pc" else ""
+
+
+def _within(path: str, folder: str) -> bool:
+    if path == folder:
+        return True
+    base = folder.rstrip("/\\")
+    return any(path.startswith(base + sep) for sep in ("/", "\\"))
+
+
+# What one look at a computer's folder covers may cost: the subfolders most
+# recently sent from, and the items read from each.
+COVER_SOURCES = 2000
+COVER_SOURCES_PER_FOLDER = 24
+
+
+def folder_covers(conn: sqlite3.Connection, device_id: str, folders: list[str],
+                  per_folder: int = 3) -> dict[str, list[int]]:
+    """The media ids most recently sent from each of a computer's folders (subfolders too).
+
+    Reads the computer's sources, then a few rows per source through
+    ``idx_media_origins_source``; never the whole library.
+    """
+    try:
+        sources = [
+            (row[0], _source_path(row[0]))
+            for row in conn.execute(
+                "SELECT source_id FROM device_sources WHERE device_id = ?"
+                " ORDER BY updated_at DESC LIMIT ?",
+                (device_id, COVER_SOURCES),
+            )
+        ]
+    except sqlite3.OperationalError:  # a library that never received anything
+        return {}
+    covers: dict[str, list[int]] = {}
+    for folder in folders:
+        mine = [source for source, path in sources if path and _within(path, folder)]
+        latest: list[tuple[int, int]] = []
+        for source in mine[:COVER_SOURCES_PER_FOLDER]:
+            latest += conn.execute(
+                "SELECT rowid, media_id FROM media_origins WHERE device_id = ? AND source_id = ?"
+                " ORDER BY rowid DESC LIMIT ?",
+                (device_id, source, per_folder),
+            ).fetchall()
+        ids: list[int] = []
+        for _rowid, media_id in sorted(latest, reverse=True):
+            if media_id not in ids:
+                ids.append(int(media_id))
+        if ids:
+            covers[folder] = ids[:per_folder]
+    return covers
+
+
 def changes_after(conn: sqlite3.Connection, cursor: int, limit: int) -> list[dict]:
     rows = conn.execute(
         "SELECT sequence, entity_type, entity_id, operation, revision, payload_json, created_at FROM sync_changes WHERE sequence > ? ORDER BY sequence LIMIT ?",

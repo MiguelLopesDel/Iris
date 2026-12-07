@@ -81,6 +81,7 @@ def desktop(tmp_path: Path, monkeypatch):
     """This computer: its config and state live in the test's directory."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path))  # folder suggestions look here, not at the real home
     photos = tmp_path / "Imagens"
     (photos / "Viagem").mkdir(parents=True)
     return photos
@@ -383,3 +384,106 @@ def test_an_older_iris_sync_updates_itself_from_the_server(server, desktop, tmp_
     assert iris_sync.self_update(client, script=installed, log=lambda _m: None) is True
     assert installed.read_bytes() == (ROOT / "desktop" / "iris_sync.py").read_bytes()
     assert not installed.with_name("iris_sync.py.new").exists()
+
+
+def test_each_folder_reports_what_is_in_iris_waiting_and_failed(server, desktop, tmp_path):
+    base, _data = server
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40))
+    _photo(desktop / "Viagem" / "IMG_0002.jpg", (40, 200, 40))
+    _photo(desktop / "importando.jpg", (1, 2, 3), age_seconds=0)  # still being written
+    other = tmp_path / "Videos"
+    other.mkdir()
+    locked = other / "VID_0001.mp4"
+    locked.write_bytes(b"\x00" * 64)
+    os.utime(locked, (time.time() - 3600,) * 2)
+    locked.chmod(0)
+    gone = str(tmp_path / "Removida")
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop), str(other), gone]
+    state = iris_sync.State()
+    reports = []
+
+    try:
+        iris_sync.sync_once(iris_sync.Client(config), config, state, log=lambda _m: None,
+                            report_status=reports.append)
+    finally:
+        locked.chmod(0o644)
+
+    final = {f["path"]: f for f in reports[-1]["folders"]}
+    assert final[str(desktop)] == {"path": str(desktop), "files": 3, "in_iris": 2, "pending": 1,
+                                   "failed": 0, "missing": False}
+    if os.geteuid() != 0:  # root reads anything
+        assert (final[str(other)]["failed"], final[str(other)]["pending"]) == (1, 0)
+        [failure] = iris_sync.failure_report(config.folders, state)
+        assert (failure["folder"], failure["code"]) == (str(other), "permission")
+    assert final[gone]["missing"] is True
+    # While a file was being sent, the web knew which folder it came from.
+    assert any(r["current_folder"] == str(desktop) for r in reports)
+    assert reports[-1]["current_folder"] == ""
+
+
+def test_photo_folders_not_chosen_are_suggested_with_their_size(tmp_path):
+    pictures = tmp_path / "Pictures"
+    (pictures / "Screenshots").mkdir(parents=True)
+    _photo(pictures / "IMG_0001.jpg", (1, 1, 1))
+    _photo(pictures / "Screenshots" / "shot.png", (2, 2, 2))
+    (tmp_path / "Downloads").mkdir()
+    (tmp_path / "Downloads" / "notes.txt").write_text("not media")
+    (tmp_path / "Videos").mkdir()
+    _photo(tmp_path / "Videos" / "clip.jpg", (3, 3, 3))
+
+    found = iris_sync.suggest_folders([], home=tmp_path)
+    # Pictures holds its Screenshots: offered once; a folder without media is not offered.
+    assert [(f["kind"], f["media"], f["more"]) for f in found] == [("pictures", 2, False), ("videos", 1, False)]
+
+    # A chosen folder inside Pictures: Pictures is no longer offered, its other part is.
+    chosen = [str(pictures / "Camera")]
+    (pictures / "Camera").mkdir()
+    kinds = [f["kind"] for f in iris_sync.suggest_folders(chosen, home=tmp_path)]
+    assert kinds == ["screenshots", "videos"]
+
+
+def test_the_web_sees_folder_covers_and_a_bounded_status(server, desktop):
+    base, _data = server
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40))
+    _photo(desktop / "Viagem" / "IMG_0002.jpg", (40, 200, 40))
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop)]
+    config.save()
+    iris_sync.sync_once(iris_sync.Client(config), config, iris_sync.State(), log=lambda _m: None)
+    web = _browser(base)
+
+    code, _ = iris_sync.Client(config).request("POST", "/api/sync/desktop/check-in", json_body={
+        "folders": [str(desktop)],
+        "status": {
+            "state": "idle", "last_summary": "x" * 5000, "nested": {"dropped": True},
+            "folders": [{"path": str(desktop), "files": 2, "in_iris": 2, "pending": -4, "failed": "many"}],
+            "failures": [{"path": f"/f/{i}.jpg", "error": "e", "code": "network", "extra": 1} for i in range(500)],
+            "suggestions": [{"path": "/s", "kind": "pictures", "media": 3}] * 100,
+        },
+    })
+    assert code == 200
+
+    [computer] = web("GET", "/api/sync/desktop/computers")[1]["computers"]
+    status = computer["sync"]["status"]
+    assert len(status["last_summary"]) == 300 and "nested" not in status
+    assert status["folders"] == [{"path": str(desktop), "missing": False, "files": 2, "in_iris": 2,
+                                  "pending": 0, "failed": 0}]
+    assert len(status["failures"]) == 50 and "extra" not in status["failures"][0]
+    assert len(status["suggestions"]) == 12
+    # The folder shows the pictures last sent from it (subfolders too), newest first.
+    covers = computer["sync"]["covers"][str(desktop)]
+    assert len(covers) == 2 and all(url.startswith("/thumbs/") for url in covers)
+
+
+def test_a_state_from_an_older_iris_sync_keeps_its_files(desktop):
+    path = iris_sync.state_dir() / "state.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE files (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER,"
+                     " sha256 TEXT, outcome TEXT, error TEXT, updated_at TEXT)")
+        conn.execute("INSERT INTO files VALUES ('/a.jpg', 1, 2, 'x', 'failed', 'boom', '2026-01-01')")
+
+    state = iris_sync.State()
+
+    assert state.failures() == [("/a.jpg", "boom", "")]

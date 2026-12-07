@@ -3098,10 +3098,26 @@ def _original_for_user(user: IrisUser, db_id: int) -> PrivateOriginal | None:
         _request_user.reset(user_token)
 
 
+def _thumbnails_for_user(user: IrisUser, db_ids: list[int]) -> dict[int, str]:
+    """Thumbnail URLs of these items of ``user``'s catalogue; missing items left out."""
+    if not db_ids:
+        return {}
+    backend = app.state.backend_registry.get(user.id)
+    user_token = _request_user.set(user)
+    backend_token = _request_backend.set(backend)
+    try:
+        found = records_by_ids(_catalogue(backend), db_ids)
+        return {db_id: url for db_id, record in found.items() if (url := _thumbnail_url(record))}
+    finally:
+        _request_backend.reset(backend_token)
+        _request_user.reset(user_token)
+
+
 # Seams for routers/spaces.py and routers/ai_jobs.py, which must not import this module.
 app.state.private_original_for = _private_original_for
 app.state.original_for_user = _original_for_user
 app.state.thumbnail_generator = _generate_thumbnail
+app.state.thumbnails_for_user = _thumbnails_for_user
 
 
 # The routers' view of this server; set once everything above is defined.

@@ -44,66 +44,202 @@ function whenText(iso) {
 
 // ── A connected computer ───────────────────────────────────────────────────
 //
-// One card per computer: a header that says whether it is on, then one short
-// row per job it can do (send folders, run the AI), each with its state in a
-// few words and its main button. Lists and settings stay folded under the row.
+// One panel per computer: a card that says what is happening now, its folders
+// as albums (the last pictures sent, a badge, an on/off switch), the photo
+// folders it could also send, and its AI worker. A folder opens into its
+// numbers and the files that did not go, each with the reason in plain words.
 
-function folderSummary(agent) {
+const ICONS = {
+  pc: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  alert: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  upload: '<path d="M12 16V4M6 10l6-6 6 6"/><path d="M4 20h16"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+  video: '<rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3"/>',
+  audio: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  download: '<path d="M12 4v12M6 10l6 6 6-6"/><path d="M4 20h16"/>',
+  screen: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  cloud: '<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>',
+  chip: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+};
+const icon = (name, small = false) =>
+  `<svg class="dsk-ico${small ? ' dsk-ico-sm' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
+
+const count = (n) => Number(n || 0).toLocaleString(window.irisI18n.locale());
+const pathOf = (agent, folder) => (agent.status?.folders || []).find((f) => f.path === folder);
+const failuresOf = (agent, folder) => (agent.status?.failures || []).filter((f) => !folder || f.folder === folder);
+
+// Why a file did not go, as iris-sync names it (desktop/iris_sync.py FAILURE_CODES).
+const FAILURE_TEXT = {
+  no_space: ['desktop.fail_no_space', 'desktop.fail_no_space_hint'],
+  damaged: ['desktop.fail_damaged', 'desktop.fail_damaged_hint'],
+  permission: ['desktop.fail_permission', 'desktop.fail_permission_hint'],
+  unreadable: ['desktop.fail_unreadable', 'desktop.fail_unreadable_hint'],
+  network: ['desktop.fail_network', 'desktop.fail_network_hint'],
+  rejected: ['desktop.fail_rejected', ''],
+  server: ['desktop.fail_server', ''],
+};
+
+const SUGGESTION_TEXT = {
+  pictures: ['desktop.common_pictures', 'image'],
+  screenshots: ['desktop.common_screenshots', 'screen'],
+  videos: ['desktop.common_videos', 'video'],
+  downloads: ['desktop.common_downloads', 'download'],
+  desktop: ['desktop.common_desktop', 'screen'],
+  onedrive: ['desktop.common_onedrive', 'cloud'],
+};
+
+const VIDEO = /\.(mp4|mov|m4v|mkv|webm|avi|3gp)$/i;
+const AUDIO = /\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma)$/i;
+const fileIcon = (path) => icon(VIDEO.test(path) ? 'video' : AUDIO.test(path) ? 'audio' : 'image');
+
+function etaText(seconds) {
+  if (seconds === null || seconds === undefined) return t('desktop.eta_unknown');
+  if (seconds < 60) return t('desktop.eta_moment');
+  if (seconds < 5400) return tn('desktop.eta_minutes', Math.round(seconds / 60));
+  return tn('desktop.eta_hours', Math.round(seconds / 3600));
+}
+
+// A mosaic of the last pictures sent from a folder; ``inside`` goes over it (the badge).
+function coverHtml(urls, className, inside = '') {
+  const shown = (urls || []).slice(0, 3);
+  if (!shown.length) return `<span class="${className} empty">${icon('folder')}${inside}</span>`;
+  return `<span class="${className} n${shown.length}">${shown.map((url) =>
+    `<img src="${escapeHtml(url)}" alt="" loading="lazy">`).join('')}${inside}</span>`;
+}
+
+// What a folder's badge, subtitle and look say: kept, being sent, waiting, gone.
+function folderState(agent, folder) {
+  const stats = pathOf(agent, folder);
   const s = agent.status || {};
-  if (!agent.online) return { text: t('desktop.resumes_when_on'), tone: 'off' };
-  if (s.state === 'syncing' && s.total) {
-    const pct = Math.round((100 * s.done) / s.total);
+  if (!stats) return { badge: '', sub: t('desktop.folder_waiting_first'), waiting: true };
+  if (stats.missing) return { badge: escapeHtml(t('desktop.folder_missing')), sub: t('desktop.folder_missing_hint'), waiting: true };
+  const sending = s.state === 'syncing' && s.current_folder === folder;
+  const pct = stats.files ? Math.round((100 * stats.in_iris) / stats.files) : 100;
+  if (sending) {
     return {
-      text: t('desktop.sending', { done: s.done, total: s.total }),
-      extra: `<div class="desktop-progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`,
+      badge: `<span class="dsk-ring" style="--p:${pct}"></span>${count(stats.in_iris)} / ${count(stats.files)}`,
+      sub: t('desktop.folder_sending'),
     };
   }
-  if (s.error) return { text: t('desktop.sync_error'), tone: 'warn' };
-  if (!agent.folders.length) return { text: t('desktop.no_folders_yet') };
-  const when = s.last_pass_at ? ` · ${t('desktop.checked', { when: whenText(s.last_pass_at) })}` : '';
-  return { text: `${tn('desktop.folder_count', agent.folders.length)} · ✓ ${t('desktop.up_to_date')}${when}`, tone: 'ok' };
+  if (stats.pending) {
+    return {
+      badge: `<span class="dsk-ring" style="--p:${pct}"></span>${escapeHtml(t('desktop.folder_queued'))}`,
+      sub: tn('desktop.items_queued', stats.pending, { count: count(stats.pending) }),
+      waiting: true,
+    };
+  }
+  return {
+    badge: `<span class="dsk-ok-dot">${icon('check', true)}</span>${escapeHtml(t('desktop.folder_kept'))}`,
+    sub: tn('desktop.items', stats.in_iris, { count: count(stats.in_iris) }),
+  };
 }
 
-function row({ icon, title, summary, actions = '', more = '', moreKey = '', attrs = '', muted = false }) {
+function folderTile(agent, folder) {
+  const state = folderState(agent, folder);
+  const failed = pathOf(agent, folder)?.failed || failuresOf(agent, folder).length;
+  const name = escapeHtml(folderName(folder));
+  const open = `data-show-folder="${escapeHtml(folder)}"`;
   return `
-    <section class="desktop-row${muted ? ' muted' : ''}" ${attrs}>
-      <span class="desktop-row-icon" aria-hidden="true">${icon}</span>
-      <div class="desktop-row-text">
-        <strong>${escapeHtml(title)}</strong>
-        <span class="desktop-row-status ${summary.tone || ''}">${escapeHtml(summary.text)}</span>
-        ${summary.extra || ''}
+    <article class="dsk-tile${state.waiting ? ' waiting' : ''}">
+      <div class="dsk-cover-wrap">
+        <button class="dsk-cover-btn" type="button" ${open} aria-label="${escapeHtml(t('desktop.open_folder', { name: folderName(folder) }))}">
+          ${coverHtml(agent.covers?.[folder], 'dsk-cover', state.badge ? `<span class="dsk-badge">${state.badge}</span>` : '')}
+        </button>
+        ${failed ? `<button class="dsk-problem" type="button" ${open} aria-label="${escapeHtml(tn('desktop.not_sent', failed))}">!&nbsp;${count(failed)}</button>` : ''}
       </div>
-      ${actions ? `<div class="desktop-row-actions">${actions}</div>` : ''}
-      ${more ? `<details class="desktop-row-more" data-more="${escapeHtml(moreKey)}"><summary>${escapeHtml(t('desktop.more'))}</summary>${more}</details>` : ''}
-    </section>`;
+      <div class="dsk-tile-meta">
+        <button class="dsk-title-btn" type="button" ${open} title="${escapeHtml(folder)}">
+          <strong>${name}</strong><small>${escapeHtml(state.sub)}</small>
+        </button>
+        <button class="dsk-switch" type="button" role="switch" aria-checked="true" data-stop-folder="${escapeHtml(folder)}"
+          aria-label="${escapeHtml(t('desktop.send_folder_named', { name: folderName(folder) }))}"></button>
+      </div>
+    </article>`;
 }
 
-function foldersRow(agent) {
-  const folders = agent.folders.map((folder) => `
-    <li class="desktop-folder">
-      <span class="desktop-folder-name" title="${escapeHtml(folder)}">📁 ${escapeHtml(folderName(folder))}
-        <small>${escapeHtml(folder)}</small></span>
-      <button class="btn btn-subtle" type="button" data-remove-folder="${escapeHtml(folder)}">${t('desktop.stop_sending')}</button>
-    </li>`).join('');
-  const failures = agent.status?.failures || [];
-  const failed = failures.length ? `
-      <details class="settings-more">
-        <summary>${tn('desktop.not_sent', failures.length)}</summary>
-        <ul class="desktop-failures">${failures.map((f) => `<li><strong>${escapeHtml(folderName(f.path))}</strong> — ${escapeHtml(f.error)}</li>`).join('')}</ul>
-      </details>` : '';
-  const more = (folders ? `<ul class="desktop-folders">${folders}</ul>` : '')
-    + (agent.folders.length ? `<button class="btn btn-subtle" type="button" data-sync-now ${agent.online ? '' : 'disabled'}>${t('desktop.check_now')}</button>` : '')
-    + failed
-    + (agent.status?.version ? `<p class="desktop-version">Iris Sync ${escapeHtml(agent.status.version)}</p>` : '');
-  return row({
-    icon: '📁',
-    title: t('desktop.folders'),
-    summary: folderSummary(agent),
-    attrs: `data-agent="${escapeHtml(agent.device_id)}"`,
-    actions: `<button class="btn ${agent.online ? 'btn-primary' : 'btn-subtle'}" type="button" data-add-folder ${agent.online ? '' : `disabled title="${t('desktop.turn_on_to_choose')}"`}>+ ${t('desktop.folder')}</button>`,
-    more,
-    moreKey: `sync:${agent.device_id}`,
-  });
+function heroCard(agent) {
+  const s = agent.status || {};
+  const stats = s.folders || [];
+  const pending = stats.reduce((sum, f) => sum + (f.pending || 0), 0);
+  const kept = stats.reduce((sum, f) => sum + (f.in_iris || 0), 0);
+  const failures = failuresOf(agent);
+  let hero;
+  if (!agent.online) {
+    hero = pending
+      ? { tone: 'off', icon: 'moon', title: tn('desktop.left_to_send', pending, { count: count(pending) }), text: t('desktop.continues_when_on') }
+      : { tone: 'off', icon: 'moon', title: t('desktop.status_off'), text: t('desktop.resumes_when_on') };
+  } else if (s.state === 'syncing' && s.total && s.done < s.total) {
+    const folder = s.current_folder || '';
+    const pct = Math.round((100 * s.done) / s.total);
+    const thumb = agent.covers?.[folder]?.[0];
+    return `
+      <div class="dsk-hero">
+        <div class="dsk-hero-top">
+          ${thumb ? `<img class="dsk-hero-thumb" src="${escapeHtml(thumb)}" alt="">` : `<span class="dsk-hero-icon">${icon('upload')}</span>`}
+          <div class="dsk-hero-text">
+            <strong>${escapeHtml(tn('desktop.sending_items', s.total - s.done, { count: count(s.total - s.done) }))}${folder ? ` · ${escapeHtml(folderName(folder))}` : ''}</strong>
+            <span>${escapeHtml(etaText(s.eta_seconds))} · ${escapeHtml(t('desktop.can_close'))}</span>
+          </div>
+          <span class="dsk-hero-pct">${pct}%</span>
+        </div>
+        <div class="dsk-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>
+        ${failureAlert(failures)}
+      </div>`;
+  } else if (s.error) {
+    hero = { tone: 'warn', icon: 'alert', title: t('desktop.sync_error_title'), text: t('desktop.sync_error') };
+  } else if (pending) {
+    hero = { tone: '', icon: 'upload', title: tn('desktop.left_to_send', pending, { count: count(pending) }), text: t('desktop.waiting_hint') };
+  } else {
+    hero = { tone: 'ok', icon: 'check', title: t('desktop.all_kept'), text: `${tn('desktop.items_up_to_date', kept, { count: count(kept) })} · ${t('desktop.news_go_alone')}` };
+  }
+  return `
+    <div class="dsk-hero ${hero.tone}">
+      <div class="dsk-hero-top">
+        <span class="dsk-hero-icon">${icon(hero.icon)}</span>
+        <div class="dsk-hero-text"><strong>${escapeHtml(hero.title)}</strong><span>${escapeHtml(hero.text)}</span></div>
+      </div>
+      ${failureAlert(failures)}
+    </div>`;
+}
+
+function failureAlert(failures) {
+  if (!failures.length) return '';
+  const folders = [...new Set(failures.map((f) => f.folder))];
+  const what = folders.length === 1
+    ? t('desktop.not_sent_in_html', { count: `<strong>${escapeHtml(tn('desktop.files', failures.length, { count: count(failures.length) }))}</strong>`, name: escapeHtml(folderName(folders[0])) })
+    : `<strong>${escapeHtml(tn('desktop.not_sent', failures.length))}</strong>`;
+  return `
+    <div class="dsk-alert">
+      <span>${icon('alert', true)}<span>${what}</span></span>
+      <button class="dsk-link-btn" type="button" data-show-folder="${escapeHtml(folders[0])}">${t('desktop.see_details')}</button>
+    </div>`;
+}
+
+function suggestionsBlock(agent) {
+  const found = (agent.status?.suggestions || []).filter((f) => !agent.folders.includes(f.path));
+  if (!found.length) return '';
+  return `
+    <div class="dsk-suggest">
+      <div class="dsk-section-head"><h4>${t('desktop.also_found')}</h4></div>
+      <div class="dsk-suggest-list">${found.map((f) => {
+        const [label, kind] = SUGGESTION_TEXT[f.kind] || ['', 'folder'];
+        const name = label ? t(label) : folderName(f.path);
+        const amount = f.more ? t('desktop.items_more', { count: count(f.media) }) : tn('desktop.items', f.media, { count: count(f.media) });
+        return `
+          <div class="dsk-suggest-row" title="${escapeHtml(f.path)}">
+            <span class="dsk-chip">${icon(kind)}</span>
+            <div class="dsk-suggest-text"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(amount)} · ${escapeHtml(t('desktop.not_sending'))}</small></div>
+            <button class="dsk-switch" type="button" role="switch" aria-checked="false" data-start-folder="${escapeHtml(f.path)}"
+              aria-label="${escapeHtml(t('desktop.send_folder_named', { name }))}" ${agent.online ? '' : 'disabled'}></button>
+          </div>`;
+      }).join('')}</div>
+    </div>`;
 }
 
 const AI_PAUSE_REASONS = {
@@ -116,13 +252,13 @@ const AI_PAUSE_REASONS = {
 
 function aiSummary(ai) {
   const s = ai.status || {};
-  if (!ai.online) return { text: t('desktop.resumes_when_on'), tone: 'off' };
-  if (ai.paused) return { text: t('desktop.paused_by_you'), tone: 'warn' };
-  if (s.state === 'working') return { text: `${tn('desktop.processing', s.done || 0)} · ${t('desktop.queue', { count: s.queue || 0 })}` };
-  if (s.state === 'paused') return { text: t(AI_PAUSE_REASONS[s.paused] || 'desktop.paused_on_server'), tone: 'warn' };
-  if (s.state === 'error') return { text: t('desktop.ai_error'), tone: 'warn' };
-  if (s.state === 'starting') return { text: t('desktop.starting') };
-  return { text: `✓ ${t('desktop.ai_up_to_date')}`, tone: 'ok' };
+  if (!ai.online) return t('desktop.resumes_when_on');
+  if (ai.paused) return t('desktop.paused_by_you');
+  if (s.state === 'working') return `${tn('desktop.processing', s.done || 0)} · ${t('desktop.queue', { count: s.queue || 0 })}`;
+  if (s.state === 'paused') return t(AI_PAUSE_REASONS[s.paused] || 'desktop.paused_on_server');
+  if (s.state === 'error') return t('desktop.ai_error');
+  if (s.state === 'starting') return t('desktop.starting');
+  return t('desktop.ai_up_to_date');
 }
 
 // The server names the choices in Portuguese; known ones are shown in the interface language.
@@ -131,56 +267,118 @@ function hoursLabel(value, fallback) {
   return window.IRIS_STRINGS.pt[key] !== undefined ? t(key) : fallback;
 }
 
-function aiRow(ai, hours) {
+function aiFoot(ai, hours) {
+  if (!ai) {
+    return `
+      <div class="dsk-foot muted">
+        <span class="dsk-foot-icon">${icon('chip', true)}</span>
+        <div class="dsk-foot-text"><strong>${t('desktop.ai_title')}</strong><span>${t('desktop.ai_missing')}</span></div>
+        <a class="btn-link" href="#" data-go-tab="system" data-go-target="my-ai-workers-box">${t('desktop.see_how')}</a>
+      </div>`;
+  }
   const options = Object.entries(hours).map(([value, label]) =>
     `<option value="${escapeHtml(value)}" ${ai.hours === value ? 'selected' : ''}>${escapeHtml(hoursLabel(value, label))}</option>`).join('');
-  const more = `<p class="system-hint">${t('desktop.ai_hint')}</p>
-    <label class="desktop-ai-hours">${t('desktop.when_to_work')}
-      <select data-ai-hours>${options}</select>
-    </label>`
-    + (ai.status?.version ? `<p class="desktop-version">worker ${escapeHtml(ai.status.version)}</p>` : '');
-  return row({
-    icon: '🧠',
-    title: t('desktop.ai_title'),
-    summary: aiSummary(ai),
-    attrs: `data-ai="${escapeHtml(ai.device_id)}"`,
-    actions: `<button class="btn btn-subtle" type="button" data-ai-pause>${ai.paused ? `▶ ${t('ai.resume')}` : `⏸ ${t('ai.pause')}`}</button>`,
-    more,
-    moreKey: `ai:${ai.device_id}`,
-  });
+  return `
+    <div class="dsk-foot" data-ai="${escapeHtml(ai.device_id)}">
+      <span class="dsk-foot-icon">${icon('chip', true)}</span>
+      <div class="dsk-foot-text" title="${escapeHtml(t('desktop.ai_hint'))}"><strong>${t('desktop.ai_here')}</strong><span>${escapeHtml(aiSummary(ai))}</span></div>
+      <select data-ai-hours aria-label="${escapeHtml(t('desktop.when_to_work'))}">${options}</select>
+      <button class="btn btn-subtle" type="button" data-ai-pause>${ai.paused ? t('ai.resume') : t('ai.pause')}</button>
+    </div>`;
 }
 
 function lastSeen(computer) {
   const seen = [computer.sync?.checked_in_at, computer.ai?.checked_in_at].filter(Boolean).sort().pop();
-  return seen ? ` · ${t('devices.seen', { when: whenText(seen) })}` : '';
+  return seen ? t('devices.seen', { when: whenText(seen) }) : '';
 }
 
-function computerCard(computer, hours) {
-  const sync = computer.sync
-    ? foldersRow(computer.sync)
-    : row({
-      icon: '📁', title: t('desktop.folders'), muted: true,
-      summary: { text: t('desktop.sync_missing') },
-      actions: `<button class="btn-link" type="button" data-open-connect>${t('desktop.how_to_connect')}</button>`,
-    });
-  const ai = computer.ai
-    ? aiRow(computer.ai, hours)
-    : row({
-      icon: '🧠', title: t('desktop.ai_title'), muted: true,
-      summary: { text: t('desktop.ai_missing') },
-      actions: `<a class="btn-link" href="#" data-go-tab="system" data-go-target="my-ai-workers-box">${t('desktop.see_how')}</a>`,
-    });
+const OS_NAMES = { windows: 'Windows', linux: 'Linux', darwin: 'macOS' }; // i18n-ignore: product names
+
+function computerHead(computer, back = '') {
+  const agent = computer.sync;
+  const state = computer.online ? t('desktop.on_now') : (lastSeen(computer) || t('desktop.status_off'));
+  const os = OS_NAMES[computer.os] || '';
   return `
-    <article class="desktop-agent${computer.online ? ' online' : ''}">
-      <div class="desktop-agent-head">
-        <span class="desktop-agent-icon" aria-hidden="true">💻</span>
-        <div class="desktop-agent-title">
-          <strong>${escapeHtml(computer.name)}</strong>
-          <span class="desktop-agent-state"><span class="desktop-dot" aria-hidden="true"></span>${escapeHtml(t(computer.online ? 'desktop.status_on' : 'desktop.status_off'))}${computer.online ? '' : escapeHtml(lastSeen(computer))}</span>
+    <div class="dsk-head">
+      ${back || `<span class="dsk-pc${computer.online ? ' on' : ''}">${icon('pc')}</span>
+      <div class="dsk-head-text"><strong>${escapeHtml(computer.name)}</strong>
+        <small>${escapeHtml(os ? `${state} · ${os}` : state)}</small></div>`}
+      ${agent && agent.folders.length && !back ? `<button class="dsk-pill-btn" type="button" data-sync-now ${agent.online ? '' : 'disabled'}
+        title="${escapeHtml(t('desktop.check_now_hint'))}">${icon('refresh', true)}${t('desktop.check_now')}</button>` : ''}
+    </div>`;
+}
+
+function computerView(computer, hours) {
+  const agent = computer.sync;
+  if (!agent) {
+    return `
+      <article class="dsk${computer.online ? '' : ' offline'}">
+        ${computerHead(computer)}
+        <div class="dsk-hero off">
+          <div class="dsk-hero-top">
+            <span class="dsk-hero-icon">${icon('folder')}</span>
+            <div class="dsk-hero-text"><strong>${t('desktop.folders')}</strong><span>${t('desktop.sync_missing')}</span></div>
+            <button class="btn-link" type="button" data-open-connect>${t('desktop.how_to_connect')}</button>
+          </div>
         </div>
+        ${aiFoot(computer.ai, hours)}
+      </article>`;
+  }
+  const disabled = agent.online ? '' : `disabled title="${escapeHtml(t('desktop.turn_on_to_choose'))}"`;
+  const folders = agent.folders.length
+    ? `${heroCard(agent)}
+      <section>
+        <div class="dsk-section-head">
+          <h4>${t('desktop.your_folders')}<small>${escapeHtml(tn('desktop.active', agent.folders.length))}</small></h4>
+          <button class="dsk-add" type="button" data-add-folder ${disabled}>${icon('plus', true)}${t('desktop.add_folder')}</button>
+        </div>
+        <div class="dsk-grid">${agent.folders.map((folder) => folderTile(agent, folder)).join('')}</div>
+      </section>`
+    : `<div class="dsk-empty">
+        <span class="dsk-empty-icon">${icon('folder')}</span>
+        <strong>${t('desktop.first_folder')}</strong>
+        <span>${t('desktop.first_folder_hint')}</span>
+        <button class="btn btn-primary" type="button" data-add-folder ${disabled}>${t('desktop.choose_folder')}</button>
+      </div>`;
+  return `
+    <article class="dsk${agent.online ? '' : ' offline'}" data-agent="${escapeHtml(agent.device_id)}">
+      ${computerHead(computer)}
+      ${folders}
+      ${suggestionsBlock(agent)}
+      ${aiFoot(computer.ai, hours)}
+    </article>`;
+}
+
+function folderSheet(computer, folder) {
+  const agent = computer.sync;
+  const stats = pathOf(agent, folder) || {};
+  const failures = failuresOf(agent, folder);
+  const failed = stats.failed || failures.length;
+  const back = `<button class="dsk-pill-btn" type="button" data-close-folder>${icon('back', true)}${escapeHtml(t('desktop.back_to', { name: computer.name }))}</button>
+    <span class="dsk-head-text"></span>
+    <button class="dsk-switch" type="button" role="switch" aria-checked="true" data-stop-folder="${escapeHtml(folder)}"
+      aria-label="${escapeHtml(t('desktop.send_folder_named', { name: folderName(folder) }))}"></button>`;
+  const reasons = failures.map((f) => {
+    const [title, hint] = FAILURE_TEXT[f.code] || FAILURE_TEXT.server;
+    return `<li><span class="dsk-chip">${fileIcon(f.path)}</span><div>
+      <b>${escapeHtml(folderName(f.path))} · ${escapeHtml(t(title))}</b>
+      <span>${escapeHtml(hint ? t(hint) : f.error)}</span></div></li>`;
+  }).join('');
+  return `
+    <article class="dsk dsk-sheet${agent.online ? '' : ' offline'}" data-agent="${escapeHtml(agent.device_id)}">
+      ${computerHead(computer, back)}
+      ${coverHtml(agent.covers?.[folder], 'dsk-sheet-cover')}
+      <div><h4>${escapeHtml(folderName(folder))}</h4><span class="dsk-path">${escapeHtml(folder)}</span></div>
+      <div class="dsk-stats">
+        <div class="dsk-stat"><b>${count(stats.in_iris)}</b><span>${t('desktop.stat_in_iris')}</span></div>
+        <div class="dsk-stat"><b>${count(stats.pending)}</b><span>${t('desktop.stat_queued')}</span></div>
+        <div class="dsk-stat${failed ? ' bad' : ''}"><b>${count(failed)}</b><span>${t('desktop.stat_not_sent')}</span></div>
       </div>
-      ${sync}
-      ${ai}
+      ${failures.length ? `<div class="dsk-fails"><strong>${escapeHtml(tn('desktop.need_attention', failures.length, { count: count(failures.length) }))}</strong><ul>${reasons}</ul></div>` : ''}
+      <div class="dsk-actions">
+        ${failed ? `<button class="btn btn-primary" type="button" data-sync-now ${agent.online ? '' : 'disabled'}>${escapeHtml(tn('desktop.retry', failed, { count: count(failed) }))}</button>` : ''}
+        <button class="btn btn-subtle dsk-danger" type="button" data-stop-folder="${escapeHtml(folder)}">${t('desktop.stop_sending')}</button>
+      </div>
     </article>`;
 }
 
@@ -391,6 +589,34 @@ async function addFolder(agent, box) {
 
 // ── The section ────────────────────────────────────────────────────────────
 
+const lastSeenData = new WeakMap(); // box -> the computers it last drew
+const lastHtml = new WeakMap();
+
+// The folder a box has open, if it still exists: {device, folder}.
+function openFolder(box, computers) {
+  if (!box.dataset.showFolder) return null;
+  const open = JSON.parse(box.dataset.showFolder);
+  const computer = computers.find((c) => c.sync?.device_id === open.device && c.sync.folders.includes(open.folder));
+  if (!computer) delete box.dataset.showFolder;
+  return computer ? { computer, folder: open.folder } : null;
+}
+
+function render(box) {
+  const { computers = [], hours = {} } = lastSeenData.get(box) || {};
+  const open = openFolder(box, computers);
+  const html = open
+    ? folderSheet(open.computer, open.folder)
+    : computers.length
+      ? computers.map((c) => computerView(c, hours)).join('') + `<details class="settings-more" data-more="connect"><summary>${t('desktop.connect_another')}</summary>${wizard(false)}</details>`
+      : wizard(true);
+  // Redrawn every few seconds: only when something changed, so pictures do not blink.
+  if (html === lastHtml.get(box) && box.firstElementChild) return;
+  lastHtml.set(box, html);
+  const keep = new Set([...box.querySelectorAll('details[data-more][open]')].map((d) => d.dataset.more));
+  box.innerHTML = html;
+  box.querySelectorAll('details[data-more]').forEach((d) => { if (keep.has(d.dataset.more)) d.open = true; });
+}
+
 // Draws the computers (or the "connect a computer" steps) into ``box``: the
 // settings section, or the window opened from Importar, Organizar or Início.
 export async function loadDesktopFolders(box = document.getElementById('desktop-agents')) {
@@ -413,14 +639,9 @@ export async function loadDesktopFolders(box = document.getElementById('desktop-
       setTimeout(() => addFolder(fresh, box).catch((err) => toast(t('common.error', { message: err.message }), 'error')), 300);
     }
   }
+  lastSeenData.set(box, { computers, hours });
   const openWizard = box.querySelector('.desktop-wizard:not([hidden])') && waitingForComputer;
-  if (!openWizard) {
-    const open = new Set([...box.querySelectorAll('details[data-more][open]')].map((d) => d.dataset.more));
-    box.innerHTML = computers.length
-      ? computers.map((c) => computerCard(c, hours)).join('') + `<details class="settings-more" data-more="connect"><summary>${t('desktop.connect_another')}</summary>${wizard(false)}</details>`
-      : wizard(true);
-    box.querySelectorAll('details[data-more]').forEach((d) => { if (open.has(d.dataset.more)) d.open = true; });
-  }
+  if (!openWizard) render(box);
   clearTimeout(refreshTimers.get(box));
   const panelShown = !box.closest('[hidden]');
   if (panelShown && (computers.length || waitingForComputer)) {
@@ -491,18 +712,40 @@ export function bindDesktopFolders(box = document.getElementById('desktop-agents
     }
     const card = event.target.closest('[data-agent]');
     if (!card) return;
+    const openButton = event.target.closest('[data-show-folder]');
+    if (openButton) {
+      box.dataset.showFolder = JSON.stringify({ device: card.dataset.agent, folder: openButton.dataset.showFolder });
+      render(box);
+      box.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    if (event.target.closest('[data-close-folder]')) {
+      delete box.dataset.showFolder;
+      render(box);
+      return;
+    }
     try {
       const agent = (await listAgents()).find((a) => a.device_id === card.dataset.agent);
       if (!agent) return;
+      const stop = event.target.closest('[data-stop-folder]');
+      const start = event.target.closest('[data-start-folder]');
       if (event.target.closest('[data-add-folder]')) {
         await addFolder(agent, box);
-      } else if (event.target.closest('[data-remove-folder]')) {
-        const folder = event.target.closest('[data-remove-folder]').dataset.removeFolder;
+      } else if (stop) {
+        const folder = stop.dataset.stopFolder;
         const ok = await confirmModal(
           t('desktop.stop_confirm', { name: folderName(folder) }),
           { kicker: agent.name, title: t('desktop.stop_title'), confirmLabel: t('desktop.stop') });
         if (!ok) return;
         await call('PUT', `${base(agent.device_id)}/folders`, { folders: agent.folders.filter((f) => f !== folder) });
+        delete box.dataset.showFolder;
+        await loadDesktopFolders(box);
+      } else if (start) {
+        const folder = start.dataset.startFolder;
+        if (!agent.folders.includes(folder)) {
+          await call('PUT', `${base(agent.device_id)}/folders`, { folders: [...agent.folders, folder] });
+          toast(t('desktop.folder_added', { name: folderName(folder) }), 'success');
+        }
         await loadDesktopFolders(box);
       } else if (event.target.closest('[data-sync-now]')) {
         await call('POST', `${base(agent.device_id)}/sync-now`);

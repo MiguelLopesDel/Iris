@@ -522,6 +522,11 @@ class State:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS passes (finished_at TEXT, summary TEXT)"
         )
+        # Why a file failed, in a word the web turns into plain language (FAILURE_CODES).
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(files)")}
+        if "code" not in columns:
+            self.db.execute("ALTER TABLE files ADD COLUMN code TEXT NOT NULL DEFAULT ''")
+            self.db.commit()
 
     def is_done(self, path: str, size: int, mtime_ns: int) -> bool:
         row = self.db.execute(
@@ -531,10 +536,11 @@ class State:
         return row is not None
 
     def record(self, path: str, size: int, mtime_ns: int, sha256: str, outcome: str,
-               error: str = "") -> None:
+               error: str = "", code: str = "") -> None:
         self.db.execute(
-            "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (path, size, mtime_ns, sha256, outcome, error, _now()),
+            "INSERT OR REPLACE INTO files (path, size, mtime_ns, sha256, outcome, error, updated_at, code)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (path, size, mtime_ns, sha256, outcome, error, _now(), code),
         )
         self.db.commit()
 
@@ -550,9 +556,12 @@ class State:
             "SELECT finished_at, summary FROM passes ORDER BY rowid DESC LIMIT 1"
         ).fetchone()
 
-    def failures(self) -> list[tuple[str, str]]:
+    def failures(self, limit: int = 50) -> list[tuple[str, str, str]]:
+        """(path, error, code) of the files that failed, the latest first."""
         return self.db.execute(
-            "SELECT path, error FROM files WHERE outcome = 'failed' ORDER BY updated_at DESC LIMIT 20"
+            "SELECT path, error, code FROM files WHERE outcome = 'failed'"
+            " ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
         ).fetchall()
 
 
@@ -572,6 +581,7 @@ class Candidate:
     sha256: str = ""
     client_id: str = ""
     retried: bool = False
+    folder: str = ""  # the chosen folder it was found in, as configured
 
 
 @dataclass
@@ -590,13 +600,52 @@ class Summary:
         return ", ".join(parts)
 
 
-def scan(folders: list[str], state: State, now: float | None = None) -> tuple[list[Candidate], int]:
-    """New or changed media under the folders; and how many are still settling."""
+@dataclass
+class FolderStats:
+    """How one chosen folder stands, for the web: every media file in it is in
+    Iris, waiting (new, changed, still being written, or about to be retried)
+    or failed on its last try."""
+
+    path: str
+    files: int = 0
+    in_iris: int = 0
+    pending: int = 0
+    failed: int = 0
+    missing: bool = False
+
+    def as_dict(self) -> dict:
+        return {"path": self.path, "files": self.files, "in_iris": self.in_iris,
+                "pending": self.pending, "failed": self.failed, "missing": self.missing}
+
+
+# Why a file did not go, as the web explains it (static/desktop_folders.js):
+# no_space (the account's quota), damaged (Iris could not take the file in),
+# permission and unreadable (this computer would not let it be read),
+# network (the transfer broke; tried again next pass), rejected and server
+# (the server refused it; the error says why).
+FAILURE_CODES = ("no_space", "damaged", "permission", "unreadable", "network", "rejected", "server")
+
+
+def _read_failure(exc: OSError) -> str:
+    return "permission" if isinstance(exc, PermissionError) else "unreadable"
+
+
+def _answer_failure(code: int) -> str:
+    return {413: "no_space", 400: "rejected"}.get(code, "server")
+
+
+def scan(folders: list[str], state: State, now: float | None = None,
+         stats: dict[str, FolderStats] | None = None) -> tuple[list[Candidate], int]:
+    """New or changed media under the folders; and how many are still settling.
+
+    ``stats``, when given, gets each folder's counts as the pass starts.
+    """
     now = time.time() if now is None else now
     found: list[Candidate] = []
     settling = 0
     for folder in folders:
         root = Path(folder)
+        counts = stats.setdefault(folder, FolderStats(folder)) if stats is not None else None
         for directory, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             for name in sorted(filenames):
@@ -607,12 +656,18 @@ def scan(folders: list[str], state: State, now: float | None = None) -> tuple[li
                     stat = path.stat()
                 except OSError:
                     continue
+                if counts is not None:
+                    counts.files += 1
                 if state.is_done(str(path), stat.st_size, stat.st_mtime_ns):
+                    if counts is not None:
+                        counts.in_iris += 1
                     continue
+                if counts is not None:
+                    counts.pending += 1
                 if now - stat.st_mtime < SETTLE_SECONDS:
                     settling += 1
                     continue
-                found.append(Candidate(path, root, stat.st_size, stat.st_mtime_ns))
+                found.append(Candidate(path, root, stat.st_size, stat.st_mtime_ns, folder=folder))
     return found, settling
 
 
@@ -684,27 +739,60 @@ def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chun
     return body["state"]
 
 
-def sync_once(client: Client, config: Config, state: State, *, log=print, progress=None) -> Summary:
-    """One pass. ``progress(done, total, current_path)`` follows it, for the web."""
+def sync_once(client: Client, config: Config, state: State, *, log=print, progress=None,
+              report_status=None) -> Summary:
+    """One pass. ``progress(done, total, current_path)`` follows it, for the web.
+
+    ``report_status(fields)``, when given, receives what the web's folder view
+    shows as it changes: ``folders`` (each folder's FolderStats), the folder
+    being sent (``current_folder``) and ``eta_seconds``.
+    """
     summary = Summary()
     folders = [f for f in config.folders if Path(f).is_dir()]
     for missing in set(config.folders) - set(folders):
         log(f"Pasta não encontrada (fica para a próxima): {missing}")
-    candidates, summary.waiting = scan(folders, state)
+    stats = {folder: FolderStats(folder, missing=folder not in folders) for folder in config.folders}
+    candidates, summary.waiting = scan(folders, state, stats=stats)
     if candidates:
         log(f"{len(candidates)} arquivo(s) novo(s) ou alterado(s) para conferir")
     total = len(candidates)
+    # The time left follows what was really sent, not files already there.
+    remaining_bytes = sum(c.size for c in candidates)
+    sent_bytes, sending_seconds = 0, 0.0
+    current_folder = ""
+
+    def eta() -> int | None:
+        if sent_bytes <= 0 or sending_seconds <= 0 or remaining_bytes <= 0:
+            return None
+        return int(remaining_bytes / (sent_bytes / sending_seconds))
 
     def report(current: Path | None = None) -> None:
         if progress is not None:
             progress(summary.sent + summary.already + summary.failed, total, str(current or ""))
+        if report_status is not None:
+            report_status({
+                "folders": [stats[f].as_dict() for f in config.folders],
+                "current_folder": current_folder if current else "",
+                "eta_seconds": eta(),
+            })
 
     report()
 
-    def fail(candidate: Candidate, error: str) -> None:
+    def settle(candidate: Candidate) -> FolderStats | None:
+        nonlocal remaining_bytes
+        remaining_bytes -= candidate.size
+        counts = stats.get(candidate.folder)
+        if counts is not None:
+            counts.pending -= 1
+        return counts
+
+    def fail(candidate: Candidate, error: str, code: str) -> None:
         summary.failed += 1
+        counts = settle(candidate)
+        if counts is not None:
+            counts.failed += 1
         state.record(str(candidate.path), candidate.size, candidate.mtime_ns,
-                     candidate.sha256, "failed", error)
+                     candidate.sha256, "failed", error, code)
         log(f"Falha: {candidate.path}: {error}")
         report()
 
@@ -713,6 +801,9 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
             summary.sent += 1
         else:
             summary.already += 1
+        counts = settle(candidate)
+        if counts is not None:
+            counts.in_iris += 1
         state.record(str(candidate.path), candidate.size, candidate.mtime_ns,
                      candidate.sha256, "done")
         report()
@@ -726,7 +817,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
                 try:
                     candidate.sha256 = sha256_of(candidate.path)
                 except OSError as exc:
-                    fail(candidate, f"Não foi possível ler o arquivo: {exc}")
+                    fail(candidate, f"Não foi possível ler o arquivo: {exc}", _read_failure(exc))
                     continue
                 candidate.client_id = f"pc:{candidate.sha256[:48]}:{_fnv1a(str(candidate.path))}"
             batch.append(candidate)
@@ -738,21 +829,28 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
         )
         if status != 200:
             for candidate in batch:
-                fail(candidate, body.get("detail") or f"HTTP {status}")
+                fail(candidate, body.get("detail") or f"HTTP {status}", _answer_failure(status))
             continue
         answers = {item.get("client_upload_id"): item for item in body.get("uploads", [])}
         for candidate in batch:
             answer = answers.get(candidate.client_id)
             if not answer or answer.get("error_code"):
-                fail(candidate, (answer or {}).get("error_message") or "Resposta incompleta do servidor")
+                fail(candidate, (answer or {}).get("error_message") or "Resposta incompleta do servidor",
+                     _answer_failure(int((answer or {}).get("error_code") or 0)))
             elif answer.get("state") == "uploading":
+                current_folder = candidate.folder
                 report(candidate.path)
+                started = time.monotonic()
                 try:
                     send(client, candidate, answer["upload_id"], int(answer.get("offset", 0)),
                          int(answer.get("chunk_size") or 8 << 20))
+                    sent_bytes += candidate.size
+                    sending_seconds += time.monotonic() - started
                     done(candidate, sent=True)
-                except (OSError, RuntimeError) as exc:
-                    fail(candidate, str(exc))
+                except OSError as exc:
+                    fail(candidate, str(exc), _read_failure(exc))
+                except RuntimeError as exc:
+                    fail(candidate, str(exc), "network")
             elif answer.get("state") in ALREADY_THERE:
                 done(candidate, sent=False)
             elif answer.get("state") == "failed" and not candidate.retried:
@@ -761,8 +859,12 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
                 candidate.retried = True
                 candidate.client_id = f"{candidate.client_id}:r{int(time.time()):x}"
                 queue.append(candidate)
+            elif answer.get("state") == "failed":
+                fail(candidate, "O Iris não conseguiu receber este arquivo", "damaged")
             else:
-                fail(candidate, f"Estado inesperado do servidor: {answer.get('state')}")
+                fail(candidate, f"Estado inesperado do servidor: {answer.get('state')}", "server")
+    current_folder = ""
+    report()
     state.record_pass(summary.text())
     return summary
 
@@ -818,6 +920,67 @@ def _media_count(folder: Path) -> int:
     except OSError:
         pass
     return count
+
+
+# The folders where people keep photos, in the languages a computer names
+# them; the web offers the ones with media in them, under "also on this computer".
+SUGGESTED = (
+    ("pictures", ("Pictures", "Imagens", "Fotos", "Photos")),
+    ("screenshots", ("Pictures/Screenshots", "Imagens/Capturas de tela", "Pictures/Capturas de tela",
+                     "Imagens/Screenshots")),
+    ("videos", ("Videos", "Vídeos")),
+    ("downloads", ("Downloads", "Transferências")),
+    ("desktop", ("Desktop", "Área de trabalho", "Área de Trabalho")),
+    ("onedrive", ("OneDrive/Pictures", "OneDrive/Imagens")),
+)
+# How much of the computer one look at the suggestions may cost.
+SUGGEST_FILES_CAP = 5000
+SUGGEST_COUNT_CAP = 1000
+SUGGEST_EVERY = 600
+
+
+def _count_media_under(folder: Path, cap: int = SUGGEST_COUNT_CAP) -> tuple[int, bool]:
+    """Media files under ``folder``, subfolders too, stopping at ``cap``; True when it stopped early."""
+    count = seen = 0
+    for _directory, dirnames, filenames in os.walk(folder):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        for name in filenames:
+            seen += 1
+            if Path(name).suffix.lower() in MEDIA_EXTENSIONS and not name.startswith("."):
+                count += 1
+            if count >= cap or seen >= SUGGEST_FILES_CAP:
+                return count, True
+    return count, False
+
+
+def _overlaps(path: str, chosen: list[str]) -> bool:
+    here = Path(path)
+    for folder in chosen:
+        other = Path(folder)
+        if here == other or other in here.parents or here in other.parents:
+            return True
+    return False
+
+
+def suggest_folders(chosen: list[str], home: Path | None = None) -> list[dict]:
+    """Photo folders on this computer that are not being sent, with how much media they hold."""
+    home = home or Path.home()
+    found: list[dict] = []
+    seen: set[str] = set()
+    for kind, names in SUGGESTED:
+        for name in names:
+            folder = home / name
+            key = str(folder)
+            # One inside another is offered once (Pictures, not also its Screenshots).
+            taken = chosen + [f["path"] for f in found]
+            if key in seen or not folder.is_dir() or _overlaps(key, taken):
+                continue
+            seen.add(key)
+            media, more = _count_media_under(folder)
+            if media:
+                found.append({"path": key, "kind": kind, "media": media, "more": more})
+            break
+    return found
 
 
 def list_folder(path: str) -> dict:
@@ -916,6 +1079,16 @@ def pick_folder_natively(timeout: int = 300) -> dict:
     return {"path": chosen, "entries": [], "error": ""}
 
 
+def failure_report(folders: list[str], state: State) -> list[dict]:
+    """The files that did not go, each with its chosen folder, for the web."""
+    report = []
+    for path, error, code in state.failures():
+        folder = next((f for f in folders if Path(path).is_relative_to(f)), "")
+        if folder:  # a folder no longer chosen has nothing to show
+            report.append({"path": path, "error": error, "code": code or "server", "folder": folder})
+    return report
+
+
 class Status:
     """How the sync goes, for the web: shared by the sync loop and the check-in."""
 
@@ -953,12 +1126,22 @@ class Control:
         self.stopping = threading.Event()
         self._answer: dict | None = None
         self._picked_request = ""  # the folder-window request already being shown
+        self._suggested: tuple[tuple[str, ...], float, list[dict]] = ((), 0.0, [])
         # The web offers "open the computer's folder window" only when there is one.
         status.update(native_picker=native_picker_available())
+
+    def suggestions(self, chosen: list[str]) -> list[dict]:
+        """The photo folders not being sent, looked at again every few minutes or when the choice changes."""
+        key, at, found = self._suggested
+        if key != tuple(chosen) or time.monotonic() - at > SUGGEST_EVERY:
+            found = suggest_folders(chosen)
+            self._suggested = (tuple(chosen), time.monotonic(), found)
+        return found
 
     def check_in(self) -> bool:
         """One check-in; True when there is more to say at once (a listing to send)."""
         config = Config.load()
+        self.status.update(suggestions=self.suggestions(config.folders))
         report = {
             "os": "windows" if WINDOWS else sys.platform,
             "machine": machine_id(),
@@ -1197,7 +1380,7 @@ def cmd_status(args) -> None:
         print(f"  {folder}{'' if Path(folder).is_dir() else '  (não encontrada)'}")
     last = state.last_pass()
     print(f"Última passada: {last[0]} · {last[1]}" if last else "Última passada: nenhuma ainda")
-    for path, error in state.failures():
+    for path, error, _code in state.failures(20):
         print(f"  falha: {path}: {error}")
 
 
@@ -1243,7 +1426,8 @@ def cmd_run(args) -> None:
             config.folders = Config.load().folders
             wake.clear()
             try:
-                summary = sync_once(client, config, state, progress=progress)
+                summary = sync_once(client, config, state, progress=progress,
+                                    report_status=lambda fields: status.update(**fields))
                 print(f"{_now()} {summary.text()}", flush=True)
                 status.update(last_pass_at=_now(), last_summary=summary.text(), error="")
             except TooOld as exc:
@@ -1255,10 +1439,7 @@ def cmd_run(args) -> None:
             except SyncError as exc:
                 print(f"{_now()} {exc}", file=sys.stderr, flush=True)
                 status.update(error=str(exc))
-            status.update(
-                state="idle", current="",
-                failures=[{"path": p, "error": e} for p, e in state.failures()],
-            )
+            status.update(state="idle", current="", failures=failure_report(config.folders, state))
             deadline = time.monotonic() + args.interval
             while not stopping and time.monotonic() < deadline and not wake.is_set():
                 wake.wait(1)

@@ -450,19 +450,20 @@ def test_the_interface_follows_the_chosen_language(server) -> None:
 
 
 @pytest.mark.parametrize("server", [{"computer": "Notebook"}], indirect=True)
-def test_a_computer_card_says_in_one_line_what_each_job_is_doing(server) -> None:
-    """One card per computer: its state, then a short row per job, folded details."""
+def test_a_computer_without_folders_invites_the_first_one(server) -> None:
+    """One panel per computer: its state, an invitation to the first folder, its AI."""
     base, _ = server
     with sync_api.sync_playwright() as playwright:
         browser, page = _signed_in_gallery(playwright, base)
         page.evaluate("window.location.hash = 'computadores'")
-        card = page.locator(".desktop-agent").filter(has_text="Notebook")
-        sync_api.expect(card.locator(".desktop-agent-state")).to_contain_text("Desligado")
-        folders = card.locator("[data-agent]")
-        sync_api.expect(folders).to_contain_text("Continua sozinho quando o computador ligar")
-        sync_api.expect(folders.locator("[data-add-folder]")).to_be_disabled()
-        # Never set up for the AI: a quiet row that points to how, not a form.
-        ai = card.locator(".desktop-row.muted")
+        card = page.locator(".dsk").filter(has_text="Notebook")
+        sync_api.expect(card.locator(".dsk-head")).to_contain_text("Desligado")
+        empty = card.locator(".dsk-empty")
+        sync_api.expect(empty).to_contain_text("Escolha sua primeira pasta")
+        # Off: nothing to choose from until the computer answers.
+        sync_api.expect(empty.locator("[data-add-folder]")).to_be_disabled()
+        # Never set up for the AI: a quiet line that points to how, not a form.
+        ai = card.locator(".dsk-foot.muted")
         sync_api.expect(ai).to_contain_text("IA das fotos")
         sync_api.expect(ai.get_by_role("link", name="Ver como")).to_be_visible()
         browser.close()
