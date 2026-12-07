@@ -43,7 +43,7 @@ def ingest_upload_without_ai(
 
     Upload integrity and deduplication are checked before this point. This step
     only adds the stored original and source metadata to the account catalog;
-    thumbnails remain on-demand, and both embedding columns stay NULL.
+    thumbnails remain on-demand, and the item has no vectors yet.
     """
     return ingest_uploads_without_ai(
         db_path=db_path,
@@ -195,9 +195,9 @@ def _ingest_one(
             """INSERT INTO memes (
                    arquivo, caminho, relative_path, storage_path, library_id,
                    imported_at, file_size, file_mtime, content_hash,
-                   model_name, embedding_dim, schema_version, embedding,
-                   desc_embedding, metadata_json, created_at, thumb_hash
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, NULL, NULL, ?, ?, '')""",
+                   model_name, embedding_dim, schema_version,
+                   metadata_json, created_at, thumb_hash
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?, '')""",
             (
                 upload["filename"],
                 str(file_path),

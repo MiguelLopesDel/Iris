@@ -39,6 +39,9 @@ class SearchOptions:
     excluded_db_ids: frozenset[int] = frozenset()
     # Only these media ids (the search filters: period, place, origin, person); None = all.
     allowed_db_ids: frozenset[int] | None = None
+    # A quick first answer, read from the regions of the vector summary nearest
+    # the query, for a screen to show while the exact one is worked out.
+    first_stage: bool = False
 
 
 class IndexRecord:
@@ -267,3 +270,11 @@ def parse_query_terms(query: str) -> tuple[str, list[str]]:
         else:
             positive.append(word)
     return " ".join(positive).strip(), [term for term in negative if term]
+
+
+# An item's place name, as the location index stores it; queries must spell it
+# the same way to use the index.
+LOCATION_LABEL_SQL = (
+    "(CASE WHEN json_valid(metadata_json)"
+    " THEN json_extract(metadata_json, '$.location_label') END)"
+)

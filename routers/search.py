@@ -7,9 +7,9 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 from fastapi import (
@@ -31,6 +31,7 @@ from core.api_models import (
 )
 from core.perf import trace
 from core.search_engine import (
+    folded_file_names,
     media_type_extensions,
 )
 from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
@@ -122,16 +123,19 @@ def _group_search_results(ops: SearchRouteOperations,
 
 
 def _filename_match_score(record: IndexRecord, query: str) -> float:
-    normalized_query = normalize_text(query)
-    normalized_name = normalize_text(Path(record.arquivo).name)
-    normalized_stem = normalize_text(Path(record.arquivo).stem)
+    folded_query = normalize_text(query)
+    return _name_match_score(record.arquivo, folded_query, [w for w in folded_query.split() if w])
+
+
+def _name_match_score(arquivo: str, normalized_query: str, words: list[str]) -> float:
+    normalized_name = normalize_text(Path(arquivo).name)
+    normalized_stem = normalize_text(Path(arquivo).stem)
     if not normalized_query:
         return 0.0
     if normalized_name == normalized_query or normalized_stem == normalized_query:
         return 1.0
     if normalized_query in normalized_name:
         return 0.85
-    words = [word for word in normalized_query.split() if word]
     if not words:
         return 0.0
     matched = sum(1 for word in words if word in normalized_name)
@@ -220,35 +224,13 @@ async def search_filename(
             collection_ids=collection_ids,
             concept_ids=concept_ids,
         )
-        # Filename search necessarily inspects every filename.  Keep this
-        # separate from gallery filtering, whose compact cache stores positions
-        # rather than records.
-        records = list(backend.get_all_records())
-        allowed_extensions = media_type_extensions(options.media_type)
-        if allowed_extensions is not None:
-            records = [
-                record
-                for record in records
-                if os.path.splitext(record.arquivo)[1].lower() in allowed_extensions
-            ]
-        if options.collection_ids:
-            allowed = backend.get_collection_db_ids(options.collection_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if options.concept_ids:
-            allowed = backend.get_concept_db_ids(options.concept_ids)
-            records = [record for record in records if record.db_id in allowed]
-        if allowed_ids is not None:
-            records = [record for record in records if record.db_id in allowed_ids]
-        scored = [
-            (score, record)
-            for record in records
-            if (score := _filename_match_score(record, query)) > 0
-        ]
-        scored.sort(key=lambda item: (-item[0], item[1].arquivo.lower(), item[1].db_id))
-        results = [
-            _record_to_search_result(record, score, "filename")
-            for score, record in scored[: options.top_k]
-        ]
+        records = backend.get_all_records()
+        if getattr(records, "columns", None) is not None:
+            results = await run_in_threadpool(
+                _filename_results_from_columns, backend, records, query, options, allowed_ids
+            )
+        else:
+            results = _filename_results_from_records(backend, records, query, options, allowed_ids)
         return {
             "query": q,
             "total": len(results),
@@ -365,10 +347,13 @@ async def search_similar(
     text_bonus: float = Query(1.0),
     lexical_weight: float = Query(0.25),
     media_type: str = Query("all"),
+    # "first": a quick answer from the regions of the vector summary nearest
+    # the item, for a screen to show while the exact one ("full") is asked.
+    stage: Literal["first", "full"] = Query("full"),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
-    with trace("api.search.similar"):
+    with trace(f"api.search.similar.{stage}"):
         options = ops.options_from_params(
             top_k=top_k,
             threshold=threshold,
@@ -377,6 +362,7 @@ async def search_similar(
             lexical_weight=lexical_weight,
             media_type=media_type,
         )
+        options = replace(options, first_stage=stage == "first")
         results = await _run_search(ops, backend.search_similar, idx, options)
         return {
             "source_index": idx,
@@ -394,3 +380,67 @@ async def search_random(n: int = Query(20, ge=1, le=100), ops: SearchRouteOperat
             "total": len(results),
             "results": await ops.results_to_json(results),
         }
+
+
+def _filename_results_from_columns(
+    backend, records, query: str, options: SearchOptions, allowed_ids: frozenset[int] | None
+) -> list[SearchResult]:
+    """Filename matches read from the resident name column.
+
+    Only the names are looked at for every item; records are built for the
+    results alone. Materialising each record read the item's cold columns
+    from SQLite and flushed their cache, for a search that needs none of them.
+    """
+    folded_query = normalize_text(query)
+    words = [word for word in folded_query.split() if word]
+    if not words:
+        return []
+    names = folded_file_names(getattr(backend, "engine", backend), records)
+    hits = names.containing(words).tolist()
+    columns = records.columns
+    allowed_extensions = media_type_extensions(options.media_type)
+    if allowed_extensions is not None:
+        hits = [p for p in hits if os.path.splitext(str(columns.arquivo[p]))[1].lower() in allowed_extensions]
+    for allowed in (
+        backend.get_collection_db_ids(options.collection_ids) if options.collection_ids else None,
+        backend.get_concept_db_ids(options.concept_ids) if options.concept_ids else None,
+        allowed_ids,
+    ):
+        if allowed is not None:
+            hits = [p for p in hits if int(columns.db_id[p]) in allowed]
+    scored = []
+    for position in hits:
+        name = str(columns.arquivo[position])
+        score = _name_match_score(name, folded_query, words)
+        if score > 0:
+            scored.append((-score, name.lower(), int(columns.db_id[position]), position))
+    scored.sort()
+    return [
+        _record_to_search_result(backend.get_record(position), -neg_score, "filename")
+        for neg_score, _name, _db_id, position in scored[: options.top_k]
+    ]
+
+
+def _filename_results_from_records(
+    backend, records, query: str, options: SearchOptions, allowed_ids: frozenset[int] | None
+) -> list[SearchResult]:
+    """The same search over a backend without resident columns."""
+    records = list(records)
+    allowed_extensions = media_type_extensions(options.media_type)
+    if allowed_extensions is not None:
+        records = [r for r in records if os.path.splitext(r.arquivo)[1].lower() in allowed_extensions]
+    if options.collection_ids:
+        allowed = backend.get_collection_db_ids(options.collection_ids)
+        records = [record for record in records if record.db_id in allowed]
+    if options.concept_ids:
+        allowed = backend.get_concept_db_ids(options.concept_ids)
+        records = [record for record in records if record.db_id in allowed]
+    if allowed_ids is not None:
+        records = [record for record in records if record.db_id in allowed_ids]
+    scored = [
+        (score, record)
+        for record in records
+        if (score := _filename_match_score(record, query)) > 0
+    ]
+    scored.sort(key=lambda item: (-item[0], item[1].arquivo.lower(), item[1].db_id))
+    return [_record_to_search_result(record, score, "filename") for score, record in scored[: options.top_k]]

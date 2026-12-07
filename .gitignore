@@ -149,6 +149,7 @@ tmp_test_images/
 *.faiss
 # Sidecars de embedding: derivados do catálogo, reconstruídos quando divergem.
 *.vec
+*.sq8
 .iris-dev/
 # ./iris server settings (host, folders): personal, never versioned.
 .iris.local

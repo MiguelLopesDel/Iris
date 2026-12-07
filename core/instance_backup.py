@@ -77,7 +77,9 @@ _CHUNK = 1024 * 1024
 _SQLITE_HEADER = b"SQLite format 3\x00"
 
 # Rebuildable or transient: never part of the recovery unit.
-_EXCLUDED_SUFFIXES = (".faiss", ".vec", ".vec.tmp", ".part", "-wal", "-shm", "-journal")
+_EXCLUDED_SUFFIXES = (
+    ".faiss", ".vec", ".vec.tmp", ".vec.lock", ".sq8", ".sq8.tmp", ".part", "-wal", "-shm", "-journal",
+)
 _EXCLUDED_DIRS = {"thumbnails", "incoming", "sync_uploads", "__pycache__"}
 
 
@@ -775,6 +777,8 @@ def _create(
 
         manifest.dump(work / "manifest.json")
         os.chmod(work / "manifest.json", 0o444)
+        _write_snapshot_summary(work / "summary.json", manifest)
+        os.chmod(work / "summary.json", 0o444)
         problems = _verify_tree(work, manifest, unread=unread)
         if problems:
             raise BackupError("backup incompleto: " + "; ".join(problems[:10]))
@@ -863,24 +867,54 @@ class SnapshotInfo:
         return self.retention == POLICY
 
 
+def _write_snapshot_summary(path: Path, manifest: Manifest) -> None:
+    """Tiny metadata file beside manifest.json so listing snapshots stays O(1)."""
+    payload = {
+        "format": FORMAT_VERSION,
+        "created_at": manifest.created_at,
+        "iris_version": manifest.iris_version,
+        "iris_commit": manifest.iris_commit,
+        "retention": manifest.retention,
+        "files": len(manifest.files),
+        "bytes_total": sum(entry.size for entry in manifest.files),
+    }
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _load_snapshot_info(path: Path) -> SnapshotInfo:
+    summary_path = path / "summary.json"
+    if summary_path.is_file():
+        data = json.loads(summary_path.read_text(encoding="utf-8"))
+        if int(data.get("format", 0)) == FORMAT_VERSION:
+            return SnapshotInfo(
+                path=path,
+                created_at=datetime.fromisoformat(str(data["created_at"])),
+                iris_version=data.get("iris_version"),
+                iris_commit=data.get("iris_commit"),
+                retention=data.get("retention"),
+                files=int(data["files"]),
+                bytes_total=int(data["bytes_total"]),
+            )
+    manifest = Manifest.load(path / "manifest.json")
+    return SnapshotInfo(
+        path=path,
+        created_at=datetime.fromisoformat(manifest.created_at),
+        iris_version=manifest.iris_version,
+        iris_commit=manifest.iris_commit,
+        retention=manifest.retention,
+        files=len(manifest.files),
+        bytes_total=sum(entry.size for entry in manifest.files),
+    )
+
+
 def snapshots(dest: Path) -> list[SnapshotInfo]:
     """Complete snapshots in ``dest``, oldest first; unreadable ones are skipped."""
     found: list[SnapshotInfo] = []
     for path in sorted(dest.glob(f"{SNAPSHOT_PREFIX}*")):
         try:
-            manifest = Manifest.load(path / "manifest.json")
-            created = datetime.fromisoformat(manifest.created_at)
+            found.append(_load_snapshot_info(path))
         except (OSError, ValueError, KeyError, TypeError, BackupError):
             continue
-        found.append(SnapshotInfo(
-            path=path,
-            created_at=created,
-            iris_version=manifest.iris_version,
-            iris_commit=manifest.iris_commit,
-            retention=manifest.retention,
-            files=len(manifest.files),
-            bytes_total=sum(entry.size for entry in manifest.files),
-        ))
     found.sort(key=lambda info: info.created_at)
     return found
 

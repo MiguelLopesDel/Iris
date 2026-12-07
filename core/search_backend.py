@@ -156,6 +156,11 @@ class SearchBackend(ABC):
     @abstractmethod
     def list_persons(self, include_single: bool = True) -> list[dict]: pass
 
+    def person_name(self, person_id: int) -> str | None:
+        """A person's name ("" unnamed), None when there is no such person."""
+        person = next((p for p in self.list_persons() if p["id"] == person_id), None)
+        return None if person is None else (person.get("name") or "")
+
     @abstractmethod
     def get_person_media(self, person_id: int) -> list[SearchResult]: pass
 

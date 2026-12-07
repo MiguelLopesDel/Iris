@@ -6,6 +6,7 @@ import math
 import sqlite3
 
 from fastapi import APIRouter, Form, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from core.auth import hash_password, verify_password
 from core.device_tokens import issue_access_token, new_refresh_token, token_hash
@@ -73,8 +74,10 @@ def _wait_text(seconds: int) -> str:
 @router.post("/login")
 async def login(request: Request, username: str = Form(...), password: str = Form(...)):
     users_path = request.app.state.users_db_path
-    user = _check_credentials(request, username, password)
-    start_web_session(request.session, users_path, user, request.headers.get("user-agent", ""))
+    user = await run_in_threadpool(_check_credentials, request, username, password)
+    await run_in_threadpool(
+        start_web_session, request.session, users_path, user, request.headers.get("user-agent", "")
+    )
     return {"ok": True, "user": _public_user(user)}
 
 
@@ -86,9 +89,13 @@ async def device_login(
     device_name: str = Form(...),
     platform: str = Form("android"),
 ):
-    user = _check_credentials(request, username, password)
-    refresh = new_refresh_token()
-    device = create_device(request.app.state.users_db_path, user.id, device_name, platform, token_hash(refresh))
+    def _do():
+        user = _check_credentials(request, username, password)
+        refresh = new_refresh_token()
+        device = create_device(request.app.state.users_db_path, user.id, device_name, platform, token_hash(refresh))
+        return user, refresh, device
+
+    user, refresh, device = await run_in_threadpool(_do)
     return {
         "user": _public_user(user),
         "access_token": issue_access_token(request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version),
@@ -109,12 +116,17 @@ async def claim_desktop(request: Request, code: str = Form(...), device_name: st
     from core import desktop_agents
 
     users_path = request.app.state.users_db_path
-    user_id = desktop_agents.claim_setup_code(users_path, code)
-    user = get_user_by_id(users_path, user_id) if user_id is not None else None
-    if user is None:
-        raise HTTPException(401, "Código de instalação inválido ou vencido: baixe o instalador de novo no Iris")
-    refresh = new_refresh_token()
-    device = create_device(users_path, user.id, device_name[:80] or "Computador", "desktop", token_hash(refresh))
+
+    def _do():
+        user_id = desktop_agents.claim_setup_code(users_path, code)
+        user = get_user_by_id(users_path, user_id) if user_id is not None else None
+        if user is None:
+            raise HTTPException(401, "Código de instalação inválido ou vencido: baixe o instalador de novo no Iris")
+        refresh = new_refresh_token()
+        device = create_device(users_path, user.id, device_name[:80] or "Computador", "desktop", token_hash(refresh))
+        return user, refresh, device
+
+    user, refresh, device = await run_in_threadpool(_do)
     return {
         "user": _public_user(user),
         "access_token": issue_access_token(request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version),
@@ -128,19 +140,24 @@ async def claim_desktop(request: Request, code: str = Form(...), device_name: st
 @router.post("/devices/refresh")
 async def refresh_device_token(request: Request, refresh_token: str = Form(...), device_id: str = Form(...)):
     users_path = request.app.state.users_db_path
-    refresh = new_refresh_token()
-    outcome = exchange_device_refresh_token(users_path, device_id, token_hash(refresh_token), token_hash(refresh))
-    if outcome is RefreshExchange.REUSED:
-        logger.warning(
-            "device_refresh_token_reused device=%s revoked=true", device_id[:8],
-            extra={"event": "device_refresh_token_reused", "device_id": device_id},
-        )
-    if outcome is not RefreshExchange.ROTATED:
-        raise HTTPException(401, "Sessão do dispositivo inválida")
-    device = get_device(users_path, device_id)
-    user = get_user_by_id(users_path, device.user_id) if device else None
-    if device is None or user is None:
-        raise HTTPException(401, "Sessão do dispositivo inválida")
+
+    def _do():
+        refresh = new_refresh_token()
+        outcome = exchange_device_refresh_token(users_path, device_id, token_hash(refresh_token), token_hash(refresh))
+        if outcome is RefreshExchange.REUSED:
+            logger.warning(
+                "device_refresh_token_reused device=%s revoked=true", device_id[:8],
+                extra={"event": "device_refresh_token_reused", "device_id": device_id},
+            )
+        if outcome is not RefreshExchange.ROTATED:
+            raise HTTPException(401, "Sessão do dispositivo inválida")
+        device = get_device(users_path, device_id)
+        user = get_user_by_id(users_path, device.user_id) if device else None
+        if device is None or user is None:
+            raise HTTPException(401, "Sessão do dispositivo inválida")
+        return user, device, refresh
+
+    user, device, refresh = await run_in_threadpool(_do)
     return {
         "access_token": issue_access_token(
             request.app.state.auth_secret, user.id, user.session_version, device.id, device.token_version,
@@ -154,7 +171,7 @@ async def refresh_device_token(request: Request, refresh_token: str = Form(...),
 
 @router.post("/logout")
 async def logout(request: Request):
-    end_web_session(request.session, request.app.state.users_db_path)
+    await run_in_threadpool(end_web_session, request.session, request.app.state.users_db_path)
     return {"ok": True}
 
 
@@ -181,8 +198,8 @@ async def create_invited_user(
         check_new_password(password, username)
     except PasswordRejected as exc:
         raise HTTPException(400, str(exc)) from exc
-    try:
-        user = create_user(
+    def _create():
+        return create_user(
             request.app.state.users_db_path,
             request.app.state.data_dir,
             username=username,
@@ -190,6 +207,9 @@ async def create_invited_user(
             display_name=display_name,
             is_admin=is_admin,
         )
+
+    try:
+        user = await run_in_threadpool(_create)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except sqlite3.IntegrityError as exc:

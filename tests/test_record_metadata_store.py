@@ -8,13 +8,14 @@ import numpy as np
 
 from core.backend import create_backend
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _backend_with_one_row(tmp_path, metadata_json: str):
     db_path = tmp_path / "catalog.db"
     init_db(db_path).close()
     with sqlite3.connect(db_path) as conn:
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, caminho, embedding, metadata_json) VALUES (?, ?, ?, ?)",
             ("IMG_0001.jpg", str(tmp_path / "IMG_0001.jpg"), np.ones(768, dtype=np.float32).tobytes(), metadata_json),
         )

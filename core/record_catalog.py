@@ -14,7 +14,11 @@ The engine itself can read the scalar columns directly on hot paths.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import mmap
+import os
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, overload
 
@@ -23,31 +27,659 @@ import numpy as np
 from core.record_text import TEXT_COLUMNS, TextStore
 from core.search_types import IndexRecord
 
+_UNRESOLVED = object()
+# What LazyPaths holds for a path not looked for yet.
+UNRESOLVED = _UNRESOLVED
+
+
+class LazyPaths(Sequence[str | None]):
+    """Each item's file path, worked out the first time it is asked for.
+
+    Finding a file means testing where it may live (library, media folder,
+    original path), a stat each. Done for every item at start, that was most
+    of the time the server took to open a catalogue; a request needs only the
+    paths of the items it shows. A path once found is kept, and carried over
+    to the next state of the catalogue unless its item changed.
+    """
+
+    def __init__(
+        self, count: int, resolve: Callable[[int], str | None], values: np.ndarray | None = None
+    ) -> None:
+        self._resolve = resolve
+        if values is None:
+            values = np.empty(count, dtype=object)
+            values[:] = _UNRESOLVED
+        self._values = values
+
+    @property
+    def values(self) -> np.ndarray:
+        """What was found so far, ``_UNRESOLVED`` elsewhere (for :meth:`carried`)."""
+        return self._values
+
+    @staticmethod
+    def unresolved(count: int) -> np.ndarray:
+        values = np.empty(count, dtype=object)
+        values[:] = _UNRESOLVED
+        return values
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    @overload
+    def __getitem__(self, index: int) -> str | None: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[str | None]: ...
+
+    def __getitem__(self, index: int | slice) -> str | None | list[str | None]:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self._values)
+        value = self._values[index]
+        if value is _UNRESOLVED:
+            value = self._values[index] = self._resolve(index)
+        return value
+
+    def peek(self, index: int) -> str | None:
+        """The path of one item, found if needed but not kept.
+
+        For a pass over every item (a scan for missing files, the thumbnail
+        warm-up): keeping each path it found held a string per item, more
+        than a hundred megabytes for a million, for paths no request asked for.
+        """
+        value = self._values[index]
+        return self._resolve(index) if value is _UNRESOLVED else value
+
+
+class AlignedVectors:
+    """One kind of vector (image or description), one row per catalogue position.
+
+    Rows come from two places: the sidecar, a memory map the kernel owns, and
+    a small block in memory for the items that changed after the sidecar was
+    written. Each position points into one of them, or into neither when the
+    item has no vector. A change therefore costs its own rows: nothing is
+    re-read or re-stacked, and the catalogue never needs one dense matrix in
+    the process.
+
+    It behaves like the aligned matrix it replaces for the operations callers
+    use -- ``shape``, ``len``, indexing by position or by positions, ``@`` --
+    and :meth:`scores` gives every position's cosine with one query in a
+    single pass over the map. ``np.asarray`` gives a dense matrix: the map
+    itself when the positions are exactly its rows, a copy otherwise.
+    """
+
+    def __init__(
+        self,
+        width: int,
+        present: np.ndarray,
+        *,
+        base: np.ndarray | None = None,
+        base_norms: np.ndarray | None = None,
+        base_row: np.ndarray | None = None,
+        extra: np.ndarray | None = None,
+        extra_norms: np.ndarray | None = None,
+        extra_row: np.ndarray | None = None,
+        summary: Any = None,
+    ) -> None:
+        size = len(present)
+        self.width = int(width)
+        # The sidecar's compact copy (vector_sidecar.VectorSummary), rows
+        # aligned with ``base``; None to read the vectors themselves.
+        self.summary = summary if base is not None else None
+        self._moment_fix: tuple[int, np.ndarray, np.ndarray] | None = None
+        self.present = np.asarray(present, dtype=bool)
+        self.base = base
+        # Written positive by the sidecar (1 where a row holds no vector), so
+        # used as they are: a floored copy would cost a pass over all of them.
+        self.base_norms = base_norms
+        # Which sidecar file ``base`` maps (vector_sidecar.MappedSet.identity).
+        self.base_identity: tuple[int, ...] | None = None
+        self.base_row = (
+            np.full(size, -1, dtype=np.int64) if base_row is None else np.asarray(base_row, dtype=np.int64)
+        )
+        self.extra = np.zeros((0, self.width), dtype=np.float32) if extra is None else extra
+        if extra_norms is None:
+            extra_norms = np.linalg.norm(self.extra, axis=1) if len(self.extra) else np.zeros(0)
+        self.extra_norms = np.maximum(extra_norms, 1e-12).astype(np.float32)
+        self.extra_row = (
+            np.full(size, -1, dtype=np.int64) if extra_row is None else np.asarray(extra_row, dtype=np.int64)
+        )
+        if len(self.base_row) != size or len(self.extra_row) != size:
+            raise ValueError("Vector rows and catalogue positions must stay aligned.")
+        # Positions served by each source, worked out once per catalogue state
+        # rather than per search.
+        self._base_positions = np.flatnonzero(self.base_row >= 0)
+        self._base_rows = self.base_row[self._base_positions]
+        self._extra_positions = np.flatnonzero(self.extra_row >= 0)
+        self._extra_rows = self.extra_row[self._extra_positions]
+        self._identity = (
+            base is not None
+            and not len(self._extra_positions)
+            and len(self._base_positions) == size == base.shape[0]
+            and bool(np.array_equal(self._base_rows, np.arange(size)))
+        )
+
+    @property
+    def extra_positions(self) -> np.ndarray:
+        """Positions whose vector is held in memory rather than mapped."""
+        return self._extra_positions
+
+    # -- the matrix-like surface -------------------------------------------------
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return (len(self.present), self.width)
+
+    @property
+    def dtype(self) -> np.dtype:
+        return np.dtype(np.float32)
+
+    @property
+    def ndim(self) -> int:
+        return 2
+
+    def __len__(self) -> int:
+        return len(self.present)
+
+    def __getitem__(self, index):
+        if isinstance(index, (int, np.integer)):
+            position = int(index)
+            if position < 0:
+                position += len(self)
+            if not 0 <= position < len(self):
+                raise IndexError("vector index out of range")
+            row = int(self.base_row[position])
+            if row >= 0 and self.base is not None:
+                return np.asarray(self.base[row], dtype=np.float32)
+            row = int(self.extra_row[position])
+            if row >= 0:
+                return self.extra[row]
+            return np.zeros(self.width, dtype=np.float32)
+        positions = np.arange(len(self))[index] if isinstance(index, slice) else np.asarray(index)
+        if positions.dtype == bool:
+            positions = np.flatnonzero(positions)
+        return self.gather(positions.astype(np.int64, copy=False))
+
+    def gather(self, positions: np.ndarray) -> np.ndarray:
+        """The rows of these positions, as a new (len, width) matrix."""
+        out = np.zeros((len(positions), self.width), dtype=np.float32)
+        if not len(positions):
+            return out
+        rows = self.base_row[positions]
+        hit = rows >= 0
+        if hit.any() and self.base is not None:
+            out[hit] = self._take(rows[hit])
+        rows = self.extra_row[positions]
+        hit = rows >= 0
+        if hit.any():
+            out[hit] = self.extra[rows[hit]]
+        return out
+
+    def __array__(self, dtype=None, copy=None):
+        if self._identity:
+            dense = self.base
+        else:
+            dense = self.gather(np.arange(len(self), dtype=np.int64))
+        return np.asarray(dense, dtype=dtype) if dtype is not None else np.asarray(dense)
+
+    def __matmul__(self, other):
+        """Raw dot products of every position with ``other`` (width,) or (width, k)."""
+        other = np.asarray(other, dtype=np.float32)
+        tail = other.shape[1:] if other.ndim == 2 else ()
+        out = np.zeros((len(self), *tail), dtype=np.float32)
+        if self.base is not None and len(self._base_positions):
+            products = self._base_product(other)
+            out[self._base_positions] = products[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = (self.extra @ other)[self._extra_rows]
+        return out
+
+    # -- reading the mapped rows ------------------------------------------------
+
+    def _base_product(self, other: np.ndarray) -> np.ndarray:
+        """``base @ other`` over every mapped row.
+
+        The map is advised for random access (no read-ahead), which suits
+        picking rows and starves a pass over all of them: a cold pass then
+        faults in one page at a time. Asking for the whole range first lets
+        the kernel read it ahead; already cached, the request costs nothing.
+        (Reading the file in blocks instead copied every row and took 3-4 s
+        per pass where the mapped pass takes 0.1 s.)
+        """
+        base = self.base
+        filename = getattr(base, "filename", None)
+        if isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    os.posix_fadvise(fd, base.offset, base.nbytes, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return base @ other
+
+    def _take(self, rows: np.ndarray) -> np.ndarray:
+        """These mapped rows, asked of the disk together before any is read.
+
+        Touched one by one, scattered rows are read one by one, each waiting
+        for the last: tens of thousands of them take seconds.
+        Announced first, the disk serves them in parallel.
+        """
+        base = self.base
+        rows = np.asarray(rows, dtype=np.int64)
+        filename = getattr(base, "filename", None)
+        if len(rows) > 1 and isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+            row_bytes = self.width * base.dtype.itemsize
+            starts = np.unique(base.offset + rows * row_bytes)
+            first = starts - starts % _PAGE
+            last = starts + row_bytes
+            # Runs of overlapping or touching pages become one request.
+            breaks = np.flatnonzero(first[1:] > last[:-1]) + 1
+            try:
+                fd = os.open(filename, os.O_RDONLY)
+            except OSError:
+                fd = -1
+            if fd >= 0:
+                try:
+                    for run_first, run_last in zip(
+                        first[np.r_[0, breaks]].tolist(), last[np.r_[breaks - 1, len(last) - 1]].tolist(),
+                        strict=True,
+                    ):
+                        os.posix_fadvise(fd, run_first, run_last - run_first, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+        return np.asarray(base[rows], dtype=np.float32)
+
+    # -- what the search engine needs -------------------------------------------
+
+    def norms(self) -> np.ndarray:
+        """Each position's vector length; 1 where it has none, so a division is harmless."""
+        out = np.ones(len(self), dtype=np.float32)
+        if self.base_norms is not None and len(self._base_positions):
+            out[self._base_positions] = self.base_norms[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = self.extra_norms[self._extra_rows]
+        return out
+
+    def scores(self, query: np.ndarray) -> np.ndarray:
+        """Cosine of a unit ``query`` with every position; -inf where it has no vector."""
+        out = np.full(len(self), -np.inf, dtype=np.float32)
+        if self.base is not None and len(self._base_positions):
+            base = self._base_product(query) / self.base_norms
+            if self._identity:
+                out[:] = base
+            else:
+                out[self._base_positions] = base[self._base_rows]
+        if len(self._extra_positions):
+            out[self._extra_positions] = (self.extra @ query)[self._extra_rows] / self.extra_norms[self._extra_rows]
+        out[~self.present] = -np.inf
+        return out
+
+
+    # -- nearest items, exactly, without reading every vector -------------------
+
+    def nearest(self, query: np.ndarray, limit: int, mask: np.ndarray | None = None) -> np.ndarray:
+        """The ``limit`` positions with the highest cosine to a unit ``query``, best first.
+
+        Among positions with a vector (and in ``mask`` when given); ties go to
+        the lower position. With a summary, every row is scored from it
+        first; a row's true score lies within its bound of that, so only the
+        rows whose bound still reaches the ``limit``-th best lower end are
+        read and scored exactly. The answer is the full scan's.
+        """
+        query = np.asarray(query, dtype=np.float32).reshape(-1)
+        allowed = self.present if mask is None else self.present & np.asarray(mask, dtype=bool)
+        limit = max(int(limit), 0)
+        base_keep = allowed[self._base_positions] if len(self._base_positions) else np.zeros(0, dtype=bool)
+        positions = self._base_positions[base_keep]
+        rows = self._base_rows[base_keep]
+        extra_positions = self._extra_positions[allowed[self._extra_positions]]
+        if self.summary is None or len(positions) <= max(4 * limit, _DIRECT_ROWS):
+            # Few rows (or no summary): scoring them all reads no more.
+            return self._best_of(positions, rows, extra_positions, query, limit)
+        approximate = self.summary.approximate(query)[rows]
+        bound = np.asarray(self.summary.bound)[rows]
+        extra_scores = self._extra_scores(extra_positions, query)
+        lower = np.concatenate([approximate - bound, extra_scores])
+        k = min(limit, len(lower))
+        if k == 0:
+            return np.zeros(0, dtype=np.int64)
+        threshold = np.partition(lower, len(lower) - k)[len(lower) - k]
+        upper = approximate + bound
+        reread = np.flatnonzero(upper >= threshold)
+        # Twice ``limit`` rows with the highest upper ends first: the
+        # ``limit``-th best of their exact scores is a lower bound of the true
+        # cut, and usually right at it, so the rest is read only past it.
+        first = reread[np.argsort(-upper[reread], kind="stable")[: 2 * k]]
+        exact = self._exact(rows[first], query)
+        if len(exact) >= k:
+            known = np.concatenate([exact, extra_scores])
+            threshold = max(threshold, float(np.partition(known, len(known) - k)[len(known) - k]))
+        rest = reread[upper[reread] >= threshold]
+        rest = np.setdiff1d(rest, first, assume_unique=True)
+        return self._best_of(
+            np.concatenate([positions[first], positions[rest]]),
+            np.concatenate([rows[first], rows[rest]]),
+            extra_positions, query, limit, extra_scores,
+            known=np.concatenate([exact, self._exact(rows[rest], query)]),
+        )
+
+    def nearest_first(
+        self, query: np.ndarray, limit: int, mask: np.ndarray | None = None, share: float | None = None,
+    ) -> np.ndarray:
+        """A first, quick answer to ``nearest``: the regions nearest ``query`` only.
+
+        Rows of the regions that make up ``share`` of the summary, ranked by
+        their approximate score (rows held in memory are scored exactly). Not
+        the exact answer, which ``nearest`` gives: a guess at its top for a
+        screen to show while that is worked out. Without regions, it is
+        ``nearest``.
+        """
+        query = np.asarray(query, dtype=np.float32).reshape(-1)
+        summary = self.summary
+        share = _FIRST_SHARE if share is None else share
+        candidates = None if summary is None else summary.nearest_regions(query, share)
+        if candidates is None or len(self._base_positions) <= _DIRECT_ROWS:
+            return self.nearest(query, limit, mask)
+        allowed = self.present if mask is None else self.present & np.asarray(mask, dtype=bool)
+        positions = self._row_positions()[candidates]
+        keep = positions >= 0
+        keep[keep] = allowed[positions[keep]]
+        rows, positions = candidates[keep], positions[keep]
+        extra_positions = self._extra_positions[allowed[self._extra_positions]]
+        scores = np.concatenate([
+            summary.approximate_rows(query, rows), self._extra_scores(extra_positions, query),
+        ])
+        positions = np.concatenate([positions, extra_positions])
+        order = np.lexsort((positions, -scores))[: max(int(limit), 0)]
+        return positions[order]
+
+    def _row_positions(self) -> np.ndarray:
+        """Catalogue position of each mapped row, -1 for rows no position uses."""
+        cached = self.__dict__.get("_row_position")
+        if cached is None:
+            rows = 0 if self.base is None else self.base.shape[0]
+            cached = np.full(rows, -1, dtype=np.int64)
+            cached[self._base_rows] = self._base_positions
+            self.__dict__["_row_position"] = cached
+        return cached
+
+    def _exact(self, rows: np.ndarray, query: np.ndarray) -> np.ndarray:
+        """Exact cosines of these mapped rows (read in file order)."""
+        if not len(rows) or self.base is None:
+            return np.zeros(0, dtype=np.float32)
+        order = np.argsort(rows, kind="stable")
+        scores = np.empty(len(rows), dtype=np.float32)
+        sorted_rows = rows[order]
+        scores[order] = (self._take(sorted_rows) @ query) / self.base_norms[sorted_rows]
+        return scores
+
+    def _extra_scores(self, positions: np.ndarray, query: np.ndarray) -> np.ndarray:
+        if not len(positions):
+            return np.zeros(0, dtype=np.float32)
+        rows = self.extra_row[positions]
+        return (self.extra[rows] @ query) / self.extra_norms[rows]
+
+    def _best_of(
+        self, positions: np.ndarray, rows: np.ndarray, extra_positions: np.ndarray,
+        query: np.ndarray, limit: int, extra_scores: np.ndarray | None = None,
+        known: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Score these rows exactly (unless ``known``) and keep the ``limit`` best (ties: lower position)."""
+        scores = self._exact(rows, query) if known is None else known
+        if extra_scores is None:
+            extra_scores = self._extra_scores(extra_positions, query)
+        positions = np.concatenate([positions, extra_positions]).astype(np.int64)
+        scores = np.concatenate([scores, extra_scores]).astype(np.float32)
+        finite = np.isfinite(scores)
+        positions, scores = positions[finite], scores[finite]
+        return positions[np.lexsort((positions, -scores))[:limit]]
+
+    def score_moments(self, query: np.ndarray) -> tuple[float, float] | None:
+        """Mean and standard deviation of a unit ``query``'s cosine over every position with a vector.
+
+        From the summary's sums (mean = q.S/n, mean square = q'Oq/n), with
+        the few rows this state holds differently from the summary added or
+        taken out; None without a summary.
+        """
+        if self.summary is None:
+            return None
+        count, total, outer = self._moment_correction()
+        count += int(self.summary.total)
+        if count <= 0:
+            return None
+        q = np.asarray(query, dtype=np.float64).reshape(-1)
+        total = np.asarray(self.summary.sum, dtype=np.float64) + total
+        outer = np.asarray(self.summary.outer, dtype=np.float64) + outer
+        mean = float(q @ total) / count
+        square = float(q @ outer @ q) / count
+        return mean, float(np.sqrt(max(square - mean * mean, 0.0)))
+
+    def _moment_correction(self) -> tuple[int, np.ndarray, np.ndarray]:
+        """What turns the summary's sums into this state's: rows in one and not the other."""
+        if self._moment_fix is None:
+            summary = self.summary
+            counted = np.asarray(summary.counted, dtype=bool)
+            held = np.zeros(len(counted), dtype=bool)
+            present_rows = self._base_rows[self.present[self._base_positions]]
+            held[present_rows[present_rows < len(held)]] = True
+            add = np.flatnonzero(held & ~counted)
+            drop = np.flatnonzero(counted & ~held)
+            extra = self._extra_positions[self.present[self._extra_positions]]
+            units = []
+            signs = []
+            if len(add) or len(drop):
+                rows = np.concatenate([add, drop])
+                units.append(np.asarray(self.base[rows], dtype=np.float64) / self.base_norms[rows][:, None])
+                signs.append(np.concatenate([np.ones(len(add)), -np.ones(len(drop))]))
+            if len(extra):
+                rows = self.extra_row[extra]
+                units.append(np.asarray(self.extra[rows], dtype=np.float64) / self.extra_norms[rows][:, None])
+                signs.append(np.ones(len(extra)))
+            if units:
+                stacked, weight = np.concatenate(units), np.concatenate(signs)
+                total = weight @ stacked
+                outer = (stacked * weight[:, None]).T @ stacked
+            else:
+                total = np.zeros(self.width)
+                outer = np.zeros((self.width, self.width))
+            self._moment_fix = (len(add) - len(drop) + len(extra), total, outer)
+        return self._moment_fix
+
+
+# Below this many candidate rows a search scores them all directly.
+_DIRECT_ROWS = 20000
+# How much of the summary a first answer reads: the regions nearest the query
+# until they hold this share of the rows. On real CLIP vectors, 10% held all
+# of an image's ten nearest images for most queries (at worst five of them).
+_FIRST_SHARE = 0.10
+# The kernel's page size: scattered reads are announced to it in whole pages.
+_PAGE = mmap.PAGESIZE
+
+
+# Columns a request needs only for the items it shows. Kept in memory for every
+# item they were most of the catalogue: 560 of 630 MB for a million items, three
+# spellings of each path and four hashes. They are read by id instead.
+COLD_COLUMNS = (
+    "caminho", "relative_path", "storage_path", "source_path",
+    "content_hash", "perceptual_hash", "thumb_hash", "audio_fingerprint",
+)
+# Read as "" when empty, like the columns they replace; the others keep None.
+# content_hash keeps None: the API answers null for an item not hashed yet.
+COLD_AS_TEXT = frozenset({"caminho", "perceptual_hash", "thumb_hash", "audio_fingerprint"})
+# A run of consecutive positions (a loop over the catalogue) reads this many
+# rows per statement; a lone item (a gallery page, a detail) reads one.
+_READ_AHEAD = 512
+_COLD_CACHE = 16384
+
+
+class ColdStore:
+    """The :data:`COLD_COLUMNS` of each item, read from SQLite by id when asked for."""
+
+    def __init__(self, db, present: Sequence[str], db_ids: np.ndarray) -> None:
+        self._db = db
+        self._present = tuple(name for name in COLD_COLUMNS if name in present)
+        self._ids = db_ids
+        self._cache: OrderedDict[int, tuple[Any, ...]] = OrderedDict()
+        self._last = -2
+        self._lock = threading.Lock()
+        self._empty = tuple("" if name in COLD_AS_TEXT else None for name in COLD_COLUMNS)
+
+    def rebind(self, db_ids: np.ndarray, changed: Iterable[int]) -> ColdStore:
+        """The same store for the catalogue's next state: its cache, less the changed items."""
+        store = ColdStore.__new__(ColdStore)
+        store.__dict__.update(self.__dict__)
+        store._ids = db_ids
+        store._last = -2
+        with self._lock:
+            for db_id in changed:
+                self._cache.pop(int(db_id), None)
+        return store
+
+    def __len__(self) -> int:
+        return len(self._ids)
+
+    def view(self, name: str) -> ColdView:
+        return ColdView(self, COLD_COLUMNS.index(name))
+
+    def row(self, index: int) -> tuple[Any, ...]:
+        db_id = int(self._ids[index])
+        with self._lock:
+            cached = self._cache.get(db_id)
+            sequential = index == self._last + 1
+            self._last = index
+            if cached is not None:
+                self._cache.move_to_end(db_id)
+                return cached
+        stop = min(index + _READ_AHEAD, len(self._ids)) if sequential else index + 1
+        self._read([int(db_id) for db_id in self._ids[index:stop]])
+        with self._lock:
+            return self._cache.get(db_id, self._empty)
+
+    def _read(self, db_ids: list[int]) -> None:
+        rows: list[Any] = []
+        if self._present:
+            marks = ",".join("?" * len(db_ids))
+            sql = f"SELECT id, {', '.join(self._present)} FROM memes WHERE id IN ({marks})"  # noqa: S608
+            try:
+                rows = self._db.get_connection().execute(sql, db_ids).fetchall()
+            except Exception:
+                rows = []  # an unreadable row shows as empty rather than failing the page
+        found: dict[int, tuple[Any, ...]] = {}
+        for row in rows:
+            by_name = dict(zip(self._present, row[1:], strict=True))
+            found[int(row[0])] = tuple(
+                (by_name.get(name) or "") if name in COLD_AS_TEXT else by_name.get(name)
+                for name in COLD_COLUMNS
+            )
+        with self._lock:
+            for db_id in db_ids:
+                self._cache[db_id] = found.get(db_id, self._empty)
+                self._cache.move_to_end(db_id)
+            while len(self._cache) > max(_COLD_CACHE, len(db_ids)):
+                self._cache.popitem(last=False)
+
+
+class ColdView(Sequence[Any]):
+    """One cold column, indexed by catalogue position like the resident ones."""
+
+    def __init__(self, store: ColdStore, position: int) -> None:
+        self._store = store
+        self._position = position
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    @overload
+    def __getitem__(self, index: int) -> Any: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[Any]: ...
+
+    def __getitem__(self, index: int | slice) -> Any:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError("record index out of range")
+        return self._store.row(index)[self._position]
+
 
 @dataclass(frozen=True, slots=True)
 class RecordColumns:
     """Aligned scalar columns for one searchable record per position."""
 
     arquivo: tuple[str, ...]
-    caminho: tuple[str, ...]
-    resolved_path: tuple[str | None, ...]
-    relative_path: tuple[str | None, ...]
-    content_hash: tuple[str, ...]
+    caminho: Sequence[str]
+    resolved_path: Sequence[str | None]
+    relative_path: Sequence[str | None]
+    content_hash: Sequence[str]
     file_size: np.ndarray
     file_mtime: np.ndarray
     library_id: np.ndarray
-    storage_path: tuple[str | None, ...]
-    source_path: tuple[str | None, ...]
+    storage_path: Sequence[str | None]
+    source_path: Sequence[str | None]
     db_id: np.ndarray
-    audio_fingerprint: tuple[str, ...]
+    audio_fingerprint: Sequence[str]
     audio_embedding: tuple[np.ndarray | None, ...]
-    perceptual_hash: tuple[str, ...]
-    thumb_hash: tuple[str, ...]
-    eager_text: tuple[tuple[str, ...] | None, ...]
+    perceptual_hash: Sequence[str]
+    thumb_hash: Sequence[str]
+    # The text of each item when it was read with the rows (catalogues without
+    # ids); None when text is read by id.
+    eager_text: Sequence[tuple[str, ...] | None] | None
     image_present: np.ndarray | None = None
+    # The change number of each item's last change (core/catalog_changes).
+    changed_seq: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.arquivo)
+
+
+class IdPositions(Mapping[int, int]):
+    """Database id -> catalogue position, by binary search on the ids.
+
+    The catalogue keeps its rows in id order, so finding one item needs no
+    dictionary of every item (building one cost a pass over the whole
+    catalogue for each lookup). Ids that are not positive are not items.
+    """
+
+    def __init__(self, sorted_ids: np.ndarray) -> None:
+        self._ids = np.asarray(sorted_ids, dtype=np.int64)
+
+    def positions(self, ids: Iterable[int]) -> np.ndarray:
+        """Where each of ``ids`` sits, or -1."""
+        wanted = np.fromiter((int(i) for i in ids), dtype=np.int64)
+        if not len(self._ids) or not len(wanted):
+            return np.full(len(wanted), -1, dtype=np.int64)
+        found = np.minimum(np.searchsorted(self._ids, wanted), len(self._ids) - 1)
+        hit = (self._ids[found] == wanted) & (wanted > 0)
+        return np.where(hit, found, -1).astype(np.int64)
+
+    def get(self, key, default=None):
+        try:
+            position = int(self.positions((int(key),))[0])
+        except (TypeError, ValueError):
+            return default
+        return default if position < 0 else position
+
+    def __getitem__(self, key: int) -> int:
+        position = self.get(key)
+        if position is None:
+            raise KeyError(key)
+        return position
+
+    def __contains__(self, key: object) -> bool:
+        return self.get(key) is not None
+
+    def __iter__(self) -> Iterator[int]:
+        return (int(i) for i in self._ids if i > 0)
+
+    def __len__(self) -> int:
+        return int(np.count_nonzero(self._ids > 0))
 
 
 class RecordCatalog(Sequence[IndexRecord]):
@@ -62,10 +694,12 @@ class RecordCatalog(Sequence[IndexRecord]):
         self,
         columns: RecordColumns,
         *,
-        image_matrix: np.ndarray | None,
-        desc_matrix: np.ndarray | None,
+        image_matrix: np.ndarray | AlignedVectors | None,
+        desc_matrix: np.ndarray | AlignedVectors | None,
         desc_present: np.ndarray | None,
         text_store: TextStore | None,
+        audio: AudioVectors | None = None,
+        version: int | None = None,
     ) -> None:
         size = len(columns)
         if image_matrix is not None and image_matrix.shape[0] != size:
@@ -75,16 +709,26 @@ class RecordCatalog(Sequence[IndexRecord]):
         if desc_present is not None and len(desc_present) != size:
             raise ValueError("Description presence and record columns must stay aligned.")
         self.columns = columns
-        self._image_matrix = image_matrix
-        self._desc_matrix = desc_matrix
-        self._desc_present = desc_present
         self._text_store = text_store
         if columns.image_present is None:
-            self._image_present = np.full(size, image_matrix is not None, dtype=bool)
+            image_present = np.full(size, image_matrix is not None, dtype=bool)
         else:
             if len(columns.image_present) != size:
                 raise ValueError("Image presence and record columns must stay aligned.")
-            self._image_present = columns.image_present
+            image_present = np.asarray(columns.image_present, dtype=bool)
+        self.image_vectors = _aligned(image_matrix, image_present)
+        if desc_matrix is not None and desc_present is None:
+            desc_present = np.ones(size, dtype=bool)
+        self.desc_vectors = _aligned(desc_matrix, desc_present)
+        self._image_present = image_present if self.image_vectors is None else self.image_vectors.present
+        self._desc_present = None if self.desc_vectors is None else self.desc_vectors.present
+        self.audio = audio
+        # The catalogue's change number this state reflects (core/catalog_changes),
+        # None for one that is not followed.
+        self.version = version
+        # How this state was made from the previous one (core/catalog_views),
+        # set by IrisEngine.catch_up; None for a catalogue read whole.
+        self.step = None
 
     def __len__(self) -> int:
         return len(self.columns)
@@ -111,7 +755,7 @@ class RecordCatalog(Sequence[IndexRecord]):
         if index < 0 or index >= len(self):
             raise IndexError("record index out of range")
 
-        eager_text = self.columns.eager_text[index]
+        eager_text = None if self.columns.eager_text is None else self.columns.eager_text[index]
         text_values: dict[str, str] = {}
         if eager_text is not None:
             text_values = dict(zip(TEXT_COLUMNS, eager_text, strict=True))
@@ -123,11 +767,11 @@ class RecordCatalog(Sequence[IndexRecord]):
             caminho=self.columns.caminho[index],
             resolved_path=self.columns.resolved_path[index],
             embedding=(
-                self._image_matrix[index]
-                if has_image and self._image_matrix is not None
+                self.image_vectors[index]
+                if has_image and self.image_vectors is not None
                 else np.empty(0, dtype=np.float32)
             ),
-            desc_embedding=self._desc_matrix[index] if has_desc and self._desc_matrix is not None else None,
+            desc_embedding=self.desc_vectors[index] if has_desc and self.desc_vectors is not None else None,
             text_store=self._text_store,
             **text_values,
             relative_path=self.columns.relative_path[index],
@@ -144,8 +788,49 @@ class RecordCatalog(Sequence[IndexRecord]):
             thumb_hash=self.columns.thumb_hash[index],
         )
 
+    def text_record(self, index: int) -> IndexRecord:
+        """A record holding only what ranking reads: its id and its text.
+
+        ``record_at`` also fills the file columns (one query of the item's row),
+        finds the file on disk (a few stats) and reads its vectors; ranking
+        several thousand candidates spent most of its time there for fields it
+        never looks at.
+        """
+        if index < 0:
+            index += len(self)
+        if index < 0 or index >= len(self):
+            raise IndexError("record index out of range")
+        eager_text = None if self.columns.eager_text is None else self.columns.eager_text[index]
+        text_values: dict[str, str] = {}
+        if eager_text is not None:
+            text_values = dict(zip(TEXT_COLUMNS, eager_text, strict=True))
+        return IndexRecord(
+            index=index,
+            arquivo=self.columns.arquivo[index],
+            caminho="",
+            resolved_path=None,
+            embedding=np.empty(0, dtype=np.float32),
+            desc_embedding=None,
+            text_store=self._text_store,
+            **text_values,
+            db_id=int(self.columns.db_id[index]),
+        )
+
     def db_id_at(self, index: int) -> int:
         return int(self.columns.db_id[index])
+
+    @property
+    def id_positions(self) -> Mapping[int, int]:
+        """Database id -> position. Binary search when the rows are in id order, as loaded."""
+        cached = self.__dict__.get("_id_positions")
+        if cached is None:
+            ids = np.asarray(self.columns.db_id, dtype=np.int64)
+            if len(ids) < 2 or bool(np.all(ids[1:] > ids[:-1])):
+                cached = IdPositions(ids)
+            else:  # a catalogue read in another order (no id column)
+                cached = {int(db_id): position for position, db_id in enumerate(ids) if db_id > 0}
+            self.__dict__["_id_positions"] = cached
+        return cached
 
     def filename_at(self, index: int) -> str:
         return self.columns.arquivo[index]
@@ -157,6 +842,29 @@ class RecordCatalog(Sequence[IndexRecord]):
         return bool(self._image_present[index])
 
 
+def _aligned(matrix: np.ndarray | AlignedVectors | None, present: np.ndarray | None) -> AlignedVectors | None:
+    """A matrix aligned to positions, as :class:`AlignedVectors` (kept as is when it already is)."""
+    if matrix is None or isinstance(matrix, AlignedVectors):
+        return matrix
+    matrix = np.asarray(matrix, dtype=np.float32)
+    size = matrix.shape[0]
+    if present is None:
+        present = np.ones(size, dtype=bool)
+    return AlignedVectors(
+        matrix.shape[1], np.asarray(present, dtype=bool),
+        extra=matrix, extra_row=np.arange(size, dtype=np.int64),
+    )
+
+
+@dataclass(frozen=True)
+class AudioVectors:
+    """The catalogue's audio embeddings, few and searched in memory."""
+
+    matrix: np.ndarray | None  # (n, width), normalised
+    positions: list[int]  # catalogue position of each row
+    index: Any  # a FAISS inner-product index over ``matrix``, or None
+
+
 def _optional_int(value: np.integer[Any]) -> int | None:
     integer = int(value)
     return None if integer < 0 else integer
@@ -165,3 +873,21 @@ def _optional_int(value: np.integer[Any]) -> int | None:
 def _optional_float(value: np.floating[Any]) -> float | None:
     number = float(value)
     return None if np.isnan(number) else number
+
+
+def records_by_ids(records: Sequence[IndexRecord], db_ids: Iterable[int]) -> dict[int, IndexRecord]:
+    """The records with these database ids, read from one catalogue state; missing ones left out.
+
+    Looks each id up instead of going through every record of the catalogue.
+    """
+    wanted = [int(db_id) for db_id in db_ids if db_id is not None]
+    if isinstance(records, RecordCatalog):
+        positions = records.id_positions
+        found = {}
+        for db_id in wanted:
+            position = positions.get(db_id)
+            if position is not None:
+                found[db_id] = records.record_at(position)
+        return found
+    wanted_set = set(wanted)
+    return {record.db_id: record for record in records if record.db_id in wanted_set}

@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 
 from core import instance_backup, instance_settings
 from core.instance_backup import BackupError, RetentionPolicy
-from core.users_db import init_users_db, now_iso
+from core.users_db import ensure_users_schema, now_iso
 
 _CHECK_SECONDS = 30
 _RETRY_AFTER = timedelta(hours=1)
@@ -52,25 +52,51 @@ class Run:
     message: str
 
 
+_ready_databases: set[tuple[str, int, int]] = set()
+_ready_lock = threading.Lock()
+
+
+def _db_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), stat.st_dev, stat.st_ino)
+
+
 def _connect(path: Path) -> sqlite3.Connection:
-    init_users_db(path)
+    identity = _db_identity(path)
+    if identity is not None and identity in _ready_databases:
+        connection = sqlite3.connect(path)
+        connection.row_factory = sqlite3.Row
+        return connection
+    ensure_users_schema(path)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS backup_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            trigger TEXT NOT NULL,
-            pinned INTEGER NOT NULL DEFAULT 0,
-            started_at TEXT NOT NULL,
-            finished_at TEXT,
-            status TEXT NOT NULL,
-            snapshot TEXT,
-            pruned INTEGER NOT NULL DEFAULT 0,
-            message TEXT NOT NULL DEFAULT ''
+    with connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS backup_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trigger TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                snapshot TEXT,
+                pruned INTEGER NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT ''
+            )
+            """
         )
-        """
-    )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_backup_runs_trigger_started "
+            "ON backup_runs(trigger, started_at)"
+        )
+    identity = _db_identity(path)
+    if identity is not None:
+        with _ready_lock:
+            _ready_databases.add(identity)
     return connection
 
 

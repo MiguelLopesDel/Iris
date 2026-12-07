@@ -54,6 +54,7 @@ import com.iris.app.ui.screens.collections.CollectionsScreen
 import com.iris.app.ui.screens.collections.CollectionsViewModel
 import com.iris.app.ui.screens.detail.MediaDetailScreen
 import com.iris.app.ui.screens.detail.MediaDetailViewModel
+import com.iris.app.ui.screens.detail.ViewerDetailPoolViewModel
 import com.iris.app.ui.screens.detail.ViewerItem
 import com.iris.app.ui.screens.detail.ViewerSequence
 import com.iris.app.data.local.DeviceMediaDetails
@@ -580,16 +581,14 @@ private fun BottomNavItem.navigationMetric(): Metric = when (route) {
 /** The media viewer, opened on [start] and paging through [ViewerSequence]. */
 @Composable
 private fun Viewer(start: ViewerItem, navController: NavHostController, application: IrisApplication) {
+    val detailPool: ViewerDetailPoolViewModel = viewModel(
+        factory = ViewerDetailPoolViewModel.Factory(application.irisRepository) { uri ->
+            DeviceMediaDetails.read(application.contentResolver, Uri.parse(uri))
+        }
+    )
     MediaDetailScreen(
         start = start,
-        viewModelFor = { index ->
-            viewModel(
-                key = "detail_$index",
-                factory = MediaDetailViewModel.Factory(index, application.irisRepository) { uri ->
-                    DeviceMediaDetails.read(application.contentResolver, Uri.parse(uri))
-                }
-            )
-        },
+        viewModelFor = { index -> detailPool.get(index) },
         onBack = { navController.popBackStack() },
         onMediaClick = { index ->
             navController.navigate(NavRoute.Detail.createRoute(index))

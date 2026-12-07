@@ -13,6 +13,7 @@ from PIL import Image
 
 from core import faces
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _unit(vec: list[float]) -> np.ndarray:
@@ -56,13 +57,14 @@ def conn(tmp_path):
 
 def _add_meme(conn: sqlite3.Connection, arquivo: str) -> int:
     emb = _unit([1.0, 0.0, 0.0, 0.0]).tobytes()
-    cur = conn.execute(
+    media_id = insert_media(
+        conn,
         "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version)"
         " VALUES (?,?,?,?,?)",
         (arquivo, f"/{arquivo}", emb, "m", 4),
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return media_id
 
 
 def test_schema_tables_created(conn):
@@ -404,3 +406,71 @@ def test_people_seen_once_and_unnamed_are_left_out_unless_asked_for(conn):
     assert sorted(p["media_count"] for p in shown) == [1, 2]
     assert any(p["name"] == "Alice" for p in shown)
     assert len(faces.list_persons(conn)) == 3
+
+
+def test_the_face_index_reads_only_new_faces_and_drops_gone_ones(tmp_path):
+    from core.search_engine import IrisEngine
+
+    db = tmp_path / "search.db"
+    conn = init_db(db)
+    alice, bob, carol = _unit([1.0, 0.0, 0.0]), _unit([0.0, 1.0, 0.0]), _unit([0.0, 0.0, 1.0])
+    m1, m2, m3 = (_add_meme(conn, name) for name in ("IMG_0001.jpg", "IMG_0002.jpg", "IMG_0003.jpg"))
+    gone = _add_face(conn, m1, alice)
+    _add_face(conn, m2, bob)
+    engine = IrisEngine(db_path=str(db), load_model=False)
+    assert [r.index for r in engine.search_face(alice, top_k=5)] == [0]
+
+    # Grouping moves faces between people: the index stays as it is.
+    faces.cluster_faces(conn, threshold=0.5)
+    engine.catch_up()
+    seen: list[str] = []
+    engine.db.get_connection().set_trace_callback(seen.append)
+    engine.search_face(bob, top_k=5)
+    assert not [sql for sql in seen if "embedding FROM faces" in sql]
+
+    # A face found again replaces its row; a new face comes in.
+    conn.execute("DELETE FROM faces WHERE id = ?", (gone,))
+    _add_face(conn, m3, carol)
+    engine.catch_up()
+    seen.clear()
+    assert engine.search_face(alice, top_k=5) == []
+    assert [r.index for r in engine.search_face(carol, top_k=5)] == [2]
+    # One read, of the one new face.
+    reads = [sql for sql in seen if "embedding FROM faces WHERE id IN" in sql]
+    assert len(reads) == 1 and "," not in reads[0].split("IN (")[1].split(")")[0]
+    assert engine._face_index.ntotal == 2
+    fresh = IrisEngine(db_path=str(db), load_model=False)
+    fresh.search_face(alice, top_k=5)
+    assert sorted(fresh._face_meme_ids) == sorted(engine._face_meme_ids)
+    conn.close()
+
+
+def test_the_person_list_counts_media_from_the_index_without_reading_faces(conn):
+    alice = faces.create_person(conn, "Alice")
+    conn.execute("INSERT INTO persons (name, created_at, updated_at) VALUES (NULL, 'now', 'now')")
+    stranger = conn.execute("SELECT MAX(id) FROM persons").fetchone()[0]
+    first, second, third = (_add_meme(conn, f"{n}.jpg") for n in ("a", "b", "c"))
+    for media_id, person in ((first, alice), (first, alice), (second, alice), (third, stranger)):
+        conn.execute(
+            "INSERT INTO faces (meme_id, person_id, bbox, det_score, embedding, created_at)"
+            " VALUES (?, ?, '', 0.9, ?, 'now')",
+            (media_id, person, _unit([1.0, 0.0, 0.0]).astype(np.float32).tobytes()),
+        )
+    conn.execute(
+        "INSERT INTO person_media (person_id, meme_id, created_at) VALUES (?, ?, 'now'), (?, ?, 'now')",
+        (alice, second, alice, third),
+    )
+    conn.commit()
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    people = faces.list_persons(conn)
+    conn.set_trace_callback(None)
+
+    # Two faces in one photo count once; a photo marked by hand counts too.
+    assert [(p["id"], p["media_count"], p["face_count"]) for p in people] == [(alice, 3, 3), (stranger, 1, 1)]
+    assert [p["id"] for p in faces.list_persons(conn, include_single=False)] == [alice]
+    query = next(s for s in statements if "media_count" in s)  # traced with its values
+    plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
+    assert "SCAN faces" not in plan
+    assert "SEARCH faces USING COVERING INDEX idx_faces_person_media" in plan

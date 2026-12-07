@@ -15,7 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -48,6 +51,10 @@ class MediaDetailViewModel(
     private val _uiState = MutableStateFlow(MediaDetailUiState(recordIndex = recordIndex))
     val uiState: StateFlow<MediaDetailUiState> = _uiState.asStateFlow()
 
+    // Owned scope so a bounded pager pool can cancel evicted instances instead
+    // of retaining every swiped photo's collector until the screen closes.
+    private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     // Declared before init, which calls loadDetail(): a property initialised
     // after it would still be null there.
     private val detailJob = LatestJob()
@@ -55,7 +62,7 @@ class MediaDetailViewModel(
     init {
         val initialSession = repository.credentialsStore.sessionIdentity.value
         if (initialSession != null) loadDetail()
-        viewModelScope.launch {
+        workScope.launch {
             var previousSession = initialSession
             repository.credentialsStore.sessionIdentity.collect { identity ->
                 if (identity == previousSession) return@collect
@@ -69,6 +76,15 @@ class MediaDetailViewModel(
         }
     }
 
+    internal fun dispose() {
+        workScope.cancel()
+    }
+
+    override fun onCleared() {
+        workScope.cancel()
+        super.onCleared()
+    }
+
     fun loadDetail() {
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: run {
             clearPrivateState()
@@ -76,7 +92,7 @@ class MediaDetailViewModel(
         }
         // The latest load wins: the one started on opening could land after
         // the one a rename started and bring the old name back.
-        detailJob.launch(viewModelScope) {
+        detailJob.launch(workScope) {
             _uiState.update { it.copy(isLoading = true, error = null) }
             repository.getRecordDetail(recordIndex).onSuccess { rec ->
                 if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onSuccess
@@ -102,7 +118,7 @@ class MediaDetailViewModel(
         val record = _uiState.value.record ?: return
         val wanted = !record.favorite
         _uiState.update { it.copy(record = it.record?.copy(favorite = wanted)) }
-        viewModelScope.launch {
+        workScope.launch {
             repository.setFavorite(record.index, wanted).onFailure {
                 _uiState.update {
                     it.copy(
@@ -118,7 +134,7 @@ class MediaDetailViewModel(
     fun moveToTrash(onMoved: () -> Unit) {
         val dbId = _uiState.value.record?.dbId ?: return
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
-        viewModelScope.launch {
+        workScope.launch {
             _uiState.update { it.copy(isTrashing = true, notice = null) }
             repository.moveToTrash(listOf(dbId))
                 .onSuccess {
@@ -137,7 +153,7 @@ class MediaDetailViewModel(
     fun rename(newName: String) {
         val record = _uiState.value.record ?: return
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
-        viewModelScope.launch {
+        workScope.launch {
             _uiState.update { it.copy(isRenaming = true, notice = null) }
             repository.renameRecord(record.index, newName)
                 .onSuccess {
@@ -170,14 +186,10 @@ class MediaDetailViewModel(
         val record = _uiState.value.record ?: return
         if (_uiState.value.deviceChecked) return
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
-        viewModelScope.launch {
+        workScope.launch {
             val copy = try {
-                val hash = record.contentHash?.lowercase()
-                val job = hash?.let { h -> repository.getUploadQueue().lastOrNull { it.sha256.lowercase() == h } }
-                // Or a copy recognized apart from the backup (a folder it leaves out).
-                val localUri = job?.localUri ?: hash?.let { h ->
-                    repository.getRecognizedMedia().firstOrNull { it.sha256.lowercase() == h }?.localUri
-                }
+                val hash = record.contentHash?.takeIf { it.isNotBlank() }
+                val localUri = hash?.let { repository.findLocalUriBySha256(it) }
                 localUri?.let { withContext(Dispatchers.IO) { readDeviceMedia(it) } }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -198,7 +210,7 @@ class MediaDetailViewModel(
     }
 
     private fun loadMetadata(requestedSession: String) {
-        viewModelScope.launch {
+        workScope.launch {
             _uiState.update { it.copy(isLoadingMetadata = true) }
             repository.getRecordMetadata(recordIndex).onSuccess { meta ->
                 if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onSuccess
@@ -217,7 +229,7 @@ class MediaDetailViewModel(
         val state = _uiState.value
         if (state.record == null || state.isLoadingSimilars || state.similarRecords.isNotEmpty()) return
         val requestedSession = repository.credentialsStore.sessionIdentity.value ?: return
-        viewModelScope.launch {
+        workScope.launch {
             _uiState.update { it.copy(isLoadingSimilars = true) }
             repository.searchSimilar(recordIndex, topK = 15).onSuccess { resp ->
                 if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onSuccess
@@ -244,6 +256,51 @@ class MediaDetailViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return MediaDetailViewModel(recordIndex, repository, readDeviceMedia) as T
+        }
+    }
+}
+
+/**
+ * Bounded LRU pool of [MediaDetailViewModel]s scoped to a single viewer screen.
+ *
+ * Swiping through hundreds of photos in HorizontalPager otherwise registered
+ * one keyed ViewModel per visited photo in ViewModelStore forever, retaining
+ * metadata, similars and active sessionIdentity collectors.
+ */
+class ViewerDetailPoolViewModel(
+    private val repository: IrisRepository,
+    private val readDeviceMedia: (String) -> DeviceMediaDetails? = { null },
+    private val maxEntries: Int = 12,
+) : ViewModel() {
+
+    private val pool = LinkedHashMap<Int, MediaDetailViewModel>(maxEntries + 2, 0.75f, true)
+
+    fun get(recordIndex: Int): MediaDetailViewModel {
+        pool[recordIndex]?.let { return it }
+        val created = MediaDetailViewModel(recordIndex, repository, readDeviceMedia)
+        pool[recordIndex] = created
+        while (pool.size > maxEntries) {
+            val eldest = pool.entries.iterator().next()
+            pool.remove(eldest.key)
+            eldest.value.dispose()
+        }
+        return created
+    }
+
+    override fun onCleared() {
+        pool.values.forEach { it.dispose() }
+        pool.clear()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val repository: IrisRepository,
+        private val maxEntries: Int = 12,
+        private val readDeviceMedia: (String) -> DeviceMediaDetails? = { null },
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return ViewerDetailPoolViewModel(repository, readDeviceMedia, maxEntries) as T
         }
     }
 }

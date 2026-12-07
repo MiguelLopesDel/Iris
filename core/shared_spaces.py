@@ -8,12 +8,13 @@ instance administration. A space always keeps at least one manager.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.users_db import init_users_db, now_iso
+from core.users_db import ensure_users_schema, now_iso
 
 ROLES = frozenset({"viewer", "contributor", "manager"})
 
@@ -66,9 +67,24 @@ def _connect(path: Path) -> sqlite3.Connection:
     return connection
 
 
+_ready_databases: set[tuple[str, int, int]] = set()
+_ready_lock = threading.Lock()
+
+
+def _db_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), stat.st_dev, stat.st_ino)
+
+
 def init_shared_spaces_db(path: Path) -> None:
     """Add the first space tables to an existing account registry, idempotently."""
-    init_users_db(path)
+    identity = _db_identity(path)
+    if identity is not None and identity in _ready_databases:
+        return
+    ensure_users_schema(path)
     with _connect(path) as connection:
         connection.execute(
             """
@@ -96,6 +112,10 @@ def init_shared_spaces_db(path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_shared_space_members_user "
             "ON shared_space_members(user_id, space_id)"
         )
+    identity = _db_identity(path)
+    if identity is not None:
+        with _ready_lock:
+            _ready_databases.add(identity)
 
 
 def _space_from_row(row: sqlite3.Row) -> Space:

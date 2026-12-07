@@ -21,8 +21,8 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=61';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=62';
+} from './api.js?v=62';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=64';
 import { openDetail } from './detail.js?v=24';
 import { initCollections } from './collections.js?v=46';
 import { initConcepts } from './concepts.js?v=45';
@@ -477,14 +477,36 @@ window.addEventListener('iris:selection-changed', function() {
 // ── Trash selected ───────────────────────────────────────────────────────
 
 async function resolveSelectedDbIds() {
-  var indices = Array.from(window.__irisSelection.keys());
-  var records = await Promise.all(indices.map(function(index) {
-    return fetch('/api/records/' + index).then(function(response) {
-      if (!response.ok) throw new Error(t('app.item_not_found', { index: index }));
-      return response.json();
+  var dbIds = [];
+  var missing = [];
+  window.__irisSelection.forEach(function(value, index) {
+    if (typeof value === 'number' && value > 0) {
+      dbIds.push(value);
+      return;
+    }
+    var card = document.querySelector('.media-card[data-index="' + index + '"]');
+    var attr = card && card.dataset ? Number(card.dataset.dbId) : 0;
+    if (attr > 0) {
+      window.__irisSelection.set(index, attr);
+      dbIds.push(attr);
+    } else {
+      missing.push(index);
+    }
+  });
+  // Fallback only for cards rendered without data-db-id, bounded to 8 concurrent requests.
+  for (var start = 0; start < missing.length; start += 8) {
+    var batch = missing.slice(start, start + 8);
+    var records = await Promise.all(batch.map(function(index) {
+      return fetch('/api/records/' + index).then(function(response) {
+        if (!response.ok) throw new Error(t('app.item_not_found', { index: index }));
+        return response.json();
+      });
+    }));
+    records.forEach(function(record) {
+      if (record && record.db_id) dbIds.push(record.db_id);
     });
-  }));
-  return records.map(function(record) { return record.db_id; }).filter(Boolean);
+  }
+  return dbIds;
 }
 
 var collectionModal = document.getElementById('collection-modal');

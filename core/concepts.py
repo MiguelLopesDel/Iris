@@ -58,26 +58,47 @@ def create_concept_tables(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_concept_media_meme_id ON concept_media(meme_id)"
+    )
+
+
+def list_concept_terms(conn: sqlite3.Connection) -> list[tuple[int, str, str]]:
+    """Lightweight ``(id, name, search_terms)`` lookup for search query matching."""
+    try:
+        rows = conn.execute("SELECT id, name, search_terms FROM concepts").fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [(int(r[0]), str(r[1] or ""), str(r[2] or "")) for r in rows]
 
 
 def list_concepts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "concepts" not in tables:
+    try:
+        # Pre-aggregate references and confirmed associations separately to avoid
+        # a refs x assoc Cartesian join and DISTINCT temp B-trees.
+        rows = conn.execute(
+            """
+            SELECT
+                c.id, c.name, c.category, c.description, c.search_terms, c.auto_threshold, c.created_at,
+                COALESCE(cr.ref_count, 0) AS ref_count,
+                COALESCE(cm.assoc_count, 0) AS assoc_count
+            FROM concepts c
+            LEFT JOIN (
+                SELECT concept_id, COUNT(*) AS ref_count
+                FROM concept_references
+                GROUP BY concept_id
+            ) cr ON cr.concept_id = c.id
+            LEFT JOIN (
+                SELECT concept_id, COUNT(*) AS assoc_count
+                FROM concept_media
+                WHERE confirmed = 1
+                GROUP BY concept_id
+            ) cm ON cm.concept_id = c.id
+            ORDER BY c.name
+            """
+        ).fetchall()
+    except sqlite3.OperationalError:
         return []
-    # Use LEFT JOINs instead of correlated subqueries — one pass, no per-row lookups
-    rows = conn.execute(
-        """
-        SELECT
-            c.id, c.name, c.category, c.description, c.search_terms, c.auto_threshold, c.created_at,
-            COUNT(DISTINCT cr.id) AS ref_count,
-            COUNT(DISTINCT cm.meme_id) AS assoc_count
-        FROM concepts c
-        LEFT JOIN concept_references cr ON cr.concept_id = c.id
-        LEFT JOIN concept_media cm ON cm.concept_id = c.id AND cm.confirmed = 1
-        GROUP BY c.id
-        ORDER BY c.name
-        """
-    ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -179,19 +200,19 @@ def get_rejected_meme_ids(conn: sqlite3.Connection, concept_id: int) -> frozense
 
 def get_media_concepts(conn: sqlite3.Connection, meme_id: int) -> list[dict[str, Any]]:
     conn.row_factory = sqlite3.Row
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "concepts" not in tables:
+    try:
+        rows = conn.execute(
+            """
+            SELECT c.id, c.name, c.category, cm.confirmed
+            FROM concepts c
+            JOIN concept_media cm ON cm.concept_id = c.id
+            WHERE cm.meme_id = ?
+            ORDER BY c.name
+            """,
+            (meme_id,),
+        ).fetchall()
+    except sqlite3.OperationalError:
         return []
-    rows = conn.execute(
-        """
-        SELECT c.id, c.name, c.category, cm.confirmed
-        FROM concepts c
-        JOIN concept_media cm ON cm.concept_id = c.id
-        WHERE cm.meme_id = ?
-        ORDER BY c.name
-        """,
-        (meme_id,),
-    ).fetchall()
     return [dict(r) for r in rows]
 
 

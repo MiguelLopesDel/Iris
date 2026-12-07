@@ -254,8 +254,8 @@ def summarize_legacy_library(legacy: LegacyLibrary) -> LegacySummary:
 
 # Files that belong to a catalog database and move with it, renamed to the
 # account's database name: SQLite's write-ahead log (which may hold commits
-# not yet in the .db), the FAISS indexes and the embedding sidecars.
-_COMPANION_SUFFIX = re.compile(r"^(\.db-wal|\.db-shm|_image\.faiss|_desc\.faiss|\.[a-z0-9_]+\.vec)$")
+# not yet in the .db), the FAISS indexes and the embedding sidecars and their summaries.
+_COMPANION_SUFFIX = re.compile(r"^(\.db-wal|\.db-shm|_image\.faiss|_desc\.faiss|\.[a-z0-9_]+\.(?:vec|sq8))$")
 
 
 def _catalog_companions(db: Path) -> list[tuple[Path, str]]:

@@ -85,6 +85,7 @@ def seed_sandbox(root: Path) -> None:
     sys.path.insert(0, str(PROJECT_ROOT))
     from PIL import Image
 
+    from core import media_vectors
     from core.auth import hash_password
     from core.indexer_db import init_db
     from core.users_db import create_user
@@ -108,10 +109,11 @@ def seed_sandbox(root: Path) -> None:
         image_path = user.media_root / f"demo-{username}.jpg"
         Image.new("RGB", (640, 420), color=color).save(image_path, "JPEG")
         with sqlite3.connect(user.db_path) as conn:
-            conn.execute(
-                "INSERT INTO memes (arquivo, caminho, embedding, file_size) VALUES (?, ?, ?, ?)",
-                (image_path.name, str(image_path), _demo_embedding(color), image_path.stat().st_size),
+            cursor = conn.execute(
+                "INSERT INTO memes (arquivo, caminho, file_size) VALUES (?, ?, ?)",
+                (image_path.name, str(image_path), image_path.stat().st_size),
             )
+            media_vectors.store(conn, cursor.lastrowid, {"embedding": _demo_embedding(color)})
     print(f"Sandbox created at {root}")
     print(f"  admin / {admin_password}   (administrator)")
     print(f"  familia / {member_password} (regular user)")

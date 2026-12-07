@@ -24,6 +24,7 @@ from typing import Any
 
 from PIL import Image
 
+from core import media_vectors
 from core.auth import hash_password
 from core.indexer_db import init_db
 from core.users_db import create_user
@@ -87,9 +88,11 @@ def measure(items: int, rounds: int) -> dict:
                 rows.append((path.name, str(path.resolve()), b"\0" * 16))
             init_db(user.db_path).close()
             with sqlite3.connect(user.db_path) as connection:
-                connection.executemany(
-                    "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)", rows
-                )
+                for name, path, vector in rows:
+                    cursor = connection.execute(
+                        "INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (name, path)
+                    )
+                    media_vectors.store(connection, cursor.lastrowid, {"embedding": vector})
 
             from fastapi.testclient import TestClient
 

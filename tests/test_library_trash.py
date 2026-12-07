@@ -13,6 +13,7 @@ from core.concepts import create_concept_tables
 from core.faces import create_face_tables, create_person
 from core.indexer_db import init_db
 from core.library_trash import TrashItemNotFound, TrashRestoreConflict
+from tests.catalog import insert_media
 
 T0 = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
 
@@ -30,7 +31,7 @@ def library(tmp_path: Path) -> tuple[Path, dict[str, Path]]:
         path = media / name
         path.write_bytes(f"photo {n}".encode())
         files[name] = path
-        connection.execute(
+        insert_media(connection,
             "INSERT INTO memes (id, arquivo, caminho, embedding, content_hash, descricao_ia)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (n, name, str(path), bytes([n]) * 16, f"hash-{n}", f"descrição {n}"),
@@ -75,7 +76,7 @@ def test_trash_removes_everything_and_restore_brings_it_all_back(library) -> Non
     assert files["praia.jpg"].read_bytes() == b"photo 1"
     with sqlite3.connect(db) as connection:
         row = connection.execute(
-            "SELECT arquivo, embedding, descricao_ia FROM memes WHERE id = 1"
+            "SELECT arquivo, embedding, descricao_ia FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = 1"
         ).fetchone()
         assert row == ("praia.jpg", b"\x01" * 16, "descrição 1")  # same id, same bytes
         assert connection.execute("SELECT collection_id FROM media_collections").fetchall() == [(1,)]
@@ -150,3 +151,30 @@ def test_unknown_ids_are_ignored_on_trash_and_refused_on_restore(library) -> Non
     assert library_trash.move_to_trash(db, {99: None}, now=T0) == []
     with pytest.raises(TrashItemNotFound):
         library_trash.restore(db, [99])
+
+
+def test_an_item_trashed_before_the_vectors_moved_comes_back_with_them(library) -> None:
+    """Older trash entries hold the vectors inside the item's own row."""
+    import json
+
+    db, files = library
+    library_trash.move_to_trash(db, {2: files["bolo.jpg"]}, now=T0)
+    with sqlite3.connect(db) as connection:
+        captured = json.loads(connection.execute(
+            "SELECT snapshot FROM library_trash WHERE meme_id = 2"
+        ).fetchone()[0])
+        [vectors] = [entry["row"] for entry in captured if entry["table"] == "media_vectors"]
+        legacy = [entry for entry in captured if entry["table"] != "media_vectors"]
+        legacy[0]["row"].update(
+            {name: vectors[name] for name in ("embedding", "desc_embedding", "audio_embedding")}
+        )
+        connection.execute(
+            "UPDATE library_trash SET snapshot = ? WHERE meme_id = 2", (json.dumps(legacy),)
+        )
+
+    restored, skipped = library_trash.restore(db, [2])
+    assert restored == [(2, "hash-2")] and skipped == 0
+    with sqlite3.connect(db) as connection:
+        assert connection.execute(
+            "SELECT embedding, desc_embedding FROM media_vectors WHERE media_id = 2"
+        ).fetchone() == (b"\x02" * 16, None)

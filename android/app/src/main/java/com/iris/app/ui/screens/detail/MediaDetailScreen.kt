@@ -208,11 +208,13 @@ internal fun MediaDetailScreen(
     val backupSnapshot by produceState<DeviceBackupSnapshot?>(initialValue = null, backupLookup) {
         value = null
         val lookup = backupLookup ?: return@produceState
-        val jobs = runCatching {
-            withContext(Dispatchers.IO) { application.irisRepository.getUploadQueue(lookup.accountIdentity) }
-        }.getOrElse { emptyList() }
+        val job = runCatching {
+            withContext(Dispatchers.IO) {
+                application.irisRepository.getUploadJobForUri(lookup.accountIdentity, lookup.uri)
+            }
+        }.getOrNull()
         if (application.credentialsStore.accountIdentity.value == lookup.accountIdentity) {
-            value = DeviceBackupSnapshot(lookup, DeviceBackupState.of(lookup.uri, jobs))
+            value = DeviceBackupSnapshot(lookup, DeviceBackupState.of(lookup.uri, listOfNotNull(job)))
         }
     }
     val deviceBackup = visibleDeviceBackupState(

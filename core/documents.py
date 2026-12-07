@@ -222,7 +222,12 @@ def classify(
     owners = np.array([o if o is not None else "" for o in prompts.owners])
     is_doc = owners != ""
     # Cosine without a normalised copy of the catalogue: divide by row norms.
-    norms = np.linalg.norm(image_matrix, axis=1)
+    # The catalogue's vectors know theirs (from the sidecar), which spares a
+    # dense copy of the whole matrix just to measure it.
+    if hasattr(image_matrix, "norms"):
+        norms = image_matrix.norms()
+    else:
+        norms = np.linalg.norm(image_matrix, axis=1)
     norms[norms == 0] = 1.0
     scores = (image_matrix @ prompts.vectors.T) / norms[:, None]
     doc_scores = np.where(is_doc, scores, -np.inf)

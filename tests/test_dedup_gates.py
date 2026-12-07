@@ -15,6 +15,7 @@ from core.indexer import (
     _phash_score,
     _phash_to_u64,
 )
+from tests.catalog import insert_media, vectors_table
 
 
 def _emb(vec) -> bytes:
@@ -33,13 +34,14 @@ def _db_with(rows, deleted=None) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute(
         "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT, "
-        "perceptual_hash TEXT, embedding BLOB)"
+        "perceptual_hash TEXT)"
     )
+    vectors_table(conn)
     conn.execute(
         "CREATE TABLE deleted_media (id INTEGER PRIMARY KEY, content_hash TEXT, perceptual_hash TEXT)"
     )
     for mid, chash, phash, emb in rows:
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?,?,?,?)",
             (mid, chash, phash, emb),
         )

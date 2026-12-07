@@ -23,12 +23,15 @@ import pytest
 
 from core import ai_jobs
 from core.indexer_db import init_db
+from tests.catalog import set_vectors_where  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
 
 import iris_ai_worker  # noqa: E402
 import iris_sync  # noqa: E402
+
+from tests.catalog import insert_media  # noqa: E402
 
 MODEL = "sentence-transformers/clip-ViT-L-14"
 DIM = 768
@@ -81,6 +84,41 @@ def test_an_expired_lease_goes_back_to_the_queue(library):
     assert len(ai_jobs.claim(library, "pc-2", 3, now=later)) == 3
 
 
+def _memes_scans(conn, call):
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        result = call()
+    finally:
+        conn.set_trace_callback(None)
+    return result, [sql for sql in statements if "FROM memes m" in sql]
+
+
+def test_an_idle_queue_is_answered_without_reading_the_library(library):
+    leased = ai_jobs.claim(library, "pc-1", 3, now=1000)
+    assert len(leased) == 3
+    # Everything is leased to pc-1: pc-2 finds nothing, once by looking.
+    assert ai_jobs.claim(library, "pc-2", 3, now=1001) == []
+    again, scans = _memes_scans(library, lambda: ai_jobs.claim(library, "pc-2", 3, now=1002))
+    assert again == [] and scans == []
+    count = ai_jobs.pending_count(library)
+    assert _memes_scans(library, lambda: ai_jobs.pending_count(library)) == (count, [])
+
+    # A lease running out gives items back without any write.
+    later = 1000 + ai_jobs.LEASE_SECONDS + 1
+    assert len(ai_jobs.claim(library, "pc-2", 5, now=later)) == 3
+
+    # A new item is a change of the catalogue: it is found at once.
+    assert ai_jobs.claim(library, "pc-3", 3, now=later + 1) == []
+    library.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES ('IMG_0009.jpg', '/m', 2e9, ?)",
+        ("9" * 64,),
+    )
+    library.commit()
+    assert [job.filename for job in ai_jobs.claim(library, "pc-3", 3, now=later + 2)] == ["IMG_0009.jpg"]
+    assert ai_jobs.pending_count(library) == count + 1
+
+
 def test_a_file_that_keeps_failing_stops_being_offered(library):
     for _ in range(ai_jobs.MAX_ATTEMPTS):
         job = ai_jobs.claim(library, "pc-1", 1)[0]
@@ -98,7 +136,7 @@ def test_a_result_writes_only_the_ai_columns_and_the_faces(library):
                          _result(arquivo="renomeado.jpg", caminho="/etc/passwd"))
 
     row = library.execute(
-        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM memes WHERE id = ?",
+        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
         (job.media_id,),
     ).fetchone()
     assert tuple(row) == ("IMG_0002.jpg", "/media/IMG_0002.jpg", "CARTEIRA DE IDENTIDADE", DIM, DIM * 4, 640)
@@ -133,7 +171,7 @@ def test_a_result_that_does_not_fit_the_library_is_refused(library, payload, sta
         ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, payload)
 
     assert refused.value.status == status
-    assert library.execute("SELECT embedding FROM memes WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+    assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
 
 
 def test_only_the_device_holding_the_lease_may_answer(library):
@@ -154,22 +192,29 @@ def test_a_result_for_another_file_is_refused(library):
     assert refused.value.status == 409
 
 
-def test_rebuilt_indices_keep_one_row_per_item(library, tmp_path):
-    import faiss
+def test_rebuilt_indices_are_current_for_the_next_start(library, tmp_path):
+    import sqlite3
+
+    from core import vector_sidecar
 
     job = ai_jobs.claim(library, "pc-1", 1)[0]
     ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, _result())
 
     ai_jobs.rebuild_vector_indices(tmp_path / "library.db")
 
-    index = faiss.read_index(str(tmp_path / "library_image.faiss"))
-    assert index.ntotal == 3  # items still without AI keep their (zero) row
+    conn = sqlite3.connect(tmp_path / "library.db")
+    try:
+        # Current: mapped as it is, without a rebuild at the next start.
+        assert vector_sidecar.open_set(conn, tmp_path / "library.db") is not None
+    finally:
+        conn.close()
+    assert not list(tmp_path.glob("*.faiss"))
 
 
 def test_the_worker_reads_what_the_indexer_wrote(tmp_path):
     conn = init_db(tmp_path / "work.db")
     embedding = np.ones(DIM, np.float32).tobytes()
-    conn.execute(
+    insert_media(conn,
         "INSERT INTO memes (arquivo, model_name, embedding, texto_extraido, width) VALUES (?, ?, ?, ?, ?)",
         ("7.jpg", MODEL, embedding, "texto", 10),
     )
@@ -271,7 +316,7 @@ def test_a_worker_fills_the_library_and_the_search_indices(server, tmp_path, mon
 
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        filled = conn.execute("SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL").fetchone()[0]
+        filled = conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0]
         faces = conn.execute("SELECT COUNT(*) FROM faces WHERE person_id IS NOT NULL").fetchone()[0]
         hashes = {row[0] for row in conn.execute("SELECT content_hash FROM memes")}
     # The unreadable one is retried by later batches until it is given up on.
@@ -279,7 +324,8 @@ def test_a_worker_fills_the_library_and_the_search_indices(server, tmp_path, mon
     assert filled == 4
     assert faces == 4  # grouped into people at the end of each batch
     assert set(seen) <= hashes  # the worker got the library's own bytes
-    assert list(db.parent.glob("*_image.faiss"))
+    # The search index (the vector sidecar) follows the new vectors; no FAISS file.
+    assert list(db.parent.glob("*.embedding.vec")) and not list(db.parent.glob("*.faiss"))
     status, body = client.request("GET", "/api/ai-jobs/status")
     assert (status, body["pending"]) == (200, 0)
 
@@ -300,10 +346,8 @@ def test_a_web_page_cannot_act_as_a_worker_for_another_account(server):
 
 
 def _give_ai(conn: sqlite3.Connection, filename: str, description: str) -> None:
-    conn.execute(
-        "UPDATE memes SET embedding = ?, descricao_ia = ? WHERE arquivo = ?",
-        (np.ones(DIM, dtype=np.float32).tobytes(), description, filename),
-    )
+    conn.execute("UPDATE memes SET descricao_ia = ? WHERE arquivo = ?", (description, filename))
+    set_vectors_where(conn, "arquivo = ?", (filename,), embedding=np.ones(DIM, dtype=np.float32).tobytes())
     conn.commit()
 
 
@@ -398,3 +442,102 @@ def test_the_worker_asks_for_captions_and_says_it_wrote_them(monkeypatch, tmp_pa
     result = next(body for _m, path, body in requests if path.endswith("/result"))
     assert "captions=1" in claim
     assert result["captioned"] is True
+
+
+def _mixed_library(path: Path) -> sqlite3.Connection:
+    """Items in every state a claim tells apart, some sharing a date or without one."""
+    from core import ai_steps, media_vectors
+
+    conn = init_db(path)
+    mtimes = [1.7e9 + 5, 1.7e9 + 5, None, 1.7e9 + 1, 1.7e9 + 9, 1.7e9 + 3,
+              1.7e9 + 7, None, 1.7e9 + 2, 1.7e9 + 8, 1.7e9 + 4, 1.7e9 + 6]
+    for index, mtime in enumerate(mtimes):
+        name = f"IMG_{index:04}.jpg" if index != 7 else "SONG_0007.mp3"
+        caption = "Visual: a red bicycle" if index % 3 else ""
+        conn.execute(
+            "INSERT INTO memes (arquivo, caminho, file_mtime, descricao_ia) VALUES (?, ?, ?, ?)",
+            (name, f"/media/{name}", mtime, caption),
+        )
+    vector = np.ones(4, dtype=np.float32).tobytes()
+    for media_id in range(1, 9):  # 9-12 have no AI yet
+        media_vectors.store(conn, media_id, {"embedding": vector})
+    ai_steps.record(conn, 1, ai_steps.FACES, ai_steps.DONE)
+    ai_steps.record(conn, 2, ai_steps.FACES, ai_steps.DONE)
+    for _ in range(ai_steps.MAX_FAILURES):
+        ai_steps.record(conn, 4, ai_steps.FACES, ai_steps.FAILED, error="unreadable")
+    conn.commit()
+    ai_steps.request(conn, ai_steps.FACES, [3], priority=ai_steps.PRIORITY_ITEM)
+    ai_steps.request(conn, ai_steps.FACES, [6], priority=ai_steps.PRIORITY_LIBRARY)
+    ai_steps.request(conn, ai_steps.FULL, [5])
+    return conn
+
+
+def _changes(conn: sqlite3.Connection) -> None:
+    """What happens between claims: uploads, results, requests, removals."""
+    from core import ai_steps, media_vectors
+
+    conn.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        (1.8e9,),
+    )
+    media_vectors.store(conn, 9, {"embedding": np.ones(4, dtype=np.float32).tobytes()})
+    ai_steps.record(conn, 3, ai_steps.FACES, ai_steps.DONE)
+    ai_steps.clear(conn, 1, ai_steps.FACES)  # its faces were never really looked for
+    ai_steps.clear(conn, 5, ai_steps.FULL)
+    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog on a beach' WHERE id = 6")
+    conn.execute("UPDATE memes SET file_mtime = ? WHERE id = 2", (1.9e9,))
+    conn.execute("DELETE FROM memes WHERE id = 10")
+    conn.commit()
+
+
+def _claims(conn: sqlite3.Connection) -> list:
+    seen = []
+    for step, now in enumerate((1000, 2000)):
+        if step:
+            _changes(conn)
+        for device, kwargs in (
+            ("pc-1", {"limit": 3, "faces": True}),
+            ("pc-2", {"limit": 2, "captions": True}),
+            ("pc-3", {"limit": 4, "faces": True, "captions": True}),
+            ("pc-4", {"limit": 2, "only": "new"}),
+            ("pc-1", {"limit": 3, "faces": True, "ahead": True}),
+        ):
+            jobs = ai_jobs.claim(conn, device, now=now, **kwargs)
+            seen.append([(job.media_id, job.steps) for job in jobs])
+            seen.append([ai_jobs.pending_count(conn, captions=c, faces=f)
+                         for c in (False, True) for f in (False, True)])
+    return seen
+
+
+@pytest.mark.parametrize("block", [ai_jobs._BUILD_BLOCK, 2])
+def test_claims_from_the_kept_order_are_the_claims_of_a_full_pass(tmp_path, monkeypatch, block):
+    monkeypatch.setattr(ai_jobs, "_BUILD_BLOCK", block)  # 2: the order is built in many transactions
+    kept = _claims(_mixed_library(tmp_path / "kept.db"))
+    with monkeypatch.context() as patch:
+        patch.setattr(ai_jobs, "_follow_order", lambda conn: False)
+        full = _claims(_mixed_library(tmp_path / "full.db"))
+    assert kept == full
+    batches = kept[::2]  # claims and counts alternate
+    assert any(batches[0]) and any(step == ai_jobs.STEPS_FACES for batch in batches for _id, step in batch)
+
+
+def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
+    conn = _mixed_library(tmp_path / "library.db")
+    ai_jobs.claim(conn, "pc-1", 2, now=1000, faces=True)  # builds the order once
+    conn.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        (1.8e9,),
+    )
+    conn.commit()
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    jobs = ai_jobs.claim(conn, "pc-2", 2, now=1001, faces=True)
+    conn.set_trace_callback(None)
+
+    assert jobs[0].filename == "IMG_0100.jpg"
+    reads = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "INSERT INTO AI_QUEUE"))]
+    for statement in reads:
+        plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
+        # Never a pass over every item: the order, the changed item, or one item by id.
+        assert "SCAN m" not in plan and "SCAN memes" not in plan, (statement, plan)

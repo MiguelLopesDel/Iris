@@ -27,7 +27,6 @@ from core import (
 from core.api_models import (
     TrashOut,
 )
-from core.index_rebuild import rebuild_indexes_in_background
 from core.perf import trace
 from core.search_types import IndexRecord
 
@@ -45,7 +44,6 @@ class TrashRouteOperations:
     current_user: Any
     generate_thumbnail: Any
     get_backend: Any
-    invalidate_view_caches: Any
     library_trash_days: Any
     mark_removed_in_graph: Any
     maybe_auto_snapshot: Any
@@ -80,28 +78,23 @@ def _trash_items(ops: TrashRouteOperations, originals: dict[int, Path | None]) -
 
 
 def _catalog_changed(ops: TrashRouteOperations) -> None:
-    """Items left or came back: views refresh now, indexes in the background.
+    """Items left or came back: the backend applies exactly those, now.
 
-    Until the rebuild finishes the engine searches exactly, because its FAISS
-    indexes no longer match the catalogue's size; nothing is ever wrong, only
-    slower for a moment.
+    The person expects the gallery to show it on the next request, and it
+    costs the items moved, not the library: the catalogue says which items
+    changed and the vector sidecars are updated in place
+    (IrisEngine.catch_up). This used to drop the backend, so the next request
+    read the whole library again, and then rebuild it a second time.
     """
-    ops.invalidate_view_caches()
     user = ops.current_user()
     if user is not None:
-        registry = ops.backend_registry()
-        registry.invalidate(user.id)
-        rebuild_indexes_in_background(
-            db_path=user.db_path,
-            model_name=user.model_name,
-            on_finished=lambda: registry.refresh(user.id),
-        )
-    else:
-        rebuild_indexes_in_background(
-            db_path=_library_db_path(ops),
-            model_name=str(ops.active_config["model_name"]),
-            on_finished=lambda: ops.reload_backend(),
-        )
+        ops.backend_registry().catch_up(user.id)
+        return
+    engine = getattr(ops.get_backend(), "engine", None)
+    if engine is not None and getattr(engine, "_loaded_version", None) is not None:
+        engine.catch_up()
+        return
+    ops.reload_backend()
 
 
 @router.post("/api/trash", response_model=TrashOut)
@@ -139,7 +132,7 @@ async def trash_records(db_ids: str = Form(...), ops: TrashRouteOperations = _OP
             [records[i].content_hash for i in moved if records[i].content_hash],
         )
         if moved:
-            _catalog_changed(ops)
+            await run_in_threadpool(_catalog_changed, ops)
         return {"moved": len(moved), "failed": len(ids) - len(moved)}
 
 
@@ -213,7 +206,7 @@ async def restore_trashed(payload: RestoreTrashIn, ops: TrashRouteOperations = _
         skipped += lost
     if restored:
         await run_in_threadpool(_mark_restored_in_graph, ops, restored)
-        _catalog_changed(ops)
+        await run_in_threadpool(_catalog_changed, ops)
     return {
         "restored": [item_id for item_id, _ in restored],
         "conflicts": conflicts,

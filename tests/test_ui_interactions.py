@@ -20,6 +20,7 @@ from PIL import Image
 
 from core.backend import create_backend
 from core.search_engine import SearchOptions
+from tests.catalog import insert_media, vectors_table
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -42,7 +43,6 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
             id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE, caminho TEXT,
             relative_path TEXT, storage_path TEXT, library_id INTEGER,
             texto_extraido TEXT, descricao_ia TEXT, tags TEXT,
-            embedding BLOB, desc_embedding BLOB,
             content_hash TEXT, perceptual_hash TEXT,
             style TEXT, source_work TEXT, humor TEXT, context TEXT,
             visual_json TEXT, objects TEXT,
@@ -89,6 +89,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
         );
         """
     )
+    vectors_table(conn)
 
     media_dir.mkdir(parents=True, exist_ok=True)
 
@@ -118,7 +119,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
     for name, texto, desc, tags, emb, desc_emb, ch in records:
         file_path = media_dir / name
         file_path.touch()
-        conn.execute(
+        insert_media(conn,
             """INSERT INTO memes (arquivo, caminho, relative_path, storage_path, library_id,
                texto_extraido, descricao_ia, tags, embedding, desc_embedding, content_hash)
                VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
@@ -137,7 +138,7 @@ def _create_minimal_faiss(db_path: Path) -> None:
     import faiss
 
     conn = sqlite3.connect(str(db_path))
-    rows = conn.execute("SELECT embedding, desc_embedding FROM memes").fetchall()
+    rows = conn.execute("SELECT embedding, desc_embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id").fetchall()
     conn.close()
 
     img_vecs = [np.frombuffer(r[0], dtype=np.float32) for r in rows]

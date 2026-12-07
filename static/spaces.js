@@ -28,7 +28,7 @@ import {
   removeSpaceMember,
   restoreSpaceItem,
   saveSpaceItem,
-} from './api.js?v=61';
+} from './api.js?v=62';
 import { confirmModal, openModal, promptModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 

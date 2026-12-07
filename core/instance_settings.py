@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,7 @@ from pathlib import Path
 from core import fs_clone
 from core.fs_clone import DEFAULT_STRATEGY, STRATEGIES, StorageReport
 from core.space_catalog import DEFAULT_QUOTA_BYTES, DEFAULT_TRASH_DAYS, SpaceStorage
-from core.users_db import init_users_db, now_iso
+from core.users_db import ensure_users_schema, now_iso
 
 _MAX_TRASH_DAYS = 3650
 _MAX_KEEP = 1000
@@ -180,30 +181,80 @@ class Resolved:
     default: object
 
 
-def _connect(path: Path) -> sqlite3.Connection:
-    init_users_db(path)
+_ready_databases: set[tuple[str, int, int]] = set()
+_ready_lock = threading.Lock()
+_saved_generation = 0
+_readers = threading.local()
+
+
+def _db_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), stat.st_dev, stat.st_ino)
+
+
+def _ensure_schema(path: Path) -> None:
+    identity = _db_identity(path)
+    if identity is not None and identity in _ready_databases:
+        return
+    ensure_users_schema(path)
     connection = sqlite3.connect(path)
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS instance_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
-        )
-        """
-    )
-    return connection
+    try:
+        with connection:
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS instance_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+                )
+                """
+            )
+    finally:
+        connection.close()
+    identity = _db_identity(path)
+    if identity is not None:
+        with _ready_lock:
+            _ready_databases.add(identity)
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    _ensure_schema(path)
+    return sqlite3.connect(path)
+
+
+def _reader(path: Path) -> tuple[sqlite3.Connection, tuple[str, int, int]]:
+    _ensure_schema(path)
+    identity = _db_identity(path)
+    assert identity is not None
+    cache: dict[tuple[str, int, int], sqlite3.Connection] = getattr(_readers, "connections", None) or {}
+    _readers.connections = cache
+    connection = cache.get(identity)
+    if connection is None:
+        for key in [key for key in cache if key[0] == str(path)]:
+            cache.pop(key).close()
+        connection = sqlite3.connect(path)
+        cache[identity] = connection
+    return connection, identity
 
 
 def _saved(path: Path) -> dict[str, str]:
-    connection = _connect(path)
-    try:
-        return {str(k): str(v) for k, v in connection.execute(
-            "SELECT key, value FROM instance_settings"
-        )}
-    finally:
-        connection.close()
+    connection, identity = _reader(path)
+    data_version = int(connection.execute("PRAGMA data_version").fetchone()[0])
+    saved_cache: dict[tuple[str, int, int], tuple[int, int, dict[str, str]]] = (
+        getattr(_readers, "saved", None) or {}
+    )
+    _readers.saved = saved_cache
+    cached = saved_cache.get(identity)
+    if cached is not None and cached[0] == data_version and cached[1] == _saved_generation:
+        return cached[2]
+    rows = connection.execute("SELECT key, value FROM instance_settings").fetchall()
+    result = {str(k): str(v) for k, v in rows}
+    saved_cache[identity] = (data_version, _saved_generation, result)
+    return result
 
 
 def _env_value(setting: Setting) -> object | None:
@@ -244,6 +295,7 @@ def parse(key: str, raw: object) -> object:
 
 def save(path: Path, values: dict[str, object], actor_id: int) -> None:
     """Store already-validated values, all or nothing."""
+    global _saved_generation
     connection = _connect(path)
     try:
         with connection:
@@ -256,17 +308,20 @@ def save(path: Path, values: dict[str, object], actor_id: int) -> None:
                 """,
                 [(key, str(value), now_iso(), actor_id) for key, value in values.items()],
             )
+        _saved_generation += 1
     finally:
         connection.close()
 
 
 def reset(path: Path, key: str) -> None:
+    global _saved_generation
     if key not in SETTINGS:
         raise SettingError(f"configuração desconhecida: {key}")
     connection = _connect(path)
     try:
         with connection:
             connection.execute("DELETE FROM instance_settings WHERE key = ?", (key,))
+        _saved_generation += 1
     finally:
         connection.close()
 

@@ -20,6 +20,7 @@ from core import sync_db
 from core.favorites import ensure_table as ensure_favorites
 from core.indexer_db import init_db
 from core.smart_albums import SMART_ALBUMS, sources_of
+from tests.catalog import insert_media
 
 # name, phone folder (or None), computer path (or ""), newest first
 FILES = [
@@ -58,13 +59,14 @@ def _seed(root: Path) -> Path:
                 Image.new("RGB", (16, 16), (10, 20, 30)).save(path)
             else:
                 path.write_bytes(b"not-real-media")
-            media_id = conn.execute(
+            media_id = insert_media(
+                conn,
                 "INSERT INTO memes (arquivo, caminho, relative_path, source_path, texto_extraido,"
                 " descricao_ia, tags, file_mtime, embedding, desc_embedding)"
                 " VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?)",
                 (name, str(path), name, source_path, 1_780_000_000.0 - position,
                  embedding.tobytes(), embedding.tobytes()),
-            ).lastrowid
+            )
             if folder is not None:
                 source_id = f"external_primary:{abs(hash(folder))}:image"
                 conn.execute(

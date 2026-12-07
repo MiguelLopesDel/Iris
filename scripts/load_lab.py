@@ -46,6 +46,7 @@ def prepare(root: Path, *, users: int, records_per_user: int) -> int:
     sys.path.insert(0, str(PROJECT_ROOT))
     from PIL import Image
 
+    from core import media_vectors
     from core.auth import hash_password
     from core.indexer_db import init_db
     from core.users_db import create_user
@@ -67,9 +68,11 @@ def prepare(root: Path, *, users: int, records_per_user: int) -> int:
             for record in range(records_per_user)
         ]
         with sqlite3.connect(user.db_path) as conn:
-            conn.executemany(
-                "INSERT INTO memes (arquivo, caminho, embedding, file_size) VALUES (?, ?, ?, ?)", rows
-            )
+            for name, path, vector, size in rows:
+                cursor = conn.execute(
+                    "INSERT INTO memes (arquivo, caminho, file_size) VALUES (?, ?, ?)", (name, path, size)
+                )
+                media_vectors.store(conn, cursor.lastrowid, {"embedding": vector})
         credentials.append({"username": username, "password": password})
     output = accounts_path(root)
     output.write_text(json.dumps(credentials), encoding="utf-8")

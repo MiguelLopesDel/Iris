@@ -26,8 +26,7 @@ from tqdm import tqdm
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 from transformers import logging as transformers_logging
 
-from core import compute_device, fingerprint_index, import_review
-from core.deleted_registry import load_deleted_content_hashes
+from core import compute_device, fingerprint_index, import_review, media_vectors, vector_sidecar
 from core.embedding_models import (
     DEFAULT_MODEL,
     EmbeddingEncoder,
@@ -38,7 +37,6 @@ from core.embedding_models import (
 )
 from core.indexer_db import (
     ensure_unique_destination,
-    existing_hashes,
     find_or_create_collection,
     get_or_create_library,
     init_db,
@@ -351,13 +349,32 @@ def load_models(config: IndexerConfig) -> LoadedModels:
     )
 
 
-def already_processed(conn: sqlite3.Connection) -> set[str]:
+class _IndexedLookup:
+    """Whether a value is in one indexed column, asked of SQLite per value.
+
+    Importing one photo used to read every path and every content hash of the
+    library into sets first; each file now costs an index probe. Rows the
+    import itself writes or deletes on the same connection are seen at once.
+    """
+
+    def __init__(self, conn: sqlite3.Connection, sql: str) -> None:
+        self._conn = conn
+        self._sql = sql
+
+    def __contains__(self, value: object) -> bool:
+        if not value:
+            return False
+        try:
+            return self._conn.execute(self._sql, (value,)).fetchone() is not None
+        except sqlite3.OperationalError:  # an older catalogue without the table
+            return False
+
+
+def _processed_lookup(conn: sqlite3.Connection) -> _IndexedLookup:
+    """Which relative paths (or, on an old schema, file names) are already in the catalogue."""
     columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
     column = "relative_path" if "relative_path" in columns else "arquivo"
-    # Safety: column is derived from PRAGMA, but guard against future changes
-    if column not in {"relative_path", "arquivo", "caminho", "storage_path"}:
-        raise RuntimeError(f"Unexpected column: {column}")
-    return {row[0] for row in conn.execute(f"SELECT {column} FROM memes WHERE {column} IS NOT NULL")}
+    return _IndexedLookup(conn, f"SELECT 1 FROM memes WHERE {column} = ? LIMIT 1")  # noqa: S608
 
 
 _PHASH_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff"})
@@ -443,14 +460,16 @@ def _phash_score(distance: int) -> float:
 
 @dataclass
 class _DedupContext:
-    """In-memory snapshot of existing memes used to detect duplicates during import.
+    """What the import's duplicate gates compare a new file with.
 
-    Holds content_hash → meme_id, a uint64 perceptual-hash array, and a CLIP FAISS
-    index. Updated as new files are inserted so candidates also dedup against each
-    other within the same run.
+    Content hash -> item, perceptual hashes and the CLIP vectors. Normally
+    none of it is held: hashes are asked of SQLite indexes and the vectors are
+    scored on the mapped sidecar (``_MappedClip``). Without those, a snapshot of
+    the library is read into memory. Updated as new files are inserted so
+    candidates also dedup against each other within the same run.
     """
 
-    hash_to_meme: dict[str, int]
+    hash_to_meme: dict[str, int] | _HashToMeme
     phash_u64: np.ndarray
     phash_ids: np.ndarray
     deleted_phash_u64: np.ndarray
@@ -496,6 +515,11 @@ class _DedupContext:
     def nearest_clip(self, embedding: np.ndarray) -> tuple[int, float] | None:
         if self.clip_index is None:
             return None
+        if isinstance(self.clip_index, _MappedClip):
+            found = self.clip_index.nearest(embedding)
+            if found is not None and found[1] >= self.clip_threshold:
+                return found
+            return None
         query = np.asarray(embedding, dtype=np.float32).reshape(1, -1).copy()
         faiss.normalize_L2(query)
         scores, indices = self.clip_index.search(query, 1)
@@ -524,11 +548,119 @@ class _DedupContext:
             # the arrays are small by construction.
             self.phash_u64 = np.append(self.phash_u64, np.uint64(u))
             self.phash_ids = np.append(self.phash_ids, np.int64(meme_id))
-        if self.clip_index is not None and embedding is not None:
+        if isinstance(self.clip_index, _MappedClip) and embedding is not None:
+            self.clip_index.add(meme_id, embedding)
+        elif self.clip_index is not None and embedding is not None:
             query = np.asarray(embedding, dtype=np.float32).reshape(1, -1).copy()
             faiss.normalize_L2(query)
             self.clip_index.add(query)
             self.clip_ids.append(meme_id)
+
+
+class _HashToMeme:
+    """content hash -> the first item holding it, asked of SQLite per hash (indexed)."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def get(self, content_hash: str | None, default: int | None = None) -> int | None:
+        if not content_hash:
+            return default
+        row = self._conn.execute(
+            "SELECT id FROM memes WHERE content_hash = ? ORDER BY id LIMIT 1", (content_hash,)
+        ).fetchone()
+        return int(row[0]) if row else default
+
+    def setdefault(self, content_hash: str, meme_id: int) -> int | None:
+        # Rows the import writes are on the same connection: already found by get.
+        return self.get(content_hash, meme_id)
+
+
+class _MappedClip:
+    """Nearest stored image embedding, scored on the mapped vector sidecar.
+
+    The sidecar already holds every image vector with its norm, mapped from
+    disk and kept up to date in place; copying all of them into a FAISS index
+    for each import read and held the whole library to dedupe a few files.
+    Items added during the import are kept beside it.
+    """
+
+    _BLOCK = 65536
+
+    def __init__(self, vectors: np.ndarray, norms: np.ndarray, valid: np.ndarray, ids: np.ndarray):
+        self._vectors, self._norms, self._valid, self._ids = vectors, norms, valid, ids
+        self._added_ids: list[int] = []
+        self._added: list[np.ndarray] = []
+
+    @property
+    def width(self) -> int:
+        return int(self._vectors.shape[1])
+
+    def _unit(self, embedding: np.ndarray) -> np.ndarray | None:
+        query = np.asarray(embedding, dtype=np.float32).reshape(-1)
+        if query.shape[0] != self.width:
+            return None
+        norm = float(np.linalg.norm(query))
+        return query / norm if norm > 0 else None
+
+    def nearest(self, embedding: np.ndarray) -> tuple[int, float] | None:
+        query = self._unit(embedding)
+        if query is None:
+            return None
+        best_id, best = None, -np.inf
+        for start in range(0, len(self._ids), self._BLOCK):
+            stop = start + self._BLOCK
+            norms = self._norms[start:stop]
+            usable = self._valid[start:stop] & (norms > 0)
+            if not usable.any():
+                continue
+            scores = np.where(usable, (np.asarray(self._vectors[start:stop]) @ query) / np.where(usable, norms, 1), -np.inf)
+            j = int(scores.argmax())
+            if scores[j] > best:
+                best_id, best = int(self._ids[start + j]), float(scores[j])
+        if self._added:
+            scores = np.stack(self._added) @ query
+            j = int(scores.argmax())
+            if scores[j] > best:
+                best_id, best = self._added_ids[j], float(scores[j])
+        return (best_id, best) if best_id is not None else None
+
+    def add(self, meme_id: int, embedding: np.ndarray) -> None:
+        unit = self._unit(embedding)
+        if unit is not None:
+            self._added_ids.append(int(meme_id))
+            self._added.append(unit.astype(np.float32))
+
+
+def _mapped_clip(conn: sqlite3.Connection) -> _MappedClip | None:
+    """The image sidecar, brought up to date and mapped; None when there is none to use."""
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db_path = Path(row[2]) if row and row[2] else None
+        if db_path is None:
+            return None
+        vector_sidecar.refresh(db_path, conn)
+        mapped = vector_sidecar.open_set(conn, db_path)
+    except Exception:
+        return None
+    if mapped is None or "embedding" not in mapped.columns:
+        return None
+    column = mapped.columns["embedding"]
+    if not len(mapped) or not column.valid.any():
+        return None
+    return _MappedClip(column.vectors, column.norms, column.valid, mapped.ids)
+
+
+def _phash_index_ready(conn: sqlite3.Connection) -> bool:
+    """Whether the persistent fingerprint index already holds every stored perceptual hash."""
+    try:
+        stored = fingerprint_index.indexed_count(conn, kind=_PHASH_KIND)
+        present = conn.execute(
+            "SELECT COUNT(*) FROM memes WHERE COALESCE(perceptual_hash, '') != ''"
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return False
+    return stored >= int(present)
 
 
 def _add_clip_block(index, block: np.ndarray, filled: int) -> None:
@@ -538,23 +670,34 @@ def _add_clip_block(index, block: np.ndarray, filled: int) -> None:
     index.add(chunk)
 
 
-def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
+def _build_dedup_context(conn: sqlite3.Connection, *, include_clip: bool = True) -> _DedupContext:
     """Snapshot existing memes (hash → id, phash array, CLIP FAISS) for the dedup gates.
 
-    Note: loads all image embeddings into RAM (≈150MB for ~50k @ 768-d), mirroring
-    what the search backend already holds. Built once at the start of an import.
+    Built once at the start of an import. Pass ``include_clip=False`` when
+    embedding quarantine is disabled to skip reading ``media_vectors``.
     """
+    deleted_u64, deleted_ids = _deleted_phashes(conn)
+    row = conn.execute("PRAGMA database_list").fetchone()
+    has_db_file = bool(row and row[2])
+    mapped = _mapped_clip(conn) if include_clip else None
+    if has_db_file and _phash_index_ready(conn) and (not include_clip or mapped is not None):
+        # Nothing of the library is read here: exact hashes are asked of an
+        # index, perceptual ones of the persistent fingerprint index, and the
+        # CLIP gate scores the mapped sidecar (only when enabled).
+        return _DedupContext(
+            hash_to_meme=_HashToMeme(conn),
+            phash_u64=np.array([], dtype=np.uint64),
+            phash_ids=np.array([], dtype=np.int64),
+            index_conn=conn,
+            deleted_phash_u64=deleted_u64,
+            deleted_phash_ids=deleted_ids,
+            clip_index=mapped,
+            clip_ids=[],
+        )
     hash_to_meme: dict[str, int] = {}
     ph_u64: list[int] = []
     ph_ids: list[int] = []
     clip_ids: list[int] = []
-    # Embeddings go straight into the FAISS index in blocks. Collecting them in
-    # a list and stacking it made three copies live at once -- the buffers, the
-    # stacked matrix and the index's own storage -- so the peak was three times
-    # the data even though only the index survives the call. Peak is what
-    # decides whether an import survives, and at 768 dimensions this is the
-    # difference between running out of memory around 700k items on an 8 GB
-    # machine and around 2.1M.
     clip_index = None
     clip_block = np.empty((_CLIP_LOAD_BLOCK, 0), dtype=np.float32)
     clip_filled = 0
@@ -562,10 +705,14 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
     chash_col = "content_hash" if "content_hash" in cols else "NULL"
     phash_col = "perceptual_hash" if "perceptual_hash" in cols else "NULL"
-    emb_col = "embedding" if "embedding" in cols else "NULL"
-    for mid, chash, phash, embedding in conn.execute(
-        f"SELECT id, {chash_col}, {phash_col}, {emb_col} FROM memes"
-    ):
+    if include_clip:
+        query = (
+            f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM memes"  # noqa: S608
+            " LEFT JOIN media_vectors v ON v.media_id = memes.id"
+        )
+    else:
+        query = f"SELECT id, {chash_col}, {phash_col}, NULL FROM memes"  # noqa: S608
+    for mid, chash, phash, embedding in conn.execute(query):
         if chash:
             hash_to_meme.setdefault(chash, int(mid))
         u = _phash_to_u64(phash)
@@ -585,19 +732,6 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
                     _add_clip_block(clip_index, clip_block, clip_filled)
                     clip_filled = 0
 
-    del_u64: list[int] = []
-    del_ids: list[int] = []
-    try:
-        for did, dphash in conn.execute(
-            "SELECT id, perceptual_hash FROM deleted_media WHERE perceptual_hash IS NOT NULL"
-        ):
-            u = _phash_to_u64(dphash)
-            if u is not None:
-                del_u64.append(u)
-                del_ids.append(int(did))
-    except sqlite3.OperationalError:
-        pass
-
     if clip_index is not None and clip_filled:
         _add_clip_block(clip_index, clip_block, clip_filled)
     del clip_block
@@ -610,11 +744,28 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
         phash_u64=np.array([] if index_conn else ph_u64, dtype=np.uint64),
         phash_ids=np.array([] if index_conn else ph_ids, dtype=np.int64),
         index_conn=index_conn,
-        deleted_phash_u64=np.array(del_u64, dtype=np.uint64),
-        deleted_phash_ids=np.array(del_ids, dtype=np.int64),
+        deleted_phash_u64=deleted_u64,
+        deleted_phash_ids=deleted_ids,
         clip_index=clip_index,
         clip_ids=clip_ids,
     )
+
+
+def _deleted_phashes(conn: sqlite3.Connection) -> tuple[np.ndarray, np.ndarray]:
+    """Perceptual hashes of deleted items (the deleted registry), as arrays."""
+    del_u64: list[int] = []
+    del_ids: list[int] = []
+    try:
+        for did, dphash in conn.execute(
+            "SELECT id, perceptual_hash FROM deleted_media WHERE perceptual_hash IS NOT NULL"
+        ):
+            u = _phash_to_u64(dphash)
+            if u is not None:
+                del_u64.append(u)
+                del_ids.append(int(did))
+    except sqlite3.OperationalError:
+        pass
+    return np.array(del_u64, dtype=np.uint64), np.array(del_ids, dtype=np.int64)
 
 
 def _ensure_phash_index(
@@ -674,26 +825,35 @@ def process_images(
         raise ImportSourceUnavailable(str(config.media_dir))
 
     conn = init_db(config.db_path)
-    existing_models = {
+    named_models = [
         row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM memes "
-            "WHERE embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
+            "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''"
         )
-    }
+    ]
+    existing_models = {config.model_name} & set(named_models)
+    for model in named_models:
+        if model != config.model_name and conn.execute(
+            "SELECT 1 FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+            "WHERE memes.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
+            (model,),
+        ).fetchone():
+            existing_models.add(model)
     if existing_models and existing_models != {config.model_name}:
         conn.close()
         raise ValueError(
             "O catalogo ja usa outro modelo CLIP ("
             f"{', '.join(sorted(existing_models))}). Use o mesmo modelo ou reindexe."
         )
-    processed = already_processed(conn)
-    known_hashes = existing_hashes(conn)
-    _deleted_hashes = load_deleted_content_hashes(conn)
+    processed = _processed_lookup(conn)
+    known_hashes = _IndexedLookup(conn, "SELECT 1 FROM memes WHERE content_hash = ? LIMIT 1")
+    _deleted_hashes = _IndexedLookup(
+        conn, "SELECT 1 FROM deleted_media WHERE content_hash = ? LIMIT 1"
+    )
 
     # Dedup gates: disabled when importing into a named album (everything is wanted
     # there) or when forcing an explicit re-index of specific files.
     dedup = (
-        _build_dedup_context(conn)
+        _build_dedup_context(conn, include_clip=_EMBEDDING_QUARANTINE)
         if (dedup_enabled and config.collection_name is None and explicit_files is None)
         else None
     )
@@ -816,7 +976,6 @@ def process_images(
                                 conn.execute(
                                     "DELETE FROM memes WHERE content_hash = ?", (content_hash,)
                                 )
-                                known_hashes.discard(content_hash)
                             elif _collection_id is not None:
                                 # Importing into an album: register the existing meme, don't quarantine.
                                 row = conn.execute(
@@ -1200,11 +1359,11 @@ def process_images(
                             texto_extraido, descricao_ia, tags, content_hash,
                             ocr_normalized, visual_json, objects, style, source_work,
                             humor, context, error_message, model_name,
-                            embedding_dim, schema_version, embedding, desc_embedding,
-                            audio_fingerprint, audio_embedding, perceptual_hash, metadata_json,
+                            embedding_dim, schema_version,
+                            audio_fingerprint, perceptual_hash, metadata_json,
                             thumb_hash
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item["relative_path"],
@@ -1231,18 +1390,22 @@ def process_images(
                             config.model_name,
                             int(image_embedding.shape[0]),
                             SCHEMA_VERSION,
-                            image_embedding.tobytes(),
-                            desc_embedding.tobytes(),
                             item.get("audio_fingerprint"),
-                            item["audio_embedding"].tobytes() if item.get("audio_embedding") is not None else None,
                             item.get("perceptual_hash"),
                             item.get("metadata_json", ""),
                             item.get("thumb_hash", ""),
                         ),
                     )
-                    known_hashes.add(str(item["content_hash"]))
                     _imported += 1
                     _meme_id = int(cursor.lastrowid)
+                    media_vectors.store(conn, _meme_id, {
+                        "embedding": image_embedding.tobytes(),
+                        "desc_embedding": desc_embedding.tobytes(),
+                        "audio_embedding": (
+                            item["audio_embedding"].tobytes()
+                            if item.get("audio_embedding") is not None else None
+                        ),
+                    })
                     if _secondary_desc is not None and _taxonomy_vector is not None:
                         # The CLIP vectors the taxonomy was computed from, kept
                         # beside the SigLIP ones: while a library moves from CLIP
@@ -1270,6 +1433,10 @@ def process_images(
                         dedup.add(
                             int(cursor.lastrowid), str(item["content_hash"]),
                             item.get("perceptual_hash"), image_embedding,
+                        )
+                    elif item.get("perceptual_hash"):
+                        fingerprint_index.index_fingerprints(
+                            conn, [(_meme_id, item["perceptual_hash"])], kind=_PHASH_KIND
                         )
                 conn.commit()
 
@@ -1911,63 +2078,15 @@ def run_florence_task(
 
 
 def create_faiss_indices(db_path: Path, model_name: str | None = None) -> None:
-    print(f"Construindo indices FAISS para '{db_path}'")
-    if not db_path.exists():
-        print(f"Banco de dados {db_path} nao encontrado.")
-        return
+    """Refresh the search index after the vectors changed.
 
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute(
-        "SELECT id, arquivo, embedding, desc_embedding, model_name FROM memes ORDER BY id"
-    ).fetchall()
-    conn.close()
-
-    if not rows:
-        print("Banco vazio. Nenhum indice criado.")
-        return
-
-    image_embeddings = np.stack(
-        [np.frombuffer(row["embedding"], dtype=np.float32) for row in rows]
-    ).astype("float32")
-    dimension = int(image_embeddings.shape[1])
-    desc_embeddings = np.stack(
-        [
-            np.frombuffer(row["desc_embedding"], dtype=np.float32)
-            if row["desc_embedding"]
-            else np.zeros(dimension, dtype=np.float32)
-            for row in rows
-        ]
-    ).astype("float32")
-
-    prefix = db_path.with_suffix("")
-    image_path = prefix.with_name(f"{prefix.name}_image.faiss")
-    desc_path = prefix.with_name(f"{prefix.name}_desc.faiss")
-    manifest_path = prefix.with_name(f"{prefix.name}_manifest.json")
-
-    faiss.normalize_L2(image_embeddings)
-    image_index = faiss.IndexFlatIP(dimension)
-    image_index.add(image_embeddings)
-    faiss.write_index(image_index, str(image_path))
-
-    faiss.normalize_L2(desc_embeddings)
-    desc_index = faiss.IndexFlatIP(dimension)
-    desc_index.add(desc_embeddings)
-    faiss.write_index(desc_index, str(desc_path))
-
-    manifest = {
-        "schema_version": SCHEMA_VERSION,
-        "db": str(db_path),
-        "image_index": str(image_path),
-        "desc_index": str(desc_path),
-        "model_name": model_name or rows[0]["model_name"],
-        "embedding_dim": dimension,
-        "count": len(rows),
-        "ids": [row["id"] for row in rows],
-        "files": [row["arquivo"] for row in rows],
-    }
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"Indices criados: {image_path}, {desc_path}")
+    The name is kept for its many callers. Search reads the vector sidecars
+    (core/vector_sidecar), not FAISS files, so this brings the sidecars up to
+    date; *_image.faiss, *_desc.faiss and their manifest are no longer written.
+    ``model_name`` is unused and kept for compatibility.
+    """
+    print(f"Atualizando o indice de busca de '{db_path}'")
+    vector_sidecar.refresh(Path(db_path))
 
 
 def run_index_pipeline(config: IndexerConfig) -> None:

@@ -35,9 +35,10 @@ for username, color in (("alice", (220, 40, 40)), ("bob", (40, 40, 220))):
     Image.new("RGB", (32, 32), color).save(image)
     init_db(user.db_path).close()
     with sqlite3.connect(user.db_path) as conn:
+        conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (image.name, str(image)))
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
-            (image.name, str(image), b"\0" * 16),
+            "INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)",
+            (b"\0" * 16,),
         )
     users[username] = (user, image)
 

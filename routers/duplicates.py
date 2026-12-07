@@ -32,6 +32,7 @@ class DuplicatesRouteOperations:
 
     get_backend: Callable[[], Any]
     thumbnail_url_from_path: Callable[..., str]
+    thumbnail_url_for_item: Callable[[int, str, str], str] | None = None
 
 
 def _ops(request: Request) -> DuplicatesRouteOperations:
@@ -59,47 +60,70 @@ async def get_duplicates(
     ops: DuplicatesRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
-    with trace("api.duplicates"):
-        groups = backend.find_duplicate_groups(threshold, max_neighbors)
-        groups = [group for group in groups if len(group.items) >= min_group_size]
-        similar = await run_in_threadpool(_similar_pairs, backend, threshold, max_neighbors)
-        return {
-            "threshold": threshold,
-            "max_neighbors": max_neighbors,
-            "min_group_size": min_group_size,
-            "total_groups": len(groups),
-            "total_similar_pairs": len(similar),
-            "similar_pairs": [
-                {
-                    "left_index": pair.left_index,
-                    "right_index": pair.right_index,
-                    "left_arquivo": pair.left_arquivo,
-                    "right_arquivo": pair.right_arquivo,
-                    "score": pair.score,
-                }
-                for pair in similar
-            ],
-            "groups": [
-                {
-                    "group_id": g.group_id,
-                    "kind": g.kind,
-                    "score": g.score,
-                    "items": [
-                        {
-                            "index": it.index,
-                            "arquivo": it.arquivo,
-                            "resolved_path": it.resolved_path,
-                            "score_to_anchor": it.score_to_anchor,
-                            "thumbnail_url": ops.thumbnail_url_from_path(it.resolved_path),
-                            "file_mtime": (
-                                os.path.getmtime(it.resolved_path)
-                                if it.resolved_path and os.path.exists(it.resolved_path)
-                                else 0
-                            ),
-                        }
-                        for it in g.items
-                    ],
-                }
-                for g in groups
-            ],
-        }
+
+    def _build() -> dict[str, Any]:
+        with trace("api.duplicates"):
+            # Off the event loop: grouping, similarity, thumbnail keys and
+            # mtime lookups must never stall concurrent requests.
+            groups = backend.find_duplicate_groups(threshold, max_neighbors)
+            groups = [group for group in groups if len(group.items) >= min_group_size]
+            similar = _similar_pairs(backend, threshold, max_neighbors)
+            records = backend.get_all_records()
+            columns = getattr(records, "columns", None)
+            mtimes = getattr(columns, "file_mtime", None) if columns is not None else None
+
+            def _item_mtime(index: int, path: str) -> float:
+                if mtimes is not None and 0 <= index < len(mtimes):
+                    value = mtimes[index]
+                    if value == value:  # not NaN
+                        return float(value)
+                if path:
+                    try:
+                        return os.path.getmtime(path)
+                    except OSError:
+                        return 0
+                return 0
+
+            def _thumb_url(index: int, path: str, arquivo: str) -> str:
+                if ops.thumbnail_url_for_item is not None:
+                    return ops.thumbnail_url_for_item(index, path, arquivo)
+                return ops.thumbnail_url_from_path(path)
+
+            return {
+                "threshold": threshold,
+                "max_neighbors": max_neighbors,
+                "min_group_size": min_group_size,
+                "total_groups": len(groups),
+                "total_similar_pairs": len(similar),
+                "similar_pairs": [
+                    {
+                        "left_index": pair.left_index,
+                        "right_index": pair.right_index,
+                        "left_arquivo": pair.left_arquivo,
+                        "right_arquivo": pair.right_arquivo,
+                        "score": pair.score,
+                    }
+                    for pair in similar
+                ],
+                "groups": [
+                    {
+                        "group_id": g.group_id,
+                        "kind": g.kind,
+                        "score": g.score,
+                        "items": [
+                            {
+                                "index": it.index,
+                                "arquivo": it.arquivo,
+                                "resolved_path": it.resolved_path,
+                                "score_to_anchor": it.score_to_anchor,
+                                "thumbnail_url": _thumb_url(it.index, it.resolved_path, it.arquivo),
+                                "file_mtime": _item_mtime(it.index, it.resolved_path),
+                            }
+                            for it in g.items
+                        ],
+                    }
+                    for g in groups
+                ],
+            }
+
+    return await run_in_threadpool(_build)

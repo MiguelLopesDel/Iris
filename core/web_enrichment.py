@@ -90,6 +90,10 @@ def create_web_enrichment_tables(conn: sqlite3.Connection) -> None:
         "ON web_enrichment_suggestions(status)"
     )
     conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_web_enrichment_suggestions_meme "
+        "ON web_enrichment_suggestions(meme_id)"
+    )
+    conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_web_enrichment_sources_suggestion "
         "ON web_enrichment_sources(suggestion_id)"
     )

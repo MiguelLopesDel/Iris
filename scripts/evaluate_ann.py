@@ -70,7 +70,10 @@ def load_embeddings(db_path: Path, limit: int | None) -> tuple[np.ndarray, list[
     learn.
     """
     conn = sqlite3.connect(db_path)
-    sql = "SELECT id, embedding FROM memes WHERE embedding IS NOT NULL ORDER BY id"
+    sql = (
+        "SELECT media_id, embedding FROM media_vectors"
+        " WHERE embedding IS NOT NULL ORDER BY media_id"
+    )
     if limit:
         sql += f" LIMIT {int(limit)}"
     ids: list[int] = []

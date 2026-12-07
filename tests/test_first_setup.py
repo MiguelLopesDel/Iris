@@ -396,6 +396,7 @@ wal.execute("PRAGMA wal_autocheckpoint=0")
 wal.execute("UPDATE memes SET tags = 'only in the WAL' WHERE storage_path = 'foto.jpg'")
 wal.commit()
 (data / "iris_v1.desc_embedding.vec").write_bytes(b"vectors")
+(data / "iris_v1.desc_embedding.sq8").write_bytes(b"summary")
 
 def opened_files(db, media_root):
     # What the gallery would serve for each item, through the real engine.
@@ -433,6 +434,7 @@ user_root = (data / "users" / str(done.json()["user"]["id"])).resolve()
 db, user_media = user_root / "iris.db", user_root / "media"
 assert not library.exists() and not (data / "iris_v1.db").exists()
 assert (user_root / "iris.desc_embedding.vec").read_bytes() == b"vectors"
+assert (user_root / "iris.desc_embedding.sq8").read_bytes() == b"summary"
 assert roots(db) == [str(user_media / "library" / "default")]
 with sqlite3.connect(db) as c:
     assert c.execute("SELECT tags FROM memes WHERE storage_path = 'foto.jpg'").fetchone()[0] == "only in the WAL"

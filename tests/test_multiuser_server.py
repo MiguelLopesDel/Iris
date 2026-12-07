@@ -22,10 +22,12 @@ bob = create_user(data / "users.db", data, username="bob", password_hash=hash_pa
 init_db(alice.db_path).close()
 init_db(bob.db_path).close()
 with sqlite3.connect(alice.db_path) as conn:
-    conn.execute("INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)", ("somente-alice.jpg", str(alice.media_root / "somente-alice.jpg"), b"\\0" * 16))
+    conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", ("somente-alice.jpg", str(alice.media_root / "somente-alice.jpg")))
+    conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\\0" * 16,))
 secret = bob.media_root / "segredo.jpg"
 with sqlite3.connect(bob.db_path) as conn:
-    conn.execute("INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)", ("segredo.jpg", str(secret), b"\0" * 16))
+    conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", ("segredo.jpg", str(secret)))
+    conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\0" * 16,))
 
 import server
 with TestClient(server.app) as client:

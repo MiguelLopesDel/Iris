@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import ai_jobs, ai_steps, instance_settings, model_migration
+from core import ai_jobs, ai_steps, catalog_changes, instance_settings, model_migration
 from core.users_db import (
     get_device,
     list_users,
@@ -43,10 +43,15 @@ def _library_counts(user) -> dict:
     except sqlite3.OperationalError:
         return {"items": 0, "without_ai": 0, "migrated": 0}
     try:
-        items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
-        without = conn.execute(
-            "SELECT COUNT(*) FROM memes WHERE embedding IS NULL OR length(embedding) = 0"
-        ).fetchone()[0]
+        counted = catalog_changes.item_counts(conn)
+        if counted is not None:
+            items, without = counted[0], counted[0] - counted[1]
+        else:  # a catalogue not opened since the counters came
+            items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+            without = conn.execute(
+                "SELECT COUNT(*) FROM memes m WHERE NOT EXISTS (SELECT 1 FROM media_vectors v"
+                " WHERE v.media_id = m.id AND length(v.embedding) > 0)"
+            ).fetchone()[0]
         migrated = 0
         if target:
             try:

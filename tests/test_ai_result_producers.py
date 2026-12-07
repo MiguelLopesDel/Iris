@@ -63,7 +63,7 @@ def test_each_result_records_who_produced_it(library):
 
 def test_the_instance_processing_an_item_again_makes_it_the_instances(library):
     item = _store(library, "member-pc", ai_jobs.PRODUCER_MEMBER)
-    library.execute("UPDATE memes SET embedding = NULL WHERE id = ?", (item,))
+    library.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = ?", (item,))
     library.commit()
 
     _store(library, "admin-pc", ai_jobs.PRODUCER_INSTANCE)
@@ -85,6 +85,20 @@ def test_erasing_a_librarys_ai_data_forgets_who_produced_it(library):
     assert library.execute("SELECT COUNT(*) FROM ai_producers").fetchone()[0] == 0
 
 
+def test_erasing_a_librarys_ai_data_keeps_its_audio_vectors(library):
+    """The CLAP vector comes from indexing audio, not from the AI workers."""
+    item = _store(library, "member-pc", ai_jobs.PRODUCER_MEMBER)
+    library.execute("UPDATE media_vectors SET audio_embedding = ? WHERE media_id = ?", (b"\1" * 8, item))
+    library.commit()
+
+    ai_jobs.forget(library)
+
+    row = library.execute(
+        "SELECT embedding, desc_embedding, audio_embedding FROM media_vectors WHERE media_id = ?", (item,)
+    ).fetchone()
+    assert tuple(row) == (None, None, b"\1" * 8)
+
+
 # ── Erasing what one worker wrote ───────────────────────────────────────────
 
 def test_erasing_one_workers_results_leaves_the_others(library):
@@ -93,11 +107,11 @@ def test_erasing_one_workers_results_leaves_the_others(library):
 
     assert ai_jobs.forget_device(library, "member-pc") == 1
 
-    row = library.execute("SELECT embedding, descricao_ia FROM memes WHERE id = ?", (gone,)).fetchone()
+    row = library.execute("SELECT embedding, descricao_ia FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (gone,)).fetchone()
     assert tuple(row) == (None, "")
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (gone,)).fetchone()[0] == 0
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (kept,)).fetchone()[0] == 1
-    assert library.execute("SELECT embedding IS NOT NULL FROM memes WHERE id = ?", (kept,)).fetchone()[0] == 1
+    assert library.execute("SELECT embedding IS NOT NULL FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (kept,)).fetchone()[0] == 1
     # Back in the queue, to be processed again.
     assert gone in {job.media_id for job in ai_jobs.claim(library, "admin-pc", 10)}
     assert ai_jobs.forget_device(library, "member-pc") == 0
@@ -309,5 +323,5 @@ def test_a_members_own_results_stay_out_of_shared_spaces_and_can_be_erased(insta
     status, body = ana.request("POST", f"/api/admin/ai/workers/{bia.config.device_id}/forget")
     assert (status, body["cleared"]) == (200, 2)
     with sqlite3.connect(bia_db) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM memes WHERE embedding IS NOT NULL").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM ai_producers").fetchone()[0] == 0

@@ -22,6 +22,7 @@ from core.library_trash import move_to_trash
 from core.shared_spaces import add_member, create_space
 from core.space_catalog import add_item, space_root
 from core.users_db import create_user
+from tests.catalog import insert_media, insert_media_many
 
 PASSWORD = "synthetic backup password"
 T0 = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
@@ -36,7 +37,7 @@ def _image(path: Path, colour: tuple[int, int, int]) -> Path:
 def _catalogue(db_path: Path, *images: Path) -> None:
     init_db(db_path).close()
     with sqlite3.connect(db_path) as connection:
-        connection.executemany(
+        insert_media_many(connection,
             "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             [(image.name, str(image), b"\0" * 16) for image in images],
         )
@@ -65,6 +66,7 @@ def instance(tmp_path: Path) -> dict[str, Path]:
     (data / "users" / "1" / "thumbnails" / "t.jpg").write_bytes(b"thumb")
     (data / "users" / "1" / "iris_image.faiss").write_bytes(b"index")
     (data / "users" / "1" / "iris.embedding.vec").write_bytes(b"vectors")
+    (data / "users" / "1" / "iris.embedding.sq8").write_bytes(b"summary")
     (data / "users" / "1" / "sync_uploads").mkdir()
     (data / "users" / "1" / "sync_uploads" / "x.part").write_bytes(b"half")
     return {"data": data, "media": media, "space_id": Path(str(space.id))}
@@ -152,7 +154,7 @@ def test_snapshot_holds_the_recovery_unit_and_nothing_rebuildable(
     ):
         assert expected in paths, expected
     assert any(p.startswith(f"data/spaces/{space}/media/") for p in paths)
-    for rebuildable in ("thumbnails", ".faiss", ".vec", ".part", "-wal", "-shm"):
+    for rebuildable in ("thumbnails", ".faiss", ".vec", ".sq8", ".part", "-wal", "-shm"):
         assert not any(rebuildable in p for p in paths), rebuildable
     assert summary.warnings == []
     assert instance_backup.verify(summary.snapshot) == []
@@ -387,7 +389,7 @@ def test_accepted_absences_are_reported_and_new_ones_fail_again(
 
     # A new absence is a new decision.
     with sqlite3.connect(instance["data"] / "users" / "1" / "iris.db") as connection:
-        connection.execute("INSERT INTO memes (arquivo, caminho, embedding) VALUES ('new.jpg', ?, ?)",
+        insert_media(connection, "INSERT INTO memes (arquivo, caminho, embedding) VALUES ('new.jpg', ?, ?)",
                            (str(gone.with_name("new.jpg")), b"\0" * 16))
     with pytest.raises(BackupError, match=r"new\.jpg"):
         instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=2))
@@ -430,7 +432,7 @@ def test_relinked_library_path_takes_precedence_over_stale_legacy_path(
             "INSERT INTO media_libraries (name, root_path) VALUES (?, ?)",
             ("default", str(library)),
         ).lastrowid
-        connection.execute(
+        insert_media(connection,
             "INSERT INTO memes (arquivo, caminho, library_id, storage_path, embedding) "
             "VALUES (?, ?, ?, ?, ?)",
             (photo.name, "/old/not/there/relinked.jpg", library_id, photo.name, b"\0" * 16),
@@ -553,7 +555,7 @@ def _arrive(data: Path, name: str) -> Path:
     """A phone's upload lands in alice's library and is catalogued."""
     photo = _image(data / "users" / "1" / "media" / name, (90, 90, 90))
     with sqlite3.connect(data / "users" / "1" / "iris.db") as connection:
-        connection.execute(
+        insert_media(connection,
             "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             (photo.name, str(photo), b"\0" * 16),
         )

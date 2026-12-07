@@ -14,6 +14,7 @@ import numpy as np
 
 from core import backup
 from core.indexer_db import init_db, now_iso
+from tests.catalog import insert_media
 
 
 def _make_db(path, rows):
@@ -21,7 +22,7 @@ def _make_db(path, rows):
     conn = init_db(path)
     for arquivo, storage_path, chash, size in rows:
         emb = np.zeros(4, dtype=np.float32).tobytes()
-        conn.execute(
+        insert_media(conn,
             "INSERT INTO memes (arquivo, storage_path, content_hash, file_size, "
             "embedding, desc_embedding, embedding_dim, schema_version, model_name, imported_at) "
             "VALUES (?, ?, ?, ?, ?, ?, 4, 4, 'clip', ?)",

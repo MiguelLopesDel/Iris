@@ -17,6 +17,7 @@ import pytest
 from PIL import Image
 
 from core.indexer_db import init_db
+from tests.catalog import insert_media
 
 
 def _call(app, method: str, path: str, **kw) -> httpx.Response:
@@ -38,7 +39,7 @@ def _seed(root: Path) -> Path:
     try:
         for name in ("a.png", "b.png", "c.png", "fora.png"):
             Image.new("RGB", (16, 16), (10, 20, 30)).save(media / name)
-            conn.execute(
+            insert_media(conn,
                 "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
                 " file_mtime, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', 1, ?, ?)",
                 (name, str(media / name), name, embedding.tobytes(), embedding.tobytes()),

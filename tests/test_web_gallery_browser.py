@@ -68,8 +68,8 @@ def server(tmp_path: Path, request):
             f"    for i in range({items}):\n"
             "        name = f'IMG_{i:04}.jpg'\n"
             "        Image.new('RGB', (8, 8), (i * 8 % 256, 80, 160)).save(ana.media_root / name)\n"
-            "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, embedding)'\n"
-            "                     ' VALUES (?, ?, ?, NULL)',"
+            "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime)'\n"
+            "                     ' VALUES (?, ?, ?)',"
             f" (name, str(ana.media_root / name), 1.7e9 + i * {spacing}))\n"
         )],
         cwd=tmp_path, env=env, check=True, timeout=60,
@@ -386,6 +386,8 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         page.evaluate("window.location.hash = 'system'")
         nav = page.locator(".settings-nav")
         sync_api.expect(nav.get_by_role("link", name="Processamento por IA")).to_be_visible()
+        # The stored settings arrive after the page; a choice made before them is overwritten.
+        sync_api.expect(page.locator("#instance-storage-report")).not_to_be_empty()
 
         # Administrator: the cards set the mode; saving keeps it.
         nav.get_by_role("link", name="Processamento por IA").click()
@@ -558,4 +560,61 @@ def test_an_update_shows_on_every_tab_and_the_page_reloads_into_the_new_version(
         sync_api.expect(page.locator(".toast")).to_contain_text("Iris atualizado para 9.0.0", timeout=15000)
         sync_api.expect(page.locator("#update-progress-bar")).to_have_count(0)
         assert phase["applies"] == 1
+        browser.close()
+
+
+def _found(indices: list[int]) -> str:
+    results = [
+        {"index": i, "id": i, "arquivo": f"IMG_{i:04}.jpg", "thumbnail_url": "", "media_type": "image",
+         "score": 0.9}
+        for i in indices
+    ]
+    return json.dumps({"source_index": 1, "total": len(results), "results": results})
+
+
+def _start_similar(page, index: int) -> None:
+    # Started, not awaited: an answer held back would keep evaluate waiting.
+    page.evaluate(f"() => {{ import('/static/gallery.js?v=63').then((m) => m.runGallerySimilar({index})); }}")
+
+
+def test_similar_items_come_quickly_and_the_exact_answer_only_moves_what_is_below_the_screen(server) -> None:
+    base, _media = server
+    first = list(range(100, 160))
+    exact = [500, *reversed(first)]
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+        held: list = []
+
+        def answer(route) -> None:
+            url = route.request.url
+            if "/similar/7" in url and "stage=first" not in url:
+                held.append(route)  # the first search's exact answer comes last
+            elif "stage=first" in url:
+                route.fulfill(content_type="application/json", body=_found(first if "/similar/1" in url else [7, 8]))
+            else:
+                route.fulfill(content_type="application/json", body=_found(exact))
+
+        page.route("**/api/search/similar/**", answer)
+        _start_similar(page, 1)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 61")
+        shown = page.evaluate("""() => [...document.querySelectorAll('#gallery-grid .media-card')]
+            .map((card) => [Number(card.dataset.index), card.getBoundingClientRect().top < window.innerHeight])""")
+        in_view = [index for index, visible in shown if visible]
+        assert 0 < len(in_view) < len(first)
+        # What was in view stays in place, in the order first shown...
+        assert [index for index, _ in shown][: len(in_view)] == first[: len(in_view)]
+        # ...and below it the exact order, without repeating anything.
+        below = [index for index, _ in shown][len(in_view):]
+        assert below == [i for i in exact if i not in in_view]
+
+        # An exact answer that arrives after another search started is dropped.
+        _start_similar(page, 7)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 2")
+        _start_similar(page, 1)
+        page.wait_for_function("document.querySelectorAll('#gallery-grid .media-card').length === 61")
+        held[0].fulfill(content_type="application/json", body=_found([900]))
+        page.wait_for_timeout(300)
+        assert page.locator('#gallery-grid .media-card[data-index="900"]').count() == 0
         browser.close()

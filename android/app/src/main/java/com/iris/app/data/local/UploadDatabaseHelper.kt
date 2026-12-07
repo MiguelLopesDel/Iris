@@ -172,6 +172,11 @@ class UploadDatabaseHelper(
             // Hashes of the phone's media taken only to recognize copies Iris already holds.
             createRecognizedMediaTable(db)
         }
+        if (oldVersion < 14) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_upload_jobs_account_upload_id ON upload_jobs(account_key, upload_id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_upload_jobs_account_sha256 ON upload_jobs(account_key, sha256 COLLATE NOCASE, id)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recognized_media_account_sha256 ON recognized_media(account_key, sha256 COLLATE NOCASE)")
+        }
     }
 
     private fun storeLegacyFailuresAsCodes(db: SQLiteDatabase) {
@@ -185,6 +190,37 @@ class UploadDatabaseHelper(
             db.update("upload_jobs", ContentValues().apply { put("error_message", code) }, "id = ?", arrayOf(id.toString()))
         }
     }
+
+    /** Indexed single-row lookup for one device URI's upload job. */
+    suspend fun getJobByLocalUri(accountKey: String, localUri: String): LocalUploadJob? =
+        withContext(Dispatchers.IO) {
+            require(accountKey.isNotBlank()) { "An account key is required to inspect upload jobs" }
+            readableDatabase.rawQuery(
+                "$JOB_COLUMNS WHERE account_key = ? AND local_uri = ? LIMIT 1",
+                arrayOf(accountKey, localUri)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursorToJob(cursor) else null
+            }
+        }
+
+    /** Indexed lookup of a device URI matching [sha256] across upload_jobs and recognized_media. */
+    suspend fun findLocalUriBySha256(accountKey: String, sha256: String): String? =
+        withContext(Dispatchers.IO) {
+            require(accountKey.isNotBlank()) { "An account key is required to inspect upload jobs" }
+            val db = readableDatabase
+            db.rawQuery(
+                "SELECT local_uri FROM upload_jobs WHERE account_key = ? AND sha256 = ? COLLATE NOCASE ORDER BY id DESC LIMIT 1",
+                arrayOf(accountKey, sha256)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) return@withContext cursor.getString(0)
+            }
+            db.rawQuery(
+                "SELECT local_uri FROM recognized_media WHERE account_key = ? AND sha256 = ? COLLATE NOCASE LIMIT 1",
+                arrayOf(accountKey, sha256)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }
 
     /** What the queue knows about [localUri] for this account, or null when it is not queued. */
     suspend fun knownMedia(accountKey: String, localUri: String): com.iris.app.data.sync.KnownMedia? =
@@ -918,7 +954,7 @@ class UploadDatabaseHelper(
 
     companion object {
         const val DATABASE_NAME = "iris_sync.db"
-        const val DATABASE_VERSION = 13
+        const val DATABASE_VERSION = 14
         const val SYNC_RUN_HISTORY_LIMIT = 50
         private const val JOB_COLUMNS =
             "SELECT id, local_uri, filename, byte_size, sha256, captured_at, upload_id, next_byte_offset, chunk_size, state, error_message, updated_at, source_id, source_name, source_relative_path, source_volume, source_media_store_id, source_generation, source_media_kind, source_date_modified, previous_sha256, verified_at, source_size, hashed_original, hashed_with_location FROM upload_jobs"
@@ -959,6 +995,8 @@ class UploadDatabaseHelper(
             db.execSQL("CREATE UNIQUE INDEX idx_upload_jobs_account_uri ON upload_jobs(account_key, local_uri)")
             db.execSQL("CREATE INDEX idx_upload_jobs_account_id ON upload_jobs(account_key, id)")
             db.execSQL("CREATE INDEX idx_upload_jobs_account_state_id ON upload_jobs(account_key, state, id)")
+            db.execSQL("CREATE INDEX idx_upload_jobs_account_upload_id ON upload_jobs(account_key, upload_id)")
+            db.execSQL("CREATE INDEX idx_upload_jobs_account_sha256 ON upload_jobs(account_key, sha256 COLLATE NOCASE, id)")
         }
 
         private fun dropUploadJobIndexes(db: SQLiteDatabase) {
@@ -967,6 +1005,8 @@ class UploadDatabaseHelper(
             db.execSQL("DROP INDEX IF EXISTS idx_upload_jobs_account_uri")
             db.execSQL("DROP INDEX IF EXISTS idx_upload_jobs_account_id")
             db.execSQL("DROP INDEX IF EXISTS idx_upload_jobs_account_state_id")
+            db.execSQL("DROP INDEX IF EXISTS idx_upload_jobs_account_upload_id")
+            db.execSQL("DROP INDEX IF EXISTS idx_upload_jobs_account_sha256")
         }
 
         private fun createSyncRunsTable(db: SQLiteDatabase) {
@@ -1022,6 +1062,7 @@ class UploadDatabaseHelper(
                 )
                 """.trimIndent()
             )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recognized_media_account_sha256 ON recognized_media(account_key, sha256 COLLATE NOCASE)")
         }
 
         private fun addColumnIfMissing(db: SQLiteDatabase, table: String, column: String, type: String) {

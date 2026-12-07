@@ -175,7 +175,11 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_meme ON faces(meme_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id)")
+    # Person first, then media: counting a person's photos reads this index
+    # alone, without visiting face rows that each carry kilobytes of embedding
+    # and thumbnail. It serves every lookup by person the old one did.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person_media ON faces(person_id, meme_id)")
+    conn.execute("DROP INDEX IF EXISTS idx_faces_person")
     # A face the owner put on a person by hand: grouping never moves it, and
     # "regroup from scratch" keeps it.
     if "confirmed" not in {row[1] for row in conn.execute("PRAGMA table_info(faces)")}:
@@ -212,6 +216,40 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_person_media_meme ON person_media(meme_id)")
+    # The sum of a person's face embeddings, so grouping new faces does not
+    # reread every face of the library. NULL means "not known": the triggers
+    # below clear it whenever a face joins, leaves or changes, whoever writes
+    # (manual corrections, re-analysis, media deleted), and grouping recomputes
+    # only those. An empty blob is a person with no face.
+    if "embedding_sum" not in {row[1] for row in conn.execute("PRAGMA table_info(persons)")}:
+        conn.execute("ALTER TABLE persons ADD COLUMN embedding_sum BLOB")
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS faces_person_sum_insert AFTER INSERT ON faces
+        WHEN NEW.person_id IS NOT NULL
+        BEGIN
+            UPDATE persons SET embedding_sum = NULL WHERE id = NEW.person_id;
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS faces_person_sum_delete AFTER DELETE ON faces
+        WHEN OLD.person_id IS NOT NULL
+        BEGIN
+            UPDATE persons SET embedding_sum = NULL WHERE id = OLD.person_id;
+        END
+        """
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS faces_person_sum_update AFTER UPDATE OF person_id, embedding ON faces
+        WHEN OLD.person_id IS NOT NEW.person_id OR OLD.embedding IS NOT NEW.embedding
+        BEGIN
+            UPDATE persons SET embedding_sum = NULL WHERE id IN (OLD.person_id, NEW.person_id);
+        END
+        """
+    )
 
 
 def has_face_tables(conn: sqlite3.Connection) -> bool:
@@ -363,6 +401,10 @@ def cluster_faces(
     refusals, people marked on a media, and the people (and names) they hold.
     A face never goes to a person the owner said it is not.
     Nothing is grouped while the library's owner turned face grouping off.
+
+    Only the faces without a person are read: each person's average face comes
+    from ``persons.embedding_sum``, recomputed just for the people whose faces
+    changed since the last grouping.
     """
     if not faces_allowed(conn):
         return {"persons": 0, "assigned": 0}
@@ -371,59 +413,128 @@ def cluster_faces(
         conn.execute("UPDATE faces SET person_id = NULL WHERE confirmed = 0")
         _refresh_persons(conn)
         conn.commit()
+    # One write transaction from reading the sums to storing them, so a face
+    # changed meanwhile by another process cannot leave a stale sum behind.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     refused = _rejections(conn)
+    sums, stale = _person_sums(conn)
+    centroids = _Centroids(sums)
 
     rows = conn.execute(
-        "SELECT id, embedding, person_id, det_score, bbox FROM faces ORDER BY det_score DESC"
+        "SELECT id, det_score, bbox FROM faces WHERE person_id IS NULL ORDER BY det_score DESC"
     ).fetchall()
-
-    # Centróides incrementais: person_id -> [soma_vetorial, contagem]
-    centroids: dict[int, list[Any]] = {}
-    for r in rows:
-        pid = r["person_id"]
-        if pid is None:
-            continue
-        emb = np.frombuffer(r["embedding"], dtype=np.float32)
-        slot = centroids.setdefault(pid, [np.zeros(emb.shape, dtype=np.float32), 0])
-        slot[0] += emb
-        slot[1] += 1
+    # Faces stored before the size filter existed stay out of new people.
+    candidates = [int(r["id"]) for r in rows if is_significant(r["bbox"], float(r["det_score"]))]
 
     now = UtcTimestamp.now_iso_seconds()
     assignments: list[tuple[int, int]] = []
-    for r in rows:
-        if r["person_id"] is not None:
-            continue
-        # Faces stored before the size filter existed stay out of new people.
-        if not is_significant(r["bbox"], float(r["det_score"])):
-            continue
-        emb = np.frombuffer(r["embedding"], dtype=np.float32)
-        best_pid, best_sim = None, -1.0
-        for pid, (vsum, _count) in centroids.items():
-            cen = vsum / max(float(np.linalg.norm(vsum)), 1e-8)
-            if _is_refused(refused, pid, cen, int(r["id"]), emb):
-                continue
-            sim = float(np.dot(emb, cen))
-            if sim > best_sim:
-                best_pid, best_sim = pid, sim
-        if best_pid is not None and best_sim >= threshold:
-            pid = best_pid
-        else:
+    for face_id, emb in _face_embeddings(conn, candidates):
+        maybe_refused = [
+            refusal for refusal in refused
+            if refusal.face_id == face_id or _cosine(emb, refusal.embedding) >= SAME_FACE_COSINE
+        ]
+        pid = centroids.best(face_id, emb, threshold, maybe_refused)
+        if pid is None:
             cur = conn.execute(
                 "INSERT INTO persons (name, cover_face_id, created_at, updated_at) VALUES (NULL, ?, ?, ?)",
-                (r["id"], now, now),
+                (face_id, now, now),
             )
             pid = int(cur.lastrowid)
-            centroids[pid] = [np.zeros(emb.shape, dtype=np.float32), 0]
-        centroids[pid][0] += emb
-        centroids[pid][1] += 1
-        assignments.append((r["id"], pid))
+        sums[pid] = sums[pid] + emb if pid in sums else emb.copy()
+        centroids.put(pid, sums[pid])
+        assignments.append((face_id, pid))
 
     conn.executemany(
         "UPDATE faces SET person_id = ? WHERE id = ?", [(p, f) for f, p in assignments]
     )
-    _refresh_persons(conn)
+    touched = stale | {pid for _face, pid in assignments}
+    _refresh_persons(conn, touched)
+    # After the faces moved: the triggers have just cleared these sums.
+    conn.executemany(
+        "UPDATE persons SET embedding_sum = ? WHERE id = ?",
+        [(sums[pid].astype(np.float32).tobytes() if pid in sums else b"", pid) for pid in touched],
+    )
     conn.commit()
     return {"persons": _count_persons(conn), "assigned": len(assignments)}
+
+
+def _person_sums(conn: sqlite3.Connection) -> tuple[dict[int, np.ndarray], set[int]]:
+    """Each person's sum of face embeddings, and the people whose stored sum was out of date."""
+    stale = {int(row[0]) for row in conn.execute("SELECT id FROM persons WHERE embedding_sum IS NULL")}
+    sums: dict[int, np.ndarray] = {}
+    if stale:
+        for pid, blob in conn.execute(
+            "SELECT f.person_id, f.embedding FROM faces f JOIN persons p ON p.id = f.person_id"
+            " WHERE p.embedding_sum IS NULL"
+        ):
+            vec = np.frombuffer(blob, dtype=np.float32)
+            sums[pid] = sums[pid] + vec if pid in sums else vec.copy()
+    for pid, blob in conn.execute(
+        "SELECT id, embedding_sum FROM persons WHERE length(embedding_sum) > 0"
+    ):
+        sums[int(pid)] = np.frombuffer(blob, dtype=np.float32).copy()
+    return sums, stale
+
+
+def _face_embeddings(conn: sqlite3.Connection, face_ids: list[int]):
+    """Yield ``(face_id, embedding)`` in the order of ``face_ids``, reading a chunk at a time."""
+    for start in range(0, len(face_ids), 500):
+        chunk = face_ids[start:start + 500]
+        marks = ",".join("?" * len(chunk))
+        found = {
+            int(fid): np.frombuffer(blob, dtype=np.float32)
+            for fid, blob in conn.execute(f"SELECT id, embedding FROM faces WHERE id IN ({marks})", chunk)
+        }
+        for fid in chunk:
+            yield fid, found[fid]
+
+
+class _Centroids:
+    """The people's normalised average faces, as rows of one matrix that grows."""
+
+    def __init__(self, sums: dict[int, np.ndarray]):
+        self.ids: list[int] = []
+        self.row: dict[int, int] = {}
+        self.matrix: np.ndarray | None = None
+        for pid in sorted(sums):
+            self.put(pid, sums[pid])
+
+    def put(self, pid: int, vsum: np.ndarray) -> None:
+        cen = vsum / max(float(np.linalg.norm(vsum)), 1e-8)
+        if self.matrix is None:
+            self.matrix = np.empty((16, cen.shape[0]), dtype=np.float32)
+        idx = self.row.get(pid)
+        if idx is None:
+            idx = len(self.ids)
+            if idx == self.matrix.shape[0]:
+                grown = np.empty((idx * 2, self.matrix.shape[1]), dtype=np.float32)
+                grown[:idx] = self.matrix
+                self.matrix = grown
+            self.ids.append(pid)
+            self.row[pid] = idx
+        self.matrix[idx] = cen
+
+    def best(
+        self, face_id: int, emb: np.ndarray, threshold: float, refused: list[_Refusal]
+    ) -> int | None:
+        """The most similar person the face may join, if similar enough.
+
+        ``refused`` holds only the refusals about this face, usually none.
+        """
+        if not self.ids:
+            return None
+        sims = self.matrix[: len(self.ids)] @ emb
+        if not refused:
+            idx = int(np.argmax(sims))
+            return self.ids[idx] if sims[idx] >= threshold else None
+        for idx in np.argsort(-sims, kind="stable"):
+            if sims[idx] < threshold:
+                return None
+            pid = self.ids[int(idx)]
+            if not _is_refused(refused, pid, self.matrix[idx], face_id, emb):
+                return pid
+        return None
 
 
 @dataclass
@@ -468,12 +579,15 @@ def _is_refused(
     return False
 
 
-def _refresh_persons(conn: sqlite3.Connection) -> None:
+def _refresh_persons(conn: sqlite3.Connection, person_ids: set[int] | None = None) -> None:
     """Atualiza a capa (rosto de maior score) de cada pessoa e remove pessoas vazias.
 
     A person with no face but marked on some media by hand stays, without a cover face.
+    ``person_ids`` limits the work to those people; by default, everyone.
     """
-    for (pid,) in conn.execute("SELECT id FROM persons").fetchall():
+    if person_ids is None:
+        person_ids = [pid for (pid,) in conn.execute("SELECT id FROM persons").fetchall()]
+    for pid in person_ids:
         row = conn.execute(
             "SELECT id FROM faces WHERE person_id = ? ORDER BY confirmed DESC, det_score DESC LIMIT 1",
             (pid,),
@@ -505,29 +619,24 @@ def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[
     if not has_face_tables(conn):
         return []
     conn.row_factory = sqlite3.Row
-    having = "" if include_single else (
-        "HAVING COUNT(DISTINCT f.meme_id) >= 2 OR COALESCE(TRIM(p.name), '') != ''"
-    )
-    having = having.replace("COUNT(DISTINCT f.meme_id)", "COUNT(DISTINCT m.meme_id)")
-    # Media come from faces and from people marked by hand; a person marked
-    # only by hand has no cover face, so clients get one of their media instead.
+    # Counted per person through idx_faces_person_media: a union of every face
+    # with a person, grouped and counted distinct, read the whole face table.
     rows = conn.execute(
-        f"""
-        WITH m AS (
-            SELECT person_id, meme_id FROM faces WHERE person_id IS NOT NULL
-            UNION
-            SELECT person_id, meme_id FROM person_media
-        )
-        SELECT p.id, p.name, p.cover_face_id,
-               COUNT(DISTINCT m.meme_id) AS media_count,
-               (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
-               (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
-        FROM persons p
-        LEFT JOIN m ON m.person_id = p.id
-        GROUP BY p.id
-        {having}
-        ORDER BY media_count DESC, p.id
         """
+        SELECT * FROM (
+            SELECT p.id, p.name, p.cover_face_id,
+                   (SELECT COUNT(*) FROM (
+                        SELECT meme_id FROM faces WHERE person_id = p.id
+                        UNION SELECT meme_id FROM person_media WHERE person_id = p.id
+                   )) AS media_count,
+                   (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
+                   (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
+            FROM persons p
+        )
+        WHERE ? OR media_count >= 2 OR COALESCE(TRIM(name), '') != ''
+        ORDER BY media_count DESC, id
+        """,
+        (1 if include_single else 0,),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -561,7 +670,7 @@ def merge_persons(conn: sqlite3.Connection, source_id: int, target_id: int) -> N
     conn.execute("UPDATE face_rejections SET person_id = ? WHERE person_id = ?", (target_id, source_id))
     conn.execute("DELETE FROM persons WHERE id = ?", (source_id,))
     conn.execute("UPDATE persons SET updated_at = ? WHERE id = ?", (UtcTimestamp.now_iso_seconds(), target_id))
-    _refresh_persons(conn)
+    _refresh_persons(conn, {target_id})
     conn.commit()
 
 
@@ -618,7 +727,7 @@ def set_face_person(conn: sqlite3.Connection, face_id: int, person_id: int | Non
         conn.execute(
             "UPDATE persons SET updated_at = ? WHERE id = ?", (UtcTimestamp.now_iso_seconds(), person_id)
         )
-    _refresh_persons(conn)
+    _refresh_persons(conn, {pid for pid in (previous, person_id) if pid is not None})
     conn.commit()
 
 
@@ -667,7 +776,7 @@ def add_person_media(conn: sqlite3.Connection, person_id: int, meme_ids: list[in
             (person_id, meme_id, now),
         )
         added += cur.rowcount
-    _refresh_persons(conn)
+    _refresh_persons(conn, {person_id})
     conn.commit()
     return added
 
@@ -690,7 +799,7 @@ def remove_person_media(conn: sqlite3.Connection, person_id: int, meme_ids: list
         ).rowcount
         if faces or marked:
             changed += 1
-    _refresh_persons(conn)
+    _refresh_persons(conn, {person_id})
     conn.commit()
     return changed
 

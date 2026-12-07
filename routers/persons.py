@@ -50,19 +50,26 @@ def _face_backend(ops: PersonRouteOperations) -> Any:
 @router.get("/api/persons", response_model=PersonsOut)
 async def list_persons(include_single: bool = False, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
-    with trace("api.persons.list"):
-        enabled = _faces_enabled(ops)
-        if not backend.has_face_tables():
-            return {"persons": [], "faces_enabled": enabled}
-        everyone = backend.list_persons()
-        if include_single:
-            return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
-        shown = backend.list_persons(include_single=False)
-        return {
-            "persons": _with_covers(ops, backend, shown),
-            "hidden_single": len(everyone) - len(shown),
-            "faces_enabled": enabled,
-        }
+
+    def _build() -> dict[str, Any]:
+        with trace("api.persons.list"):
+            enabled = _faces_enabled(ops)
+            if not backend.has_face_tables():
+                return {"persons": [], "faces_enabled": enabled}
+            everyone = backend.list_persons(include_single=True)
+            if include_single:
+                return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
+            shown = [
+                p for p in everyone
+                if (p.get("media_count") or 0) >= 2 or (p.get("name") or "").strip()
+            ]
+            return {
+                "persons": _with_covers(ops, backend, shown),
+                "hidden_single": len(everyone) - len(shown),
+                "faces_enabled": enabled,
+            }
+
+    return await run_in_threadpool(_build)
 
 
 def _with_covers(ops: PersonRouteOperations, backend, persons: list[dict]) -> list[dict]:
@@ -92,12 +99,12 @@ async def person_media(person_id: int, ops: PersonRouteOperations = _OPS):
     with trace("api.persons.media"):
         results = backend.get_person_media(person_id)
         try:
-            person = next((p for p in backend.list_persons() if p["id"] == person_id), None)
+            name = backend.person_name(person_id)
         except Exception:
-            person = None
+            name = None
         return {
             "person_id": person_id,
-            "person_name": (person or {}).get("name") or "",
+            "person_name": name or "",
             "total": len(results),
             "results": await ops.results_to_json(results),
         }

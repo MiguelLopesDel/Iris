@@ -177,7 +177,7 @@ def test_records_for_background_work_never_evict_the_cached_backend(
     in_use = registry.get(busy.id)
 
     assert registry.records_of(busy.id) == [str(busy.db_path)]
-    assert registry.records_of(other.id) == [str(other.db_path)]
+    assert registry.records_of(other.id) is None  # not built: read from its database instead
     # The account being browsed keeps its backend: nothing was rebuilt for it.
     assert registry.get(busy.id) is in_use
 
@@ -292,3 +292,63 @@ def test_a_failed_preload_leaves_the_library_to_its_first_request(
     registry = BackendRegistry(users_db, load_model=False)
     registry.preload([user.id])
     assert registry.get(user.id) is not None and calls["n"] == 2
+
+
+def test_a_request_during_a_preload_waits_for_it_instead_of_loading_a_second_copy(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    users_db = tmp_path / "users.db"
+    user = create_user(users_db, tmp_path, username="ana", password_hash="hash-ana")
+    started, release = threading.Event(), threading.Event()
+    built: list[object] = []
+
+    def slow_backend(**_kwargs):
+        started.set()
+        release.wait(5)
+        built.append(object())
+        return built[-1]
+
+    monkeypatch.setattr("core.backend_registry.create_backend", slow_backend)
+    registry = BackendRegistry(users_db, load_model=False)
+    preload = threading.Thread(target=registry.preload, args=([user.id],))
+    preload.start()
+    assert started.wait(5)
+    got: list[object] = []
+    request = threading.Thread(target=lambda: got.append(registry.get(user.id)))
+    request.start()
+    time.sleep(0.1)
+    assert not got  # waiting for the preload, not building its own
+    release.set()
+    preload.join(5)
+    request.join(5)
+    assert len(built) == 1 and got == built
+
+
+def test_a_request_after_an_invalidated_preload_builds_its_own(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    users_db = tmp_path / "users.db"
+    user = create_user(users_db, tmp_path, username="ana", password_hash="hash-ana")
+    started, release = threading.Event(), threading.Event()
+    built: list[object] = []
+
+    def backend(**_kwargs):
+        if not built:
+            started.set()
+            release.wait(5)
+        built.append(object())
+        return built[-1]
+
+    monkeypatch.setattr("core.backend_registry.create_backend", backend)
+    registry = BackendRegistry(users_db, load_model=False)
+    preload = threading.Thread(target=registry.preload, args=([user.id],))
+    preload.start()
+    assert started.wait(5)
+    registry.invalidate(user.id)  # what the preload read may be outdated
+    got: list[object] = []
+    request = threading.Thread(target=lambda: got.append(registry.get(user.id)))
+    request.start()
+    release.set()
+    preload.join(5)
+    request.join(5)
+    assert len(built) == 2 and got == [built[1]]

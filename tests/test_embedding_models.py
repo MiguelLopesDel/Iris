@@ -16,6 +16,7 @@ from core.embedding_models import (
     max_text_tokens,
     resolve_embedding_model,
 )
+from tests.catalog import insert_media
 
 SIGLIP_MODEL = "google/siglip2-base-patch16-224"
 
@@ -139,7 +140,7 @@ def _catalog_with_models(
             filename = f"{index}.jpg"
             media_path = media_root / filename
             media_path.write_bytes(b"fake")
-            connection.execute(
+            insert_media(connection,
                 "INSERT INTO memes (arquivo, caminho, relative_path, storage_path, "
                 "texto_extraido, descricao_ia, tags, model_name, embedding, desc_embedding) "
                 "VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?)",
