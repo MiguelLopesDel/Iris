@@ -242,9 +242,29 @@ function updateBrowseInfo() {
 
 // Records currently rendered in the grid — the detail modal navigates this list.
 let currentRecords = [];
+// Incremental membership and db_id lookup for currentRecords (avoids O(N^2) Set rebuilds).
+let shownIndices = new Set();
+let dbIdByIndex = new Map();
 // Bumped by every search and by leaving one: an answer that arrives after
 // that belongs to nothing on screen.
 let searchRun = 0;
+
+function resetRecordIndexes(records) {
+  shownIndices = new Set();
+  dbIdByIndex = new Map();
+  for (const r of records) {
+    shownIndices.add(r.index);
+    if (r.db_id != null) dbIdByIndex.set(r.index, Number(r.db_id));
+  }
+}
+
+function dbIdForIndex(index, el = null) {
+  const known = dbIdByIndex.get(index);
+  if (known) return known;
+  const raw = el?.dataset?.dbId;
+  const parsed = raw ? Number(raw) : 0;
+  return parsed > 0 ? parsed : true;
+}
 
 function getCurrentRecords() {
   return currentRecords;
@@ -253,6 +273,7 @@ function getCurrentRecords() {
 function renderGrid(records) {
   const grid = document.getElementById('gallery-grid');
   currentRecords = (records || []).slice();
+  resetRecordIndexes(currentRecords);
   const byDay = groupsByDay();
   grid.classList.toggle('by-day', byDay);
   if (!currentRecords.length) {
@@ -260,7 +281,6 @@ function renderGrid(records) {
     return;
   }
   grid.innerHTML = byDay ? renderDayGroups(currentRecords) : currentRecords.map(renderCard).join('');
-  observeLazyImages(grid);
 }
 
 // By date, the grid reads like a photo app's timeline: a heading per day, and
@@ -288,26 +308,34 @@ function renderDayGroups(records) {
 // (the library moved between two batches) are not shown twice.
 function appendRecords(records) {
   const grid = document.getElementById('gallery-grid');
-  const shown = new Set(currentRecords.map((r) => r.index));
-  const fresh = (records || []).filter((r) => !shown.has(r.index));
+  const fresh = [];
+  for (const r of records || []) {
+    if (shownIndices.has(r.index)) continue;
+    shownIndices.add(r.index);
+    if (r.db_id != null) dbIdByIndex.set(r.index, Number(r.db_id));
+    fresh.push(r);
+  }
   if (!fresh.length) return;
   currentRecords.push(...fresh);
   if (!groupsByDay()) {
     grid.insertAdjacentHTML('beforeend', fresh.map(renderCard).join(''));
   } else {
-    let rest = fresh;
+    let offset = 0;
     const lastGroup = grid.lastElementChild;
     if (lastGroup?.classList.contains('day-group')) {
       const sameDay = [];
-      while (rest.length && dayLabel(rest[0].file_mtime) === lastGroup.dataset.day) {
-        sameDay.push(rest[0]);
-        rest = rest.slice(1);
+      const targetDay = lastGroup.dataset.day;
+      while (offset < fresh.length && dayLabel(fresh[offset].file_mtime) === targetDay) {
+        sameDay.push(fresh[offset++]);
       }
-      lastGroup.querySelector('.day-tiles').insertAdjacentHTML('beforeend', sameDay.map(renderCard).join(''));
+      if (sameDay.length) {
+        lastGroup.querySelector('.day-tiles').insertAdjacentHTML('beforeend', sameDay.map(renderCard).join(''));
+      }
     }
-    grid.insertAdjacentHTML('beforeend', renderDayGroups(rest));
+    if (offset < fresh.length) {
+      grid.insertAdjacentHTML('beforeend', renderDayGroups(offset ? fresh.slice(offset) : fresh));
+    }
   }
-  observeLazyImages(grid);
 }
 
 // "Today", "Yesterday", "9 October", "9 October 2024" or "No date", in the interface language.
@@ -353,12 +381,13 @@ function renderCard(record) {
     ? `<button class="play-overlay" type="button" data-index="${record.index}" aria-label="${t('gallery.play', { name })}">▶</button>`
     : '';
 
-  return `<div class="media-card" data-index="${record.index}" title="${name}">
+  const dbIdAttr = record.db_id != null ? ` data-db-id="${record.db_id}"` : '';
+  return `<div class="media-card" data-index="${record.index}"${dbIdAttr} title="${name}">
     <div class="media-card-img" id="card-img-${record.index}">
       ${picture}
       ${video}
       ${score}
-      <input type="checkbox" class="media-checkbox" id="sel_${record.index}" data-index="${record.index}"
+      <input type="checkbox" class="media-checkbox" id="sel_${record.index}" data-index="${record.index}"${dbIdAttr}
              aria-label="${t('common.select_named', { name })}" ${sel}>
       <div class="tile-actions">
         ${similarAction}${faceAction}
@@ -558,8 +587,8 @@ function mergeBelowScreen(results) {
   const rest = (results || []).filter((record) => !seen.has(record.index));
   for (const card of cards.slice(kept)) card.remove();
   currentRecords = shown.concat(rest);
+  resetRecordIndexes(currentRecords);
   grid.insertAdjacentHTML('beforeend', rest.map(renderCard).join(''));
-  observeLazyImages(grid);
 }
 
 export async function runGalleryRandom(n = 50) {
@@ -580,6 +609,7 @@ function renderGroupedGrid(groups) {
   const grid = document.getElementById('gallery-grid');
   grid.classList.remove('by-day');
   currentRecords = groups.flat();
+  resetRecordIndexes(currentRecords);
   if (!groups.length) {
     grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.no_groups')}</p>`;
     return;
@@ -590,7 +620,6 @@ function renderGroupedGrid(groups) {
       <div class="media-grid">${group.map(renderCard).join('')}</div>
     </section>
   `).join('');
-  observeLazyImages(grid);
 }
 
 function clearGallerySearch() {
@@ -660,25 +689,6 @@ function renderSkeletons(n) {
   return html;
 }
 
-// ── Lazy image loading ───────────────────────────────────────────────────
-
-function observeLazyImages(container) {
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        const img = entry.target;
-        if (img.dataset.src) {
-          img.src = img.dataset.src;
-          img.removeAttribute('data-src');
-        }
-        observer.unobserve(img);
-      }
-    });
-  }, { rootMargin: '200px' });
-
-  container.querySelectorAll('img[loading="lazy"]').forEach(img => observer.observe(img));
-}
-
 // ── Event delegation (video play, similar, detail, checkbox) ──────────────
 
 function openDetailAt(index) {
@@ -693,9 +703,9 @@ function openDetailAt(index) {
 let selectionAnchor = null;
 
 function setSelected(index, on) {
-  if (on) window.__irisSelection.set(index, true);
-  else window.__irisSelection.delete(index);
   const box = document.getElementById(`sel_${index}`);
+  if (on) window.__irisSelection.set(index, dbIdForIndex(index, box));
+  else window.__irisSelection.delete(index);
   if (box) box.checked = on;
 }
 
@@ -777,7 +787,7 @@ document.addEventListener('click', (e) => {
   // Selection checkbox
   if (btn.classList.contains('media-checkbox')) {
     const idx = parseInt(btn.dataset.index);
-    if (btn.checked) window.__irisSelection.set(idx, true);
+    if (btn.checked) window.__irisSelection.set(idx, dbIdForIndex(idx, btn));
     else window.__irisSelection.delete(idx);
     window.dispatchEvent(new CustomEvent('iris:selection-changed'));
   }
@@ -788,7 +798,7 @@ document.addEventListener('change', (e) => {
   if (!e.target.matches('.media-checkbox')) return;
   const idx = parseInt(e.target.dataset.index);
   if (isNaN(idx)) return;
-  if (e.target.checked) window.__irisSelection.set(idx, true);
+  if (e.target.checked) window.__irisSelection.set(idx, dbIdForIndex(idx, e.target));
   else window.__irisSelection.delete(idx);
   window.dispatchEvent(new CustomEvent('iris:selection-changed'));
 });
