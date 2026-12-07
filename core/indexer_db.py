@@ -355,14 +355,16 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_model_name ON memes(model_name)")
     # The search filter's places: listing them and narrowing to one read this
     # index instead of parsing every item's metadata (core/search_filters).
     if "metadata_json" in {row[1] for row in conn.execute("PRAGMA table_info(memes)")}:
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_memes_location ON memes({LOCATION_LABEL_SQL})")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
-    # Concepts: get_references(concept_id) needs concept_id indexed
+    # Concepts: get_references(concept_id) and get_media_concepts(meme_id) need indexes
     conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_references_concept_id ON concept_references(concept_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_media_meme_id ON concept_media(meme_id)")
 
 
 def now_iso() -> str:

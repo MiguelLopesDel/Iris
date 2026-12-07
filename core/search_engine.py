@@ -1339,33 +1339,27 @@ class IrisEngine:
             get_confirmed_meme_ids,
             get_references,
             get_rejected_meme_ids,
-            list_concepts,
+            list_concept_terms,
         )
 
         q = query.lower().strip()
         conn = self.db.get_connection()
-        try:
-            concepts = list_concepts(conn)
-            matched = next(
-                (
-                    c for c in concepts
-                    if q in [c["name"].lower()]
-                    + [t.strip().lower() for t in c["search_terms"].split(",") if t.strip()]
-                ),
-                None,
-            )
-            if not matched:
-                return None
-            refs = get_references(conn, matched["id"])
-            if not refs:
-                return None
-            if self.image_matrix is None:
-                from core.concepts import compute_centroid
-                return compute_centroid([r["embedding"] for r in refs])
-            confirmed_ids = get_confirmed_meme_ids(conn, matched["id"])
-            rejected_ids = get_rejected_meme_ids(conn, matched["id"])
-        finally:
-            pass
+        matched_id: int | None = None
+        for cid, name, search_terms in list_concept_terms(conn):
+            terms = [name.lower()] + [t.strip().lower() for t in search_terms.split(",") if t.strip()]
+            if q in terms:
+                matched_id = cid
+                break
+        if matched_id is None:
+            return None
+        refs = get_references(conn, matched_id)
+        if not refs:
+            return None
+        if self.image_matrix is None:
+            from core.concepts import compute_centroid
+            return compute_centroid([r["embedding"] for r in refs])
+        confirmed_ids = get_confirmed_meme_ids(conn, matched_id)
+        rejected_ids = get_rejected_meme_ids(conn, matched_id)
 
         db_to_idx = self._db_id_to_idx()
         pos_extra = [self.image_matrix[db_to_idx[did]] for did in confirmed_ids if did in db_to_idx]
@@ -1920,10 +1914,31 @@ class IrisEngine:
                 query_embedding, self._pool(options), mask, first=options.first_stage
             )
             if text_query:
-                # Items without vectors are found by their text alone.
+                # Items without vectors are found by their text alone; bound the
+                # pool when many items lack vectors so TextStore's LRU isn't thrashed.
                 unvectored = mask & ~self._vector_present()
-                if unvectored.any():
-                    candidate_indices = sorted(set(candidate_indices) | set(np.flatnonzero(unvectored).tolist()))
+                unvectored_count = int(unvectored.sum())
+                if unvectored_count > 0:
+                    pool = self._pool(options)
+                    if unvectored_count <= pool:
+                        extra = np.flatnonzero(unvectored).tolist()
+                    else:
+                        names = folded_file_names(self, self.records)
+                        tokens = [tok for tok in text_query.lower().split() if len(tok) >= 2]
+                        hits: set[int] = set()
+                        for tok in tokens or [text_query.lower().strip()]:
+                            if not tok:
+                                continue
+                            for pos in names.containing(tok):
+                                if unvectored[pos]:
+                                    hits.add(int(pos))
+                                    if len(hits) >= pool:
+                                        break
+                            if len(hits) >= pool:
+                                break
+                        extra = list(hits)
+                    if extra:
+                        candidate_indices = sorted(set(candidate_indices) | set(extra))
         else:
             # Exclusions remove items from the pool, so ask for that many more.
             candidate_indices = self._candidate_indices(
@@ -1932,53 +1947,51 @@ class IrisEngine:
         if not candidate_indices:
             return []
 
-        if options.collection_ids:
-            allowed_db_ids = self.db.get_collection_db_ids(options.collection_ids)
-            candidate_indices = [
-                idx for idx in candidate_indices
-                if self._record_db_id(idx) in allowed_db_ids
-            ]
-            if not candidate_indices:
-                return []
+        if mask is None:
+            if options.collection_ids:
+                allowed_db_ids = self.db.get_collection_db_ids(options.collection_ids)
+                candidate_indices = [
+                    idx for idx in candidate_indices
+                    if self._record_db_id(idx) in allowed_db_ids
+                ]
+                if not candidate_indices:
+                    return []
 
-        if options.concept_ids:
-            from core.concepts import get_concept_meme_ids_for_filter
-            conn = self.db.get_connection()
-            try:
+            if options.concept_ids:
+                from core.concepts import get_concept_meme_ids_for_filter
+                conn = self.db.get_connection()
                 allowed_db_ids = get_concept_meme_ids_for_filter(conn, options.concept_ids)
-            finally:
-                pass
-            candidate_indices = [
-                idx for idx in candidate_indices
-                if self._record_db_id(idx) in allowed_db_ids
-            ]
-            if not candidate_indices:
-                return []
+                candidate_indices = [
+                    idx for idx in candidate_indices
+                    if self._record_db_id(idx) in allowed_db_ids
+                ]
+                if not candidate_indices:
+                    return []
 
-        if options.media_type != "all":
-            allowed_exts = media_type_extensions(options.media_type) or IMAGE_EXTENSIONS
-            candidate_indices = [
-                idx for idx in candidate_indices
-                if os.path.splitext(self._record_filename(idx))[1].lower() in allowed_exts
-            ]
-            if not candidate_indices:
-                return []
+            if options.media_type != "all":
+                allowed_exts = media_type_extensions(options.media_type) or IMAGE_EXTENSIONS
+                candidate_indices = [
+                    idx for idx in candidate_indices
+                    if os.path.splitext(self._record_filename(idx))[1].lower() in allowed_exts
+                ]
+                if not candidate_indices:
+                    return []
 
-        if options.allowed_db_ids is not None:
-            candidate_indices = [
-                idx for idx in candidate_indices
-                if self._record_db_id(idx) in options.allowed_db_ids
-            ]
-            if not candidate_indices:
-                return []
+            if options.allowed_db_ids is not None:
+                candidate_indices = [
+                    idx for idx in candidate_indices
+                    if self._record_db_id(idx) in options.allowed_db_ids
+                ]
+                if not candidate_indices:
+                    return []
 
-        if options.excluded_db_ids:
-            candidate_indices = [
-                idx for idx in candidate_indices
-                if self._record_db_id(idx) not in options.excluded_db_ids
-            ]
-            if not candidate_indices:
-                return []
+            if options.excluded_db_ids:
+                candidate_indices = [
+                    idx for idx in candidate_indices
+                    if self._record_db_id(idx) not in options.excluded_db_ids
+                ]
+                if not candidate_indices:
+                    return []
 
         scores, details = self._score_candidates(
             query_embedding=query_embedding,

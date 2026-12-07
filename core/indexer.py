@@ -670,18 +670,20 @@ def _add_clip_block(index, block: np.ndarray, filled: int) -> None:
     index.add(chunk)
 
 
-def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
+def _build_dedup_context(conn: sqlite3.Connection, *, include_clip: bool = True) -> _DedupContext:
     """Snapshot existing memes (hash → id, phash array, CLIP FAISS) for the dedup gates.
 
-    Note: loads all image embeddings into RAM (≈150MB for ~50k @ 768-d), mirroring
-    what the search backend already holds. Built once at the start of an import.
+    Built once at the start of an import. Pass ``include_clip=False`` when
+    embedding quarantine is disabled to skip reading ``media_vectors``.
     """
     deleted_u64, deleted_ids = _deleted_phashes(conn)
-    mapped = _mapped_clip(conn)
-    if mapped is not None and _phash_index_ready(conn):
+    row = conn.execute("PRAGMA database_list").fetchone()
+    has_db_file = bool(row and row[2])
+    mapped = _mapped_clip(conn) if include_clip else None
+    if has_db_file and _phash_index_ready(conn) and (not include_clip or mapped is not None):
         # Nothing of the library is read here: exact hashes are asked of an
         # index, perceptual ones of the persistent fingerprint index, and the
-        # CLIP gate scores the mapped sidecar.
+        # CLIP gate scores the mapped sidecar (only when enabled).
         return _DedupContext(
             hash_to_meme=_HashToMeme(conn),
             phash_u64=np.array([], dtype=np.uint64),
@@ -696,13 +698,6 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
     ph_u64: list[int] = []
     ph_ids: list[int] = []
     clip_ids: list[int] = []
-    # Embeddings go straight into the FAISS index in blocks. Collecting them in
-    # a list and stacking it made three copies live at once -- the buffers, the
-    # stacked matrix and the index's own storage -- so the peak was three times
-    # the data even though only the index survives the call. Peak is what
-    # decides whether an import survives, and at 768 dimensions this is the
-    # difference between running out of memory around 700k items on an 8 GB
-    # machine and around 2.1M.
     clip_index = None
     clip_block = np.empty((_CLIP_LOAD_BLOCK, 0), dtype=np.float32)
     clip_filled = 0
@@ -710,10 +705,14 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
     chash_col = "content_hash" if "content_hash" in cols else "NULL"
     phash_col = "perceptual_hash" if "perceptual_hash" in cols else "NULL"
-    for mid, chash, phash, embedding in conn.execute(
-        f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM memes"  # noqa: S608
-        " LEFT JOIN media_vectors v ON v.media_id = memes.id"
-    ):
+    if include_clip:
+        query = (
+            f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM memes"  # noqa: S608
+            " LEFT JOIN media_vectors v ON v.media_id = memes.id"
+        )
+    else:
+        query = f"SELECT id, {chash_col}, {phash_col}, NULL FROM memes"  # noqa: S608
+    for mid, chash, phash, embedding in conn.execute(query):
         if chash:
             hash_to_meme.setdefault(chash, int(mid))
         u = _phash_to_u64(phash)
@@ -732,7 +731,6 @@ def _build_dedup_context(conn: sqlite3.Connection) -> _DedupContext:
                 if clip_filled == _CLIP_LOAD_BLOCK:
                     _add_clip_block(clip_index, clip_block, clip_filled)
                     clip_filled = 0
-
 
     if clip_index is not None and clip_filled:
         _add_clip_block(clip_index, clip_block, clip_filled)
@@ -827,12 +825,19 @@ def process_images(
         raise ImportSourceUnavailable(str(config.media_dir))
 
     conn = init_db(config.db_path)
-    existing_models = {
+    named_models = [
         row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM memes JOIN media_vectors v ON v.media_id = memes.id "
-            "WHERE v.embedding IS NOT NULL AND model_name IS NOT NULL AND model_name != ''"
+            "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''"
         )
-    }
+    ]
+    existing_models = {config.model_name} & set(named_models)
+    for model in named_models:
+        if model != config.model_name and conn.execute(
+            "SELECT 1 FROM memes JOIN media_vectors v ON v.media_id = memes.id "
+            "WHERE memes.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
+            (model,),
+        ).fetchone():
+            existing_models.add(model)
     if existing_models and existing_models != {config.model_name}:
         conn.close()
         raise ValueError(
@@ -848,7 +853,7 @@ def process_images(
     # Dedup gates: disabled when importing into a named album (everything is wanted
     # there) or when forcing an explicit re-index of specific files.
     dedup = (
-        _build_dedup_context(conn)
+        _build_dedup_context(conn, include_clip=_EMBEDDING_QUARANTINE)
         if (dedup_enabled and config.collection_name is None and explicit_files is None)
         else None
     )
@@ -1428,6 +1433,10 @@ def process_images(
                         dedup.add(
                             int(cursor.lastrowid), str(item["content_hash"]),
                             item.get("perceptual_hash"), image_embedding,
+                        )
+                    elif item.get("perceptual_hash"):
+                        fingerprint_index.index_fingerprints(
+                            conn, [(_meme_id, item["perceptual_hash"])], kind=_PHASH_KIND
                         )
                 conn.commit()
 

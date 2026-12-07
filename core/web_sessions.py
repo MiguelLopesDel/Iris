@@ -15,7 +15,10 @@ from core.users_db import (
     IrisDevice,
     IrisUser,
     create_device,
-    get_device,
+    device_touch_due,
+    read_device,
+    read_user,
+    resolve_device_session,
     revoke_device,
     touch_device,
 )
@@ -59,6 +62,45 @@ def start_web_session(session: MutableMapping, users_db: Path, user: IrisUser, u
     return device
 
 
+def resolve_web_session(
+    session: MutableMapping,
+    users_db: Path,
+    user_agent: str,
+) -> tuple[IrisUser | None, str | None, bool]:
+    """Resolve a cookie session in one reused-connection read.
+
+    Returns ``(user, device_id, needs_touch)``. ``needs_touch`` is True only
+    when ``last_seen_at`` is older than the update interval, so callers can
+    avoid opening a write connection on every request.
+    """
+    user_id = session.get("user_id")
+    session_version = session.get("session_version")
+    if not isinstance(user_id, int):
+        return None, None, False
+    device_id = session.get("device_id")
+    if device_id:
+        found = resolve_device_session(users_db, str(device_id))
+        if found is None:
+            return None, None, False
+        device, user = found
+        if (
+            user.id != user_id
+            or user.session_version != session_version
+            or device.revoked_at
+            or device.user_id != user.id
+            or device.token_version != session.get("device_token_version")
+        ):
+            return None, None, False
+        return user, device.id, device_touch_due(device.last_seen_at)
+    # Legacy cookie opened before browsers became devices: attach one once.
+    user = read_user(users_db, user_id)
+    if user is None or user.session_version != session_version:
+        return None, None, False
+    device = _new_browser_device(users_db, user, user_agent)
+    _bind(session, user, device)
+    return user, device.id, False
+
+
 def web_session_device(session: MutableMapping, users_db: Path, user: IrisUser, user_agent: str) -> str | None:
     """The device id behind an authenticated cookie session, or ``None`` if it was revoked.
 
@@ -70,7 +112,7 @@ def web_session_device(session: MutableMapping, users_db: Path, user: IrisUser, 
         device = _new_browser_device(users_db, user, user_agent)
         _bind(session, user, device)
         return device.id
-    device = get_device(users_db, str(device_id))
+    device = read_device(users_db, str(device_id))
     if (
         device is None
         or device.revoked_at
@@ -78,7 +120,7 @@ def web_session_device(session: MutableMapping, users_db: Path, user: IrisUser, 
         or device.token_version != session.get("device_token_version")
     ):
         return None
-    touch_device(users_db, device.id)
+    touch_device(users_db, device.id, last_seen_at=device.last_seen_at)
     return device.id
 
 

@@ -81,7 +81,7 @@ async def complete_setup(request: Request, payload: SetupIn):
         raise HTTPException(403, "Código de instalação incorreto")
     try:
         check_new_password(payload.password, payload.username)
-        password_hash = hash_password(payload.password)
+        password_hash = await run_in_threadpool(hash_password, payload.password)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

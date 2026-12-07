@@ -108,14 +108,14 @@ from core.users_db import (
     IrisUser,
     has_users,
     list_users,
-    read_user,
     recently_active_user_ids,
     resolve_device_session,
+    touch_device,
 )
 from core.web_enrichment import (
     create_web_enrichment_tables,
 )
-from core.web_sessions import web_session_device
+from core.web_sessions import resolve_web_session
 from routers.admin import router as admin_router
 from routers.ai_jobs import router as ai_jobs_router
 from routers.ai_settings import router as ai_settings_router
@@ -1127,19 +1127,16 @@ async def authenticate_library_request(request: Request, call_next):
                 bearer_user = None
     if bearer_user is not None:
         user = bearer_user
+    elif isinstance(user_id, int):
+        # A browser: resolve both user and device in one reused-connection read,
+        # and only touch last_seen_at off the event loop when the interval elapsed.
+        user, device_id, needs_touch = resolve_web_session(
+            session, request.app.state.users_db_path, request.headers.get("user-agent", "")
+        )
+        if needs_touch and device_id is not None:
+            await run_in_threadpool(touch_device, request.app.state.users_db_path, device_id)
     else:
-        user = (
-            read_user(request.app.state.users_db_path, int(user_id))
-            if isinstance(user_id, int)
-            else None
-        )
-    if user is not None and device_id is None and user.session_version == session_version:
-        # A browser: its session is a device of its own, revocable like a phone.
-        device_id = web_session_device(
-            session, request.app.state.users_db_path, user, request.headers.get("user-agent", "")
-        )
-        if device_id is None:
-            user = None
+        user = None
     if user is None or user.session_version != session_version:
         session.clear()
         if path.startswith("/api/"):
@@ -1485,6 +1482,16 @@ def _thumbnail_url(r: IndexRecord) -> str:
         # old eager path so the URL is still serviceable.
         return _thumbnail_url_from_path(r.resolved_path)
     return f"/thumbs/{r.index}/{key}.jpg"
+
+
+def _thumbnail_url_for_item(index: int, resolved_path: str, arquivo: str) -> str:
+    """Lazy /thumbs/{index}/{key}.jpg URL without decoding pixels during listing."""
+    if media_kind(resolved_path or arquivo or "") == "audio":
+        return ""
+    key = _thumbnail_key(resolved_path)
+    if not key:
+        return ""
+    return f"/thumbs/{index}/{key}.jpg"
 
 
 def _thumbnail_key(fp: str) -> str:
@@ -3145,6 +3152,7 @@ app.state.trash_route_operations = TrashRouteOperations(
 app.state.duplicates_route_operations = DuplicatesRouteOperations(
     get_backend=_get_backend,
     thumbnail_url_from_path=_thumbnail_url_from_path,
+    thumbnail_url_for_item=_thumbnail_url_for_item,
 )
 app.state.enrichment_route_operations = EnrichmentRouteOperations(
     backend_connection=_backend_connection,

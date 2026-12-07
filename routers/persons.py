@@ -50,19 +50,26 @@ def _face_backend(ops: PersonRouteOperations) -> Any:
 @router.get("/api/persons", response_model=PersonsOut)
 async def list_persons(include_single: bool = False, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
-    with trace("api.persons.list"):
-        enabled = _faces_enabled(ops)
-        if not backend.has_face_tables():
-            return {"persons": [], "faces_enabled": enabled}
-        everyone = backend.list_persons()
-        if include_single:
-            return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
-        shown = backend.list_persons(include_single=False)
-        return {
-            "persons": _with_covers(ops, backend, shown),
-            "hidden_single": len(everyone) - len(shown),
-            "faces_enabled": enabled,
-        }
+
+    def _build() -> dict[str, Any]:
+        with trace("api.persons.list"):
+            enabled = _faces_enabled(ops)
+            if not backend.has_face_tables():
+                return {"persons": [], "faces_enabled": enabled}
+            everyone = backend.list_persons(include_single=True)
+            if include_single:
+                return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
+            shown = [
+                p for p in everyone
+                if (p.get("media_count") or 0) >= 2 or (p.get("name") or "").strip()
+            ]
+            return {
+                "persons": _with_covers(ops, backend, shown),
+                "hidden_single": len(everyone) - len(shown),
+                "faces_enabled": enabled,
+            }
+
+    return await run_in_threadpool(_build)
 
 
 def _with_covers(ops: PersonRouteOperations, backend, persons: list[dict]) -> list[dict]:

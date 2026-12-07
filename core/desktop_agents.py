@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,40 +36,62 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+_ready_databases: set[tuple[str, int, int]] = set()
+_ready_lock = threading.Lock()
+
+
+def _db_identity(path: Path) -> tuple[str, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return (str(path), stat.st_dev, stat.st_ino)
+
+
 def _connect(path: Path) -> sqlite3.Connection:
+    identity = _db_identity(path)
+    if identity is not None and identity in _ready_databases:
+        conn = sqlite3.connect(path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS desktop_agents (
-            device_id TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL,
-            os TEXT NOT NULL DEFAULT '',
-            roots TEXT NOT NULL DEFAULT '[]',
-            -- NULL until set: the computer's own list (iris-sync add) seeds it.
-            folders TEXT,
-            status TEXT NOT NULL DEFAULT '{}',
-            browse_id TEXT,
-            browse_path TEXT,
-            browse_result TEXT,
-            sync_now INTEGER NOT NULL DEFAULT 0,
-            checked_in_at TEXT
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS desktop_agents (
+                device_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                os TEXT NOT NULL DEFAULT '',
+                roots TEXT NOT NULL DEFAULT '[]',
+                -- NULL until set: the computer's own list (iris-sync add) seeds it.
+                folders TEXT,
+                status TEXT NOT NULL DEFAULT '{}',
+                browse_id TEXT,
+                browse_path TEXT,
+                browse_result TEXT,
+                sync_now INTEGER NOT NULL DEFAULT 0,
+                checked_in_at TEXT
+            )
+            """
         )
-        """
-    )
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(desktop_agents)")}
-    for name, decl in (
-        # The same computer's iris-sync and AI worker share it: shown as one.
-        ("machine", "TEXT NOT NULL DEFAULT ''"),
-        # "sync" (iris-sync) or "ai" (iris-ai-worker).
-        ("role", "TEXT NOT NULL DEFAULT 'sync'"),
-        # The computer's clock, for "only at night".
-        ("utc_offset", "INTEGER NOT NULL DEFAULT 0"),
-        # When the AI worker may work: "" always, "night" 22h to 7h there.
-        ("ai_hours", "TEXT NOT NULL DEFAULT ''"),
-    ):
-        if name not in columns:
-            conn.execute(f"ALTER TABLE desktop_agents ADD COLUMN {name} {decl}")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(desktop_agents)")}
+        for name, decl in (
+            # The same computer's iris-sync and AI worker share it: shown as one.
+            ("machine", "TEXT NOT NULL DEFAULT ''"),
+            # "sync" (iris-sync) or "ai" (iris-ai-worker).
+            ("role", "TEXT NOT NULL DEFAULT 'sync'"),
+            # The computer's clock, for "only at night".
+            ("utc_offset", "INTEGER NOT NULL DEFAULT 0"),
+            # When the AI worker may work: "" always, "night" 22h to 7h there.
+            ("ai_hours", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE desktop_agents ADD COLUMN {name} {decl}")
+    identity = _db_identity(path)
+    if identity is not None:
+        with _ready_lock:
+            _ready_databases.add(identity)
     return conn
 
 
