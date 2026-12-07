@@ -66,8 +66,16 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
         lease_until TEXT NOT NULL)"""
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_changes_sequence ON sync_changes(sequence)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sync_changes_entity "
+        "ON sync_changes(entity_type, entity_id, sequence)"
+    )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_origins_source ON media_origins(device_id, source_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_uploads_state ON sync_uploads(state)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sync_uploads_hash_state "
+        "ON sync_uploads(expected_hash, state)"
+    )
     # The same check covers uploads moved into the library but not cataloged yet.
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_uploads_final_path ON sync_uploads(final_path)")
     conn.execute(

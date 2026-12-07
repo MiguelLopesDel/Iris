@@ -45,6 +45,9 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
            )"""
     )
     conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_embedding_next_model_name ON embedding_next(model_name)"
+    )
+    conn.execute(
         """CREATE TABLE IF NOT EXISTS embedding_switch (
                model_name TEXT PRIMARY KEY,
                switched_at TEXT NOT NULL
