@@ -670,7 +670,8 @@ class TestRecordMetadata:
         assert data["full"] == {}
 
 
-def test_duplicates_include_generated_thumbnail(monkeypatch, tmp_path):
+def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
+    """Listing names each thumbnail without decoding it; /thumbs/{index}/ makes it on request."""
     import server
 
     media_path = tmp_path / "duplicate.jpg"
@@ -704,8 +705,8 @@ def test_duplicates_include_generated_thumbnail(monkeypatch, tmp_path):
     )
 
     thumbnail_url = payload["groups"][0]["items"][0]["thumbnail_url"]
-    assert thumbnail_url.startswith("/thumbs/")
-    assert list((tmp_path / "thumbs").glob("*.jpg"))
+    assert thumbnail_url == f"/thumbs/7/{server._thumbnail_key(str(media_path))}.jpg"
+    assert not list((tmp_path / "thumbs").glob("*.jpg"))
 
 
 class TestPersonAssignment:

@@ -81,16 +81,31 @@ class BackendRegistry:
                     return existing
                 pending = self._preloading.get(user_id)
                 if pending is None:
-                    user = self.get_user(user_id)
-                    if user is None:
-                        raise KeyError(user_id)
-                    backend = self._build(user)
-                    self._install(user_id, user, backend)
-                    return backend
+                    epoch = self._epochs.get(user_id, 0)
+                    done = self._preloading[user_id] = threading.Event()
+                    break
             # Outside the lock, so other accounts are served meanwhile. A
             # preload that failed or was invalidated installs nothing: the
             # next turn builds here.
             pending.wait()
+
+        try:
+            user = self.get_user(user_id)
+            if user is None:
+                raise KeyError(user_id)
+            backend = self._build(user)
+            with self._lock:
+                if self._epochs.get(user_id, 0) == epoch and user_id not in self._backends:
+                    self._install(user_id, user, backend)
+                    return backend
+                existing = self._backends.get(user_id)
+                if existing is not None:
+                    return existing
+                return backend
+        finally:
+            with self._lock:
+                self._preloading.pop(user_id, None)
+            done.set()
 
     def _build(self, user: IrisUser) -> SearchBackend:
         # Bring the library's schema and data repairs up to date before the
