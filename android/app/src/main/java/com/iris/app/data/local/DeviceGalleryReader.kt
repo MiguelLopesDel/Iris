@@ -37,7 +37,12 @@ class DeviceGalleryReader(
         }
     }
 
-    suspend fun page(page: Int, pageSize: Int, mediaType: String): DeviceGalleryPage =
+    suspend fun page(
+        page: Int,
+        pageSize: Int,
+        mediaType: String,
+        knownTotal: Int? = null,
+    ): DeviceGalleryPage =
         withContext(Dispatchers.IO) {
             if (!hasMediaPermission()) return@withContext DeviceGalleryPage(permissionGranted = false)
             // The phone's photos and videos only: its audio files are not part of the gallery.
@@ -70,13 +75,17 @@ class DeviceGalleryReader(
                 (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.GENERATION_MODIFIED) else emptyArray())
 
             try {
-                val total = contentResolver.query(
-                    collection,
-                    arrayOf(MediaStore.MediaColumns._ID),
-                    selection,
-                    selectionArgs,
-                    null
-                )?.use(Cursor::getCount) ?: 0
+                val total = if (page > 1 && knownTotal != null) {
+                    knownTotal
+                } else {
+                    contentResolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        selection,
+                        selectionArgs,
+                        null
+                    )?.use(Cursor::getCount) ?: 0
+                }
                 val queryArgs = Bundle().apply {
                     putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                     putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Where each server item lives, for screens other than the gallery (albums,
@@ -34,10 +35,12 @@ fun rememberMediaOrigins(): MediaOriginIndex? {
         val expected = account
         if (expected != null) {
             scope.launch {
-                val loaded = runCatching {
-                    application.irisRepository.getUploadQueue(expected) to application.dbHelper.getRecognizedMedia(expected)
+                val computed = runCatching {
+                    val jobs = application.irisRepository.getUploadQueue(expected)
+                    val recognized = application.dbHelper.getRecognizedMedia(expected)
+                    withContext(Dispatchers.Default) { MediaOriginIndex.from(jobs, recognized) }
                 }.getOrNull()
-                if (loaded != null) origins = MediaOriginIndex.from(loaded.first, loaded.second)
+                if (computed != null) origins = computed
             }
         }
         onPauseOrDispose { scope.cancel() }

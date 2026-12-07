@@ -9,6 +9,12 @@ import com.iris.app.data.model.RecordsResponse
 /** Data boundary for the unified device-and-server gallery. */
 interface GalleryDataSource {
     suspend fun devicePage(page: Int, pageSize: Int, mediaType: String): DeviceGalleryPage
+    suspend fun devicePage(
+        page: Int,
+        pageSize: Int,
+        mediaType: String,
+        knownTotal: Int?,
+    ): DeviceGalleryPage = devicePage(page, pageSize, mediaType)
     suspend fun serverPage(page: Int, pageSize: Int, mediaType: String): Result<RecordsResponse>
     suspend fun cachedRecords(offset: Int, limit: Int, mediaType: String): List<MediaRecord>
     suspend fun cachedCount(mediaType: String): Int
@@ -25,6 +31,13 @@ class DefaultGalleryDataSource(
 ) : GalleryDataSource {
     override suspend fun devicePage(page: Int, pageSize: Int, mediaType: String): DeviceGalleryPage =
         deviceGalleryReader.page(page, pageSize, mediaType)
+
+    override suspend fun devicePage(
+        page: Int,
+        pageSize: Int,
+        mediaType: String,
+        knownTotal: Int?,
+    ): DeviceGalleryPage = deviceGalleryReader.page(page, pageSize, mediaType, knownTotal)
 
     override suspend fun serverPage(
         page: Int,
