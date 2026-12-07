@@ -549,8 +549,12 @@ private fun DateSectionHeader(label: String) {
 private data class DateSection(val label: String, val records: List<MediaRecord>)
 
 private val dateSectionZone: ZoneId = ZoneId.systemDefault()
-private fun dateSectionFormatter(@StringRes pattern: Int): DateTimeFormatter =
-    DateTimeFormatter.ofPattern(appString(pattern), Locale.getDefault())
+private val dateFormatterCache = java.util.concurrent.ConcurrentHashMap<Pair<Locale, Int>, DateTimeFormatter>()
+
+private fun dateSectionFormatter(@StringRes pattern: Int, locale: Locale): DateTimeFormatter =
+    dateFormatterCache.computeIfAbsent(locale to pattern) {
+        DateTimeFormatter.ofPattern(appString(pattern), locale)
+    }
 
 /**
  * Buckets records into Google-Photos-style date sections. Relies on records
@@ -561,17 +565,23 @@ private fun groupByDate(records: List<MediaRecord>): List<DateSection> {
     if (records.isEmpty()) return emptyList()
     val today = LocalDate.now(dateSectionZone)
     val yesterday = today.minusDays(1)
+    val locale = Locale.getDefault()
+    val sameYearFormatter = dateSectionFormatter(R.string.gallery_date_same_year_pattern, locale)
+    val otherYearFormatter = dateSectionFormatter(R.string.gallery_date_other_year_pattern, locale)
+    val unknownDate = appString(R.string.common_unknown_date)
+    val todayLabel = appString(R.string.common_today)
+    val yesterdayLabel = appString(R.string.common_yesterday)
+    val formattedDays = HashMap<LocalDate, String>()
 
     fun labelFor(record: MediaRecord): String {
-        val mtime = record.fileMtime ?: return appString(R.string.common_unknown_date)
+        val mtime = record.fileMtime ?: return unknownDate
         val day = Instant.ofEpochSecond(mtime.toLong()).atZone(dateSectionZone).toLocalDate()
         return when (day) {
-            today -> appString(R.string.common_today)
-            yesterday -> appString(R.string.common_yesterday)
-            else -> if (day.year == today.year) {
-                day.format(dateSectionFormatter(R.string.gallery_date_same_year_pattern))
-            } else {
-                day.format(dateSectionFormatter(R.string.gallery_date_other_year_pattern))
+            today -> todayLabel
+            yesterday -> yesterdayLabel
+            else -> formattedDays.getOrPut(day) {
+                if (day.year == today.year) day.format(sameYearFormatter)
+                else day.format(otherYearFormatter)
             }
         }
     }
