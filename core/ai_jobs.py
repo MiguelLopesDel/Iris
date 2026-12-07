@@ -102,6 +102,7 @@ def ensure_table(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_device ON ai_producers(device_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_time ON ai_producers(producer, produced_at)")
     _ensure_queue_counter(conn)
+    _ensure_queue_order(conn)
 
 
 # -- Knowing there is nothing to do without looking at every item -----------
@@ -248,6 +249,156 @@ def _pending_where(target: str, only: str = "", captions: bool = False) -> tuple
     return f"({_NO_AI} OR {asked})", ()
 
 
+# -- The order of the pending items, kept ------------------------------------
+# Pending is a negative question (no vector, no caption, faces never looked
+# for), so finding the next items read every item of the library and sorted
+# what it found: about 25 s per claim at a million items, every claim while a
+# worker runs. ai_queue_order keeps each pending item with its place in the
+# claim order, and is brought up to date from what changed since: items by
+# their change number (core/catalog_changes), steps through ai_queue_dirty,
+# which triggers fill. A claim then walks that order and stops at its limit;
+# each item is still checked against the same conditions as before, so the
+# order can only make a claim faster, never offer an item that is not pending.
+# Not INSERT OR IGNORE: the conflict clause of the statement that fired a
+# trigger overrides the trigger's own, and ai_steps is written with upserts.
+_ORDER_TRIGGERS = {
+    f"ai_queue_mark_steps_{event.lower()}": (
+        f"AFTER {event} ON ai_steps",
+        f"INSERT INTO ai_queue_dirty (meme_id) SELECT {row}.meme_id"
+        f" WHERE NOT EXISTS (SELECT 1 FROM ai_queue_dirty WHERE meme_id = {row}.meme_id);",
+    )
+    for event, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))
+}
+_ORDER_CHUNK = 500
+# Items classified per transaction while building: about half a second each.
+_BUILD_BLOCK = 20_000
+
+
+def _classify_sql() -> str:
+    """Each item's place: its claim tier (0 no AI, 1 asked again, 2 no caption) and faces priority."""
+    return f"""SELECT m.id,
+                   CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1
+                        WHEN {_NO_CAPTION} THEN 2 END AS tier,
+                   CASE WHEN NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}
+                        THEN {ai_steps.faces_priority_sql()} END AS faces_priority,
+                   COALESCE(m.file_mtime, 0)
+               FROM memes m"""
+
+
+def _definition() -> str:
+    """Changes when a release changes what pending means; the kept order is then built again."""
+    import hashlib
+
+    return hashlib.sha256(_classify_sql().encode()).hexdigest()[:16]
+
+
+def _ensure_queue_order(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS ai_queue_order (
+               meme_id INTEGER PRIMARY KEY,
+               tier INTEGER,
+               faces_priority INTEGER,
+               mtime REAL NOT NULL
+           )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_queue_tier ON ai_queue_order(tier, mtime DESC, meme_id DESC)"
+        " WHERE tier IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_queue_faces"
+        " ON ai_queue_order(faces_priority, mtime DESC, meme_id DESC) WHERE faces_priority IS NOT NULL"
+    )
+    conn.execute("CREATE TABLE IF NOT EXISTS ai_queue_dirty (meme_id INTEGER PRIMARY KEY)")
+    conn.execute("CREATE TABLE IF NOT EXISTS ai_queue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    for name, (event, body) in _ORDER_TRIGGERS.items():
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {body} END")
+    if conn.in_transaction:
+        conn.commit()
+
+
+def _place(conn: sqlite3.Connection, ids: list[int]) -> None:
+    """Put these items where they belong in the kept order, or out of it."""
+    for start in range(0, len(ids), _ORDER_CHUNK):
+        chunk = ids[start:start + _ORDER_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        conn.execute(f"DELETE FROM ai_queue_order WHERE meme_id IN ({marks})", chunk)  # noqa: S608
+        conn.execute(
+            f"""INSERT INTO ai_queue_order (meme_id, tier, faces_priority, mtime)
+                SELECT * FROM ({_classify_sql()} WHERE m.id IN ({marks}))
+                WHERE tier IS NOT NULL OR faces_priority IS NOT NULL""",  # noqa: S608
+            chunk,
+        )
+
+
+def _build_order(conn: sqlite3.Connection) -> None:
+    """Build the kept order when it is missing or stale, a block of items per transaction.
+
+    Built in one statement it held the write lock for the whole pass (about
+    25 s at a million items) and uploads waiting on it failed. Each block
+    commits; what changes meanwhile carries a change number after the one
+    noted at the start, so following the changes afterwards catches it up.
+    """
+    seq = catalog_changes.current(conn)
+    if seq is None:
+        return
+    meta = dict(conn.execute("SELECT key, value FROM ai_queue_meta").fetchall())
+    if (
+        meta.get("definition") == _definition() and "seq" in meta
+        and catalog_changes.can_follow(conn, int(meta["seq"]))
+    ):
+        return
+    with conn:
+        conn.execute("DELETE FROM ai_queue_meta")
+        conn.execute("DELETE FROM ai_queue_order")
+        conn.execute("DELETE FROM ai_queue_dirty")
+    highest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM memes").fetchone()[0]
+    for low in range(0, highest + 1, _BUILD_BLOCK):
+        with conn:
+            conn.execute(
+                f"""INSERT OR REPLACE INTO ai_queue_order (meme_id, tier, faces_priority, mtime)
+                    SELECT * FROM ({_classify_sql()} WHERE m.id BETWEEN ? AND ?)
+                    WHERE tier IS NOT NULL OR faces_priority IS NOT NULL""",  # noqa: S608
+                (low, low + _BUILD_BLOCK - 1),
+            )
+    with conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO ai_queue_meta (key, value) VALUES (?, ?)",
+            [("seq", str(seq)), ("definition", _definition())],
+        )
+
+
+def _follow_order(conn: sqlite3.Connection) -> bool:
+    """Bring the kept order up to date, inside the caller's write transaction.
+
+    False when there is no order to follow (a catalogue that does not count
+    its changes, or one built by another release): callers then read the
+    items themselves.
+    """
+    seq = catalog_changes.current(conn)
+    meta = dict(conn.execute("SELECT key, value FROM ai_queue_meta").fetchall())
+    if seq is None or meta.get("definition") != _definition() or "seq" not in meta:
+        return False
+    seen = int(meta["seq"])
+    if not catalog_changes.can_follow(conn, seen):
+        return False
+    dirty = [row[0] for row in conn.execute("SELECT meme_id FROM ai_queue_dirty")]
+    if seen == seq and not dirty:
+        return True
+    changed = [row[0] for row in conn.execute("SELECT id FROM memes WHERE changed_seq > ?", (seen,))]
+    removed = [row[0] for row in conn.execute("SELECT media_id FROM catalog_removed WHERE seq > ?", (seen,))]
+    _place(conn, sorted(set(changed) | set(dirty) | set(removed)))
+    conn.execute("DELETE FROM ai_queue_dirty")
+    conn.execute("UPDATE ai_queue_meta SET value = ? WHERE key = 'seq'", (str(seq),))
+    return True
+
+
+def _highest_tier(only: str, captions: bool) -> int:
+    if only == "new":
+        return 0
+    return 2 if captions else 1
+
+
 def pending_count(
     conn: sqlite3.Connection, target: str = "", only: str = "", captions: bool = False,
     faces: bool = False,
@@ -259,8 +410,22 @@ def pending_count(
     known, count = _remembered(key, state, 0.0)
     if known:
         return count
+    with_faces = faces and not target and only == "" and _faces_allowed(conn)
+    if not target:
+        _build_order(conn)
+        with conn:
+            followed = _follow_order(conn)
+        if followed:
+            count = conn.execute(
+                """SELECT COUNT(*) FROM ai_queue_order q LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
+                   WHERE (q.tier <= ? OR (? AND q.faces_priority IS NOT NULL))
+                     AND COALESCE(j.attempts, 0) < ?""",
+                (_highest_tier(only, captions), 1 if with_faces else 0, MAX_ATTEMPTS),
+            ).fetchone()[0]
+            _remember(key, state, math.inf, count)
+            return count
     where, params = _pending_where(target, only, captions)
-    if faces and not target and only == "" and _faces_allowed(conn):
+    if with_faces:
         where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
     count = conn.execute(
         f"""SELECT COUNT(*) FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
@@ -305,31 +470,60 @@ def claim(
     else:
         free += " OR j.device_id = ?)"
         free_params += (device_id,)
+    columns = "m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0), COALESCE(m.content_hash, '')"
+    if not target:
+        _build_order(conn)
     with conn:
-        rows = conn.execute(
-            f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
-                       COALESCE(m.content_hash, '')
-                FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
-                WHERE {where} AND {free}
-                ORDER BY CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1 ELSE 2 END,
-                         COALESCE(m.file_mtime, 0) DESC, m.id DESC
-                LIMIT ?""",
-            (*params, *free_params, limit),
-        ).fetchall()
+        if not conn.in_transaction:
+            # Claims of two workers take turns: the second sees the first's leases.
+            conn.execute("BEGIN IMMEDIATE")
+        followed = not target and _follow_order(conn)
+        if followed:
+            # The kept order drives the loop (CROSS JOIN), so the walk stops at the limit.
+            rows = conn.execute(
+                f"""SELECT {columns}
+                    FROM ai_queue_order q CROSS JOIN memes m ON m.id = q.meme_id
+                    LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
+                    WHERE q.tier IS NOT NULL AND q.tier <= ? AND {where} AND {free}
+                    ORDER BY q.tier, q.mtime DESC, q.meme_id DESC
+                    LIMIT ?""",  # noqa: S608
+                (_highest_tier(only, captions), *params, *free_params, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"""SELECT {columns}
+                    FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+                    WHERE {where} AND {free}
+                    ORDER BY CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1 ELSE 2 END,
+                             COALESCE(m.file_mtime, 0) DESC, m.id DESC
+                    LIMIT ?""",  # noqa: S608
+                (*params, *free_params, limit),
+            ).fetchall()
         allowed = _faces_allowed(conn)
         jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), faces=allowed) for r in rows]
         if faces and allowed and not target and only == "" and len(jobs) < limit:
             taken = {job.media_id for job in jobs}
-            face_rows = conn.execute(
-                f"""SELECT m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0),
-                           COALESCE(m.content_hash, '')
-                    FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
-                    WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
-                    ORDER BY {ai_steps.faces_priority_sql()},
-                             COALESCE(m.file_mtime, 0) DESC, m.id DESC
-                    LIMIT ?""",
-                (*free_params, limit),
-            ).fetchall()
+            if followed:
+                face_rows = conn.execute(
+                    f"""SELECT {columns}
+                        FROM ai_queue_order q CROSS JOIN memes m ON m.id = q.meme_id
+                        LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
+                        WHERE q.faces_priority IS NOT NULL
+                          AND NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
+                        ORDER BY q.faces_priority, q.mtime DESC, q.meme_id DESC
+                        LIMIT ?""",  # noqa: S608
+                    (*free_params, limit),
+                ).fetchall()
+            else:
+                face_rows = conn.execute(
+                    f"""SELECT {columns}
+                        FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+                        WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
+                        ORDER BY {ai_steps.faces_priority_sql()},
+                                 COALESCE(m.file_mtime, 0) DESC, m.id DESC
+                        LIMIT ?""",  # noqa: S608
+                    (*free_params, limit),
+                ).fetchall()
             jobs += [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), STEPS_FACES)
                      for r in face_rows if int(r[0]) not in taken][: limit - len(jobs)]
         conn.executemany(

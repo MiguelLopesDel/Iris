@@ -442,3 +442,102 @@ def test_the_worker_asks_for_captions_and_says_it_wrote_them(monkeypatch, tmp_pa
     result = next(body for _m, path, body in requests if path.endswith("/result"))
     assert "captions=1" in claim
     assert result["captioned"] is True
+
+
+def _mixed_library(path: Path) -> sqlite3.Connection:
+    """Items in every state a claim tells apart, some sharing a date or without one."""
+    from core import ai_steps, media_vectors
+
+    conn = init_db(path)
+    mtimes = [1.7e9 + 5, 1.7e9 + 5, None, 1.7e9 + 1, 1.7e9 + 9, 1.7e9 + 3,
+              1.7e9 + 7, None, 1.7e9 + 2, 1.7e9 + 8, 1.7e9 + 4, 1.7e9 + 6]
+    for index, mtime in enumerate(mtimes):
+        name = f"IMG_{index:04}.jpg" if index != 7 else "SONG_0007.mp3"
+        caption = "Visual: a red bicycle" if index % 3 else ""
+        conn.execute(
+            "INSERT INTO memes (arquivo, caminho, file_mtime, descricao_ia) VALUES (?, ?, ?, ?)",
+            (name, f"/media/{name}", mtime, caption),
+        )
+    vector = np.ones(4, dtype=np.float32).tobytes()
+    for media_id in range(1, 9):  # 9-12 have no AI yet
+        media_vectors.store(conn, media_id, {"embedding": vector})
+    ai_steps.record(conn, 1, ai_steps.FACES, ai_steps.DONE)
+    ai_steps.record(conn, 2, ai_steps.FACES, ai_steps.DONE)
+    for _ in range(ai_steps.MAX_FAILURES):
+        ai_steps.record(conn, 4, ai_steps.FACES, ai_steps.FAILED, error="unreadable")
+    conn.commit()
+    ai_steps.request(conn, ai_steps.FACES, [3], priority=ai_steps.PRIORITY_ITEM)
+    ai_steps.request(conn, ai_steps.FACES, [6], priority=ai_steps.PRIORITY_LIBRARY)
+    ai_steps.request(conn, ai_steps.FULL, [5])
+    return conn
+
+
+def _changes(conn: sqlite3.Connection) -> None:
+    """What happens between claims: uploads, results, requests, removals."""
+    from core import ai_steps, media_vectors
+
+    conn.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        (1.8e9,),
+    )
+    media_vectors.store(conn, 9, {"embedding": np.ones(4, dtype=np.float32).tobytes()})
+    ai_steps.record(conn, 3, ai_steps.FACES, ai_steps.DONE)
+    ai_steps.clear(conn, 1, ai_steps.FACES)  # its faces were never really looked for
+    ai_steps.clear(conn, 5, ai_steps.FULL)
+    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog on a beach' WHERE id = 6")
+    conn.execute("UPDATE memes SET file_mtime = ? WHERE id = 2", (1.9e9,))
+    conn.execute("DELETE FROM memes WHERE id = 10")
+    conn.commit()
+
+
+def _claims(conn: sqlite3.Connection) -> list:
+    seen = []
+    for step, now in enumerate((1000, 2000)):
+        if step:
+            _changes(conn)
+        for device, kwargs in (
+            ("pc-1", {"limit": 3, "faces": True}),
+            ("pc-2", {"limit": 2, "captions": True}),
+            ("pc-3", {"limit": 4, "faces": True, "captions": True}),
+            ("pc-4", {"limit": 2, "only": "new"}),
+            ("pc-1", {"limit": 3, "faces": True, "ahead": True}),
+        ):
+            jobs = ai_jobs.claim(conn, device, now=now, **kwargs)
+            seen.append([(job.media_id, job.steps) for job in jobs])
+            seen.append([ai_jobs.pending_count(conn, captions=c, faces=f)
+                         for c in (False, True) for f in (False, True)])
+    return seen
+
+
+@pytest.mark.parametrize("block", [ai_jobs._BUILD_BLOCK, 2])
+def test_claims_from_the_kept_order_are_the_claims_of_a_full_pass(tmp_path, monkeypatch, block):
+    monkeypatch.setattr(ai_jobs, "_BUILD_BLOCK", block)  # 2: the order is built in many transactions
+    kept = _claims(_mixed_library(tmp_path / "kept.db"))
+    with monkeypatch.context() as patch:
+        patch.setattr(ai_jobs, "_follow_order", lambda conn: False)
+        full = _claims(_mixed_library(tmp_path / "full.db"))
+    assert kept == full
+    batches = kept[::2]  # claims and counts alternate
+    assert any(batches[0]) and any(step == ai_jobs.STEPS_FACES for batch in batches for _id, step in batch)
+
+
+def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
+    conn = _mixed_library(tmp_path / "library.db")
+    ai_jobs.claim(conn, "pc-1", 2, now=1000, faces=True)  # builds the order once
+    conn.execute(
+        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        (1.8e9,),
+    )
+    conn.commit()
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    jobs = ai_jobs.claim(conn, "pc-2", 2, now=1001, faces=True)
+    conn.set_trace_callback(None)
+
+    assert jobs[0].filename == "IMG_0100.jpg"
+    reads = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "INSERT INTO AI_QUEUE"))]
+    for statement in reads:
+        plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
+        # Never a pass over every item: the order, the changed item, or one item by id.
+        assert "SCAN m" not in plan and "SCAN memes" not in plan, (statement, plan)
