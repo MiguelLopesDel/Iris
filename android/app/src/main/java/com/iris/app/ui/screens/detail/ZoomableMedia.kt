@@ -33,11 +33,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -72,7 +74,10 @@ internal data class MediaContent(
  * - two fingers: zoom; once zoomed, one finger pans, and pushing past the
  *   photo's edge turns the page;
  * - unzoomed, sideways drags are the pager's; dragging down shrinks the photo
- *   and closes the viewer, dragging up opens the information panel.
+ *   and closes the viewer, dragging up opens the information panel;
+ * - with [text] (a photo), a long press selects the word under the finger and
+ *   dragging grows the selection; the selection's handles can be dragged, and
+ *   a tap clears it.
  */
 @Composable
 internal fun ZoomableMedia(
@@ -82,6 +87,7 @@ internal fun ZoomableMedia(
     onZoomChanged: (Boolean) -> Unit,
     onSwipe: (ViewerGestures.Swipe) -> Unit,
     onTurnPage: (Int) -> Unit,
+    text: PhotoTextState? = null,
     video: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -89,6 +95,8 @@ internal fun ZoomableMedia(
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 96.dp.toPx() }
     val edgeThreshold = with(density) { 72.dp.toPx() }
+    val handleSlack = with(density) { 28.dp.toPx() }
+    val haptics = LocalHapticFeedback.current
 
     var scale by remember(content.key) { mutableFloatStateOf(1f) }
     var offset by remember(content.key) { mutableStateOf(Offset.Zero) }
@@ -100,6 +108,15 @@ internal fun ZoomableMedia(
     var lastTapPosition by remember { mutableStateOf(Offset.Zero) }
     var pendingTap by remember { mutableStateOf<Job?>(null) }
     val zoomable = !content.isPlayable
+    val textLayer = text?.takeIf { zoomable }
+    textLayer?.size = size
+
+    // A point on screen, in the page's own coordinates before the zoom
+    // (the layer scales around the centre, then moves by the offset).
+    fun unzoomed(point: Offset): Offset {
+        val centre = Offset(size.width / 2f, size.height / 2f)
+        return centre + (point - centre - offset) / scale
+    }
 
     // Leaving a page puts it back the way it opened.
     LaunchedEffect(isCurrent) {
@@ -134,10 +151,11 @@ internal fun ZoomableMedia(
             // A zoomed image stays inside the page, off the status bar and the next page.
             .clipToBounds()
             .onSizeChanged { size = it.toSize() }
-            .pointerInput(content.key, playing) {
+            .pointerInput(content.key, playing, textLayer) {
                 if (playing) return@pointerInput
                 val doubleTapTimeout = viewConfiguration.doubleTapTimeoutMillis
                 val slop = viewConfiguration.touchSlop
+                val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val secondTap = zoomable &&
@@ -151,11 +169,39 @@ internal fun ZoomableMedia(
                     val startScale = scale
                     var upAt = down.uptimeMillis
                     var consumedElsewhere = false
+                    // On a selection's handle, the finger drags the handle from the start.
+                    val handle = textLayer?.handleAt(unzoomed(down.position), handleSlack / scale)
+                    if (handle != null) {
+                        mode = Mode.HANDLE
+                        down.consume()
+                    }
                     do {
-                        val event = awaitPointerEvent()
+                        // A still finger on a photo, held long enough, starts selecting its text.
+                        val waitLongPress = textLayer != null && mode == Mode.NONE && !secondTap
+                        val remaining = down.uptimeMillis + longPressTimeout - upAt
+                        var waited = if (waitLongPress && remaining > 0) {
+                            withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                        } else {
+                            null
+                        }
+                        if (waitLongPress && waited == null) {
+                            mode = Mode.SELECT
+                            pendingTap?.cancel()
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            textLayer?.pressAt(unzoomed(down.position))
+                        }
+                        if (waited == null) waited = awaitPointerEvent()
+                        val event = waited
                         val pressed = event.changes.count { it.pressed }
                         upAt = event.changes.maxOf { it.uptimeMillis }
                         if (event.changes.any { it.isConsumed }) consumedElsewhere = true
+                        if (mode == Mode.SELECT || mode == Mode.HANDLE) {
+                            event.changes.firstOrNull { it.pressed }?.let { finger ->
+                                textLayer?.dragTo(unzoomed(finger.position), handle)
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
                         if (zoomable && pressed >= 2) {
                             mode = Mode.TRANSFORM
                             scale = (scale * event.calculateZoom()).coerceIn(1f, ViewerGestures.MAX_SCALE)
@@ -228,7 +274,7 @@ internal fun ZoomableMedia(
                             onZoomChanged(scale > 1f)
                             lastTapAt = 0L
                         }
-                        Mode.SIDEWAYS -> Unit
+                        Mode.SIDEWAYS, Mode.SELECT, Mode.HANDLE -> Unit
                         Mode.NONE -> when {
                             consumedElsewhere -> Unit // a button on the page (play) took it
                             secondTap -> {
@@ -241,7 +287,8 @@ internal fun ZoomableMedia(
                                 lastTapPosition = down.position
                                 pendingTap = scope.launch {
                                     delay(doubleTapTimeout)
-                                    onTap()
+                                    // With text selected, a tap lets go of it, as in any text.
+                                    if (textLayer?.selection != null) textLayer.clearSelection() else onTap()
                                 }
                             }
                         }
@@ -317,12 +364,13 @@ internal fun ZoomableMedia(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
+                textLayer?.let { PhotoTextLayer(it, scale) }
             }
         }
     }
 }
 
-private enum class Mode { NONE, TRANSFORM, PAN, QUICK_ZOOM, VERTICAL, SIDEWAYS }
+private enum class Mode { NONE, TRANSFORM, PAN, QUICK_ZOOM, VERTICAL, SIDEWAYS, SELECT, HANDLE }
 
 /** What an audio shows where a photo or a video's still would be. */
 @Composable

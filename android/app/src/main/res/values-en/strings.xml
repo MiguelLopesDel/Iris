@@ -757,4 +757,14 @@
     <string name="compat_app_too_old_title">Update the app</string>
     <string name="compat_server_too_old_title">The Iris server needs an update</string>
     <string name="compat_server_too_old_message">This app is newer than the server and some features may not work. Ask whoever runs the server to update it.</string>
+    <string name="photo_text_action">Text</string>
+    <string name="photo_text_close">Close</string>
+    <string name="photo_text_reading">Reading the text…</string>
+    <string name="photo_text_none">No text found in this photo.</string>
+    <string name="photo_text_failed">Couldn\'t read the text in this photo.</string>
+    <string name="photo_text_hint">Press and hold on the text, then drag to choose a passage.</string>
+    <string name="photo_text_copy_all">Copy all</string>
+    <string name="photo_text_copy_selected">Copy</string>
+    <string name="photo_text_copied">Text copied</string>
+    <string name="photo_text_select_all">Select all</string>
 </resources>

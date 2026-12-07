@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.detail
 
+import androidx.activity.compose.BackHandler
 import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -25,6 +26,7 @@ import com.iris.app.ui.text.appString
 import com.iris.app.ui.theme.IrisDanger
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -186,6 +188,22 @@ internal fun MediaDetailScreen(
         }
     }
     val notInBackup = deviceUri?.let { rememberNotInBackupNotice(application, it) }
+    // What the text reader opens: the phone's copy when there is one, so nothing is downloaded.
+    val textSource: Any? = when {
+        record != null && mediaUrl != null && !record.isVideo && !record.isAudio ->
+            (current as? ViewerItem.Server)?.localUri?.let(Uri::parse) ?: mediaUrl
+        deviceUri != null && deviceDetails?.mimeType?.startsWith("image/") == true -> Uri.parse(deviceUri)
+        else -> null
+    }
+    // The current photo's text, read on the phone when asked: by the button or a long press.
+    val photoText = remember(current.key, textSource) {
+        textSource?.let { PhotoTextState(context, it, scope) }
+    }
+    val textActive = photoText?.active == true
+    BackHandler(enabled = textActive) { photoText?.close() }
+    val readText = photoText?.let { text ->
+        ViewerAction(Icons.Outlined.TextFields, stringResource(R.string.photo_text_action)) { text.show() }
+    }
     val backupLookup = deviceBackupLookup(deviceUri, accountIdentity, showDetails, detailPanelRevision)
     val backupSnapshot by produceState<DeviceBackupSnapshot?>(initialValue = null, backupLookup) {
         value = null
@@ -221,7 +239,7 @@ internal fun MediaDetailScreen(
     ViewerScaffold(
         panelOpen = showDetails && (record != null || deviceDetails != null),
         onClosePanel = { showDetails = false },
-        chromeVisible = chromeVisible,
+        chromeVisible = chromeVisible || textActive,
         topBar = {
             val details = deviceDetails
             val title = when {
@@ -258,6 +276,7 @@ internal fun MediaDetailScreen(
         },
         bottomBar = {
             when {
+                photoText != null && textActive -> PhotoTextBar(photoText)
                 record != null && mediaUrl != null -> ViewerActionBar(
                     listOf(
                         ViewerAction(Icons.Outlined.Share, stringResource(R.string.viewer_share)) { share(mediaUrl, record.cleanFilename) },
@@ -267,8 +286,9 @@ internal fun MediaDetailScreen(
                             ViewerAction(Icons.Outlined.FavoriteBorder, stringResource(R.string.viewer_favorite_off)) { viewModel?.toggleFavorite() }
                         },
                         ViewerAction(Icons.Default.Add, stringResource(R.string.viewer_add_to)) { pickingSpace = true },
+                        readText,
                         ViewerAction(Icons.Outlined.Delete, stringResource(R.string.viewer_trash_action)) { confirmingTrash = true },
-                    )
+                    ).filterNotNull()
                 )
                 deviceUri != null -> Column {
                     // Why it will not reach Iris, where it can be fixed at once.
@@ -278,8 +298,9 @@ internal fun MediaDetailScreen(
                             ViewerAction(Icons.Outlined.Share, stringResource(R.string.viewer_share)) {
                                 shareDeviceMedia(context, Uri.parse(deviceUri), deviceDetails?.mimeType)
                             },
+                            readText,
                             ViewerAction(Icons.Outlined.Info, stringResource(R.string.viewer_info)) { openDetails() },
-                        )
+                        ).filterNotNull()
                     )
                 }
             }
@@ -304,7 +325,7 @@ internal fun MediaDetailScreen(
         photo = { photoModifier ->
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !zoomed,
+                userScrollEnabled = !zoomed && !textActive,
                 key = { sequence[it].key },
                 beyondViewportPageCount = 1,
                 modifier = photoModifier
@@ -331,9 +352,13 @@ internal fun MediaDetailScreen(
                     is ViewerItem.Server -> {
                         val pageViewModel = viewModelFor(item.index)
                         val pageState by pageViewModel.uiState.collectAsStateWithLifecycle()
-                        ServerPage(item, pageState, apiClient, isCurrent, gestures, onRetry = { pageViewModel.loadDetail() })
+                        ServerPage(
+                            item, pageState, apiClient, isCurrent, gestures,
+                            text = photoText.takeIf { isCurrent },
+                            onRetry = { pageViewModel.loadDetail() },
+                        )
                     }
-                    is ViewerItem.Device -> DevicePage(item, isCurrent, gestures)
+                    is ViewerItem.Device -> DevicePage(item, isCurrent, gestures, text = photoText.takeIf { isCurrent })
                 }
             }
         },
@@ -423,6 +448,7 @@ private fun ServerPage(
     apiClient: IrisApiClient,
     isCurrent: Boolean,
     gestures: PageGestures,
+    text: PhotoTextState?,
     onRetry: () -> Unit,
 ) {
     val record = state.record
@@ -445,6 +471,7 @@ private fun ServerPage(
             onZoomChanged = gestures.onZoomChanged,
             onSwipe = gestures.onSwipe,
             onTurnPage = gestures.onTurnPage,
+            text = text,
             video = { LocalVideoPlayer(localUri, audio = record?.isAudio ?: localIsAudio ?: false, onControlsShown = gestures.onPlayerControls) },
         )
         record != null -> {
@@ -468,6 +495,7 @@ private fun ServerPage(
                 onZoomChanged = gestures.onZoomChanged,
                 onSwipe = gestures.onSwipe,
                 onTurnPage = gestures.onTurnPage,
+                text = text,
                 video = {
                     VideoStage(
                         mediaUrl = mediaUrl,
@@ -492,7 +520,7 @@ private fun ServerPage(
 
 /** An item only on the phone, read straight from its media store URI. */
 @Composable
-private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: PageGestures) {
+private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: PageGestures, text: PhotoTextState?) {
     val context = LocalContext.current
     val uri = remember(item.uri) { Uri.parse(item.uri) }
     val video = remember(item.uri) { isVideo(context, uri) }
@@ -505,6 +533,7 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
         onZoomChanged = gestures.onZoomChanged,
         onSwipe = gestures.onSwipe,
         onTurnPage = gestures.onTurnPage,
+        text = text,
         video = { LocalVideoPlayer(uri, audio = audio, onControlsShown = gestures.onPlayerControls) },
     )
 }
