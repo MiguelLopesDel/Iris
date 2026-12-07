@@ -443,3 +443,34 @@ def test_the_face_index_reads_only_new_faces_and_drops_gone_ones(tmp_path):
     fresh.search_face(alice, top_k=5)
     assert sorted(fresh._face_meme_ids) == sorted(engine._face_meme_ids)
     conn.close()
+
+
+def test_the_person_list_counts_media_from_the_index_without_reading_faces(conn):
+    alice = faces.create_person(conn, "Alice")
+    conn.execute("INSERT INTO persons (name, created_at, updated_at) VALUES (NULL, 'now', 'now')")
+    stranger = conn.execute("SELECT MAX(id) FROM persons").fetchone()[0]
+    first, second, third = (_add_meme(conn, f"{n}.jpg") for n in ("a", "b", "c"))
+    for media_id, person in ((first, alice), (first, alice), (second, alice), (third, stranger)):
+        conn.execute(
+            "INSERT INTO faces (meme_id, person_id, bbox, det_score, embedding, created_at)"
+            " VALUES (?, ?, '', 0.9, ?, 'now')",
+            (media_id, person, _unit([1.0, 0.0, 0.0]).astype(np.float32).tobytes()),
+        )
+    conn.execute(
+        "INSERT INTO person_media (person_id, meme_id, created_at) VALUES (?, ?, 'now'), (?, ?, 'now')",
+        (alice, second, alice, third),
+    )
+    conn.commit()
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    people = faces.list_persons(conn)
+    conn.set_trace_callback(None)
+
+    # Two faces in one photo count once; a photo marked by hand counts too.
+    assert [(p["id"], p["media_count"], p["face_count"]) for p in people] == [(alice, 3, 3), (stranger, 1, 1)]
+    assert [p["id"] for p in faces.list_persons(conn, include_single=False)] == [alice]
+    query = next(s for s in statements if "media_count" in s)  # traced with its values
+    plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
+    assert "SCAN faces" not in plan
+    assert "SEARCH faces USING COVERING INDEX idx_faces_person_media" in plan

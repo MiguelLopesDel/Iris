@@ -338,3 +338,50 @@ def test_the_audio_index_follows_changes_without_reading_the_whole_column(tmp_pa
     assert [int(engine.records.columns.db_id[p]) for p in engine.audio_record_indices] == [2, 7, 9]
     query = np.ones((1, 2 * WIDTH), dtype=np.float32) / np.sqrt(2 * WIDTH)
     assert engine.audio_index.search(query, 3)[0].tolist() == fresh.audio_index.search(query, 3)[0].tolist()
+
+
+def _counted_slowly(conn: sqlite3.Connection) -> tuple[int, int]:
+    items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+    with_vector = conn.execute(
+        "SELECT COUNT(*) FROM media_vectors WHERE COALESCE(length(embedding), 0) > 0"
+    ).fetchone()[0]
+    return items, with_vector
+
+
+def test_item_and_vector_counts_follow_every_write(tmp_path):
+    conn = sqlite3.connect(_catalogue(tmp_path, rows=4))
+    assert catalog_changes.item_counts(conn) == (4, 4)
+
+    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0100.jpg')")  # no AI yet
+    new = conn.execute("SELECT MAX(id) FROM memes").fetchone()[0]
+    assert catalog_changes.item_counts(conn) == (5, 4)
+    media_vectors.store(conn, new, {"desc_embedding": _vector(9.0)})  # a description only
+    assert catalog_changes.item_counts(conn) == (5, 4)
+    media_vectors.store(conn, new, {"embedding": _vector(9.0)})
+    assert catalog_changes.item_counts(conn) == (5, 5)
+    conn.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = 1")
+    conn.execute("UPDATE media_vectors SET embedding = x'' WHERE media_id = 2")
+    assert catalog_changes.item_counts(conn) == (5, 3)
+    conn.execute("DELETE FROM memes WHERE id IN (2, 3)")  # their vectors go with them
+    assert catalog_changes.item_counts(conn) == _counted_slowly(conn) == (3, 2)
+    conn.commit()
+
+
+def test_counts_start_from_a_catalogue_that_had_none(tmp_path):
+    db = _catalogue(tmp_path, rows=3)
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM catalog_state WHERE key IN ('items', 'with_vector')")
+    for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'count_%'").fetchall():
+        conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = 3")
+    conn.commit()
+    assert catalog_changes.item_counts(conn) is None  # readers fall back to counting
+    conn.close()
+
+    conn = init_db(db)
+    assert catalog_changes.item_counts(conn) == (3, 2)
+    # Opening again keeps the counters: they are not counted anew.
+    conn.execute("UPDATE catalog_state SET value = 42 WHERE key = 'items'")
+    conn.commit()
+    conn.close()
+    assert catalog_changes.item_counts(init_db(db))[0] == 42

@@ -175,7 +175,11 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_meme ON faces(meme_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id)")
+    # Person first, then media: counting a person's photos reads this index
+    # alone, without visiting face rows that each carry kilobytes of embedding
+    # and thumbnail. It serves every lookup by person the old one did.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_faces_person_media ON faces(person_id, meme_id)")
+    conn.execute("DROP INDEX IF EXISTS idx_faces_person")
     # A face the owner put on a person by hand: grouping never moves it, and
     # "regroup from scratch" keeps it.
     if "confirmed" not in {row[1] for row in conn.execute("PRAGMA table_info(faces)")}:
@@ -615,29 +619,24 @@ def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[
     if not has_face_tables(conn):
         return []
     conn.row_factory = sqlite3.Row
-    having = "" if include_single else (
-        "HAVING COUNT(DISTINCT f.meme_id) >= 2 OR COALESCE(TRIM(p.name), '') != ''"
-    )
-    having = having.replace("COUNT(DISTINCT f.meme_id)", "COUNT(DISTINCT m.meme_id)")
-    # Media come from faces and from people marked by hand; a person marked
-    # only by hand has no cover face, so clients get one of their media instead.
+    # Counted per person through idx_faces_person_media: a union of every face
+    # with a person, grouped and counted distinct, read the whole face table.
     rows = conn.execute(
-        f"""
-        WITH m AS (
-            SELECT person_id, meme_id FROM faces WHERE person_id IS NOT NULL
-            UNION
-            SELECT person_id, meme_id FROM person_media
-        )
-        SELECT p.id, p.name, p.cover_face_id,
-               COUNT(DISTINCT m.meme_id) AS media_count,
-               (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
-               (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
-        FROM persons p
-        LEFT JOIN m ON m.person_id = p.id
-        GROUP BY p.id
-        {having}
-        ORDER BY media_count DESC, p.id
         """
+        SELECT * FROM (
+            SELECT p.id, p.name, p.cover_face_id,
+                   (SELECT COUNT(*) FROM (
+                        SELECT meme_id FROM faces WHERE person_id = p.id
+                        UNION SELECT meme_id FROM person_media WHERE person_id = p.id
+                   )) AS media_count,
+                   (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
+                   (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
+            FROM persons p
+        )
+        WHERE ? OR media_count >= 2 OR COALESCE(TRIM(name), '') != ''
+        ORDER BY media_count DESC, id
+        """,
+        (1 if include_single else 0,),
     ).fetchall()
     return [dict(r) for r in rows]
 
