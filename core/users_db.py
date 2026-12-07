@@ -135,7 +135,7 @@ def _identity(path: Path) -> tuple[str, int, int] | None:
     return (str(path), stat.st_dev, stat.st_ino)
 
 
-def _ensure_schema(path: Path) -> None:
+def ensure_users_schema(path: Path) -> None:
     """Create the schema once per database file per process."""
     identity = _identity(path)
     if identity is not None and identity in _ready_databases:
@@ -145,6 +145,9 @@ def _ensure_schema(path: Path) -> None:
     if identity is not None:
         with _ready_lock:
             _ready_databases.add(identity)
+
+
+_ensure_schema = ensure_users_schema
 
 
 def has_users(path: Path) -> bool:
@@ -348,6 +351,22 @@ def read_user(path: Path, user_id: int) -> IrisUser | None:
     return _from_row(row) if row else None
 
 
+def read_device(path: Path, device_id: str) -> IrisDevice | None:
+    """get_device on the reused read connection, for the request hot path."""
+    if not path.exists():
+        return None
+    row = _read_one(path, "SELECT * FROM devices WHERE id = ?", (device_id,))
+    return _device_from_row(row) if row else None
+
+
+def device_touch_due(last_seen_at: str, *, min_interval_seconds: int = 300) -> bool:
+    """Whether ``last_seen_at`` is old enough to justify a write to ``devices``."""
+    if not last_seen_at:
+        return True
+    threshold = (datetime.now(UTC) - timedelta(seconds=min_interval_seconds)).isoformat()
+    return last_seen_at < threshold
+
+
 def _device_from_row(row: sqlite3.Row) -> IrisDevice:
     return IrisDevice(
         id=str(row["id"]), user_id=int(row["user_id"]), name=str(row["name"]),
@@ -444,10 +463,18 @@ def exchange_device_refresh_token(
     return RefreshExchange.INVALID
 
 
-def touch_device(path: Path, device_id: str, *, min_interval_seconds: int = 300) -> None:
+def touch_device(
+    path: Path,
+    device_id: str,
+    *,
+    min_interval_seconds: int = 300,
+    last_seen_at: str | None = None,
+) -> None:
     """Record that a device was just used, writing at most once per interval."""
     now = datetime.now(UTC)
     threshold = (now - timedelta(seconds=min_interval_seconds)).isoformat()
+    if last_seen_at is not None and last_seen_at >= threshold:
+        return
     with _connect(path) as conn:
         conn.execute(
             "UPDATE devices SET last_seen_at = ? WHERE id = ? AND last_seen_at < ?",
