@@ -25,7 +25,9 @@ ONLINE_SECONDS = 30
 MAX_FOLDERS = 50
 MAX_PATH = 1024
 MAX_ENTRIES = 1000
-MAX_FAILURES = 20
+MAX_FAILURES = 50
+MAX_SUGGESTIONS = 12
+MAX_TEXT = 300
 
 
 class AgentNotFound(Exception):
@@ -121,6 +123,50 @@ AI_HOURS = {"": "Sempre", "night": "Só à noite (22h às 7h)"}
 NIGHT = (22, 7)
 
 
+def _text(value: Any, limit: int = MAX_TEXT) -> str:
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _count(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _bounded_status(status: Any) -> dict[str, Any]:
+    """What a computer says of its sync, kept to the fields the web reads and to their sizes.
+
+    Free-form fields (state, version, errors...) stay as sent, cut short; the
+    lists the folder view draws (``folders``, ``failures``, ``suggestions``)
+    are rebuilt from their known keys.
+    """
+    if not isinstance(status, dict):
+        return {}
+    out = {key: (_text(value, MAX_PATH if key.startswith("current") else MAX_TEXT)
+                 if isinstance(value, str) else value)
+           for key, value in status.items()
+           if key not in ("folders", "failures", "suggestions") and isinstance(value, str | int | float | bool)}
+    if "eta_seconds" in status and status["eta_seconds"] is None:
+        out["eta_seconds"] = None
+    if isinstance(status.get("folders"), list):
+        out["folders"] = [
+            {"path": _text(f.get("path"), MAX_PATH), "missing": bool(f.get("missing")),
+             **{key: _count(f.get(key)) for key in ("files", "in_iris", "pending", "failed")}}
+            for f in status["folders"][:MAX_FOLDERS] if isinstance(f, dict)
+        ]
+    if isinstance(status.get("failures"), list):
+        out["failures"] = [
+            {"path": _text(f.get("path"), MAX_PATH), "folder": _text(f.get("folder"), MAX_PATH),
+             "error": _text(f.get("error")), "code": _text(f.get("code"), 20)}
+            for f in status["failures"][:MAX_FAILURES] if isinstance(f, dict)
+        ]
+    if isinstance(status.get("suggestions"), list):
+        out["suggestions"] = [
+            {"path": _text(f.get("path"), MAX_PATH), "kind": _text(f.get("kind"), 20),
+             "media": _count(f.get("media")), "more": bool(f.get("more"))}
+            for f in status["suggestions"][:MAX_SUGGESTIONS] if isinstance(f, dict)
+        ]
+    return out
+
+
 def check_in(path: Path, user_id: int, device_id: str, report: dict[str, Any],
              role: str = "sync") -> dict[str, Any]:
     """The computer reports in and learns what the web asked of it.
@@ -132,10 +178,7 @@ def check_in(path: Path, user_id: int, device_id: str, report: dict[str, Any],
     """
     own = clean_folders(report.get("folders") or [])
     roots = clean_folders(report.get("roots") or [])
-    status = report.get("status") if isinstance(report.get("status"), dict) else {}
-    failures = status.get("failures")
-    if isinstance(failures, list):
-        status["failures"] = failures[:MAX_FAILURES]
+    status = _bounded_status(report.get("status"))
     with closing(_connect(path)) as conn, conn:
         conn.execute(
             """INSERT INTO desktop_agents (device_id, user_id) VALUES (?, ?)

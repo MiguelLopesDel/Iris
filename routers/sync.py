@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from core import desktop_agents
-from core.sync_db import changes_after
+from core.sync_db import changes_after, folder_covers
 from core.sync_upload_service import SyncUploadError, SyncUploadService
 from core.users_db import get_device, list_devices, revoke_device
 
@@ -408,6 +409,24 @@ async def desktop_agents_list(request: Request):
     return await run_in_threadpool(build)
 
 
+def _add_folder_covers(request: Request, user, agents: list[dict]) -> None:
+    """Gives each computer's folders the thumbnails of what was last sent from them."""
+    thumbnails = getattr(request.app.state, "thumbnails_for_user", None)
+    if thumbnails is None or not agents or not getattr(user, "db_path", None):
+        return
+    try:
+        with closing(sqlite3.connect(f"{Path(user.db_path).as_uri()}?mode=ro", uri=True)) as conn:
+            ids = {a["device_id"]: folder_covers(conn, a["device_id"], a["folders"]) for a in agents}
+    except sqlite3.Error:
+        return
+    urls = thumbnails(user, sorted({i for covers in ids.values() for each in covers.values() for i in each}))
+    for agent in agents:
+        agent["covers"] = {
+            folder: [urls[i] for i in each if i in urls]
+            for folder, each in ids[agent["device_id"]].items()
+        }
+
+
 @router.get("/desktop/computers")
 async def desktop_computers(request: Request):
     """One card per computer: its folder sync and its AI worker together."""
@@ -415,10 +434,9 @@ async def desktop_computers(request: Request):
 
     def build():
         devices = list_devices(_users_db(request), user.id)
-        return {
-            "computers": desktop_agents.computers_of(_users_db(request), user.id, devices),
-            "ai_hours": desktop_agents.AI_HOURS,
-        }
+        computers = desktop_agents.computers_of(_users_db(request), user.id, devices)
+        _add_folder_covers(request, user, [c["sync"] for c in computers if c["sync"]])
+        return {"computers": computers, "ai_hours": desktop_agents.AI_HOURS}
 
     return await run_in_threadpool(build)
 

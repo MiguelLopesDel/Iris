@@ -1637,7 +1637,7 @@ img[data-lightbox-src] {
 .folder-list {
   max-height: 180px;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
   gap: 6px;
   overflow-y: auto;
 }
@@ -4794,114 +4794,7 @@ body.drop-upload::after {
   gap: 12px;
 }
 
-.desktop-agent {
-  display: grid;
-  gap: 0;
-  padding: 4px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-}
-
-.desktop-agent-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 0;
-}
-
-.desktop-agent-title {
-  display: grid;
-  gap: 2px;
-}
-
-.desktop-agent-state {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.desktop-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-
-.desktop-agent.online .desktop-dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px rgba(184, 255, 90, 0.18);
-}
-
-/* One row per job: icon, what it is and how it is going, the main button. */
-.desktop-row {
-  display: grid;
-  grid-template-columns: 28px 1fr auto;
-  align-items: center;
-  gap: 4px 12px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-}
-
-.desktop-row.muted {
-  opacity: 0.7;
-}
-
-.desktop-row-icon {
-  font-size: 18px;
-  text-align: center;
-}
-
-.desktop-row-text {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.desktop-row-text strong {
-  font-size: 14px;
-}
-
-.desktop-row-status {
-  color: var(--text-soft);
-  font-size: 13px;
-}
-
-.desktop-row-status.ok {
-  color: var(--accent);
-}
-
-.desktop-row-status.off,
-.desktop-row-status.warn {
-  color: var(--text-muted);
-}
-
-.desktop-row-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.desktop-row-more {
-  grid-column: 2 / -1;
-  display: grid;
-  gap: 8px;
-}
-
-.desktop-row-more > summary {
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.desktop-row-more[open] {
-  padding-bottom: 4px;
-}
-
-.desktop-folders,
-.desktop-browse-list,
-.desktop-failures {
+.desktop-browse-list {
   display: grid;
   gap: 6px;
   margin: 0;
@@ -4909,31 +4802,12 @@ body.drop-upload::after {
   list-style: none;
 }
 
-.desktop-folder {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.desktop-folder-name {
-  display: grid;
-  min-width: 0;
-}
-
-.desktop-folder-name small,
 .desktop-browse-entry small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-muted);
   font-size: 11px;
-}
-
-.desktop-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .desktop-browser {
@@ -4973,28 +4847,6 @@ body.drop-upload::after {
 
 .desktop-browse-entry:hover {
   border-color: var(--accent);
-}
-
-.desktop-failures code {
-  overflow-wrap: anywhere;
-}
-
-.desktop-agent-icon {
-  font-size: 20px;
-}
-
-.desktop-progress {
-  height: 8px;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.desktop-progress span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width 400ms ease;
 }
 
 .desktop-wizard {
@@ -5195,11 +5047,849 @@ body.drop-upload::after {
   color: var(--text-muted);
 }
 
-.desktop-version {
-  margin: 0;
-  font-weight: 400;
+
+
+/* One computer: its activity, its folders as albums, the folders it could send, its AI. */
+.dsk {
+  --dsk-accent-tint: color-mix(in srgb, var(--accent) 10%, transparent);
+  --dsk-accent-border: color-mix(in srgb, var(--accent) 28%, transparent);
+  --dsk-danger-tint: color-mix(in srgb, var(--danger) 9%, transparent);
+  --dsk-danger-border: color-mix(in srgb, var(--danger) 26%, transparent);
+  --dsk-violet-tint: color-mix(in srgb, var(--violet) 13%, transparent);
+  --dsk-soft: color-mix(in srgb, var(--text) 4%, transparent);
+  --dsk-ease: 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  display: grid;
+  gap: 18px;
+  padding: 18px 20px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-solid);
+}
+
+.dsk svg.dsk-ico {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.dsk svg.dsk-ico-sm {
+  width: 15px;
+  height: 15px;
+}
+
+.dsk-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dsk-pc {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 13px;
+  background: var(--surface-bright);
+}
+
+.dsk-pc::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 12px;
+  height: 12px;
+  border: 2.5px solid var(--surface-solid);
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.dsk-pc.on::after {
+  background: var(--accent);
+}
+
+.dsk-head-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.dsk-head-text strong {
+  display: block;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.dsk-head-text small,
+.dsk-muted {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12.5px;
+}
+
+.dsk-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dsk-pill-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.dsk-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The one card that says what is happening now. */
+.dsk-hero {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--dsk-soft);
+}
+
+.dsk-hero.ok {
+  border-color: var(--dsk-accent-border);
+  background: var(--dsk-accent-tint);
+}
+
+.dsk-hero.off {
+  border-style: dashed;
+}
+
+.dsk-hero.warn {
+  border-color: var(--dsk-danger-border);
+}
+
+.dsk-hero-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dsk-hero-icon,
+.dsk-hero-thumb {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface-bright);
+  object-fit: cover;
+}
+
+.dsk-hero.ok .dsk-hero-icon {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.dsk-hero.off .dsk-hero-icon {
+  color: var(--text-muted);
+}
+
+.dsk-hero-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.dsk-hero-text strong {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.dsk-hero-text span {
+  display: block;
+  margin-top: 1px;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.dsk-hero-pct {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsk-track {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-bright);
+}
+
+.dsk-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent-strong), var(--accent));
+  transition: width 320ms var(--dsk-ease);
+}
+
+.dsk-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--dsk-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--dsk-danger-tint);
+  font-size: 12.5px;
+}
+
+.dsk-alert > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dsk-alert svg {
+  color: var(--danger);
+}
+
+.dsk-link-btn {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--danger);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dsk-link-btn:hover {
+  background: var(--dsk-danger-tint);
+}
+
+.dsk-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.dsk-section-head h4 {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dsk-section-head h4 small {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.dsk-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--dsk-accent-border);
+  border-radius: 999px;
+  background: var(--dsk-accent-tint);
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+:root[data-theme="light"] .dsk-add {
+  color: var(--accent-strong);
+}
+
+.dsk-add:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.dsk-add:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Folders as albums: a mosaic of what was last sent, a badge, a switch. */
+.dsk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 14px;
+}
+
+.dsk-tile {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.dsk-cover-wrap {
+  position: relative;
+}
+
+.dsk-cover-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  cursor: pointer;
+}
+
+.dsk-cover {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.65fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 2.5px;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface-bright);
+  transition: transform var(--dsk-ease), filter var(--dsk-ease);
+}
+
+.dsk-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+}
+
+.dsk-cover img:first-child {
+  grid-row: 1 / 3;
+}
+
+.dsk-cover.n1 img:first-child {
+  grid-column: 1 / 3;
+}
+
+.dsk-cover.n2 img:nth-child(2) {
+  grid-row: 1 / 3;
+}
+
+.dsk-cover.empty {
+  display: grid;
+  grid-template-columns: 1fr;
+  place-items: center;
+  color: var(--text-muted);
+}
+
+.dsk-cover.empty > svg.dsk-ico {
+  width: 34px;
+  height: 34px;
+  stroke-width: 1.4;
+}
+
+.dsk-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, transparent 48%, rgba(0, 0, 0, 0.44));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  pointer-events: none;
+}
+
+.dsk-cover-btn:hover .dsk-cover {
+  transform: translateY(-2px);
+}
+
+.dsk-tile.waiting .dsk-cover {
+  filter: saturate(0.35) brightness(0.84);
+}
+
+.dsk.offline .dsk-cover {
+  filter: saturate(0.25) brightness(0.76);
+}
+
+.dsk-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 6px;
+  border-radius: 999px;
+  background: rgba(9, 11, 16, 0.78);
+  backdrop-filter: blur(8px);
+  color: #f5f3ee;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.dsk-ok-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.dsk-ring {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), rgba(255, 255, 255, 0.22) 0);
+  mask: radial-gradient(circle, transparent 4.8px, #000 5.3px);
+}
+
+.dsk-problem {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #22060b;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dsk-tile-meta {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.dsk-title-btn {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dsk-title-btn strong {
+  display: block;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsk-title-btn:hover strong {
+  color: var(--accent);
+}
+
+.dsk-title-btn small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dsk-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: none;
+  margin-top: 1px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-bright);
+  cursor: pointer;
+  transition: background var(--dsk-ease), border-color var(--dsk-ease);
+}
+
+.dsk-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform var(--dsk-ease), background var(--dsk-ease);
+}
+
+.dsk-switch[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.dsk-switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+  background: var(--accent-ink);
+}
+
+.dsk-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dsk-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--dsk-soft);
+  text-align: center;
+}
+
+.dsk-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  border-radius: 16px;
+  background: var(--dsk-accent-tint);
+  color: var(--accent);
+}
+
+.dsk-empty strong {
+  font-size: 15.5px;
+}
+
+.dsk-empty span {
+  max-width: 34ch;
+  margin-bottom: 6px;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+
+/* Folders found on the computer and not sent: rows, so they never pass for albums. */
+.dsk-suggest {
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.dsk-suggest-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.dsk-suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--dsk-soft);
+}
+
+.dsk-chip {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--surface-bright);
+  color: var(--text-soft);
+}
+
+.dsk-suggest-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.dsk-suggest-text strong {
+  display: block;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsk-suggest-text small {
+  display: block;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* The AI worker of the same computer: secondary, in Iris's AI colour. */
+.dsk-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--dsk-soft);
+  font-size: 13px;
+}
+
+.dsk-foot-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--dsk-violet-tint);
+  color: var(--violet);
+}
+
+.dsk-foot.muted .dsk-foot-icon {
+  background: var(--surface-bright);
+  color: var(--text-muted);
+}
+
+.dsk-foot-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.dsk-foot-text strong {
+  display: block;
+  font-weight: 600;
+}
+
+.dsk-foot-text span {
+  display: block;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dsk-foot select {
+  max-width: 190px;
+}
+
+/* A folder opened: its pictures, its numbers, what did not go and why. */
+.dsk-sheet-cover {
+  display: grid;
+  grid-template-columns: 1.8fr 1fr 1fr;
+  gap: 3px;
+  height: 112px;
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--surface-bright);
+}
+
+.dsk-sheet-cover img {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  object-fit: cover;
+}
+
+.dsk-sheet-cover.n1 {
+  grid-template-columns: 1fr;
+}
+
+.dsk-sheet-cover.n2 {
+  grid-template-columns: 1.8fr 1fr;
+}
+
+.dsk-sheet-cover.empty {
+  place-items: center;
+  grid-template-columns: 1fr;
+  color: var(--text-muted);
+}
+
+.dsk-sheet h4 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.dsk-path {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.dsk-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dsk-stat {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--dsk-soft);
+}
+
+.dsk-stat b {
+  display: block;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsk-stat span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.dsk-stat.bad {
+  border-color: var(--dsk-danger-border);
+  background: var(--dsk-danger-tint);
+}
+
+.dsk-stat.bad b {
+  color: var(--danger);
+}
+
+.dsk-fails {
+  padding: 12px 14px;
+  border: 1px solid var(--dsk-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--dsk-danger-tint);
+}
+
+.dsk-fails > strong {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--danger);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.dsk-fails ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.dsk-fails li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dsk-fails li > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.dsk-fails b {
+  display: block;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.dsk-fails li > div span {
+  display: block;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.dsk-fails .dsk-chip {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+
+.dsk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dsk-actions .dsk-danger {
+  margin-left: auto;
+  color: var(--danger);
+}
+
+.dsk-actions .dsk-danger:hover {
+  background: var(--dsk-danger-tint);
+}
+
+.dsk button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 560px) {
+  .dsk {
+    padding: 16px;
+  }
+
+  .dsk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .dsk-stats {
+    gap: 8px;
+  }
+
+  .dsk-actions .dsk-danger {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dsk-cover,
+  .dsk-track span,
+  .dsk-switch,
+  .dsk-switch::after {
+    transition: none;
+  }
 }
 
 /* Gallery filters: kind chips, the "Filters" button, active filters, the panel. */
