@@ -105,6 +105,18 @@ class IrisRepository(
         return dbHelper.getAllJobs(expectedAccountIdentity)
     }
 
+    /** Indexed single-row lookup for one local URI, avoiding full-table reads in detail views. */
+    suspend fun getUploadJobForUri(expectedAccountIdentity: String, localUri: String): LocalUploadJob? {
+        if (credentialsStore.accountIdentity.value != expectedAccountIdentity) return null
+        return dbHelper.getJobByLocalUri(expectedAccountIdentity, localUri)
+    }
+
+    /** Indexed lookup of a device URI matching [sha256] for the active account. */
+    suspend fun findLocalUriBySha256(sha256: String): String? {
+        val accountKey = credentialsStore.accountIdentity.value ?: return null
+        return dbHelper.findLocalUriBySha256(accountKey, sha256)
+    }
+
     /** The phone's media recognized apart from the backup; see [com.iris.app.data.sync.MediaRecognizer]. */
     suspend fun getRecognizedMedia(): List<com.iris.app.data.model.RecognizedMedia> {
         val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()
