@@ -617,10 +617,10 @@ export function debounce(fn, ms) {
   };
 }
 
+const _HTML_ESCAPE = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
 export function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str ?? '').replace(/[&<>"']/g, (ch) => _HTML_ESCAPE[ch]);
 }
 
 export function mediaUrl(path) {
