@@ -21,19 +21,19 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=62';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=64';
-import { openDetail } from './detail.js?v=24';
+} from './api.js?v=63';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=65';
+import { openDetail } from './detail.js?v=25';
 import { initCollections } from './collections.js?v=46';
 import { initConcepts } from './concepts.js?v=45';
-import { initDuplicates } from './duplicates.js?v=44';
-import { initSystem, uploadDroppedFiles } from './system.js?v=81';
+import { initDuplicates } from './duplicates.js?v=45';
+import { initSystem, uploadDroppedFiles } from './system.js?v=82';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=15';
-import { initTrash } from './trash.js?v=12';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=16';
+import { initTrash } from './trash.js?v=13';
 import { confirmModal, toast } from './ui.js?v=14';
-import { announceUpdate } from './updates.js?v=11';
+import { announceUpdate } from './updates.js?v=12';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();

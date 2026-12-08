@@ -501,6 +501,47 @@ def test_backup_and_sync_opens_from_the_top_bar_with_a_menu_of_computers(server)
         browser.close()
 
 
+@pytest.mark.parametrize("server", [{"computer": "Notebook"}], indirect=True)
+def test_the_backup_window_pauses_in_a_hidden_browser_tab_and_resumes_on_return(server) -> None:
+    """No polling while the browser tab is hidden; back on it, the window refreshes again."""
+    base, _ = server
+    computers = {"ai_hours": {}, "computers": [
+        {"key": "a", "name": "Notebook", "os": "linux", "online": True, "ai": None, "sync": {
+            "device_id": "a", "name": "Notebook", "online": True, "roots": [], "folders": [],
+            "covers": {}, "status": {}}},
+    ]}
+    asked: list[str] = []
+
+    def answer(route):
+        asked.append(route.request.url)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(computers))
+
+    def set_hidden(page, hidden: bool) -> None:
+        page.evaluate("""(hidden) => {
+            Object.defineProperty(document, 'hidden', {configurable: true, get: () => hidden});
+            Object.defineProperty(document, 'visibilityState', {configurable: true,
+                get: () => hidden ? 'hidden' : 'visible'});
+            document.dispatchEvent(new Event('visibilitychange'));
+        }""", hidden)
+
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.route("**/api/sync/desktop/computers", answer)
+        page.get_by_role("button", name="Backup e sincronização").click()
+        sync_api.expect(page.locator(".dsk-window .dsk-head")).to_contain_text("Notebook")
+
+        set_hidden(page, True)
+        page.wait_for_timeout(5600)  # past the 5 s refresh: it must not ask while hidden
+        asked.clear()
+        page.wait_for_timeout(5600)
+        assert asked == []
+
+        set_hidden(page, False)
+        page.wait_for_timeout(800)
+        assert len(asked) == 1
+        browser.close()
+
+
 def test_an_administrator_hears_of_a_new_release_from_any_page(server) -> None:
     """The server's periodic check is answered here with a newer release."""
     base, _ = server

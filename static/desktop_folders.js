@@ -4,7 +4,7 @@
 // shortcuts (Imagens, Vídeos...) or by browsing the computer from here.
 // iris-sync does the work on the computer; it checks in every few seconds and
 // picks up what is chosen here (see core/desktop_agents.py).
-import { escapeHtml, fetchInfo } from './api.js?v=62';
+import { escapeHtml, fetchInfo } from './api.js?v=63';
 import { confirmModal, openModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -751,10 +751,13 @@ export async function loadDesktopFolders(box = document.getElementById('desktop-
   }
 }
 
+// Back from another browser tab: every box on screen picks up where it stopped
+// (the settings section and the "Backup e sincronização" window alike).
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  const box = document.getElementById('desktop-agents');
-  if (isBoxVisible(box)) loadDesktopFolders(box);
+  document.querySelectorAll('.desktop-agents').forEach((box) => {
+    if (isBoxVisible(box)) loadDesktopFolders(box);
+  });
 });
 
 export function bindDesktopFolders(box = document.getElementById('desktop-agents')) {
