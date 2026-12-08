@@ -1820,10 +1820,11 @@ class IrisEngine:
     def _encode_english_only(self, query: str, translate: bool) -> tuple[np.ndarray, str, str]:
         """Vector, text shown and English rendering ("" if none) for CLIP.
 
-        CLIP reads English only. The query as typed, averaged with its English
-        rendering, as for SigLIP: the typed words keep what a translation
-        mangles (names), the English carries the meaning. A query searched in
-        Portuguese alone ranked a well-described item below unrelated ones.
+        CLIP reads English only, so a translated query is searched by its English
+        rendering alone. The typed words are not averaged in, as they are for
+        SigLIP: to CLIP a non-English query is close to noise, and the mean ranked
+        below the translation alone (Flickr30k, Portuguese queries: R@1 40% against
+        57.5%). The query as typed is searched only when there is no translation.
         """
         if self.model is None:
             raise RuntimeError("Search model is not loaded.")
@@ -1832,10 +1833,9 @@ class IrisEngine:
             english = query_translation.english_for(
                 query, allow_online=queries_may_leave_the_machine(), translator_cls=GoogleTranslator
             )
-        vectors = [self._normalize_vector(self.model.encode(query).astype("float32"))]
-        if english and english.casefold() != query.casefold():
-            vectors.append(self._normalize_vector(self.model.encode(english).astype("float32")))
-        return self._normalize_vector(sum(vectors)), english or query, english
+        text = english if english and english.casefold() != query.casefold() else query
+        vector = self._normalize_vector(self.model.encode(text).astype("float32"))
+        return vector, english or query, english
 
     def _encode_multilingual(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
         """A multilingual model needs no translation service: nothing leaves
