@@ -152,7 +152,8 @@ under **Sistema → Conectar um celular**; nothing is sent before that.
 
 Where AI runs is an instance setting (**Configuração → Processamento por IA**,
 or `IRIS_AI_PROCESSING`): on this server as uploads arrive, on processing
-computers, or nowhere. Each account decides, under **Privacidade e IA**, whether
+computers, automatically (computers first, this server only when none can, at
+low priority with a core limit; ADR 0003), or nowhere. Each account decides, under **Privacidade e IA**, whether
 its photos are analysed at all (on by default) and can erase what AI already
 derived from them; the photos stay.
 
@@ -164,6 +165,9 @@ lacking AI (new uploads and old ones alike), downloads the originals, runs the
 same indexer pipeline with each library's model, and sends the results back; the
 server rebuilds the search indices of the libraries it touched. The settings page
 lists the processing computers, what each did, and how much waits per account.
+A connected worker holds its request open, so a new upload reaches it at once;
+an item whose computer goes quiet returns to the queue on a deadline learned
+from that computer's own timings.
 
 Run it from a checkout of this repository, with the environment that has the
 models' runtime (PyTorch, ideally with CUDA). On a GPU computer, also install

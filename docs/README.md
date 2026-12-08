@@ -45,6 +45,7 @@ exista; confira também os contratos e testes da área antes de alterar código.
 
 - [ADR 0001: servidor como autoridade da sincronização](adr/0001-server-authoritative-library-sync.md).
 - [ADR 0002: controle do processamento por IA](adr/0002-ai-processing-control.md).
+- [ADR 0003: processamento automático por IA](adr/0003-automatic-ai-processing.md).
 - [Padrões de sincronização de fotos](research/photo-sync-patterns.md),
   [Google Fotos/iCloud](research/consumer-photo-sync-google-icloud.md) e
   [primitivas de upload em lote](research/upload-batching-primitives.md).
