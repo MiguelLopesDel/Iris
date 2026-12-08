@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Awaitable, Callable
-from contextlib import closing
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,7 +26,7 @@ class PersonRouteOperations:
     get_backend: Callable[[], Any]
     thumbnail_url: Callable[[Any], str]
     results_to_json: Callable[[list[Any]], Awaitable[list[dict[str, Any]]]]
-    import_db: Callable[[], sqlite3.Connection]
+    import_db: Callable[[], AbstractContextManager[sqlite3.Connection]]
 
 
 def _ops(request: Request) -> PersonRouteOperations:
@@ -87,7 +87,7 @@ def _faces_enabled(ops: PersonRouteOperations) -> bool:
     from core.faces import faces_allowed
 
     try:
-        with closing(ops.import_db()) as conn:
+        with ops.import_db() as conn:
             return faces_allowed(conn)
     except sqlite3.Error:
         return True

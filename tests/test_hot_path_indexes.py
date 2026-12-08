@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 import server
 from core.search_types import IndexRecord
@@ -124,7 +124,8 @@ def test_building_the_allow_list_does_not_touch_the_disk(backend, monkeypatch):
 
 
 def _serve(file_path: str):
-    return asyncio.run(server.serve_media(file_path))
+    request = Request({"type": "http", "method": "GET", "headers": []})
+    return asyncio.run(server.serve_media(request, file_path))
 
 
 def test_the_media_route_serves_a_catalogued_original(backend, tmp_path):
