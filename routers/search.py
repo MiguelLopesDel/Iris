@@ -197,6 +197,7 @@ async def search_text(
             "query": q,
             "total": len(results),
             "results": await ops.results_to_json(results),
+            "untranslated": options.untranslated,
         }
 
 

@@ -1835,10 +1835,10 @@ def translate_text(text: str) -> str:
     from core import query_translation
     from core.search_engine import queries_may_leave_the_machine
 
-    if not queries_may_leave_the_machine():
-        return text
-    return query_translation.translate_online(
-        text, source="auto", target="en", translator_cls=GoogleTranslator
+    # Locally first (core/query_translation.text_to_english); the web service
+    # only when the local model is unavailable and text may leave the machine.
+    return query_translation.text_to_english(
+        text, allow_online=queries_may_leave_the_machine(), translator_cls=GoogleTranslator
     )
 
 

@@ -42,6 +42,9 @@ class SearchOptions:
     # A quick first answer, read from the regions of the vector summary nearest
     # the query, for a screen to show while the exact one is worked out.
     first_stage: bool = False
+    # Set by the search: an English-only model searched a query that no
+    # translator could render (the page says the results may suffer).
+    untranslated: bool = False
 
 
 class IndexRecord:

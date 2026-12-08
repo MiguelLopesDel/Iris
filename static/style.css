@@ -6392,3 +6392,8 @@ svg.dsk-ico-sm {
 #update-progress-bar.failed {
   background: #ff9cab;
 }
+
+/* A search that reached an English-only model untranslated. */
+.search-untranslated {
+  color: var(--danger);
+}

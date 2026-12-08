@@ -60,24 +60,100 @@ def test_siglip_never_calls_the_web_translator(monkeypatch):
     _engine("google/siglip2-base-patch16-224").encode_text("cachorro")
 
 
-def test_clip_keeps_its_english_translation_path(monkeypatch):
-    calls = []
+class _Web:
+    """Stands in for GoogleTranslator; records what it was asked."""
 
-    class Web:
-        def __init__(self, **_k):
-            pass
+    calls: list[str] = []
+    answer: str | None = "dog"
 
-        def translate(self, text):
-            calls.append(text)
-            return "dog"
+    def __init__(self, **_k):
+        pass
 
-    monkeypatch.setattr(search_engine, "GoogleTranslator", Web)
+    def translate(self, text):
+        _Web.calls.append(text)
+        if _Web.answer is None:
+            raise RuntimeError("TooManyRequests")
+        return _Web.answer
+
+
+def _web(monkeypatch, answer):
+    _Web.calls, _Web.answer = [], answer
+    monkeypatch.setattr(search_engine, "GoogleTranslator", _Web)
     monkeypatch.setenv("IRIS_TRANSLATE_QUERIES", "1")
+    query_translation.reset_online_translation_state()
+
+
+def test_clip_averages_the_typed_query_and_its_local_translation(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "dog")
+    _web(monkeypatch, "never asked")
+    engine = _engine("sentence-transformers/clip-ViT-L-14")
+
+    vector, shown = engine.encode_text("cachorro")
+
+    assert engine.model.calls == ["cachorro", "dog"]
+    assert np.allclose(vector[0][:2], [2 ** -0.5, 2 ** -0.5])
+    assert shown == "dog"
+    assert _Web.calls == []  # the local model answered: nothing left the machine
+
+
+def test_clip_asks_the_web_only_when_the_local_model_is_unavailable(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "")
+    _web(monkeypatch, "dog")
     engine = _engine("sentence-transformers/clip-ViT-L-14")
 
     _vector, shown = engine.encode_text("cachorro")
 
-    assert calls == ["cachorro"] and shown == "dog"
+    assert _Web.calls == ["cachorro"] and shown == "dog"
+
+
+def test_a_blocked_web_translator_no_longer_leaves_clip_searching_portuguese(monkeypatch):
+    """The web service refusing (rate limit) used to send the query to CLIP untranslated."""
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "dog")
+    _web(monkeypatch, None)
+    engine = _engine("sentence-transformers/clip-ViT-L-14")
+
+    vector, shown = engine.encode_text("cachorro")
+
+    assert shown == "dog" and np.allclose(vector[0][:2], [2 ** -0.5, 2 ** -0.5])
+
+
+def test_a_query_no_translator_rendered_is_flagged(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "")
+    _web(monkeypatch, None)
+    engine = _engine("sentence-transformers/clip-ViT-L-14")
+
+    vector, shown, english = engine._encode_english_only("cachorro", True)
+
+    assert english == "" and shown == "cachorro"
+    assert np.allclose(vector[0][:2], [1.0, 0.0])
+
+
+def test_an_english_query_is_not_flagged_as_untranslated(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: text)
+    engine = _engine("sentence-transformers/clip-ViT-L-14")
+
+    _vector, shown, english = engine._encode_english_only("dog", True)
+
+    assert english == "dog" and engine.model.calls == ["dog"]
+
+
+def test_text_read_from_an_item_is_translated_locally_a_sentence_at_a_time(monkeypatch):
+    seen = []
+    monkeypatch.setattr(query_translation, "to_english", lambda text: seen.append(text) or text.upper())
+
+    def web(**_k):
+        raise AssertionError("the text must not leave the machine")
+
+    out = query_translation.text_to_english("bom dia. tudo bem?\nate logo", allow_online=True, translator_cls=web)
+
+    assert seen == ["bom dia.", "tudo bem?", "ate logo"]
+    assert out == "BOM DIA.\nTUDO BEM?\nATE LOGO"
+
+
+def test_text_stays_as_read_when_no_translator_may_answer(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "")
+
+    assert query_translation.text_to_english("bom dia", allow_online=False) == "bom dia"
 
 
 def test_local_translation_can_be_turned_off(monkeypatch):
@@ -85,3 +161,18 @@ def test_local_translation_can_be_turned_off(monkeypatch):
     query_translation.to_english.cache_clear()
 
     assert query_translation.to_english("cachorro") == ""
+
+
+def test_a_search_says_when_its_query_went_untranslated(monkeypatch):
+    from core.search_types import SearchOptions
+
+    _web(monkeypatch, None)
+    engine = _engine("sentence-transformers/clip-ViT-L-14")
+    monkeypatch.setattr(engine, "_try_concept_embedding", lambda query: None, raising=False)
+    monkeypatch.setattr(engine, "search_by_embedding", lambda **_k: [], raising=False)
+
+    for local, flagged in (("", True), ("dog", False)):
+        monkeypatch.setattr(query_translation, "to_english", lambda text, local=local: local)
+        options = SearchOptions()
+        engine.search_text("cachorro", options)
+        assert options.untranslated is flagged

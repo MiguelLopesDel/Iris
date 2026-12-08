@@ -153,7 +153,12 @@ def test_indexer_translate_text_respects_privacy_toggle(monkeypatch):
             raise AssertionError("must not call GoogleTranslator when IRIS_TRANSLATE_QUERIES=0")
 
     monkeypatch.setattr(indexer, "GoogleTranslator", Boom)
+    # Without the local model the text stays as read...
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "")
     assert indexer.translate_text("texto em portugues") == "texto em portugues"
+    # ...and with it, it is translated here, still without the web service.
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "text in portuguese")
+    assert indexer.translate_text("texto em portugues") == "text in portuguese"
 
 
 def test_fetch_latest_release_closes_304_http_error_and_checker_does_not_block_callers():

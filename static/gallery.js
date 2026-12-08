@@ -457,7 +457,9 @@ async function runGalleryTextSearch(query) {
     if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
     const kind = t(semanticSearch ? 'gallery.search' : 'gallery.filename');
-    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}`);
+    // An English-only model got the query untranslated: say so, results suffer.
+    const untranslated = data.untranslated ? ` · <span class="search-untranslated">${escapeHtml(t('gallery.untranslated'))}</span>` : '';
+    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}${untranslated}`);
     renderGrid(data.results);
   } catch (error) {
     if (run !== searchRun || error?.name === 'AbortError') return;
