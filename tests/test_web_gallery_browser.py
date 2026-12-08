@@ -424,7 +424,7 @@ def test_a_processing_computer_row_shows_its_buttons_side_by_side(server) -> Non
     with sync_api.sync_playwright() as playwright:
         browser, page = _signed_in_gallery(playwright, base)
         page.route("**/api/admin/ai", with_a_worker)
-        page.evaluate("window.location.hash = 'system'")
+        page.evaluate("window.location.hash = 'ai-settings'")
         row = page.locator("#ai-workers .device-row")
         pause = row.get_by_role("button", name="Pausar")
         forget = row.get_by_role("button", name="Apagar o que processou")
