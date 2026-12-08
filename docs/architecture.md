@@ -32,6 +32,14 @@ hash de arquivo, a tradução de consultas). Qualquer módulo pode importá-los,
 o verificador falha se um deles passar a importar o projeto: aí ele deixou de
 ser utilitário e volta a valer a regra 2.
 
+A **raiz de composição** (`[layers] composition`, o `server.py`) monta o
+programa a partir das peças: pode importar qualquer módulo, e nenhum módulo pode
+importá-la. É o "código de bootstrap" da regra 2, declarado de uma vez em vez de
+uma exceção por import.
+
+Um pacote cujo `__init__.py` não tem código (vazio ou só docstring) não conta
+como módulo: `from core import faces` depende de `core.faces`, não de `core`.
+
 ## Como cumprir
 
 O exemplo do projeto: as rotas precisam de uma biblioteca para buscar.
