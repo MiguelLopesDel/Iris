@@ -16,7 +16,6 @@ from fastapi import (
     Query,
     Request,
 )
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -27,6 +26,7 @@ from core import (
 from core.api_models import (
     TrashOut,
 )
+from core.http_cache import cached_file_response
 from core.perf import trace
 from core.search_types import IndexRecord
 
@@ -167,7 +167,7 @@ async def list_trashed(limit: int = Query(60, ge=1, le=200), before: int | None 
 
 
 @router.get("/api/trash/items/{item_id}/thumbnail")
-async def trashed_thumbnail(item_id: int, ops: TrashRouteOperations = _OPS):
+async def trashed_thumbnail(request: Request, item_id: int, ops: TrashRouteOperations = _OPS):
     try:
         held = library_trash.trashed_file(_library_db_path(ops), item_id)
     except library_trash.TrashItemNotFound as exc:
@@ -177,8 +177,8 @@ async def trashed_thumbnail(item_id: int, ops: TrashRouteOperations = _OPS):
         await run_in_threadpool(ops.generate_thumbnail, str(held), thumb)
     if not thumb.exists():
         raise HTTPException(404, "Sem miniatura")
-    return FileResponse(
-        thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"}
+    return cached_file_response(
+        request, thumb, media_type="image/jpeg", cache_control="private, max-age=3600"
     )
 
 

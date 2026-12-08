@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
+from collections import OrderedDict
 from functools import lru_cache
 
 MODEL = "Helsinki-NLP/opus-mt-ROMANCE-en"
@@ -22,6 +24,109 @@ _logger = logging.getLogger("iris")
 _lock = threading.Lock()
 _loaded: tuple | None = None
 _failed = False
+
+_ONLINE_TIMEOUT_SECONDS = 5.0
+_ONLINE_CACHE_SIZE = 1024
+_ONLINE_COOLDOWN_SECONDS = 60.0
+_ONLINE_MAX_FAILURES = 3
+_online_lock = threading.Lock()
+_online_cache: OrderedDict[tuple[int, str, str, str], str] = OrderedDict()
+_online_failures = 0
+_online_blocked_until = 0.0
+_online_requests_patched = False
+
+
+class _PooledRequests:
+    """Drop-in for ``requests`` inside deep_translator: pooled Keep-Alive + timeout."""
+
+    def __init__(self, timeout: float = _ONLINE_TIMEOUT_SECONDS) -> None:
+        self._timeout = timeout
+        self._local = threading.local()
+
+    def _session(self):
+        session = getattr(self._local, "session", None)
+        if session is None:
+            import requests
+
+            session = requests.Session()
+            self._local.session = session
+        return session
+
+    def get(self, url, *args, **kwargs):
+        kwargs.setdefault("timeout", self._timeout)
+        return self._session().get(url, *args, **kwargs)
+
+
+def _ensure_pooled_google_translator() -> None:
+    global _online_requests_patched
+    if _online_requests_patched:
+        return
+    with _online_lock:
+        if _online_requests_patched:
+            return
+        try:
+            import deep_translator.google as dt_google
+
+            if not isinstance(getattr(dt_google, "requests", None), _PooledRequests):
+                dt_google.requests = _PooledRequests()
+        except Exception:
+            pass
+        _online_requests_patched = True
+
+
+def reset_online_translation_state() -> None:
+    """Clear cache and circuit-breaker state (for tests)."""
+    global _online_failures, _online_blocked_until
+    with _online_lock:
+        _online_cache.clear()
+        _online_failures = 0
+        _online_blocked_until = 0.0
+
+
+def translate_online(
+    text: str,
+    *,
+    source: str = "auto",
+    target: str = "en",
+    translator_cls=None,
+    clock=time.monotonic,
+) -> str:
+    """Translate via GoogleTranslator with connection pooling, timeout, LRU cache, and circuit breaker."""
+    global _online_failures, _online_blocked_until
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return text
+    if translator_cls is None:
+        from deep_translator import GoogleTranslator as translator_cls
+    key = (id(translator_cls), source, target, cleaned)
+    now = clock()
+    with _online_lock:
+        cached = _online_cache.get(key)
+        if cached is not None:
+            _online_cache.move_to_end(key)
+            return cached
+        if now < _online_blocked_until:
+            return text
+    _ensure_pooled_google_translator()
+    try:
+        translated = translator_cls(source=source, target=target).translate(cleaned)
+    except Exception as exc:
+        with _online_lock:
+            _online_failures += 1
+            is_rate_limit = type(exc).__name__ == "TooManyRequests" or "429" in str(exc)
+            if is_rate_limit or _online_failures >= _ONLINE_MAX_FAILURES:
+                _online_blocked_until = clock() + _ONLINE_COOLDOWN_SECONDS
+                _online_failures = 0
+        return text
+    result = translated if translated else text
+    with _online_lock:
+        _online_failures = 0
+        _online_blocked_until = 0.0
+        _online_cache[key] = result
+        _online_cache.move_to_end(key)
+        while len(_online_cache) > _ONLINE_CACHE_SIZE:
+            _online_cache.popitem(last=False)
+    return result
 
 
 def enabled() -> bool:
@@ -35,8 +140,12 @@ def _model():
             try:
                 from transformers import MarianMTModel, MarianTokenizer
 
-                tokenizer = MarianTokenizer.from_pretrained(MODEL)
-                model = MarianMTModel.from_pretrained(MODEL).eval()
+                try:
+                    tokenizer = MarianTokenizer.from_pretrained(MODEL, local_files_only=True)
+                    model = MarianMTModel.from_pretrained(MODEL, local_files_only=True).eval()
+                except OSError:
+                    tokenizer = MarianTokenizer.from_pretrained(MODEL)
+                    model = MarianMTModel.from_pretrained(MODEL).eval()
                 _loaded = (tokenizer, model)
             except Exception as exc:  # offline, missing sentencepiece, no weights
                 _failed = True

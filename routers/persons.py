@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from core.api_models import OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
+from core.http_cache import cached_bytes_response
 from core.perf import trace
 
 router = APIRouter(tags=["persons"])
@@ -219,10 +219,12 @@ async def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
 
 
 @router.get("/api/faces/{face_id}/thumb")
-async def face_thumb(face_id: int, ops: PersonRouteOperations = _OPS):
+async def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.faces.thumb"):
         blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None
         if not blob:
             raise HTTPException(404, "Rosto não encontrado.")
-        return Response(content=blob, media_type="image/jpeg")
+        return cached_bytes_response(
+            request, blob, media_type="image/jpeg", cache_control="private, max-age=86400"
+        )

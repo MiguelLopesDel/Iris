@@ -9,13 +9,14 @@ import mimetypes
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
-from urllib import parse, request
+from urllib import parse
 
 from core.browser_session import (
     SHARED_PROFILE_DIR,
@@ -23,6 +24,20 @@ from core.browser_session import (
     set_window_visible,
     shared_session_enabled,
 )
+from core.file_digest import FileDigest
+
+_http_local = threading.local()
+
+
+def _http_session():
+    """Thread-local pooled requests.Session so batch enrichment reuses TCP/TLS/DNS."""
+    session = getattr(_http_local, "session", None)
+    if session is None:
+        import requests
+
+        session = requests.Session()
+        _http_local.session = session
+    return session
 
 
 def now_iso() -> str:
@@ -170,14 +185,16 @@ class S3TemporaryImagePublisher:
         if missing:
             raise RuntimeError("Configuracao S3 ausente: " + ", ".join(missing))
         file_path = Path(path)
-        data = file_path.read_bytes()
+        payload_hash, size = FileDigest.sha256_with_size(file_path)
         suffix = file_path.suffix.lower() or ".jpg"
         key = f"{self.config.prefix}{uuid.uuid4().hex}{suffix}"
         content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-        self._put_object(key, data, content_type)
+        self._put_object(key, file_path, payload_hash, size, content_type)
         return self.config.public_base_url + "/" + parse.quote(key)
 
-    def _put_object(self, key: str, data: bytes, content_type: str) -> None:
+    def _put_object(
+        self, key: str, file_path: Path, payload_hash: str, size: int, content_type: str
+    ) -> None:
         cfg = self.config
         parsed = parse.urlparse(cfg.endpoint_url)
         if not parsed.scheme or not parsed.netloc:
@@ -188,7 +205,6 @@ class S3TemporaryImagePublisher:
         now = datetime.now(UTC)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
-        payload_hash = hashlib.sha256(data).hexdigest()
         host = parsed.netloc
         headers = {
             "content-type": content_type,
@@ -219,10 +235,12 @@ class S3TemporaryImagePublisher:
             f"Credential={cfg.access_key_id}/{scope}, "
             f"SignedHeaders={signed_headers}, Signature={signature}"
         )
-        req = request.Request(endpoint, data=data, method="PUT", headers=headers)
-        with request.urlopen(req, timeout=30) as response:
-            if response.status >= 300:
-                raise RuntimeError(f"S3 upload falhou: HTTP {response.status}")
+        headers["content-length"] = str(size)
+        with file_path.open("rb") as body, _http_session().put(
+            endpoint, data=body, headers=headers, timeout=30
+        ) as response:
+            if response.status_code >= 300:
+                raise RuntimeError(f"S3 upload falhou: HTTP {response.status_code}")
 
 
 def _aws_signing_key(secret_key: str, date_stamp: str, region: str, service: str) -> bytes:
@@ -320,9 +338,9 @@ class SerpApiLensProvider:
             "api_key": self.api_key,
             "output": "json",
         }
-        url = "https://serpapi.com/search?" + parse.urlencode(params)
-        with request.urlopen(url, timeout=45) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        with _http_session().get("https://serpapi.com/search", params=params, timeout=45) as response:
+            response.raise_for_status()
+            payload = response.json()
         if payload.get("error"):
             raise RuntimeError(str(payload["error"]))
         return normalize_serpapi_sources(payload)
@@ -1053,17 +1071,17 @@ class OpenAICompatBackend:
                 {"role": "user", "content": user},
             ],
         }
-        req = request.Request(
+        with _http_session().post(
             self.endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            method="POST",
+            json=payload,
             headers={
                 "authorization": f"Bearer {self.api_key}",
                 "content-type": "application/json",
             },
-        )
-        with request.urlopen(req, timeout=self.timeout) as response:
-            data = json.loads(response.read().decode("utf-8"))
+            timeout=self.timeout,
+        ) as response:
+            response.raise_for_status()
+            data = response.json()
         return _llm_content(data)
 
 
@@ -1094,14 +1112,14 @@ class GeminiAPIBackend:
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
         }
-        req = request.Request(
+        with _http_session().post(
             url,
-            data=json.dumps(body).encode("utf-8"),
-            method="POST",
+            json=body,
             headers={"content-type": "application/json"},
-        )
-        with request.urlopen(req, timeout=self.timeout) as response:
-            data = json.loads(response.read().decode("utf-8"))
+            timeout=self.timeout,
+        ) as response:
+            response.raise_for_status()
+            data = response.json()
         parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
         text = "\n".join(p.get("text", "") for p in parts if isinstance(p, dict))
         if not text:

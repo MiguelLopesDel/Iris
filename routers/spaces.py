@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import space_catalog
@@ -277,6 +276,8 @@ def space_item_detail(request: Request, space_id: int, item_id: int):
 
 @router.get("/{space_id}/items/{item_id}/thumbnail")
 def space_item_thumbnail(request: Request, space_id: int, item_id: int):
+    from core.http_cache import cached_file_response
+
     _member(request, space_id)
     try:
         thumb = space_catalog.item_thumbnail(
@@ -284,24 +285,27 @@ def space_item_thumbnail(request: Request, space_id: int, item_id: int):
         )
     except SpaceItemNotFound as exc:
         raise HTTPException(404, _ITEM_NOT_FOUND) from exc
-    return FileResponse(
-        thumb, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"}
+    return cached_file_response(
+        request, thumb, media_type="image/jpeg", cache_control="private, max-age=86400"
     )
 
 
 @router.get("/{space_id}/items/{item_id}/original")
 def space_item_original(request: Request, space_id: int, item_id: int):
+    from core.http_cache import cached_file_response
+
     _member(request, space_id)
     try:
         item, path = space_catalog.item_original(_root(request, space_id), item_id)
     except SpaceItemNotFound as exc:
         raise HTTPException(404, _ITEM_NOT_FOUND) from exc
-    return FileResponse(
+    return cached_file_response(
+        request,
         path,
         media_type=item.mime_type,
         filename=item.original_name,
         content_disposition_type="inline",
-        headers={"Cache-Control": "private, max-age=86400"},
+        cache_control="private, max-age=86400",
     )
 
 

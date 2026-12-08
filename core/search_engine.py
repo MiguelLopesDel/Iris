@@ -1816,12 +1816,13 @@ class IrisEngine:
             return self._encode_multilingual(query, translate)
         search_text = query
         if translate and query and queries_may_leave_the_machine():
-            try:
-                translated = GoogleTranslator(source="pt", target="en").translate(query)
-                if translated:
-                    search_text = translated
-            except Exception:
-                search_text = query
+            from core import query_translation
+
+            translated = query_translation.translate_online(
+                query, source="pt", target="en", translator_cls=GoogleTranslator
+            )
+            if translated:
+                search_text = translated
         embedding = self.model.encode(search_text).astype("float32")
         return self._normalize_vector(embedding), search_text
 

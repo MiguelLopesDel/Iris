@@ -98,7 +98,7 @@ async def revoke(request: Request, device_id: str):
 @router.get("/changes")
 async def changes(request: Request, cursor: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000)):
     def read() -> tuple[list, int]:
-        with _connection(request) as conn:
+        with closing(_connection(request)) as conn:
             latest = conn.execute("SELECT COALESCE(MAX(sequence), 0) FROM sync_changes").fetchone()[0]
             return changes_after(conn, cursor, limit), int(latest)
 
@@ -201,7 +201,7 @@ async def known(request: Request):
         return {"known": []}
 
     def read() -> list[str]:
-        with _connection(request) as conn:
+        with closing(_connection(request)) as conn:
             placeholders = ",".join("?" * len(wanted))
             rows = conn.execute(
                 f"SELECT DISTINCT content_hash FROM memes WHERE content_hash IN ({placeholders})", wanted
@@ -259,7 +259,7 @@ async def known_sizes(request: Request):
     wanted = {value for value in sizes if type(value) is int and value > 0}
 
     def read() -> dict:
-        with _connection(request) as conn:
+        with closing(_connection(request)) as conn:
             return held_sizes(conn, wanted)
 
     return await run_in_threadpool(read)
