@@ -1,7 +1,8 @@
 /* ── Settings: side navigation, the account's AI choice, the admin AI panel ──
-   The settings page is one long column of cards grouped as Minha conta,
-   Biblioteca and Administração; the side navigation jumps between them
-   without touching the URL hash (which picks the app's tab). */
+   The settings are pages of cards (Geral, Backup e dispositivos, Biblioteca, IA e
+   busca, and for administrators Contas e grupos and Servidor); the side navigation
+   shows one page at a time without touching the URL hash (which picks the app's tab),
+   and its search looks through every page. */
 
 import {
   escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
@@ -13,66 +14,84 @@ const { t, tn } = window.irisI18n;
 // ── Navigation ────────────────────────────────────────────────────────────
 
 let navBound = false;
+let currentPage = sessionStorage.getItem('iris.settingsPage') || 'general';
 
-/* Links whose card is hidden (not an administrator, no local install) go too,
-   and so does a group title left with no links under it. */
+// Another part of the app opening a settings card (Importar, Atualizações…) asks for its page.
+document.addEventListener('iris:settings-page', (event) => showSettingsPage(event.detail));
+
+const pageCards = (page) => document.querySelectorAll(`.settings-content [data-settings-page="${page}"]`);
+
+/* A page shows in the navigation while one of its cards is allowed (not an
+   administrator, no local install: the card stays hidden and so does a page left empty). */
 export function syncSettingsNav() {
   const nav = document.querySelector('.settings-nav');
   if (!nav) return;
-  nav.querySelectorAll('a[data-nav-for]').forEach((link) => {
-    const target = document.getElementById(link.dataset.navFor);
-    link.hidden = !target || target.hidden;
+  nav.querySelectorAll('a[data-page]').forEach((link) => {
+    link.hidden = ![...pageCards(link.dataset.page)].some((card) => !card.hidden);
   });
-  let title = null;
-  let anyVisible = false;
-  const close = () => { if (title) title.hidden = !anyVisible; };
-  for (const element of nav.children) {
-    if (element.classList.contains('settings-nav-group')) {
-      close();
-      title = element;
-      anyVisible = false;
-    } else if (!element.hidden) {
-      anyVisible = true;
-    }
-  }
-  close();
-  // The page's own "Administração" heading follows the navigation's.
-  const adminHeading = document.querySelector('[data-group-title="admin"]');
-  const adminNav = nav.querySelector('[data-nav-group="admin"]');
-  if (adminHeading && adminNav) adminHeading.hidden = adminNav.hidden;
   bindSettingsNav();
+  showSettingsPage(currentPage);
 }
 
-/** The section links work from the first moment, before the server answers. */
+/** The pages work from the first moment, before the server answers. */
 export function bindSettingsNav() {
   const nav = document.querySelector('.settings-nav');
-  if (nav && !navBound) bindNav(nav);
-}
-
-function bindNav(nav) {
+  if (!nav || navBound) return;
   navBound = true;
   nav.addEventListener('click', (event) => {
-    const link = event.target.closest('a[data-nav-for]');
+    const link = event.target.closest('a[data-page]');
     if (!link) return;
     event.preventDefault();  // the hash belongs to the app's tabs
-    document.getElementById(link.dataset.navFor)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setCurrent(link.dataset.navFor);
+    document.getElementById('settings-search').value = '';
+    showSettingsPage(link.dataset.page);
+    window.scrollTo({ top: 0 });
   });
-  const observer = new IntersectionObserver((entries) => {
-    const visible = entries.filter((entry) => entry.isIntersecting)
-      .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-    if (visible) setCurrent(visible.target.id);
-  }, { rootMargin: '-20% 0px -70% 0px' });
-  nav.querySelectorAll('a[data-nav-for]').forEach((link) => {
-    const target = document.getElementById(link.dataset.navFor);
-    if (target) observer.observe(target);
+  document.getElementById('settings-search').addEventListener('input', (event) => {
+    searchSettings(event.target.value);
   });
+  showSettingsPage(currentPage);
 }
 
-function setCurrent(id) {
-  document.querySelectorAll('.settings-nav a[data-nav-for]').forEach((link) => {
-    link.classList.toggle('is-current', link.dataset.navFor === id);
+/** One page at a time. A page not shown yet (its cards wait for the server) is remembered
+    and shown once it is; meanwhile the first page that is shown stands in. */
+export function showSettingsPage(page = currentPage) {
+  currentPage = page;
+  sessionStorage.setItem('iris.settingsPage', currentPage);
+  const links = [...document.querySelectorAll('.settings-nav a[data-page]')];
+  const link = links.find((item) => item.dataset.page === page && !item.hidden)
+    || links.find((item) => !item.hidden) || links[0];
+  if (!link) return;
+  links.forEach((item) => item.classList.toggle('is-current', item === link));
+  document.querySelectorAll('.settings-content [data-settings-page]').forEach((card) => {
+    card.classList.toggle('is-off-page', card.dataset.settingsPage !== link.dataset.page);
+    card.classList.remove('is-match');
   });
+  document.querySelector('.settings-layout')?.classList.remove('is-searching');
+  document.getElementById('settings-no-match').hidden = true;
+  document.getElementById('settings-page-title').textContent = link.textContent.trim();
+}
+
+const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/* Searching looks through every page: the cards whose text holds every word stay. */
+function searchSettings(query) {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (!words.length) {
+    showSettingsPage(currentPage);
+    return;
+  }
+  document.querySelector('.settings-layout').classList.add('is-searching');
+  let found = 0;
+  document.querySelectorAll('.settings-content [data-settings-page]').forEach((card) => {
+    const text = fold(card.textContent);
+    const match = !card.hidden && words.every((word) => text.includes(word));
+    card.classList.toggle('is-match', match);
+    if (match) found += 1;
+  });
+  const empty = document.getElementById('settings-no-match');
+  empty.hidden = found > 0;
+  empty.textContent = t('settings.no_match', { query: query.trim() });
+  document.getElementById('settings-page-title').textContent = t('settings.search');
 }
 
 // ── The account's choice ──────────────────────────────────────────────────
@@ -255,8 +274,10 @@ function bindModeCards() {
   section.addEventListener('click', (event) => {
     const card = event.target.closest('[data-ai-mode]');
     if (!card) return;
-    section.querySelector('[data-setting="ai_processing"]').value = card.dataset.aiMode;
+    const input = section.querySelector('[data-setting="ai_processing"]');
+    input.value = card.dataset.aiMode;
     syncAiModeCards();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 
@@ -338,23 +359,52 @@ function renderAccounts(accounts) {
     </table>`;
 }
 
+const SIGLIP = 'google/siglip2-base-patch16-224';
+const MODEL_LABELS = { [SIGLIP]: 'ai.model_siglip' };
+
+/* The search model: which one the libraries use, the move to SigLIP 2 and how far it got.
+   The move is the hidden ai_model_next setting; changing it saves like any other choice. */
 function renderMigration(state) {
   const box = document.getElementById('ai-migration');
-  if (!state.model_next) {
-    box.hidden = true;
+  const counted = state.accounts.filter((a) => a.ai_enabled);
+  const current = counted.every((a) => a.model === SIGLIP) && counted.length ? SIGLIP : '';
+  const currentLine = `<p>${escapeHtml(t('ai.model_current', { model: t(MODEL_LABELS[current] || 'ai.model_clip') }))}</p>`;
+  const compare = `<a href="/ai-preview" target="_blank" rel="noopener">${t('ai.compare_models')} ↗</a>`;
+  if (!state.model_next || current === state.model_next) {
+    box.innerHTML = current === SIGLIP ? currentLine : `${currentLine}
+      <p class="system-hint">${t('ai.migrate_note')}</p>
+      <div class="ai-model-actions">
+        <button type="button" class="btn btn-subtle" data-migrate="${SIGLIP}">${t('ai.migrate_to_siglip')}</button>
+        ${compare}
+      </div>`;
     return;
   }
-  const total = state.accounts.reduce((sum, a) => sum + (a.ai_enabled ? a.items : 0), 0);
+  const total = counted.reduce((sum, a) => sum + a.items, 0);
   const done = state.accounts.reduce((sum, a) => sum + (a.migrated || 0), 0);
   const switched = state.accounts.filter((a) => a.model === state.model_next).length;
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
-  box.hidden = false;
-  box.innerHTML = `
+  box.innerHTML = `${currentLine}
     <p class="system-hint">${t('ai.migration', { done: number(done), total: number(total), percent })}${switched ? ` · ${tn('ai.migration_switched', switched)}` : ''}. ${t('ai.migration_note')}</p>
     <div class="ai-progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100">
       <span style="width:${percent}%"></span>
     </div>
-    <p><a href="/ai-preview" target="_blank" rel="noopener">${t('ai.compare_models')} ↗</a></p>`;
+    <div class="ai-model-actions">
+      <button type="button" class="btn btn-subtle" data-migrate="">${t('ai.migrate_cancel')}</button>
+      ${compare}
+    </div>`;
+}
+
+function bindMigration() {
+  const box = document.getElementById('ai-migration');
+  if (box.dataset.bound) return;
+  box.dataset.bound = '1';
+  box.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-migrate]');
+    if (!button) return;
+    const input = document.querySelector('#ai-settings [data-setting="ai_model_next"]');
+    input.value = button.dataset.migrate;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
 async function renderWorkerInstructions() {
@@ -372,6 +422,7 @@ export async function loadAdminAi() {
   const section = document.getElementById('ai-settings');
   if (!section) return;
   bindModeCards();
+  bindMigration();
   try {
     const state = await getAdminAi();
     section.hidden = false;

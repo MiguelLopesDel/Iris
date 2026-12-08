@@ -5,15 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=10"></script>
-  <script src="/static/locales/en.js?v=10"></script>
+  <script src="/static/locales/pt.js?v=13"></script>
+  <script src="/static/locales/en.js?v=13"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=96">
+  <link rel="stylesheet" href="/static/style.css?v=101">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
+<!-- One stroke icon set for the whole page: <svg class="ico"><use href="#i-NAME"/></svg>. -->
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9v11h4.5v-6h4v6h4.5V9"/></symbol>
+  <symbol id="i-photos" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><circle cx="9" cy="9" r="1.8"/><path d="m20.5 15-4.2-4.2L7 20.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-album" viewBox="0 0 24 24"><rect x="3.5" y="7" width="13.5" height="13.5" rx="3"/><path d="M7.5 3.5H17a3.5 3.5 0 0 1 3.5 3.5v9.5"/><path d="m3.8 17.5 3.7-3.7 3 3 2-2 4.3 4.3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-face" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.8 14.3a4.3 4.3 0 0 0 6.4 0"/><path d="M9.3 9.8h.01M14.7 9.8h.01"/></symbol>
+  <symbol id="i-group" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.4a3.3 3.3 0 0 1 0 6.3"/><path d="M17.5 13.8a6 6 0 0 1 3.5 5.7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="m6.5 7 .9 12.5a1.5 1.5 0 0 0 1.5 1.5h6.2a1.5 1.5 0 0 0 1.5-1.5L17.5 7"/><path d="M10.3 11v6M13.7 11v6"/></symbol>
+  <symbol id="i-copies" viewBox="0 0 24 24"><rect x="8" y="8" width="12.5" height="12.5" rx="2.5"/><path d="M16 8V6a2.5 2.5 0 0 0-2.5-2.5H6A2.5 2.5 0 0 0 3.5 6v7.5A2.5 2.5 0 0 0 6 16h2"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.5 12.7 8.3 17.5 10l-4.8 1.7L11 16.5l-1.7-4.8L4.5 10l4.8-1.7z"/><path d="m18 14.5.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19h-10a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18.5 9.5a4.75 4.75 0 0 1-1 9.5z"/><path d="M12 16v-5.5M9.7 12.6 12 10.3l2.3 2.3"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.8"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.8"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="m16 10.5 5-3v9l-5-3"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z"/><path d="M14 3.5v5h5M8.5 13h7M8.5 16.5h5"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.3h2"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4.5 14.5v3a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5v-3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11.5M7.5 11 12 15.5l4.5-4.5"/><path d="M4.5 14.5v3a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5v-3"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13.5 6.5 19 12l-5.5 5.5"/></symbol>
+</svg>
+
 
 <div class="ambient-glow ambient-glow-one"></div>
 <div class="ambient-glow ambient-glow-two"></div>
@@ -131,18 +159,30 @@
     </div>
 
     <nav id="tabs" aria-label="Navegação principal" data-i18n-attr="aria-label:page.main_navigation">
-      <button class="tab-btn active" data-primary-tab="home"><span class="tab-icon">⌂</span><span data-i18n="view.home_title">Início</span></button>
-      <button class="tab-btn" data-primary-tab="gallery"><span class="tab-icon">▦</span><span data-i18n="view.gallery_title">Fotos</span></button>
-      <button class="tab-btn" data-primary-tab="search"><span class="tab-icon">⌕</span><span data-i18n="view.search_title">Buscar</span></button>
-      <button class="tab-btn" data-primary-tab="spaces" data-requires-accounts hidden><span class="tab-icon">◎</span><span data-i18n="view.spaces_title">Grupos</span></button>
-      <button class="tab-btn" data-primary-tab="organize"><span class="tab-icon">◇</span><span data-i18n="view.organize_title">Organizar</span></button>
+      <button class="tab-btn active" data-primary-tab="home"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg><span data-i18n="view.home_title">Início</span></button>
+      <button class="tab-btn" data-primary-tab="gallery"><svg class="ico" aria-hidden="true"><use href="#i-photos"/></svg><span data-i18n="view.gallery_title">Fotos</span></button>
+      <button class="tab-btn" data-primary-tab="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><span data-i18n="view.search_title">Buscar</span></button>
+      <button class="tab-btn" data-primary-tab="collections"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg><span data-i18n="view.collections_title">Álbuns</span></button>
+      <button class="tab-btn" data-primary-tab="persons"><svg class="ico" aria-hidden="true"><use href="#i-face"/></svg><span data-i18n="view.persons_title">Pessoas</span></button>
+      <button class="tab-btn" data-primary-tab="spaces" data-requires-accounts hidden><svg class="ico" aria-hidden="true"><use href="#i-group"/></svg><span data-i18n="view.spaces_title">Grupos</span></button>
+      <div class="tabs-more">
+        <button id="tabs-more-button" class="tab-btn" type="button" data-nav-key="more" aria-haspopup="menu" aria-expanded="false" aria-controls="tabs-more-menu"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg><span data-i18n="nav.more">Mais</span><svg class="ico ico-small" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+        <div id="tabs-more-menu" class="tabs-more-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-go-tab="duplicates"><svg class="ico" aria-hidden="true"><use href="#i-copies"/></svg><span data-i18n="page.review_duplicates">Revisar duplicatas</span></button>
+          <button type="button" role="menuitem" data-go-tab="concepts"><svg class="ico" aria-hidden="true"><use href="#i-sparkle"/></svg><span data-i18n="page.teach_iris">Ensinar o Iris</span></button>
+          <button type="button" role="menuitem" data-go-tab="trash"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span data-i18n="view.trash_title">Lixeira</span></button>
+          <hr>
+          <button type="button" role="menuitem" data-add-media><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg><span data-i18n="page.add_media">Adicionar mídia</span></button>
+          <button type="button" role="menuitem" data-go-tab="system"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span data-i18n="page.settings_and_backup">Configurações e backup</span></button>
+        </div>
+      </div>
     </nav>
     <button class="btn btn-subtle computers-shortcut" type="button" data-desktop-open data-requires-accounts hidden
       aria-label="Backup e sincronização" data-i18n-attr="aria-label:desktop.kicker">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/><path d="M12 17v-6M9.5 13.5 12 11l2.5 2.5"/></svg>
+      <svg class="ico" aria-hidden="true"><use href="#i-cloud"/></svg>
       <span data-i18n="desktop.kicker">Backup e sincronização</span>
     </button>
-    <button class="icon-btn settings-shortcut" type="button" data-go-tab="system" aria-label="Abrir configurações" title="Configurações" data-i18n-attr="title:page.settings;aria-label:page.open_settings">⚙</button>
+    <button class="icon-btn settings-shortcut" type="button" data-go-tab="system" aria-label="Abrir configurações" title="Configurações" data-i18n-attr="title:page.settings;aria-label:page.open_settings"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg></button>
     <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema" data-i18n-attr="aria-label:page.toggle_theme"></button>
     <button id="account-button" class="btn btn-subtle account-button" type="button" hidden></button>
   </header>
@@ -156,7 +196,7 @@
         <p data-i18n="page.describe_a_memory_a_scene">Descreva uma lembrança, uma cena ou algo escrito na imagem.</p>
       </div>
       <form id="home-search-form" class="home-search">
-        <span aria-hidden="true">⌕</span>
+        <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
         <input id="home-search-input" type="search" placeholder="Ex.: viagem à praia com Ana" autocomplete="off" data-i18n-attr="placeholder:page.e_g_beach_trip_with">
         <button class="btn btn-primary" type="submit" data-i18n="view.search_title">Buscar</button>
         <button id="home-image-search" class="btn btn-subtle" type="button" data-requires-image data-i18n="page.use_an_image">Usar imagem</button>
@@ -177,10 +217,10 @@
       <section class="home-section">
         <div class="home-section-title"><div><h3 data-i18n="page.organise_and_look_after_the">Organize e cuide da biblioteca</h3><p data-i18n="page.the_advanced_tools_show_up">As ferramentas avançadas aparecem somente quando você precisar.</p></div></div>
         <div class="home-task-grid">
-          <button class="home-task featured" type="button" data-add-media><i>+</i><span><b data-i18n="page.add_photos_and_videos">Adicionar fotos e vídeos</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="collections"><i>◇</i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.separate_trips_projects_and_moments">Separe viagens, projetos e momentos.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="persons"><i>☺</i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.find_photos_by_who_is">Encontre fotos por quem aparece nelas.</small></span><em>→</em></button>
-          <button class="home-task" type="button" data-go-tab="duplicates"><i>✓</i><span><b data-i18n="page.review_and_free_up_space">Revisar e liberar espaço</b><small data-i18n="page.find_duplicates_safely">Encontre duplicatas com segurança.</small></span><em>→</em></button>
+          <button class="home-task featured" type="button" data-add-media><i><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></i><span><b data-i18n="page.add_photos_and_videos">Adicionar fotos e vídeos</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+          <button class="home-task" type="button" data-go-tab="collections"><i><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.separate_trips_projects_and_moments">Separe viagens, projetos e momentos.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+          <button class="home-task" type="button" data-go-tab="persons"><i><svg class="ico" aria-hidden="true"><use href="#i-face"/></svg></i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.find_photos_by_who_is">Encontre fotos por quem aparece nelas.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+          <button class="home-task" type="button" data-go-tab="duplicates"><i><svg class="ico" aria-hidden="true"><use href="#i-copies"/></svg></i><span><b data-i18n="page.review_and_free_up_space">Revisar e liberar espaço</b><small data-i18n="page.find_duplicates_safely">Encontre duplicatas com segurança.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
         </div>
       </section>
     </section>
@@ -189,7 +229,7 @@
     <section id="tab-gallery" class="tab-pane">
       <div class="gallery-search-hero">
         <div class="search-input-wrap">
-          <span aria-hidden="true">⌕</span>
+          <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
           <input type="text" id="gallery-search" placeholder="Descreva uma ideia, cole texto ou contexto…" autocomplete="off" data-i18n-attr="placeholder:app.search_placeholder_semantic">
         </div>
         <label class="btn btn-primary" for="gallery-image-search" data-requires-image data-i18n="page.use_an_image">Usar imagem</label>
@@ -243,7 +283,7 @@
         </div>
       </details>
       <div id="gallery-context" class="gallery-context" hidden>
-        <span class="gallery-context-icon" aria-hidden="true">⌕</span>
+        <span class="gallery-context-icon" aria-hidden="true"><svg class="ico"><use href="#i-search"/></svg></span>
         <span id="gallery-context-label"></span>
         <button id="gallery-context-clear" class="btn btn-subtle" type="button" data-i18n="page.clear">Limpar</button>
       </div>
@@ -374,15 +414,15 @@
         <p data-i18n="page.choose_what_you_want_to">Escolha o que você quer organizar ou revisar.</p>
       </div>
       <div class="organize-grid">
-        <button class="organize-card" type="button" data-go-tab="collections"><i>◇</i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.group_important_photos_and_videos">Agrupe fotos e vídeos importantes.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="spaces" data-requires-accounts hidden><i>◎</i><span><b data-i18n="view.spaces_title">Grupos</b><small data-i18n="page.galleries_with_family_or_the">Galerias com a família ou a equipe.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="persons"><i>☺</i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.name_and_find_recognised_people">Nomeie e encontre pessoas reconhecidas.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="trash"><i>↺</i><span><b data-i18n="view.trash_title">Lixeira</b><small data-i18n="page.recover_what_was_deleted_recently">Recupere o que foi apagado há pouco.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="duplicates"><i>✓</i><span><b data-i18n="page.review_duplicates">Revisar duplicatas</b><small data-i18n="page.free_up_space_without_deleting">Libere espaço sem apagar o arquivo errado.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="concepts"><i>✦</i><span><b data-i18n="page.teach_iris">Ensinar o Iris</b><small data-i18n="page.show_examples_of_characters_objects">Mostre exemplos de personagens, objetos e ideias.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-add-media><i>+</i><span><b data-i18n="page.add_media">Adicionar mídia</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b data-i18n="desktop.kicker">Backup e sincronização</b><small data-i18n="page.folders_that_send_themselves_and">Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-go-tab="system"><i>⚙</i><span><b data-i18n="page.settings_and_backup">Configurações e backup</b><small data-i18n="page.performance_storage_and_protection">Desempenho, armazenamento e proteção.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-go-tab="collections"><i><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></i><span><b data-i18n="view.collections_title">Álbuns</b><small data-i18n="page.group_important_photos_and_videos">Agrupe fotos e vídeos importantes.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="spaces" data-requires-accounts hidden><i><svg class="ico" aria-hidden="true"><use href="#i-group"/></svg></i><span><b data-i18n="view.spaces_title">Grupos</b><small data-i18n="page.galleries_with_family_or_the">Galerias com a família ou a equipe.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="persons"><i><svg class="ico" aria-hidden="true"><use href="#i-face"/></svg></i><span><b data-i18n="view.persons_title">Pessoas</b><small data-i18n="page.name_and_find_recognised_people">Nomeie e encontre pessoas reconhecidas.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="trash"><i><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg></i><span><b data-i18n="view.trash_title">Lixeira</b><small data-i18n="page.recover_what_was_deleted_recently">Recupere o que foi apagado há pouco.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="duplicates"><i><svg class="ico" aria-hidden="true"><use href="#i-copies"/></svg></i><span><b data-i18n="page.review_duplicates">Revisar duplicatas</b><small data-i18n="page.free_up_space_without_deleting">Libere espaço sem apagar o arquivo errado.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="concepts"><i><svg class="ico" aria-hidden="true"><use href="#i-sparkle"/></svg></i><span><b data-i18n="page.teach_iris">Ensinar o Iris</b><small data-i18n="page.show_examples_of_characters_objects">Mostre exemplos de personagens, objetos e ideias.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-add-media><i><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg></i><span><b data-i18n="page.add_media">Adicionar mídia</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i><svg class="ico" aria-hidden="true"><use href="#i-cloud"/></svg></i><span><b data-i18n="desktop.kicker">Backup e sincronização</b><small data-i18n="page.folders_that_send_themselves_and">Pastas que vão sozinhas e a IA no seu PC.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
+        <button class="organize-card" type="button" data-go-tab="system"><i><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg></i><span><b data-i18n="page.settings_and_backup">Configurações e backup</b><small data-i18n="page.performance_storage_and_protection">Desempenho, armazenamento e proteção.</small></span><em><svg class="ico" aria-hidden="true"><use href="#i-arrow-right"/></svg></em></button>
       </div>
     </section>
 
@@ -464,28 +504,20 @@
     <section id="tab-system" class="tab-pane">
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Seções da configuração" data-i18n-attr="aria-label:page.settings_sections">
-          <p class="settings-nav-group" data-i18n="page.my_account">Minha conta</p>
-          <a href="#my-ai" data-nav-for="my-ai" data-i18n="page.privacy_and_ai">Privacidade e IA</a>
-          <a href="#devices-panel" data-nav-for="devices-panel" data-i18n="page.devices">Dispositivos</a>
-          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel" data-i18n="desktop.kicker">Backup e sincronização</a>
-          <a href="#computer-trust" data-nav-for="computer-trust" data-i18n="desktop.this_computer">Este computador</a>
-          <a href="#appearance-card" data-nav-for="appearance-card" data-i18n="page.appearance">Aparência</a>
-          <p class="settings-nav-group" data-i18n="view.trash_kicker">Biblioteca</p>
-          <a href="#import-section" data-nav-for="import-section" data-i18n="page.import_2">Importar</a>
-          <a href="#review-card" data-nav-for="review-card" data-i18n="review.kicker">Revisão de importação</a>
-          <a href="#host-config" data-nav-for="host-config" data-i18n="page.database_and_models">Banco e modelos</a>
-          <a href="#portability-card" data-nav-for="portability-card" data-i18n="page.portability">Portabilidade</a>
-          <p class="settings-nav-group" data-nav-group="admin" data-i18n="page.administration">Administração</p>
-          <a href="#ai-settings" data-nav-for="ai-settings" data-i18n="ai.processing">Processamento por IA</a>
-          <a href="#account-management" data-nav-for="account-management" data-i18n="page.accounts">Contas</a>
-          <a href="#pairing-settings" data-nav-for="pairing-settings" data-i18n="page.phones">Celulares</a>
-          <a href="#instance-settings" data-nav-for="instance-settings" data-i18n="page.groups_and_trash">Grupos e lixeira</a>
-          <a href="#backup-settings" data-nav-for="backup-settings" data-i18n="page.server_backup">Backup do servidor</a>
-          <a href="#update-settings" data-nav-for="update-settings" data-i18n="page.updates">Atualizações</a>
+          <label class="settings-search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="settings-search" type="search" autocomplete="off" placeholder="Buscar nas configurações" data-i18n-attr="placeholder:settings.search"></label>
+          <a href="#system" data-page="general"><svg class="ico" aria-hidden="true"><use href="#i-settings"/></svg><span data-i18n="settings.page_general">Geral</span></a>
+          <a href="#system" data-page="backup"><svg class="ico" aria-hidden="true"><use href="#i-cloud"/></svg><span data-i18n="settings.page_backup">Backup e dispositivos</span></a>
+          <a href="#system" data-page="library"><svg class="ico" aria-hidden="true"><use href="#i-photos"/></svg><span data-i18n="settings.page_library">Biblioteca</span></a>
+          <a href="#system" data-page="ai"><svg class="ico" aria-hidden="true"><use href="#i-sparkle"/></svg><span data-i18n="settings.page_ai">IA e busca</span></a>
+          <a href="#system" data-page="people"><svg class="ico" aria-hidden="true"><use href="#i-group"/></svg><span data-i18n="settings.page_people">Contas e grupos</span></a>
+          <a href="#system" data-page="server"><svg class="ico" aria-hidden="true"><use href="#i-monitor"/></svg><span data-i18n="settings.page_server">Servidor</span></a>
         </nav>
         <div class="settings-content">
+          <h2 id="settings-page-title" class="settings-page-title"></h2>
+          <p id="settings-no-match" class="settings-no-match" hidden></p>
           <h2 class="settings-group-title" data-i18n="page.my_account">Minha conta</h2>
-      <section id="my-ai" class="detail-panel system-card" hidden>
+      <section id="my-ai" data-settings-page="ai" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.privacy">PRIVACIDADE</span>
         <h4 data-i18n="page.ai_analysis_of_your_photos">Análise das suas fotos por IA</h4>
         <p class="system-hint" data-i18n="page.the_ai_analyses_each_photo">A IA analisa cada foto para você poder buscar pelo conteúdo ("cachorro na praia"),
@@ -524,7 +556,7 @@
         <span id="my-ai-status" class="system-status"></span>
       </section>
 
-      <section id="devices-panel" class="detail-panel system-card" hidden>
+      <section id="devices-panel" data-settings-page="backup" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.security">SEGURANÇA</span>
         <h4 data-i18n="page.connected_devices">Dispositivos conectados</h4>
         <p class="system-hint" data-i18n="page.phones_and_browsers_with_access">Celulares e navegadores com acesso à sua conta. Desconectar encerra a sessão daquele dispositivo na hora.</p>
@@ -532,7 +564,7 @@
         <button id="pairing-open" class="btn btn-primary" type="button" data-i18n="pairing.title">Conectar um celular</button>
       </section>
 
-      <section id="desktop-folders-panel" class="detail-panel system-card" hidden>
+      <section id="desktop-folders-panel" data-settings-page="backup" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.your_computers">SEUS COMPUTADORES</span>
         <h4 data-i18n="desktop.kicker">Backup e sincronização</h4>
         <p class="system-hint" data-i18n="page.what_each_computer_does_for">O que cada computador faz pelo Iris: as pastas que ele envia sozinho, como o backup do
@@ -541,7 +573,7 @@
         <div id="desktop-agents" class="desktop-agents"></div>
       </section>
 
-      <section id="computer-trust" class="detail-panel system-card" hidden>
+      <section id="computer-trust" data-settings-page="general" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.computers">COMPUTADORES</span>
         <h4 data-i18n="page.open_over_https_without_a">Abrir com HTTPS sem aviso</h4>
         <p class="system-hint" data-i18n="page.this_server_uses_its_own">Este servidor usa um certificado próprio, que o navegador não conhece e por isso
@@ -594,7 +626,7 @@
           Celulares não precisam disso; o app confere o servidor pelo código de pareamento.</p>
       </section>
 
-      <section id="appearance-card" class="detail-panel system-card">
+      <section id="appearance-card" data-settings-page="general" class="detail-panel system-card">
           <span class="eyebrow" data-i18n="page.appearance_2">APARÊNCIA</span>
           <h4 data-i18n="page.library_layout">Organização da biblioteca</h4>
           <p class="system-hint" data-i18n="page.this_preference_stays_on_this">Esta preferência fica neste dispositivo. Ela não muda as fotos nem as permissões da conta.</p>
@@ -611,12 +643,12 @@
         </section>
 
           <h2 class="settings-group-title" data-i18n="view.trash_kicker">Biblioteca</h2>
-      <section id="import-section" class="detail-panel system-card system-card-wide">
+      <section id="import-section" data-settings-page="library" class="detail-panel system-card system-card-wide">
           <span class="eyebrow" data-i18n="page.media_intake">Entrada de mídia</span>
           <h4 data-i18n="page.import_and_index">Importar e indexar</h4>
           <p id="private-library-health" class="system-status" hidden></p>
           <div class="import-desktop-callout" data-requires-accounts hidden>
-            <span aria-hidden="true">💻</span>
+            <span aria-hidden="true"><svg class="ico ico-em" aria-hidden="true"><use href="#i-laptop"/></svg></span>
             <p data-i18n-html="page.want_a_folder_on_the"><strong>Quer que uma pasta do computador vá sempre para o Iris?</strong>
               Conecte o computador uma vez e o que entrar na pasta vai sozinho.</p>
             <button class="btn btn-subtle" type="button" data-desktop-open data-i18n="page.connect_my_computer">Conectar meu computador</button>
@@ -664,14 +696,14 @@
           <details id="import-failures" class="import-failures" hidden><summary></summary><ul></ul></details>
         </section>
 
-      <section id="review-card" class="detail-panel system-card system-card-wide">
+      <section id="review-card" data-settings-page="library" class="detail-panel system-card system-card-wide">
           <span class="eyebrow" data-i18n="page.deduplication">Deduplicação</span>
           <h4 data-i18n="review.kicker">Revisão de importação</h4>
           <p class="system-hint" data-i18n="page.files_detected_as_possible_duplicates">Arquivos detectados como possíveis duplicatas durante a importação ficam aqui, separados por tipo de detecção. As mídias sem problema já foram indexadas.</p>
           <div id="import-review" class="import-review"></div>
         </section>
 
-      <section id="host-config" class="detail-panel system-card" data-host-only>
+      <section id="host-config" data-settings-page="server" class="detail-panel system-card" data-host-only>
           <span class="eyebrow" data-i18n="page.active_configuration">Configuração ativa</span>
           <h4 data-i18n="page.database_and_models">Banco e modelos</h4>
           <label><span data-i18n="page.database">Banco de dados</span>
@@ -687,7 +719,7 @@
           <button id="system-save" class="btn btn-primary" data-i18n="page.apply_and_reload">Aplicar e recarregar</button>
         </section>
 
-      <section id="portability-card" class="detail-panel system-card system-card-wide" data-host-only>
+      <section id="portability-card" data-settings-page="library" class="detail-panel system-card system-card-wide" data-host-only>
           <span class="eyebrow" data-i18n="page.portability">Portabilidade</span>
           <h4 data-i18n="page.catalogue_backup_snapshots">Backup do catálogo (snapshots)</h4>
           <p class="backup-hint" data-i18n="page.saves_only_the_catalogue_database">Salva só o catálogo (banco + embeddings) num destino externo, fora da cota. FAISS é reconstruído na restauração; a mídia é tratada à parte.</p>
@@ -722,7 +754,7 @@
         </section>
 
           <h2 class="settings-group-title" data-group-title="admin" data-i18n="page.administration">Administração</h2>
-      <section id="ai-settings" class="detail-panel system-card system-card-wide" data-settings-section hidden>
+      <section id="ai-settings" data-settings-page="ai" class="detail-panel system-card system-card-wide" data-settings-section hidden>
         <span class="eyebrow" data-i18n="page.administration_2">ADMINISTRAÇÃO</span>
         <h4 data-i18n="ai.processing">Processamento por IA</h4>
         <p class="system-hint" data-i18n="page.applies_to_the_whole_server">Vale para todo o servidor. Cada pessoa ainda escolhe, na própria conta, se as fotos
@@ -773,13 +805,6 @@
             </select>
             <small class="instance-source" data-source-for="ai_florence_ocr"></small>
           </label>
-          <label><span data-i18n="page.switch_the_search_model_to">Trocar o modelo de busca para</span>
-            <select data-setting="ai_model_next">
-              <option value="" data-i18n="page.do_not_switch">Não trocar</option>
-              <option value="google/siglip2-base-patch16-224" data-i18n="page.siglip_2_better_search_and">SigLIP 2 — busca melhor e entende português</option>
-            </select>
-            <small class="instance-source" data-source-for="ai_model_next"></small>
-          </label>
           <label id="gpu-settings"><span data-i18n="page.use_this_server_s_nvidia">Usar GPU NVIDIA deste servidor</span>
             <select id="instance-gpu" data-setting="gpu">
               <option value="on" data-i18n="page.on_use_it_when_available">Ligada — usar quando disponível</option>
@@ -789,7 +814,14 @@
           </label>
         </div>
         <p id="instance-gpu-report" class="system-hint"></p>
-        <div id="ai-migration" class="ai-migration" hidden></div>
+        <div class="ai-model">
+          <h5 data-i18n="ai.model_title">Modelo de busca</h5>
+          <select data-setting="ai_model_next" hidden>
+            <option value=""></option>
+            <option value="google/siglip2-base-patch16-224"></option>
+          </select>
+          <div id="ai-migration" class="ai-migration"></div>
+        </div>
         <button class="btn btn-primary" type="button" data-save-settings data-i18n="common.save">Salvar</button>
         <span class="system-status" data-settings-status></span>
 
@@ -810,7 +842,7 @@
         <div id="ai-accounts" class="ai-accounts"></div>
       </section>
 
-      <section id="account-management" class="detail-panel system-card" hidden>
+      <section id="account-management" data-settings-page="people" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.accounts_2">CONTAS</span>
         <h4 data-i18n="page.create_account">Criar conta</h4>
         <p class="system-hint" data-i18n="page.each_person_gets_a_private">Cada pessoa recebe uma biblioteca privada e separada.</p>
@@ -823,7 +855,7 @@
         <span id="account-status" class="system-status"></span>
       </section>
 
-      <section id="pairing-settings" class="detail-panel system-card" data-settings-section hidden>
+      <section id="pairing-settings" data-settings-page="server" class="detail-panel system-card" data-settings-section hidden>
         <span class="eyebrow" data-i18n="page.phones_2">CELULARES</span>
         <h4 data-i18n="page.pairing">Pareamento</h4>
         <p class="system-hint" data-i18n="page.the_connect_a_phone_code">O código "Conectar um celular" oferece o endereço desta página e os endereços abaixo,
@@ -847,7 +879,7 @@
       </details>
       </section>
 
-      <section id="instance-settings" class="detail-panel system-card" data-settings-section hidden>
+      <section id="instance-settings" data-settings-page="people" class="detail-panel system-card" data-settings-section hidden>
         <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
         <h4 data-i18n="page.groups_and_trash">Grupos e lixeira</h4>
         <p class="system-hint" data-i18n-html="page.applies_to_the_whole_server_2">Vale para todo o servidor. Alterar estas opções não dá acesso às fotos de ninguém.
@@ -882,7 +914,7 @@
         <span class="system-status" data-settings-status></span>
       </section>
 
-      <section id="backup-settings" class="detail-panel system-card" data-settings-section hidden>
+      <section id="backup-settings" data-settings-page="server" class="detail-panel system-card" data-settings-section hidden>
         <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
         <h4 data-i18n="page.backup">Backup</h4>
         <p class="system-hint" data-i18n="page.full_copy_of_the_server">Cópia completa do servidor: contas, bibliotecas, grupos e originais.
@@ -931,7 +963,7 @@
         <div id="backup-list" class="backup-list"></div>
       </section>
 
-      <section id="update-settings" class="detail-panel system-card" data-settings-section hidden>
+      <section id="update-settings" data-settings-page="server" class="detail-panel system-card" data-settings-section hidden>
         <span class="eyebrow" data-i18n="page.installation">INSTALAÇÃO</span>
         <h4 data-i18n="page.updates">Atualizações</h4>
         <p class="system-hint" data-i18n="page.iris_checks_the_published_versions">O Iris consulta as versões publicadas a cada poucas horas. Atualizar troca o servidor
@@ -958,11 +990,11 @@
 </main>
 
 <nav id="mobile-navigation" aria-label="Navegação principal móvel" data-i18n-attr="aria-label:page.mobile_main_navigation">
-  <button class="active" data-primary-tab="home"><span>⌂</span><span data-i18n="view.home_title">Início</span></button>
-  <button data-primary-tab="gallery"><span>▦</span><span data-i18n="view.gallery_title">Fotos</span></button>
-  <button data-primary-tab="search"><span>⌕</span><span data-i18n="view.search_title">Buscar</span></button>
-  <button data-primary-tab="spaces" data-requires-accounts hidden><span>◎</span><span data-i18n="view.spaces_title">Grupos</span></button>
-  <button data-primary-tab="organize"><span>◇</span><span data-i18n="view.organize_title">Organizar</span></button>
+  <button class="active" data-primary-tab="home"><svg class="ico" aria-hidden="true"><use href="#i-home"/></svg><span data-i18n="view.home_title">Início</span></button>
+  <button data-primary-tab="gallery"><svg class="ico" aria-hidden="true"><use href="#i-photos"/></svg><span data-i18n="view.gallery_title">Fotos</span></button>
+  <button data-primary-tab="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><span data-i18n="view.search_title">Buscar</span></button>
+  <button data-primary-tab="collections"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg><span data-i18n="view.collections_title">Álbuns</span></button>
+  <button data-primary-tab="organize" data-nav-key="more"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg><span data-i18n="nav.more">Mais</span></button>
 </nav>
 
 <!-- Floating selection panel -->
@@ -1068,7 +1100,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=128"></script>
+<script type="module" src="/static/app.js?v=132"></script>
 
 </body>
 </html>

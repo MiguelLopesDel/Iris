@@ -101,7 +101,7 @@ def test_a_folder_goes_up_resumes_after_a_failure_and_skips_what_is_known(server
         page.fill("input[name=password]", PASSWORD)
         page.click("button[type=submit]")
         page.wait_for_url(base + "/")
-        page.evaluate("window.location.hash = 'system'")
+        page.evaluate("window.location.hash = 'import-section'")
         status = page.locator("#import-status")
 
         # First run: the server refuses the video's second chunk.
@@ -158,7 +158,7 @@ def _signed_in_system_tab(playwright, base: str):
     page.fill("input[name=password]", PASSWORD)
     page.click("button[type=submit]")
     page.wait_for_url(base + "/")
-    page.evaluate("window.location.hash = 'system'")
+    page.evaluate("window.location.hash = 'import-section'")
     return browser, page
 
 

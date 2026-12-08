@@ -21,7 +21,7 @@ function card(item) {
   const name = escapeHtml(item.name);
   const media = item.thumbnail_url
     ? `<img src="${escapeHtml(item.thumbnail_url)}" loading="lazy" alt="${name}">`
-    : `<div class="placeholder-card"><span class="icon">🖼️</span><span>${t('trash.no_file')}</span></div>`;
+    : `<div class="placeholder-card"><span class="icon"><svg class="ico ico-em" aria-hidden="true"><use href="#i-photos"/></svg></span><span>${t('trash.no_file')}</span></div>`;
   return `<div class="media-card" data-trash-item="${item.id}">
     <div class="media-card-img">${media}
       <input type="checkbox" class="media-checkbox" data-trash-select="${item.id}"
@@ -56,7 +56,7 @@ async function load(reset) {
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map(card).join(''));
     if (reset && !page.items.length) {
-      grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">↺</span>
+      grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg></span>
         <p>${t('trash.empty')}</p></div>`;
     }
     cursor = page.next_before;

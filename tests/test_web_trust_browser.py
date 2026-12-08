@@ -159,6 +159,7 @@ def test_the_card_stays_hidden_without_a_certificate_of_its_own(browser, tmp_pat
     base, process = _serve(tmp_path, "off")
     try:
         page = _open_system(browser, base, "ana")
+        page.locator(".settings-nav").get_by_role("link", name="Servidor").click()
         sync_api.expect(page.locator("#pairing-settings")).to_be_visible(timeout=15_000)
         sync_api.expect(page.locator("#computer-trust")).to_be_hidden()
         try:

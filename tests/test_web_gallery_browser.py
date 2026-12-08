@@ -203,7 +203,7 @@ def test_old_devices_are_folded_and_can_all_be_disconnected(server) -> None:
     base, _ = server
     with sync_api.sync_playwright() as playwright:
         browser, page = _signed_in_gallery(playwright, base)
-        page.evaluate("window.location.hash = 'system'")
+        page.evaluate("window.location.hash = 'devices-panel'")
         devices = page.locator("#devices-list")
         # This browser stays in view; the two unused for years are folded together.
         sync_api.expect(devices).to_contain_text("este navegador")
@@ -385,16 +385,15 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         browser, page = _signed_in_gallery(playwright, base)
         page.evaluate("window.location.hash = 'system'")
         nav = page.locator(".settings-nav")
-        sync_api.expect(nav.get_by_role("link", name="Processamento por IA")).to_be_visible()
+        sync_api.expect(nav.get_by_role("link", name="IA e busca")).to_be_visible()
         # The stored settings arrive after the page; a choice made before them is overwritten.
         sync_api.expect(page.locator("#instance-storage-report")).not_to_be_empty()
 
-        # Administrator: the cards set the mode; saving keeps it.
-        nav.get_by_role("link", name="Processamento por IA").click()
+        # Administrator: a card sets the mode, saved as soon as it is chosen.
+        nav.get_by_role("link", name="IA e busca").click()
         panel = page.locator("#ai-settings")
         panel.locator('[data-ai-mode="off"]').click()
         sync_api.expect(panel.locator('[data-ai-mode="off"]')).to_have_attribute("aria-pressed", "true")
-        panel.get_by_role("button", name="Salvar").click()
         sync_api.expect(panel.locator("[data-settings-status]")).to_contain_text("salvas")
         assert page.request.get(base + "/api/admin/ai").json()["mode"] == "off"
 
@@ -425,7 +424,7 @@ def test_a_processing_computer_row_shows_its_buttons_side_by_side(server) -> Non
     with sync_api.sync_playwright() as playwright:
         browser, page = _signed_in_gallery(playwright, base)
         page.route("**/api/admin/ai", with_a_worker)
-        page.evaluate("window.location.hash = 'system'")
+        page.evaluate("window.location.hash = 'ai-settings'")
         row = page.locator("#ai-workers .device-row")
         pause = row.get_by_role("button", name="Pausar")
         forget = row.get_by_role("button", name="Apagar o que processou")
@@ -602,7 +601,7 @@ def test_a_settings_link_followed_before_the_page_loads_stays_in_settings(server
         held = []
         page.route("**/api/info", lambda route: held.append(route))
         page.evaluate("window.location.hash = 'system'")
-        page.locator(".settings-nav").get_by_role("link", name="Atualizações").click()
+        page.locator(".settings-nav").get_by_role("link", name="Servidor").click()
         sync_api.expect(page.locator("body")).to_have_attribute("data-view", "system")
         assert held, "the test meant to click before /api/info answered"
         for route in held:
@@ -645,7 +644,7 @@ def test_an_update_shows_on_every_tab_and_the_page_reloads_into_the_new_version(
         page.on("dialog", lambda dialog: dialog.accept())
         page.reload()
         page.evaluate("window.location.hash = 'system'")
-        page.locator(".settings-nav").get_by_role("link", name="Atualizações").click()
+        page.locator(".settings-nav").get_by_role("link", name="Servidor").click()
         button = page.get_by_role("button", name="Atualizar agora")
         button.click()
 

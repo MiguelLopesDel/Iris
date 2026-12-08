@@ -35,7 +35,7 @@ export function initDuplicates() {
     if (path) {
       navigator.clipboard.writeText(path).catch(function() {});
       btn.textContent = '✓ ' + t('common.copied');
-      setTimeout(function() { btn.textContent = '📎 ' + t('duplicates.path'); }, 1500);
+      setTimeout(function() { btn.textContent = '' + t('duplicates.path'); }, 1500);
     }
   };
 }
@@ -210,8 +210,8 @@ function renderItem(item) {
     + '<div style="color:var(--text-muted);">' + t('duplicates.score', { score: safeScore }) + '</div>'
     + '<div style="color:var(--text-muted);">' + escapeHtml(dateText) + '</div>'
     + '<div style="margin-top:2px;display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:similar\',{detail:{index:' + item.index + '}}))">🔍 ' + t('duplicates.similar') + '</button>'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + '}}))">📋 ' + t('duplicates.details') + '</button>'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" id="' + pathId + '" data-path="' + escapeHtml(item.resolved_path || '') + '">📎 ' + t('duplicates.path') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:similar\',{detail:{index:' + item.index + '}}))">' + t('duplicates.similar') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + '}}))">' + t('duplicates.details') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" id="' + pathId + '" data-path="' + escapeHtml(item.resolved_path || '') + '">' + t('duplicates.path') + '</button>'
     + '</div></div>';
 }

@@ -3,8 +3,8 @@
    and days flow side by side so a day with one photo does not take a row. */
 
 import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=63';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=1';
-import { openDetail } from './detail.js?v=25';
+import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=2';
+import { openDetail } from './detail.js?v=26';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -289,7 +289,7 @@ function renderGrid(records) {
   const byDay = groupsByDay();
   grid.classList.toggle('by-day', byDay);
   if (!currentRecords.length) {
-    grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">⌕</span><p>${t('gallery.none_found')}</p><small>${t('gallery.none_found_hint')}</small></div>`;
+    grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span><p>${t('gallery.none_found')}</p><small>${t('gallery.none_found_hint')}</small></div>`;
     return;
   }
   grid.innerHTML = byDay ? renderDayGroups(currentRecords) : currentRecords.map(renderCard).join('');
@@ -377,7 +377,7 @@ function renderCard(record) {
   const picture = thumb
     ? `<img src="${thumb}" loading="lazy" alt="${name}" data-open-detail="${record.index}">`
     : `<button class="tile-missing" type="button" data-action="detail" data-index="${record.index}"
-         aria-label="${t('common.open_named', { name })}"><span aria-hidden="true">${isVideo ? '🎬' : isAudio ? '🎵' : '🖼️'}</span></button>`;
+         aria-label="${t('common.open_named', { name })}"><svg class="ico ico-em" aria-hidden="true"><use href="#i-${isVideo ? 'video' : isAudio ? 'music' : 'photos'}"/></svg></button>`;
   // An audio has no picture to compare; without the server's AI these
   // shortcuts are hidden by CSS (see applyCapabilities), as cards may render
   // before the capabilities arrive.
@@ -387,7 +387,7 @@ function renderCard(record) {
     : '';
   const faceAction = !isAudio
     ? `<button class="tile-action" type="button" data-action="face" data-index="${record.index}"
-                title="${t('gallery.with_person')}" aria-label="${t('gallery.with_person_of', { name })}">☺</button>`
+                title="${t('gallery.with_person')}" aria-label="${t('gallery.with_person_of', { name })}"><svg class="ico" aria-hidden="true"><use href="#i-face"/></svg></button>`
     : '';
   const video = isVideo
     ? `<button class="play-overlay" type="button" data-index="${record.index}" aria-label="${t('gallery.play', { name })}">▶</button>`

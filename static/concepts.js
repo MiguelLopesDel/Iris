@@ -214,7 +214,7 @@ async function loadConcepts() {
     var data = await listConcepts();
     conceptsById = new Map(data.concepts.map(function(concept) { return [concept.id, concept]; }));
     if (!data.concepts.length) {
-      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">✦</span><p>' + t('concepts.none') + '</p><small>' + t('concepts.none_hint') + '</small></div>';
+      container.innerHTML = '<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-sparkle"/></svg></span><p>' + t('concepts.none') + '</p><small>' + t('concepts.none_hint') + '</small></div>';
       return;
     }
     container.innerHTML = data.concepts.map(function(c) {
@@ -298,7 +298,7 @@ window.__runAutoMatch = async function(conceptId) {
       var lightboxAttrs = m.media_type === 'image'
         ? ' data-lightbox-src="' + escapeHtml(mediaUrl(m.resolved_path)) + '" data-lightbox-title="' + escapeHtml(m.arquivo || '') + '"'
         : '';
-      var thumb = m.thumbnail_url ? '<img src="' + escapeHtml(m.thumbnail_url) + '" loading="lazy"' + lightboxAttrs + ' style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;">' : '<div style="aspect-ratio:1;background:var(--bg-card);border-radius:4px;">🖼️</div>';
+      var thumb = m.thumbnail_url ? '<img src="' + escapeHtml(m.thumbnail_url) + '" loading="lazy"' + lightboxAttrs + ' style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;">' : '<div style="aspect-ratio:1;background:var(--bg-card);border-radius:4px;"><svg class="ico ico-em" aria-hidden="true"><use href="#i-photos"/></svg></div>';
       html += '<div style="font-size:10px;text-align:center;">' + thumb
         + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml((m.arquivo || '').slice(0, 20)) + '</div>'
         + '<label style="font-size:9px;"><input type="checkbox" class="match-confirm" data-dbid="' + m.db_id + '" checked> ' + t('concepts.confirm') + '</label>'
@@ -346,7 +346,7 @@ window.__viewAssoc = async function(conceptId, page) {
       var lightboxAttrs = m.media_type === 'image'
         ? ' data-lightbox-src="' + escapeHtml(mediaUrl(m.resolved_path)) + '" data-lightbox-title="' + escapeHtml(m.arquivo || '') + '"'
         : '';
-      var thumb = m.thumbnail_url ? '<img src="' + escapeHtml(m.thumbnail_url) + '" loading="lazy"' + lightboxAttrs + ' style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;">' : '<div style="aspect-ratio:1;background:var(--bg-card);border-radius:4px;">🖼️</div>';
+      var thumb = m.thumbnail_url ? '<img src="' + escapeHtml(m.thumbnail_url) + '" loading="lazy"' + lightboxAttrs + ' style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:4px;">' : '<div style="aspect-ratio:1;background:var(--bg-card);border-radius:4px;"><svg class="ico ico-em" aria-hidden="true"><use href="#i-photos"/></svg></div>';
       html += '<div style="font-size:10px;text-align:center;">' + thumb
         + '<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml((m.arquivo || '').slice(0, 20)) + '</div>'
         + '<label style="font-size:9px;"><input type="checkbox" class="assoc-reject" data-dbid="' + m.db_id + '"> ' + t('common.remove') + '</label></div>';
@@ -385,7 +385,7 @@ window.__viewRefs = async function(conceptId) {
       html += '<div style="display:flex;gap:6px;flex-wrap:wrap;">';
       refs.forEach(function(ref) {
         html += '<div style="font-size:10px;text-align:center;">'
-          + (ref.thumbnail ? '<img src="data:image/jpeg;base64,' + escapeHtml(ref.thumbnail) + '" style="width:80px;height:80px;object-fit:cover;border-radius:4px;">' : '<div style="width:80px;height:80px;background:var(--bg-card);border-radius:4px;">🖼️</div>')
+          + (ref.thumbnail ? '<img src="data:image/jpeg;base64,' + escapeHtml(ref.thumbnail) + '" style="width:80px;height:80px;object-fit:cover;border-radius:4px;">' : '<div style="width:80px;height:80px;background:var(--bg-card);border-radius:4px;"><svg class="ico ico-em" aria-hidden="true"><use href="#i-photos"/></svg></div>')
           + '<div>' + escapeHtml((ref.label || '').slice(0, 15)) + '</div>'
           + '<button class="btn btn-danger" style="font-size:9px;padding:1px 4px;" onclick="window.__delRef(' + conceptId + ',' + ref.id + ')">X</button></div>';
       });
