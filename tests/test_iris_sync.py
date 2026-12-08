@@ -487,3 +487,107 @@ def test_a_state_from_an_older_iris_sync_keeps_its_files(desktop):
     state = iris_sync.State()
 
     assert state.failures() == [("/a.jpg", "boom", "")]
+
+
+def test_send_stops_instead_of_looping_when_file_shrinks_or_conflicts_repeat(tmp_path):
+    photo = tmp_path / "shrunk.jpg"
+    photo.write_bytes(b"abcd")
+    # Candidate thinks the file is larger than what is on disk now.
+    candidate = iris_sync.Candidate(
+        path=photo, root=tmp_path, size=10, mtime_ns=1, folder=str(tmp_path),
+    )
+    calls: list[tuple[str, str]] = []
+
+    class FakeClient:
+        def sleep(self, _seconds):
+            pass
+
+        def request(self, method, path, **_kwargs):
+            calls.append((method, path))
+            return 200, {"offset": 4}
+
+    with pytest.raises(RuntimeError, match="truncado"):
+        iris_sync.send(FakeClient(), candidate, "up-1", 0, 4)
+    assert len(calls) == 1
+
+    # Repeated 409 conflicts must stop after MAX_CONFLICT_RETRIES instead of spinning forever.
+    conflict_calls = 0
+    sleeps: list[float] = []
+
+    class ConflictClient:
+        def sleep(self, seconds):
+            sleeps.append(seconds)
+
+        def request(self, method, path, **_kwargs):
+            nonlocal conflict_calls
+            if method == "PUT":
+                conflict_calls += 1
+                return 409, {"detail": "offset mismatch"}
+            return 200, {"state": "uploading", "offset": 0}
+
+    full = iris_sync.Candidate(
+        path=photo, root=tmp_path, size=4, mtime_ns=1, folder=str(tmp_path),
+    )
+    with pytest.raises(RuntimeError, match="Conflito repetido"):
+        iris_sync.send(ConflictClient(), full, "up-2", 0, 4)
+    assert conflict_calls == iris_sync.MAX_CONFLICT_RETRIES + 1
+    assert len(sleeps) == iris_sync.MAX_CONFLICT_RETRIES
+
+
+def test_control_loop_backs_off_on_errors_and_too_old(desktop, monkeypatch):
+    import threading
+
+    config = iris_sync.Config(server="http://127.0.0.1:9", device_id="pc-1", refresh_token="r1")
+    config.save()
+    control = iris_sync.Control(config, iris_sync.Status(), threading.Event(), log=lambda _m: None)
+
+    outcomes = [
+        iris_sync.SyncError("offline"),
+        iris_sync.SyncError("offline"),
+        iris_sync.TooOld("upgrade"),
+        False,
+    ]
+    waits: list[float] = []
+
+    def fake_check_in():
+        item = outcomes.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def fake_wait(timeout=None):
+        waits.append(timeout)
+        if not outcomes:
+            control.stopping.set()
+        return control.stopping.is_set()
+
+    monkeypatch.setattr(control, "check_in", fake_check_in)
+    monkeypatch.setattr(control.stopping, "wait", fake_wait)
+
+    control.loop()
+
+    assert waits == [3, 6, 3600, 3]
+
+
+def test_control_check_in_preserves_refresh_token_rotated_mid_request(desktop, monkeypatch):
+    import threading
+
+    config = iris_sync.Config(server="http://127.0.0.1:9", device_id="pc-1", refresh_token="token-v1", folders=[])
+    config.save()
+    client = iris_sync.Client(config)
+    control = iris_sync.Control(config, iris_sync.Status(), threading.Event(), log=lambda _m: None, client=client)
+
+    def fake_request(_method, _path, **_kwargs):
+        # Simulate another thread (or this call) rotating and persisting the refresh token.
+        config.refresh_token = "token-v2"
+        config.save()
+        return 200, {"folders": [str(desktop)]}
+
+    monkeypatch.setattr(client, "request", fake_request)
+
+    control.check_in()
+
+    saved = iris_sync.Config.load()
+    assert saved.folders == [str(desktop)]
+    assert saved.refresh_token == "token-v2"
+    assert client.config.folders == [str(desktop)]

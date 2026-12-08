@@ -710,7 +710,7 @@ wait_for_health() {
     local attempt
     for attempt in $(seq 1 30); do
         # Connection errors are expected while the server starts; only the outcome matters.
-        if curl --fail --silent "$(local_url)/healthz" >/dev/null 2>&1; then
+        if curl --fail --silent --connect-timeout 3 --max-time 5 "$(local_url)/healthz" >/dev/null 2>&1; then
             return 0
         fi
         sleep 2
@@ -774,7 +774,7 @@ case "${1:-}" in
     status)
         require_compose
         docker compose ps
-        health=$(curl --fail --silent "$(local_url)/healthz")
+        health=$(curl --fail --silent --connect-timeout 3 --max-time 5 "$(local_url)/healthz")
         echo "$health"
         # The code the app shows before trusting this server: they must match.
         code=$(printf '%s' "$health" | sed -n 's/.*"identity_code":"\([A-F0-9-]*\)".*/\1/p')
