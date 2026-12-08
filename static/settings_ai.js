@@ -278,10 +278,12 @@ function renderWorkers(workers) {
       <span class="device-meta">${escapeHtml(t('ai.worker_account', { account: worker.account }))} · ${escapeHtml(t('devices.seen', { when: when(worker.last_seen_at) }))}
         ${worker.done ? ` · ${t('ai.done_since_start_rate', { count: number(worker.done), rate: number(worker.per_hour) })}` : ''}
         ${worker.failed ? ` · ${t('ai.failed_count', { count: number(worker.failed) })}` : ''}</span>
-      <button type="button" class="btn btn-subtle" data-pause-worker="${escapeHtml(worker.id)}"
-        data-paused="${worker.paused ? '1' : ''}">${t(worker.paused ? 'ai.resume' : 'ai.pause')}</button>
-      <button type="button" class="btn btn-subtle btn-danger" data-forget-worker="${escapeHtml(worker.id)}"
-        data-worker-name="${escapeHtml(worker.name)}">${t('ai.forget_worker')}</button>
+      <span class="device-actions">
+        <button type="button" class="btn btn-subtle" data-pause-worker="${escapeHtml(worker.id)}"
+          data-paused="${worker.paused ? '1' : ''}">${t(worker.paused ? 'ai.resume' : 'ai.pause')}</button>
+        <button type="button" class="btn btn-subtle btn-danger" data-forget-worker="${escapeHtml(worker.id)}"
+          data-worker-name="${escapeHtml(worker.name)}">${t('ai.forget_worker')}</button>
+      </span>
     </li>`).join('');
 }
 

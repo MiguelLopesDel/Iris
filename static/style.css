@@ -4043,9 +4043,31 @@ a.btn {
   border-radius: 10px;
 }
 
-.device-row .btn {
+.device-row .btn,
+.device-row .device-actions {
   grid-column: 2;
   grid-row: 1 / span 2;
+}
+
+/* Several buttons share the row's action cell side by side, and drop below the name when narrow. */
+.device-row .device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.device-row .device-actions .btn {
+  grid-column: auto;
+  grid-row: auto;
+}
+
+@media (max-width: 560px) {
+  .device-row .device-actions {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
 }
 
 .device-name,

@@ -407,6 +407,33 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         browser.close()
 
 
+def _boxes_overlap(a: dict, b: dict) -> bool:
+    return not (a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"]
+                or a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"])
+
+
+def test_a_processing_computer_row_shows_its_buttons_side_by_side(server) -> None:
+    base, _media = server
+    worker = {"id": "w1", "name": "desktop", "account": "ana", "paused": False, "active": True,
+              "last_seen_at": "2026-01-01T00:00:00Z", "done": 3, "per_hour": 1, "failed": 0}
+
+    def with_a_worker(route):
+        body = route.fetch().json()
+        body["workers"] = [worker]
+        route.fulfill(json=body)
+
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.route("**/api/admin/ai", with_a_worker)
+        page.evaluate("window.location.hash = 'system'")
+        row = page.locator("#ai-workers .device-row")
+        pause = row.get_by_role("button", name="Pausar")
+        forget = row.get_by_role("button", name="Apagar o que processou")
+        sync_api.expect(forget).to_be_visible()
+        assert not _boxes_overlap(pause.bounding_box(), forget.bounding_box())
+        browser.close()
+
+
 def test_the_gallery_filters_by_kind_and_period_and_clears(server) -> None:
     """The chips and the Filters panel narrow the grid, as the app's do."""
     base, _ = server
