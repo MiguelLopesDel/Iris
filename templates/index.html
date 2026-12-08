@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=8"></script>
-  <script src="/static/locales/en.js?v=8"></script>
+  <script src="/static/locales/pt.js?v=9"></script>
+  <script src="/static/locales/en.js?v=9"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=91">
+  <link rel="stylesheet" href="/static/style.css?v=94">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -137,6 +137,11 @@
       <button class="tab-btn" data-primary-tab="spaces" data-requires-accounts hidden><span class="tab-icon">◎</span><span data-i18n="view.spaces_title">Grupos</span></button>
       <button class="tab-btn" data-primary-tab="organize"><span class="tab-icon">◇</span><span data-i18n="view.organize_title">Organizar</span></button>
     </nav>
+    <button class="btn btn-subtle computers-shortcut" type="button" data-desktop-open data-requires-accounts hidden
+      aria-label="Backup e sincronização" data-i18n-attr="aria-label:desktop.kicker">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/><path d="M12 17v-6M9.5 13.5 12 11l2.5 2.5"/></svg>
+      <span data-i18n="desktop.kicker">Backup e sincronização</span>
+    </button>
     <button class="icon-btn settings-shortcut" type="button" data-go-tab="system" aria-label="Abrir configurações" title="Configurações" data-i18n-attr="title:page.settings;aria-label:page.open_settings">⚙</button>
     <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="Alternar tema" data-i18n-attr="aria-label:page.toggle_theme"></button>
     <button id="account-button" class="btn btn-subtle account-button" type="button" hidden></button>
@@ -376,7 +381,7 @@
         <button class="organize-card" type="button" data-go-tab="duplicates"><i>✓</i><span><b data-i18n="page.review_duplicates">Revisar duplicatas</b><small data-i18n="page.free_up_space_without_deleting">Libere espaço sem apagar o arquivo errado.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-go-tab="concepts"><i>✦</i><span><b data-i18n="page.teach_iris">Ensinar o Iris</b><small data-i18n="page.show_examples_of_characters_objects">Mostre exemplos de personagens, objetos e ideias.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-add-media><i>+</i><span><b data-i18n="page.add_media">Adicionar mídia</b><small data-i18n="page.from_the_computer_the_phone">Do computador, do celular ou enviando arquivos.</small></span><em>→</em></button>
-        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b data-i18n="desktop.kicker">Computadores</b><small data-i18n="page.folders_that_send_themselves_and">Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
+        <button class="organize-card" type="button" data-desktop-open data-requires-accounts hidden><i>💻</i><span><b data-i18n="desktop.kicker">Backup e sincronização</b><small data-i18n="page.folders_that_send_themselves_and">Pastas que vão sozinhas e a IA no seu PC.</small></span><em>→</em></button>
         <button class="organize-card" type="button" data-go-tab="system"><i>⚙</i><span><b data-i18n="page.settings_and_backup">Configurações e backup</b><small data-i18n="page.performance_storage_and_protection">Desempenho, armazenamento e proteção.</small></span><em>→</em></button>
       </div>
     </section>
@@ -462,7 +467,7 @@
           <p class="settings-nav-group" data-i18n="page.my_account">Minha conta</p>
           <a href="#my-ai" data-nav-for="my-ai" data-i18n="page.privacy_and_ai">Privacidade e IA</a>
           <a href="#devices-panel" data-nav-for="devices-panel" data-i18n="page.devices">Dispositivos</a>
-          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel" data-i18n="desktop.kicker">Computadores</a>
+          <a href="#desktop-folders-panel" data-nav-for="desktop-folders-panel" data-i18n="desktop.kicker">Backup e sincronização</a>
           <a href="#computer-trust" data-nav-for="computer-trust" data-i18n="desktop.this_computer">Este computador</a>
           <a href="#appearance-card" data-nav-for="appearance-card" data-i18n="page.appearance">Aparência</a>
           <p class="settings-nav-group" data-i18n="view.trash_kicker">Biblioteca</p>
@@ -529,7 +534,7 @@
 
       <section id="desktop-folders-panel" class="detail-panel system-card" hidden>
         <span class="eyebrow" data-i18n="page.your_computers">SEUS COMPUTADORES</span>
-        <h4 data-i18n="desktop.kicker">Computadores</h4>
+        <h4 data-i18n="desktop.kicker">Backup e sincronização</h4>
         <p class="system-hint" data-i18n="page.what_each_computer_does_for">O que cada computador faz pelo Iris: as pastas que ele envia sozinho, como o backup do
           celular, e, se tiver placa de vídeo, a IA das suas fotos. Nada é apagado do computador, e nada é enviado
           duas vezes.</p>

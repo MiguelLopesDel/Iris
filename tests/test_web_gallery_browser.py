@@ -469,6 +469,38 @@ def test_a_computer_without_folders_invites_the_first_one(server) -> None:
         browser.close()
 
 
+@pytest.mark.parametrize("server", [{"computer": "Notebook"}], indirect=True)
+def test_backup_and_sync_opens_from_the_top_bar_with_a_menu_of_computers(server) -> None:
+    """Always one click away, named as the desktop apps name it; each folder shows its path."""
+    base, _ = server
+    folder = "/home/alice/Imagens/Capturas de tela"
+    computers = {"ai_hours": {}, "computers": [
+        {"key": "a", "name": "Notebook", "os": "linux", "online": True, "ai": None, "sync": {
+            "device_id": "a", "name": "Notebook", "online": True, "roots": [], "folders": [folder],
+            "covers": {}, "status": {"folders": [{"path": folder, "files": 3, "in_iris": 3}]}}},
+        {"key": "b", "name": "Desktop", "os": "windows", "online": False, "ai": None, "sync": None},
+    ]}
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.route("**/api/sync/desktop/computers", lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(computers)))
+        page.get_by_role("button", name="Backup e sincronização").click()
+        window = page.get_by_role("dialog", name="Seus computadores")
+        menu = window.get_by_role("navigation")
+        sync_api.expect(menu.locator("[aria-current=page]")).to_contain_text("Notebook")
+        # Two folders called the same are told apart by the path under the name.
+        row = window.locator(".dsk-row").filter(has_text="Capturas de tela")
+        sync_api.expect(row.locator(".dsk-row-path")).to_have_text(folder)
+        # The menu goes to the other computer, and to connecting one more.
+        menu.get_by_role("button", name=re.compile("Desktop")).click()
+        sync_api.expect(window.locator(".dsk-head")).to_contain_text("Desktop")
+        menu.get_by_role("button", name="Conectar outro computador").click()
+        sync_api.expect(window.locator(".desktop-wizard")).to_be_visible()
+        page.keyboard.press("Escape")
+        sync_api.expect(window).to_have_count(0)
+        browser.close()
+
+
 def test_an_administrator_hears_of_a_new_release_from_any_page(server) -> None:
     """The server's periodic check is answered here with a newer release."""
     base, _ = server

@@ -66,6 +66,8 @@ const ICONS = {
   cloud: '<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>',
   chip: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
+  next: '<path d="m9 18 6-6-6-6"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
 };
 const icon = (name, small = false) =>
   `<svg class="dsk-ico${small ? ' dsk-ico-sm' : ''}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -140,27 +142,27 @@ function folderState(agent, folder) {
   };
 }
 
-function folderTile(agent, folder) {
+// A folder as the desktop apps list it (Drive, OneDrive, Fotos): a cover, the
+// name, the full path below it so two "Imagens" are told apart, its state.
+function folderRow(agent, folder) {
   const state = folderState(agent, folder);
   const failed = pathOf(agent, folder)?.failed || failuresOf(agent, folder).length;
-  const name = escapeHtml(folderName(folder));
+  const name = folderName(folder);
   const open = `data-show-folder="${escapeHtml(folder)}"`;
   return `
-    <article class="dsk-tile${state.waiting ? ' waiting' : ''}">
-      <div class="dsk-cover-wrap">
-        <button class="dsk-cover-btn" type="button" ${open} aria-label="${escapeHtml(t('desktop.open_folder', { name: folderName(folder) }))}">
-          ${coverHtml(agent.covers?.[folder], 'dsk-cover', state.badge ? `<span class="dsk-badge">${state.badge}</span>` : '')}
-        </button>
-        ${failed ? `<button class="dsk-problem" type="button" ${open} aria-label="${escapeHtml(tn('desktop.not_sent', failed))}">!&nbsp;${count(failed)}</button>` : ''}
-      </div>
-      <div class="dsk-tile-meta">
-        <button class="dsk-title-btn" type="button" ${open} title="${escapeHtml(folder)}">
-          <strong>${name}</strong><small>${escapeHtml(state.sub)}</small>
-        </button>
-        <button class="dsk-switch" type="button" role="switch" aria-checked="true" data-stop-folder="${escapeHtml(folder)}"
-          aria-label="${escapeHtml(t('desktop.send_folder_named', { name: folderName(folder) }))}"></button>
-      </div>
-    </article>`;
+    <li class="dsk-row${state.waiting ? ' waiting' : ''}">
+      <button class="dsk-row-main" type="button" ${open} aria-label="${escapeHtml(t('desktop.open_folder', { name }))}">
+        ${coverHtml(agent.covers?.[folder], 'dsk-thumb')}
+        <span class="dsk-row-text">
+          <strong>${escapeHtml(name)}</strong>
+          <span class="dsk-row-path">${escapeHtml(folder)}</span>
+          <small class="dsk-row-state">${state.badge ? `<span class="dsk-state">${state.badge}</span><span aria-hidden="true">·</span>` : ''}<span>${escapeHtml(state.sub)}</span></small>
+        </span>
+      </button>
+      ${failed ? `<button class="dsk-problem" type="button" ${open} aria-label="${escapeHtml(tn('desktop.not_sent', failed))}">!&nbsp;${count(failed)}</button>` : ''}
+      <button class="dsk-switch" type="button" role="switch" aria-checked="true" data-stop-folder="${escapeHtml(folder)}"
+        aria-label="${escapeHtml(t('desktop.send_folder_named', { name }))}"></button>
+    </li>`;
 }
 
 function heroCard(agent) {
@@ -232,9 +234,11 @@ function suggestionsBlock(agent) {
         const name = label ? t(label) : folderName(f.path);
         const amount = f.more ? t('desktop.items_more', { count: count(f.media) }) : tn('desktop.items', f.media, { count: count(f.media) });
         return `
-          <div class="dsk-suggest-row" title="${escapeHtml(f.path)}">
+          <div class="dsk-suggest-row">
             <span class="dsk-chip">${icon(kind)}</span>
-            <div class="dsk-suggest-text"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(amount)} · ${escapeHtml(t('desktop.not_sending'))}</small></div>
+            <div class="dsk-suggest-text"><strong>${escapeHtml(name)}</strong>
+              <span class="dsk-row-path">${escapeHtml(f.path)}</span>
+              <small>${escapeHtml(amount)} · ${escapeHtml(t('desktop.not_sending'))}</small></div>
             <button class="dsk-switch" type="button" role="switch" aria-checked="false" data-start-folder="${escapeHtml(f.path)}"
               aria-label="${escapeHtml(t('desktop.send_folder_named', { name }))}" ${agent.online ? '' : 'disabled'}></button>
           </div>`;
@@ -294,15 +298,19 @@ function lastSeen(computer) {
 
 const OS_NAMES = { windows: 'Windows', linux: 'Linux', darwin: 'macOS' }; // i18n-ignore: product names
 
-function computerHead(computer, back = '') {
-  const agent = computer.sync;
+function stateLine(computer) {
   const state = computer.online ? t('desktop.on_now') : (lastSeen(computer) || t('desktop.status_off'));
   const os = OS_NAMES[computer.os] || '';
+  return os ? `${state} · ${os}` : state;
+}
+
+function computerHead(computer, back = '') {
+  const agent = computer.sync;
   return `
     <div class="dsk-head">
       ${back || `<span class="dsk-pc${computer.online ? ' on' : ''}">${icon('pc')}</span>
       <div class="dsk-head-text"><strong>${escapeHtml(computer.name)}</strong>
-        <small>${escapeHtml(os ? `${state} · ${os}` : state)}</small></div>`}
+        <small>${escapeHtml(stateLine(computer))}</small></div>`}
       ${agent && agent.folders.length && !back ? `<button class="dsk-pill-btn" type="button" data-sync-now ${agent.online ? '' : 'disabled'}
         title="${escapeHtml(t('desktop.check_now_hint'))}">${icon('refresh', true)}${t('desktop.check_now')}</button>` : ''}
     </div>`;
@@ -332,7 +340,7 @@ function computerView(computer, hours) {
           <h4>${t('desktop.your_folders')}<small>${escapeHtml(tn('desktop.active', agent.folders.length))}</small></h4>
           <button class="dsk-add" type="button" data-add-folder ${disabled}>${icon('plus', true)}${t('desktop.add_folder')}</button>
         </div>
-        <div class="dsk-grid">${agent.folders.map((folder) => folderTile(agent, folder)).join('')}</div>
+        <ul class="dsk-list">${agent.folders.map((folder) => folderRow(agent, folder)).join('')}</ul>
       </section>`
     : `<div class="dsk-empty">
         <span class="dsk-empty-icon">${icon('folder')}</span>
@@ -601,20 +609,68 @@ function openFolder(box, computers) {
   return computer ? { computer, folder: open.folder } : null;
 }
 
+const CONNECT = '::connect::'; // the menu entry that connects another computer
+
+// The side menu, as the desktop apps have it: one entry per computer, then "connect another".
+function sideMenu(box, computers, current) {
+  const item = (key, inner) => `
+    <li><button class="dsk-nav-item" type="button" data-pick-computer="${escapeHtml(key)}"
+      ${key === current ? 'aria-current="page"' : ''}>${inner}</button></li>`;
+  const brand = box.dataset.window
+    ? `<div class="dsk-nav-brand"><span class="eyebrow">${t('desktop.kicker')}</span>
+        <h3 id="dsk-window-title">${t('desktop.window_title')}</h3>
+        <p>${t('desktop.window_lead')}</p></div>` : '';
+  return `
+    <nav class="dsk-nav" aria-label="${escapeHtml(t('desktop.kicker'))}">
+      ${brand}
+      <ul>${computers.map((c) => item(c.key, `
+        <span class="dsk-pc${c.online ? ' on' : ''}">${icon('pc', true)}</span>
+        <span class="dsk-nav-text"><strong>${escapeHtml(c.name)}</strong><small>${escapeHtml(stateLine(c))}</small></span>`)).join('')}
+      </ul>
+      <ul class="dsk-nav-foot">${item(CONNECT, `
+        <span class="dsk-pc add">${icon('plus', true)}</span>
+        <span class="dsk-nav-text"><strong>${t('desktop.connect_another')}</strong></span>`)}
+      </ul>
+    </nav>`;
+}
+
+function connectPage() {
+  return `
+    <article class="dsk">
+      <div class="dsk-head"><span class="dsk-pc add">${icon('plus')}</span>
+        <div class="dsk-head-text"><strong>${t('desktop.connect_another')}</strong></div></div>
+      ${wizard(false)}
+    </article>`;
+}
+
 function render(box) {
   const { computers = [], hours = {} } = lastSeenData.get(box) || {};
-  const open = openFolder(box, computers);
-  const html = open
-    ? folderSheet(open.computer, open.folder)
-    : computers.length
-      ? computers.map((c) => computerView(c, hours)).join('') + `<details class="settings-more" data-more="connect"><summary>${t('desktop.connect_another')}</summary>${wizard(false)}</details>`
-      : wizard(true);
+  let html;
+  if (!computers.length) {
+    html = wizard(true);
+  } else {
+    if (box.dataset.computer !== CONNECT && !computers.some((c) => c.key === box.dataset.computer)) {
+      box.dataset.computer = computers[0].key;
+    }
+    const current = box.dataset.computer;
+    const computer = computers.find((c) => c.key === current);
+    const open = openFolder(box, computers);
+    const main = !computer
+      ? connectPage()
+      : open && open.computer === computer
+        ? folderSheet(computer, open.folder)
+        : computerView(computer, hours);
+    html = `<div class="dsk-shell">${sideMenu(box, computers, current)}<div class="dsk-main">${main}</div></div>`;
+  }
   // Redrawn every few seconds: only when something changed, so pictures do not blink.
   if (html === lastHtml.get(box) && box.firstElementChild) return;
   lastHtml.set(box, html);
-  const keep = new Set([...box.querySelectorAll('details[data-more][open]')].map((d) => d.dataset.more));
+  const focused = document.activeElement?.closest?.('[data-pick-computer]')?.dataset.pickComputer;
+  const scroll = box.querySelector('.dsk-main')?.scrollTop || 0;
   box.innerHTML = html;
-  box.querySelectorAll('details[data-more]').forEach((d) => { if (keep.has(d.dataset.more)) d.open = true; });
+  const main = box.querySelector('.dsk-main');
+  if (main) main.scrollTop = scroll;
+  if (focused !== undefined) box.querySelector(`[data-pick-computer="${CSS.escape(focused)}"]`)?.focus();
 }
 
 // Draws the computers (or the "connect a computer" steps) into ``box``: the
@@ -635,6 +691,8 @@ export async function loadDesktopFolders(box = document.getElementById('desktop-
     const fresh = agents.find((a) => !waitingForComputer.has(a.device_id) && a.online);
     if (fresh) {
       waitingForComputer = null;
+      const joined = computers.find((c) => c.sync === fresh);
+      if (joined) box.dataset.computer = joined.key;
       toast(t('desktop.computer_connected', { name: fresh.name }), 'success');
       setTimeout(() => addFolder(fresh, box).catch((err) => toast(t('common.error', { message: err.message }), 'error')), 300);
     }
@@ -663,10 +721,22 @@ export function bindDesktopFolders(box = document.getElementById('desktop-agents
       toast(t('common.error', { message: err.message }), 'error');
     }
   });
+  box.addEventListener('keydown', (event) => {
+    const item = event.target.closest('[data-pick-computer]');
+    if (!item || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return; // i18n-ignore: key names
+    const items = [...box.querySelectorAll('[data-pick-computer]')];
+    const at = items.indexOf(item);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[event.key]; // i18n-ignore: key names
+    items[(next + items.length) % items.length]?.focus();
+    event.preventDefault();
+  });
   box.addEventListener('click', async (event) => {
-    if (event.target.closest('[data-open-connect]')) {
-      const connect = box.querySelector('details[data-more="connect"]');
-      if (connect) { connect.open = true; connect.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    const pick = event.target.closest('[data-pick-computer]');
+    if (pick || event.target.closest('[data-open-connect]')) {
+      box.dataset.computer = pick ? pick.dataset.pickComputer : CONNECT;
+      delete box.dataset.showFolder;
+      render(box);
+      box.querySelector('.dsk-main')?.scrollTo?.(0, 0);
       return;
     }
     const wizardBox = event.target.closest('.desktop-wizard');
@@ -761,18 +831,38 @@ export function bindDesktopFolders(box = document.getElementById('desktop-agents
 // Organizar, Importar, an empty gallery): the same steps, in a window, so no
 // one has to find them in the settings.
 export function openDesktopFoldersWindow() {
-  const box = document.createElement('div');
-  box.className = 'desktop-agents';
-  openModal({
-    kicker: t('desktop.kicker'),
-    title: t('desktop.window_title'),
-    body: box,
-    actions: [{ label: t('common.close'), onClick: (close) => { close(); loadDesktopFolders(); } }],
-    onCancel: () => loadDesktopFolders(),
-  });
-  box.insertAdjacentHTML('beforebegin', `<p class="system-hint">${t('desktop.window_lead')}</p>`);
+  if (document.querySelector('.dsk-window')) return;
+  const opener = document.activeElement;
+  const overlay = document.createElement('div');
+  overlay.className = 'app-modal dsk-window-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', t('desktop.window_title'));
+  overlay.innerHTML = `
+    <div class="dsk-window">
+      <button class="dsk-window-close" type="button" aria-label="${escapeHtml(t('common.close'))}">${icon('close')}</button>
+      <div class="desktop-agents" data-window="true"></div>
+    </div>`;
+  const box = overlay.querySelector('.desktop-agents');
+  document.body.appendChild(overlay);
+  const close = () => {
+    document.removeEventListener('keydown', onKey, true);
+    clearTimeout(refreshTimers.get(box));
+    overlay.remove();
+    loadDesktopFolders();
+    opener?.focus?.();
+  };
+  // Escape closes the window, unless a dialog opened over it (a folder picker, a confirmation).
+  function onKey(event) {
+    const modals = document.querySelectorAll('.app-modal');
+    if (event.key === 'Escape' && modals[modals.length - 1] === overlay) { event.stopPropagation(); close(); }
+  }
+  document.addEventListener('keydown', onKey, true);
+  overlay.querySelector('.dsk-window-close').addEventListener('click', close);
+  overlay.addEventListener('click', (event) => { if (event.target === overlay) close(); });
   bindDesktopFolders(box);
-  loadDesktopFolders(box);
+  overlay.querySelector('.dsk-window-close').focus();
+  loadDesktopFolders(box).then(() => box.querySelector('[aria-current="page"]')?.focus());
 }
 
 // "+ Adicionar fotos": the ways in, in plain words, instead of dropping
