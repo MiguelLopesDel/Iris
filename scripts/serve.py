@@ -28,6 +28,12 @@ ensure_project_root()
 from core import instance_settings, tls  # noqa: E402
 
 HOST = "0.0.0.0"
+# Keep HTTP/1.1 connections open longer than web (8s) and desktop check-in (15s)
+# intervals so idle pollers reuse TCP/TLS connections instead of re-resolving DNS.
+TIMEOUT_KEEP_ALIVE = 65
+# Bound graceful drain below Docker's default 10s SIGKILL window so a stalled
+# stream cannot prevent SQLite/lifespan cleanup on shutdown.
+TIMEOUT_GRACEFUL_SHUTDOWN = 8
 
 
 def pairing_addresses(data_dir: Path) -> list[str]:
@@ -114,10 +120,16 @@ def _serve_both(
     https = Secondary(uvicorn.Config(
         app, host=HOST, port=https_port, lifespan="off",
         ssl_certfile=str(files.certfile), ssl_keyfile=str(files.keyfile),
+        timeout_keep_alive=TIMEOUT_KEEP_ALIVE,
+        timeout_graceful_shutdown=TIMEOUT_GRACEFUL_SHUTDOWN,
     ))
     follower_stopped = asyncio.Event()
     http = Primary(
-        uvicorn.Config(app, host=HOST, port=http_port, lifespan="on"),
+        uvicorn.Config(
+            app, host=HOST, port=http_port, lifespan="on",
+            timeout_keep_alive=TIMEOUT_KEEP_ALIVE,
+            timeout_graceful_shutdown=TIMEOUT_GRACEFUL_SHUTDOWN,
+        ),
         https,
         follower_stopped,
     )
@@ -171,7 +183,10 @@ def main() -> int:
     http_port, https_port = _ports(environ)
     if files is None:
         os.execv(sys.executable, [
-            sys.executable, "-m", "uvicorn", "server:app", f"--host={HOST}", f"--port={http_port}",
+            sys.executable, "-m", "uvicorn", "server:app",
+            f"--host={HOST}", f"--port={http_port}",
+            f"--timeout-keep-alive={TIMEOUT_KEEP_ALIVE}",
+            f"--timeout-graceful-shutdown={TIMEOUT_GRACEFUL_SHUTDOWN}",
         ])
     _serve_both(files, http_port, https_port)
     return 0

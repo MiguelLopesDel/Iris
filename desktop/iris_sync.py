@@ -74,6 +74,20 @@ WINDOWS = os.name == "nt"
 # How often a running iris-sync checks in with the server (the web's folder
 # choices, browsing and "sync now" reach it this fast).
 CHECK_IN_SECONDS = 3
+CHECK_IN_MAX_BACKOFF = 300
+MAX_CONFLICT_RETRIES = 5
+
+_CONFIG_LOCK = threading.RLock()
+_STALE_CONNECTION_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.CannotSendRequest,
+    http.client.BadStatusLine,
+    ConnectionResetError,
+    ConnectionAbortedError,
+    BrokenPipeError,
+    ssl.SSLEOFError,
+    ssl.SSLZeroReturnError,
+)
 
 
 def machine_id() -> str:
@@ -164,13 +178,18 @@ class Config:
 
     def save(self) -> None:
         """Write atomically and readable by this user only: it holds a token."""
-        directory = config_dir(self.APP)
-        directory.mkdir(parents=True, exist_ok=True)
-        temporary = directory / "config.json.tmp"
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(self.__dict__, handle, indent=2)
-        os.replace(temporary, directory / "config.json")
+        with _CONFIG_LOCK:
+            directory = config_dir(self.APP)
+            directory.mkdir(parents=True, exist_ok=True)
+            temporary = directory / f"config.{os.getpid()}.{threading.get_ident()}.tmp"
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(self.__dict__, handle, indent=2)
+                os.replace(temporary, directory / "config.json")
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
 
 
 # ── HTTP client with device tokens ──────────────────────────────────────────
@@ -243,6 +262,8 @@ class Client:
         # the AI worker's thousands an hour made the network's resolver rate-limit
         # this computer, and then every name failed to resolve for half a minute.
         self._local = threading.local()
+        self._conns_lock = threading.Lock()
+        self._conns: set[http.client.HTTPConnection] = set()
         self._tls: ssl.SSLContext | None = None
 
     def _connection(self) -> tuple[http.client.HTTPConnection, bool]:
@@ -258,15 +279,55 @@ class Client:
         else:
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=120)
         self._local.conn = conn
+        self._local.last_used = 0.0
+        with self._conns_lock:
+            self._conns.add(conn)
         return conn, False
 
     def _drop_connection(self) -> None:
         conn = getattr(self._local, "conn", None)
         self._local.conn = None
+        self._local.last_used = 0.0
         if conn is not None:
+            with self._conns_lock:
+                self._conns.discard(conn)
             conn.close()
 
-    def _open(self, method: str, path: str, body: bytes | None, headers: dict[str, str]):
+    def close_thread_connection(self) -> None:
+        """Close the kept-alive socket owned by the current thread, if any."""
+        self._drop_connection()
+
+    def close(self) -> None:
+        """Close every kept-alive socket opened by this client across all threads."""
+        self._drop_connection()
+        with self._conns_lock:
+            conns = list(self._conns)
+            self._conns.clear()
+        for conn in conns:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def __enter__(self) -> Client:
+        return self
+
+    def __exit__(self, *_) -> bool:
+        self.close()
+        return False
+
+    @staticmethod
+    def _retry_after(headers, default: float) -> float:
+        raw = headers.get("Retry-After") if headers else None
+        if raw:
+            try:
+                return max(1.0, min(60.0, float(raw)))
+            except ValueError:
+                pass
+        return default
+
+    def _open(self, method: str, path: str, body: bytes | None, headers: dict[str, str],
+              *, retry_stale: bool = True):
         """Send one request; a status of 400 or more raises urllib's HTTPError, as urlopen did."""
         target = urllib.parse.urlsplit(self.config.server).path.rstrip("/") + path
         while True:
@@ -274,16 +335,14 @@ class Client:
             try:
                 conn.request(method, target, body=body, headers={**headers, CLIENT_HEADER: self.client_header})
                 response = conn.getresponse()
+                self._local.last_used = time.monotonic()
                 self.server_protocol = server_protocol(response.getheader(SERVER_HEADER))
                 break
             except (OSError, http.client.HTTPException) as exc:
                 self._drop_connection()
                 # The server closes a connection left idle; the request never reached
-                # it, so it goes again on a new one.
-                if reused and isinstance(
-                    exc, (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError,
-                          http.client.CannotSendRequest)
-                ):
+                # it, so it goes again on a new one (unless the request is non-idempotent).
+                if reused and retry_stale and isinstance(exc, _STALE_CONNECTION_ERRORS):
                     continue
                 if isinstance(exc, OSError):
                     raise
@@ -321,12 +380,20 @@ class Client:
 
     def refresh(self) -> None:
         """Trade the refresh token for a new access token; it rotates, so save it."""
+        # A rotating refresh token must not be re-sent silently if a server drops
+        # a connection mid-flight: drop any idle socket before sending and disable
+        # automatic stale-socket retries for this call.
+        if getattr(self._local, "conn", None) is not None and (
+            time.monotonic() - getattr(self._local, "last_used", 0.0) > 2.0
+        ):
+            self._drop_connection()
         body = urllib.parse.urlencode(
             {"refresh_token": self.config.refresh_token, "device_id": self.config.device_id}
         ).encode()
         try:
             with self._open("POST", "/api/auth/devices/refresh", body,
-                            {"Content-Type": "application/x-www-form-urlencoded"}) as response:
+                            {"Content-Type": "application/x-www-form-urlencoded"},
+                            retry_stale=False) as response:
                 tokens = json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code == 401:
@@ -337,8 +404,9 @@ class Client:
             raise SyncError(f"O servidor recusou renovar a sessão: HTTP {exc.code}") from exc
         except OSError as exc:
             raise SyncError(f"Servidor inacessível: {exc}") from exc
-        self.config.refresh_token = tokens["refresh_token"]
-        self.config.save()
+        with _CONFIG_LOCK:
+            self.config.refresh_token = tokens["refresh_token"]
+            self.config.save()
         self.access_token = tokens["access_token"]
 
     def request(self, method: str, path: str, *, json_body=None, data: bytes | None = None,
@@ -348,7 +416,8 @@ class Client:
             data, content_type = json.dumps(json_body).encode(), "application/json"
         refreshed = False
         stale = ""
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempt = 1
+        while True:
             if not self.access_token or self.access_token == stale:
                 self._renew(stale)
                 refreshed = True
@@ -363,8 +432,13 @@ class Client:
                 if exc.code == 401 and not refreshed:
                     stale = token
                     continue
+                if exc.code == 429 and attempt < MAX_ATTEMPTS:
+                    self.sleep(self._retry_after(exc.headers, min(60, 2 ** attempt)))
+                    attempt += 1
+                    continue
                 if exc.code >= 500 and exc.code != 507 and attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))
+                    attempt += 1
                     continue
                 try:
                     detail = json.load(exc).get("detail", "")
@@ -374,16 +448,19 @@ class Client:
             except OSError as exc:
                 if attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))
+                    attempt += 1
                     continue
                 raise SyncError(f"Servidor inacessível: {exc}") from exc
-        raise SyncError("O servidor não respondeu depois de várias tentativas")
 
     def download(self, path: str, target: Path) -> None:
         """Save a file the API serves (bytes, not JSON) to ``target``."""
+        refreshed = False
         stale = ""
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        attempt = 1
+        while True:
             if not self.access_token or self.access_token == stale:
                 self._renew(stale)
+                refreshed = True
             token = self.access_token
             try:
                 with self._open("GET", path, None, {"Authorization": f"Bearer {token}"}) as response:
@@ -392,16 +469,22 @@ class Client:
                             handle.write(block)
                 return
             except urllib.error.HTTPError as exc:
-                if exc.code == 401 and attempt == 1:
+                if exc.code == 401 and not refreshed:
                     stale = token
+                    continue
+                if exc.code == 429 and attempt < MAX_ATTEMPTS:
+                    self.sleep(self._retry_after(exc.headers, min(60, 2 ** attempt)))
+                    attempt += 1
                     continue
                 if exc.code >= 500 and attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))
+                    attempt += 1
                     continue
                 raise RuntimeError(f"Download recusado: HTTP {exc.code}") from exc
             except OSError as exc:
                 if attempt < MAX_ATTEMPTS:
                     self.sleep(min(60, 2 ** attempt))
+                    attempt += 1
                     continue
                 raise SyncError(f"Servidor inacessível: {exc}") from exc
 
@@ -429,7 +512,8 @@ def trust_server(server: str, store_dir: Path, confirm) -> str:
     """
     base = server.rstrip("/")
     try:
-        urllib.request.urlopen(base + "/healthz", timeout=30, context=tls_context())
+        with urllib.request.urlopen(base + "/healthz", timeout=30, context=tls_context()):
+            pass
         return ""
     except urllib.error.URLError as exc:
         if not isinstance(exc.reason, ssl.SSLCertVerificationError):
@@ -445,7 +529,8 @@ def trust_server(server: str, store_dir: Path, confirm) -> str:
     ca_file = store_dir / "server-ca.pem"
     ca_file.write_bytes(pem)
     try:
-        urllib.request.urlopen(base + "/healthz", timeout=30, context=tls_context(str(ca_file)))
+        with urllib.request.urlopen(base + "/healthz", timeout=30, context=tls_context(str(ca_file))):
+            pass
     except urllib.error.URLError as exc:
         ca_file.unlink(missing_ok=True)
         raise SyncError(f"Mesmo com a autoridade do servidor, o certificado não confere: {exc.reason}") from exc
@@ -709,19 +794,29 @@ def _reservation(candidate: Candidate) -> dict:
 
 def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chunk_size: int) -> str:
     """Send the rest of a reserved file and complete it; returns the final state."""
+    conflicts = 0
     with candidate.path.open("rb") as handle:
         while offset < candidate.size:
             handle.seek(offset)
             chunk = handle.read(max(1, chunk_size))
+            if not chunk:
+                raise RuntimeError("Arquivo mudou durante o envio (truncado no disco)")
             status, body = client.request(
                 "PUT", f"/api/sync/uploads/{upload_id}?offset={offset}",
                 data=chunk, content_type="application/octet-stream",
             )
             if status == 200:
-                offset = int(body.get("offset", offset + len(chunk)))
+                conflicts = 0
+                new_offset = int(body.get("offset", offset + len(chunk)))
+                if new_offset <= offset:
+                    raise RuntimeError(f"Servidor não avançou o envio (offset {new_offset})")
+                offset = new_offset
                 continue
             if status != 409:
                 raise RuntimeError(body.get("detail") or f"HTTP {status}")
+            conflicts += 1
+            if conflicts > MAX_CONFLICT_RETRIES:
+                raise RuntimeError("Conflito repetido de offset durante o envio")
             # Offset mismatch (a retried chunk had landed): ask where it stands.
             status, body = client.request("GET", f"/api/sync/uploads/{upload_id}")
             if status != 200:
@@ -733,6 +828,7 @@ def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chun
                     return body["state"]
                 raise RuntimeError(f"Estado inesperado do servidor: {body.get('state')}")
             offset = int(body.get("offset", 0))
+            client.sleep(min(5, conflicts))
     status, body = client.request("POST", f"/api/sync/uploads/{upload_id}/complete")
     if status != 200 or body.get("state") not in ALREADY_THERE:
         raise RuntimeError(body.get("detail") or f"Estado inesperado do servidor: {body.get('state')}")
@@ -1156,15 +1252,21 @@ class Control:
         code, body = self.client.request("POST", "/api/sync/desktop/check-in", json_body=report)
         if code == 404:
             raise LookupError("server without folder control")
+        if code == 429 or code >= 500:
+            raise SyncError(body.get("detail") or f"HTTP {code}")
         if code != 200:
             return False
         if self._answer is sent:  # one that arrived meanwhile goes next time
             self._answer = None
         folders = body.get("folders")
         if isinstance(folders, list) and folders != config.folders:
-            config.folders = [str(f) for f in folders]
-            config.save()
-            self.log(f"{_now()} Pastas escolhidas no Iris: {', '.join(config.folders) or 'nenhuma'}")
+            chosen = [str(f) for f in folders]
+            with _CONFIG_LOCK:
+                latest = Config.load()
+                latest.folders = chosen
+                latest.save()
+                self.client.config.folders = list(chosen)
+            self.log(f"{_now()} Pastas escolhidas no Iris: {', '.join(chosen) or 'nenhuma'}")
             self.wake.set()
         if body.get("sync_now"):
             self.wake.set()
@@ -1185,15 +1287,27 @@ class Control:
         return False
 
     def loop(self) -> None:
-        while not self.stopping.is_set():
-            try:
-                more = self.check_in()
-            except LookupError:
-                return
-            except SyncError:
-                more = False
-            if not more:
-                self.stopping.wait(CHECK_IN_SECONDS)
+        failures = 0
+        try:
+            while not self.stopping.is_set():
+                try:
+                    more = self.check_in()
+                    failures = 0
+                except LookupError:
+                    return
+                except TooOld:
+                    failures += 1
+                    self.stopping.wait(3600)
+                    continue
+                except SyncError:
+                    failures += 1
+                    wait = min(CHECK_IN_MAX_BACKOFF, CHECK_IN_SECONDS * (2 ** (failures - 1)))
+                    self.stopping.wait(wait)
+                    continue
+                if not more:
+                    self.stopping.wait(CHECK_IN_SECONDS)
+        finally:
+            self.client.close_thread_connection()
 
 
 # ── Updating itself from the server ─────────────────────────────────────────
@@ -1387,7 +1501,8 @@ def cmd_status(args) -> None:
 def cmd_once(args) -> None:
     config = Config.load()
     _require_login(config)
-    summary = sync_once(Client(config), config, State())
+    with Client(config) as client:
+        summary = sync_once(client, config, State())
     print(f"Pronto: {summary.text()}.")
 
 
@@ -1445,6 +1560,7 @@ def cmd_run(args) -> None:
                 wake.wait(1)
     finally:
         control.stopping.set()
+        client.close()
 
 
 SERVICE = """[Unit]

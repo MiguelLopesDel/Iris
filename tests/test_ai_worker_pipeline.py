@@ -265,3 +265,175 @@ def test_a_connection_the_server_closed_is_replaced_without_failing_the_request(
 def test_a_network_error_is_retried_in_seconds_not_after_the_idle_interval():
     delays = [iris_ai_worker.retry_delay(n, 600) for n in range(1, 8)]
     assert delays == [15, 30, 60, 120, 240, 480, 600]
+
+
+def test_stale_tls_drop_reconnects_for_normal_calls_but_not_rotating_refresh(monkeypatch):
+    import ssl
+
+    config = iris_sync.Config(server="https://iris.example", device_id="pc-1", refresh_token="r1")
+    client = iris_sync.Client(config, sleep=lambda _s: None)
+    client.access_token = "t"
+    attempts = 0
+
+    class FakeResponse:
+        status = 200
+        will_close = False
+        headers = {}
+
+        def getheader(self, _name):
+            return None
+
+        def read(self, *_args):
+            return b"" if self._done else self._take()
+
+        def __init__(self):
+            self._done = False
+
+        def _take(self):
+            self._done = True
+            return b'{"ok": true}'
+
+    class FakeConn:
+        def __init__(self, fail_once: bool):
+            self.fail_once = fail_once
+            self.closed = False
+
+        def request(self, *_args, **_kwargs):
+            pass
+
+        def getresponse(self):
+            nonlocal attempts
+            attempts += 1
+            if self.fail_once:
+                raise ssl.SSLEOFError("EOF occurred in violation of protocol")
+            return FakeResponse()
+
+        def close(self):
+            self.closed = True
+
+    first = FakeConn(fail_once=True)
+    second = FakeConn(fail_once=False)
+    conns = [(first, True), (second, False)]
+
+    def fake_connection():
+        conn, reused = conns.pop(0)
+        client._local.conn = conn
+        return conn, reused
+
+    monkeypatch.setattr(client, "_connection", fake_connection)
+    assert client.request("GET", "/api/x") == (200, {"ok": True})
+    assert attempts == 2 and first.closed
+
+    # A rotating refresh must NOT silently resend on a stale drop.
+    refresh_attempts = 0
+    broken = FakeConn(fail_once=True)
+
+    def broken_connection():
+        nonlocal refresh_attempts
+        refresh_attempts += 1
+        client._local.conn = broken
+        return broken, True
+
+    monkeypatch.setattr(client, "_connection", broken_connection)
+    client._local.conn = broken
+    client._local.last_used = iris_sync.time.monotonic()
+    try:
+        client.refresh()
+        raise AssertionError("expected SyncError")
+    except iris_sync.SyncError:
+        pass
+    assert refresh_attempts == 1
+
+
+def test_download_and_request_still_refresh_on_401_after_transient_500(tmp_path, monkeypatch):
+    config = iris_sync.Config(server="https://iris.example", device_id="pc-1", refresh_token="r0")
+    client = iris_sync.Client(config, sleep=lambda _s: None)
+    client.access_token = "old"
+    refreshes = 0
+
+    def fake_refresh():
+        nonlocal refreshes
+        refreshes += 1
+        client.access_token = f"fresh-{refreshes}"
+
+    class BodyResp:
+        status = 200
+
+        def __init__(self, payload: bytes):
+            self._payload = payload
+            self._sent = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self, *_):
+            if self._sent:
+                return b""
+            self._sent = True
+            return self._payload
+
+    sequence = [
+        urllib.error.HTTPError("u", 503, "busy", {}, None),
+        urllib.error.HTTPError("u", 401, "expired", {}, None),
+        BodyResp(b"media-bytes"),
+    ]
+
+    def fake_open(_method, _path, _body, _headers, **_kwargs):
+        nxt = sequence.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(client, "refresh", fake_refresh)
+    monkeypatch.setattr(client, "_open", fake_open)
+    out = tmp_path / "item.jpg"
+    client.download("/api/ai-jobs/1/file", out)
+    assert out.read_bytes() == b"media-bytes"
+    assert refreshes == 1
+
+
+def test_ai_worker_checkin_loop_backs_off_on_errors(monkeypatch):
+    class FakeClient:
+        def __init__(self):
+            self.closed_thread = False
+            self.responses = [
+                iris_sync.SyncError("offline"),
+                iris_sync.SyncError("offline"),
+                iris_sync.TooOld("upgrade"),
+                (200, {}),
+            ]
+
+        def request(self, _method, _path, **_kwargs):
+            nxt = self.responses.pop(0)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
+
+        def close_thread_connection(self):
+            self.closed_thread = True
+
+    client = FakeClient()
+    checkin = iris_ai_worker.CheckIn(client)
+    waits: list[float] = []
+
+    def fake_wait(timeout=None):
+        waits.append(timeout)
+        if not client.responses:
+            checkin.stopping.set()
+        return False
+
+    monkeypatch.setattr(checkin._wake, "wait", fake_wait)
+    checkin.loop()
+
+    assert waits == [15, 30, 3600, 15]
+    assert client.closed_thread is True
+
+
+def test_serve_configures_keep_alive_above_polling_intervals():
+    import scripts.serve as serve
+
+    assert serve.TIMEOUT_KEEP_ALIVE >= 60
+    assert 0 < serve.TIMEOUT_GRACEFUL_SHUTDOWN < 10

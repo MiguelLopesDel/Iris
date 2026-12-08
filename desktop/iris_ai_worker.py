@@ -473,6 +473,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             flushing = sender.submit(client.request, "POST", "/api/ai-jobs/flush")
 
         claimed = 0
+        upcoming: Future | None = None
         # The first claim also takes back what an earlier run left leased here.
         current = fetch(batch if limit is None else min(batch, limit))
         # An older server would hand a batch claimed ahead the very items still
@@ -503,7 +504,9 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                     settle()
                     current = fetch(size)
                     continue
-                current = upcoming.result()
+                pending_upcoming = upcoming
+                upcoming = None
+                current = pending_upcoming.result()
                 if not current.jobs and sending is not None:
                     # Claimed while the last batch was in flight: what it gave
                     # back (a failure to retry) is only free once it is sent.
@@ -521,6 +524,13 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 flushing.result()
         finally:
             current.cleanup()
+            if upcoming is not None and not upcoming.cancel():
+                with contextlib.suppress(Exception):
+                    upcoming.result().cleanup()
+            if hasattr(client, "close_thread_connection"):
+                for pool in (fetcher, sender):
+                    with contextlib.suppress(Exception):
+                        pool.submit(client.close_thread_connection).result()
         if dirty:
             client.request("POST", "/api/ai-jobs/flush")
     return totals
@@ -554,7 +564,8 @@ def cmd_login(args) -> None:
 
 
 def cmd_status(args) -> None:
-    status, body = _client().request("GET", "/api/ai-jobs/status" + ("?captions=1" if CAPTIONS else ""))
+    with _client() as client:
+        status, body = client.request("GET", "/api/ai-jobs/status" + ("?captions=1" if CAPTIONS else ""))
     if status != 200:
         raise SyncError(body.get("detail") or f"HTTP {status}")
     print(f"Modelo: {body['model_name']}")
@@ -594,7 +605,8 @@ def _apply_options(args) -> None:
 def cmd_once(args) -> None:
     _apply_options(args)
     only = {"novas": "new", "processadas": "processed"}.get(args.only, "")
-    totals = work_once(_client(), batch=args.batch, limit=args.limit, only=only)
+    with _client() as client:
+        totals = work_once(client, batch=args.batch, limit=args.limit, only=only)
     print(f"Pronto: {totals['done']} processados, {totals['failed']} com falha.")
 
 
@@ -606,6 +618,7 @@ class CheckIn:
     """
 
     EVERY = 15
+    MAX_BACKOFF = 300
 
     def __init__(self, client: Client):
         # The work loop's client: a second one would rotate the refresh token
@@ -625,18 +638,33 @@ class CheckIn:
         self._wake.set()
 
     def loop(self) -> None:
-        while not self.stopping.is_set():
-            report = {"os": "windows" if iris_sync.WINDOWS else sys.platform,
-                      "machine": iris_sync.machine_id(), "utc_offset": iris_sync.utc_offset_minutes(),
-                      "status": self.status.snapshot()}
-            try:
-                code, _body = self.client.request("POST", "/api/sync/desktop/check-in", json_body=report)
-                if code == 404:
-                    return  # an older server
-            except SyncError:
-                pass
-            self._wake.wait(self.EVERY)
-            self._wake.clear()
+        failures = 0
+        try:
+            while not self.stopping.is_set():
+                report = {"os": "windows" if iris_sync.WINDOWS else sys.platform,
+                          "machine": iris_sync.machine_id(), "utc_offset": iris_sync.utc_offset_minutes(),
+                          "status": self.status.snapshot()}
+                wait = self.EVERY
+                try:
+                    code, _body = self.client.request("POST", "/api/sync/desktop/check-in", json_body=report)
+                    if code == 404:
+                        return  # an older server
+                    if code == 200:
+                        failures = 0
+                    else:
+                        failures += 1
+                        wait = min(self.MAX_BACKOFF, self.EVERY * (2 ** (failures - 1)))
+                except iris_sync.TooOld:
+                    failures += 1
+                    wait = 3600
+                except SyncError:
+                    failures += 1
+                    wait = min(self.MAX_BACKOFF, self.EVERY * (2 ** (failures - 1)))
+                self._wake.wait(wait)
+                self._wake.clear()
+        finally:
+            if hasattr(self.client, "close_thread_connection"):
+                self.client.close_thread_connection()
 
 
 def cmd_run(args) -> None:
@@ -649,29 +677,36 @@ def cmd_run(args) -> None:
     def stop(*_):
         nonlocal stopping
         stopping = True
+        checkin.stopping.set()
+        checkin.wake()
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     failures = 0
-    while not stopping:
-        try:
-            totals = work_once(client, batch=args.batch, progress=checkin.update)
-            if totals["done"] or totals["failed"]:
-                print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
-            failures = 0
-        except SyncError as exc:
-            failures += 1
-            print(str(exc), file=sys.stderr, flush=True)
-            if isinstance(exc, iris_sync.TooOld):
-                # Nothing works until this copy of Iris is updated: say it once an hour, not every 15 s.
-                print("Atualize esta cópia do Iris (git pull) e reinicie o worker.", file=sys.stderr, flush=True)
-                failures = max(failures, 99)
-            checkin.update(state="error", error=str(exc))
-        # work_once returns once the queue is empty: wait the interval for more.
-        wait = retry_delay(failures, args.interval) if failures else args.interval
-        deadline = time.monotonic() + wait
-        while not stopping and time.monotonic() < deadline:
-            time.sleep(1)
+    try:
+        while not stopping:
+            try:
+                totals = work_once(client, batch=args.batch, progress=checkin.update)
+                if totals["done"] or totals["failed"]:
+                    print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
+                failures = 0
+            except SyncError as exc:
+                failures += 1
+                print(str(exc), file=sys.stderr, flush=True)
+                if isinstance(exc, iris_sync.TooOld):
+                    # Nothing works until this copy of Iris is updated: say it once an hour, not every 15 s.
+                    print("Atualize esta cópia do Iris (git pull) e reinicie o worker.", file=sys.stderr, flush=True)
+                    failures = max(failures, 99)
+                checkin.update(state="error", error=str(exc))
+            # work_once returns once the queue is empty: wait the interval for more.
+            wait = retry_delay(failures, args.interval) if failures else args.interval
+            deadline = time.monotonic() + wait
+            while not stopping and time.monotonic() < deadline:
+                time.sleep(1)
+    finally:
+        checkin.stopping.set()
+        checkin.wake()
+        client.close()
 
 
 def retry_delay(failures: int, interval: float) -> float:
