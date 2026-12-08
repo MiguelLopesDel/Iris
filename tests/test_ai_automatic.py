@@ -366,7 +366,7 @@ Image.new("RGB", (16, 16), (10, 80, 160)).save(path)
 with sqlite3.connect(alice.db_path) as conn:
     conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
                  (path.name, str(path), 1.7e9, hashlib.sha256(path.read_bytes()).hexdigest()))
-instance_settings.save(Path("data/users.db"), {{"ai_processing": "auto"}}, alice.id)
+instance_settings.save(Path("data/users.db"), {"ai_processing": "auto"}, alice.id)
 
 import server
 from tests.test_ai_jobs import _result
@@ -377,7 +377,7 @@ class FakePipeline:
     def process_batch(self, files, model_name, workdir, *, faces=True):
         assert files[0].parent == workdir and files[0].resolve() == path.resolve()
         self.loaded = True
-        return {{files[0].name: _result()}}
+        return {files[0].name: _result()}
     def unload(self):
         self.loaded = False
 
