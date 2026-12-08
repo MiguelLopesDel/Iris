@@ -214,6 +214,7 @@
   "gallery.play": "Play {name}",
   "gallery.results.one": "{count} result",
   "gallery.results.other": "{count} results",
+  "gallery.untranslated": "not translated to English, results may be weaker",
   "gallery.search": "Search",
   "gallery.filename": "File name",
   "gallery.searching_image": "Searching by image…",

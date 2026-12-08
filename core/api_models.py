@@ -205,6 +205,8 @@ class SearchResponseOut(_Out):
     query: str = ""
     total: int = 0
     results: list[SearchResultOut] = []
+    # The query reached an English-only model untranslated.
+    untranslated: bool = False
 
 
 class SourceSearchResponseOut(SearchResponseOut):

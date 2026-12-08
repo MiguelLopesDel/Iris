@@ -1814,17 +1814,28 @@ class IrisEngine:
             raise RuntimeError("Search model is not loaded.")
         if is_siglip(self.model_name):
             return self._encode_multilingual(query, translate)
-        search_text = query
-        if translate and query and queries_may_leave_the_machine():
-            from core import query_translation
+        vector, shown, _english = self._encode_english_only(query, translate)
+        return vector, shown
 
-            translated = query_translation.translate_online(
-                query, source="pt", target="en", translator_cls=GoogleTranslator
+    def _encode_english_only(self, query: str, translate: bool) -> tuple[np.ndarray, str, str]:
+        """Vector, text shown and English rendering ("" if none) for CLIP.
+
+        CLIP reads English only. The query as typed, averaged with its English
+        rendering, as for SigLIP: the typed words keep what a translation
+        mangles (names), the English carries the meaning. A query searched in
+        Portuguese alone ranked a well-described item below unrelated ones.
+        """
+        if self.model is None:
+            raise RuntimeError("Search model is not loaded.")
+        english = ""
+        if translate and query:
+            english = query_translation.english_for(
+                query, allow_online=queries_may_leave_the_machine(), translator_cls=GoogleTranslator
             )
-            if translated:
-                search_text = translated
-        embedding = self.model.encode(search_text).astype("float32")
-        return self._normalize_vector(embedding), search_text
+        vectors = [self._normalize_vector(self.model.encode(query).astype("float32"))]
+        if english and english.casefold() != query.casefold():
+            vectors.append(self._normalize_vector(self.model.encode(english).astype("float32")))
+        return self._normalize_vector(sum(vectors)), english or query, english
 
     def _encode_multilingual(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
         """A multilingual model needs no translation service: nothing leaves
@@ -1856,9 +1867,15 @@ class IrisEngine:
                 negative_terms=negative_terms,
             )
 
-        query_embedding, translated_query = self.encode_text(
-            positive_query, translate=options.translate
-        )
+        if is_siglip(self.model_name):
+            query_embedding, translated_query = self.encode_text(
+                positive_query, translate=options.translate
+            )
+        else:
+            query_embedding, translated_query, english = self._encode_english_only(
+                positive_query, options.translate
+            )
+            options.untranslated = options.translate and not english
         return self.search_by_embedding(
             query_embedding=query_embedding,
             options=options,

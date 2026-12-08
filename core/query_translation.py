@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -91,7 +92,26 @@ def translate_online(
     translator_cls=None,
     clock=time.monotonic,
 ) -> str:
-    """Translate via GoogleTranslator with connection pooling, timeout, LRU cache, and circuit breaker."""
+    """Translate via GoogleTranslator with connection pooling, timeout, LRU cache, and circuit breaker.
+
+    On any failure the text comes back as given; :func:`online_or_none` tells
+    the two apart.
+    """
+    translated = online_or_none(
+        text, source=source, target=target, translator_cls=translator_cls, clock=clock
+    )
+    return text if translated is None else translated
+
+
+def online_or_none(
+    text: str,
+    *,
+    source: str = "auto",
+    target: str = "en",
+    translator_cls=None,
+    clock=time.monotonic,
+) -> str | None:
+    """The online translation of ``text``, or None when the service did not answer."""
     global _online_failures, _online_blocked_until
     cleaned = (text or "").strip()
     if not cleaned:
@@ -106,7 +126,7 @@ def translate_online(
             _online_cache.move_to_end(key)
             return cached
         if now < _online_blocked_until:
-            return text
+            return None
     _ensure_pooled_google_translator()
     try:
         translated = translator_cls(source=source, target=target).translate(cleaned)
@@ -117,7 +137,8 @@ def translate_online(
             if is_rate_limit or _online_failures >= _ONLINE_MAX_FAILURES:
                 _online_blocked_until = clock() + _ONLINE_COOLDOWN_SECONDS
                 _online_failures = 0
-        return text
+        _logger.info("online_translation_failed error_type=%s", type(exc).__name__)
+        return None
     result = translated if translated else text
     with _online_lock:
         _online_failures = 0
@@ -189,3 +210,39 @@ def encode_multilingual(model, query: str, translate: bool = True):
     if english and english.casefold() != query.casefold():
         vectors.append(_unit(model.encode(english)))
     return _unit(sum(vectors)), english or query
+
+
+def english_for(query: str, *, allow_online: bool, translator_cls=None, source: str = "pt") -> str:
+    """English for a query, or "" when no translator answered.
+
+    The local model first: nothing leaves the machine, it has no rate limit,
+    and it renders a query as well as the web service. The web service only
+    stands in when the local model cannot load, and only if ``allow_online``.
+    """
+    english = to_english(query)
+    if english or not allow_online:
+        return english
+    return online_or_none(query, source=source, target="en", translator_cls=translator_cls) or ""
+
+
+# Text read from an image can be long; the local model reads about 64 tokens at a
+# time, so it goes a sentence or a line at a time, bounded per item.
+_SEGMENT = re.compile(r"(?<=[.!?])\s+|\n+")
+_MAX_SEGMENTS = 24
+
+
+def text_to_english(text: str, *, allow_online: bool, translator_cls=None) -> str:
+    """English for text read from an item (OCR), or the text itself when untranslated.
+
+    English text comes back essentially unchanged from the local model, so the
+    text is not checked for its language first.
+    """
+    if not (text or "").strip():
+        return text
+    segments = [part.strip() for part in _SEGMENT.split(text) if part and part.strip()]
+    rendered = [to_english(part) for part in segments[:_MAX_SEGMENTS]]
+    if all(rendered):
+        return "\n".join(rendered + segments[_MAX_SEGMENTS:])
+    if allow_online:
+        return translate_online(text, source="auto", target="en", translator_cls=translator_cls)
+    return text

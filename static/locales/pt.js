@@ -214,6 +214,7 @@
   "gallery.play": "Reproduzir {name}",
   "gallery.results.one": "{count} resultado",
   "gallery.results.other": "{count} resultados",
+  "gallery.untranslated": "sem tradução para o inglês, os resultados podem piorar",
   "gallery.search": "Busca",
   "gallery.filename": "Nome do arquivo",
   "gallery.searching_image": "Buscando por imagem…",
