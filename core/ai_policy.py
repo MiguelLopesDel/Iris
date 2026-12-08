@@ -1,7 +1,8 @@
 """Who processes what with AI: the instance's choice and each account's.
 
 The administrator decides where AI runs (``ai_processing``: on this server,
-on processing computers, or nowhere); each account decides whether its photos
+on processing computers, automatically on computers first and the server when
+none can, or nowhere); each account decides whether its photos
 are processed at all (on by default). Every place that would run or hand out
 AI work asks here, so the two choices are honoured the same way everywhere.
 """
@@ -74,7 +75,18 @@ def library_paused(users_db_path: Path, user) -> bool:
 
 
 def for_workers(users_db_path: Path, user) -> bool:
-    """Whether processing computers may take this account's items."""
-    if instance_settings.ai_settings(users_db_path).mode != "worker":
+    """Whether processing computers may take this account's items: on workers, or
+    automatic (workers first, the server when none can; ADR 0003)."""
+    if instance_settings.ai_settings(users_db_path).mode not in ("worker", "auto"):
         return False
     return user_ai_enabled(users_db_path, user.id)
+
+
+def server_fallback(users_db_path: Path, user, load_model: bool) -> bool:
+    """Whether this server processes the account's queued items itself when no computer can."""
+    if not load_model:
+        return False
+    settings = instance_settings.ai_settings(users_db_path)
+    if settings.mode != "auto" or settings.paused:
+        return False
+    return user_ai_enabled(users_db_path, user.id) and not library_paused(users_db_path, user)

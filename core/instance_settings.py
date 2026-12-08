@@ -153,8 +153,14 @@ SETTINGS: dict[str, Setting] = {
         # Offered to devices by the pairing code, after the address the browser is using.
         Setting("pairing_addresses", "IRIS_PAIRING_ADDRESSES", "", _addresses),
         # Where AI runs: on this server at upload, on processing computers that
-        # pull work (desktop/iris_ai_worker.py), or nowhere.
-        Setting("ai_processing", "IRIS_AI_PROCESSING", _AI_DEFAULT, _choice("server", "worker", "off")),
+        # pull work (desktop/iris_ai_worker.py), automatically (computers first,
+        # this server when none can; ADR 0003), or nowhere.
+        Setting("ai_processing", "IRIS_AI_PROCESSING", _AI_DEFAULT, _choice("server", "worker", "auto", "off")),
+        # In the automatic mode, the most threads the server's own AI may use
+        # (0: half of this machine's cores), and the minutes without work after
+        # which it unloads the models to give their memory back.
+        Setting("ai_server_threads", "IRIS_AI_SERVER_THREADS", 0, _count(256)),
+        Setting("ai_server_idle_minutes", "IRIS_AI_SERVER_IDLE_MINUTES", 10, _positive_int(24 * 60)),
         # Stop handing work to processing computers for now, keeping everything:
         # resuming continues where it stopped (ADR 0002, decision 3).
         Setting("ai_paused", "IRIS_AI_PAUSED", "off", _choice("on", "off")),
@@ -372,12 +378,14 @@ def gpu_allowed(path: Path) -> bool:
 
 @dataclass(frozen=True)
 class AiSettings:
-    mode: str  # "server" | "worker" | "off"
+    mode: str  # "server" | "worker" | "auto" | "off"
     florence_ocr: bool
     model_next: str
     captions: bool = True
     paused: bool = False
     member_workers: bool = True
+    server_threads: int = 0
+    server_idle_minutes: int = 10
 
 
 def ai_settings(path: Path) -> AiSettings:
@@ -389,4 +397,6 @@ def ai_settings(path: Path) -> AiSettings:
         captions=resolved["ai_captions"].value == "on",
         paused=resolved["ai_paused"].value == "on",
         member_workers=resolved["ai_member_workers"].value == "on",
+        server_threads=int(resolved["ai_server_threads"].value),
+        server_idle_minutes=int(resolved["ai_server_idle_minutes"].value),
     )

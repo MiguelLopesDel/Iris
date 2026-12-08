@@ -26,6 +26,7 @@ import math
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,8 @@ def _next_lease_end(conn: sqlite3.Connection, now: float) -> float:
     return float(row[0]) if row and row[0] is not None else math.inf
 
 
+#: The device id this server leases items under when it processes them itself (ADR 0003).
+SERVER_DEVICE = "iris-server"
 #: A worker signed in by an administrator: the instance's own processing.
 PRODUCER_INSTANCE = "instance"
 #: A worker signed in by the library's owner, a member: that member's claim.
@@ -547,6 +550,118 @@ def require_lease(conn: sqlite3.Connection, media_id: int, device_id: str, now: 
         raise AiJobError(409, "Este item não está reservado para este dispositivo")
 
 
+def leased_to(conn: sqlite3.Connection, media_ids: list[int], device_id: str, now: float | None = None) -> set[int]:
+    """Which of ``media_ids`` are still leased to this device (a worker asking before a batch)."""
+    now = time.time() if now is None else now
+    ensure_table(conn)
+    if not media_ids:
+        return set()
+    marks = ",".join("?" * len(media_ids))
+    rows = conn.execute(
+        f"SELECT meme_id FROM ai_jobs WHERE meme_id IN ({marks}) AND device_id = ? AND lease_expires_at >= ?",  # noqa: S608
+        (*media_ids, device_id, now),
+    ).fetchall()
+    return {int(row[0]) for row in rows}
+
+
+def renew_leases(conn: sqlite3.Connection, media_ids: list[int], device_id: str,
+                 now: float | None = None) -> None:
+    """Keep a heartbeating device's leases from running out (ADR 0003).
+
+    Only leases past half their time are written, so a heartbeat every few
+    seconds costs a write about once per half lease, not once per beat.
+    """
+    if not media_ids:
+        return
+    now = time.time() if now is None else now
+    marks = ",".join("?" * len(media_ids))
+    conn.execute(
+        f"UPDATE ai_jobs SET lease_expires_at = ? WHERE device_id = ? AND meme_id IN ({marks}) "
+        "AND lease_expires_at >= ? AND lease_expires_at < ?",
+        (now + LEASE_SECONDS, device_id, *media_ids, now, now + LEASE_SECONDS / 2),
+    )
+    conn.commit()
+
+
+def release_lease(conn: sqlite3.Connection, media_id: int, device_id: str) -> bool:
+    """Give an item back to the queue without counting a failed attempt (core/ai_dispatch.py
+    took it back from a worker that went quiet). Only the holder's lease is released."""
+    ensure_table(conn)
+    with conn:
+        cursor = conn.execute(
+            "UPDATE ai_jobs SET lease_expires_at = 0, device_id = '' WHERE meme_id = ? AND device_id = ?",
+            (media_id, device_id),
+        )
+    return cursor.rowcount > 0
+
+
+def take_lease(conn: sqlite3.Connection, media_id: int, device_id: str, now: float | None = None) -> None:
+    """Lease an item to this device whoever holds it: a worker whose late result arrives
+    while the item is still pending gets it back, and the other holder's result is then late."""
+    now = time.time() if now is None else now
+    ensure_table(conn)
+    with conn:
+        conn.execute(
+            """INSERT INTO ai_jobs (meme_id, device_id, lease_expires_at) VALUES (?, ?, ?)
+               ON CONFLICT(meme_id) DO UPDATE SET device_id = excluded.device_id,
+                   lease_expires_at = excluded.lease_expires_at""",
+            (media_id, device_id, now + LEASE_SECONDS),
+        )
+
+
+def is_settled(conn: sqlite3.Connection, media_id: int, target: str = "",
+               steps: tuple[str, ...] = STEPS_ALL) -> bool:
+    """Whether someone already did this item's work: a result arriving now is redundant.
+
+    A faces job is settled once faces were looked for; any other once the item
+    has AI (or, while the library moves, the new model's vectors). A deleted
+    item is settled too: there is nothing left to write to.
+    """
+    ensure_table(conn)
+    if conn.execute("SELECT 1 FROM memes WHERE id = ?", (media_id,)).fetchone() is None:
+        return True
+    if tuple(steps) == STEPS_FACES:
+        pending = ai_steps.faces_pending_sql()
+        params: tuple = ()
+    else:
+        pending, params = _pending_where(target)
+        if not target:
+            pending = _NO_AI
+            params = ()
+    row = conn.execute(
+        f"SELECT 1 FROM memes m WHERE m.id = ? AND {pending}", (media_id, *params)  # noqa: S608
+    ).fetchone()
+    return row is None
+
+
+def finish_first(conn: sqlite3.Connection, media_id: int, device_id: str, write: Callable[[], None],
+                 target: str = "", steps: tuple[str, ...] = STEPS_ALL, taken_from_it: bool = False,
+                 now: float | None = None) -> str:
+    """Write a result unless someone already did: "stored" or "redundant".
+
+    Whoever finishes first writes (ADR 0003). A device that no longer holds the
+    lease may still write while the item is pending, but only if the lease was
+    taken from it (``taken_from_it``) or nobody holds a live one; it then holds
+    the lease, and the result of whoever it took it from is "redundant" when it
+    arrives. Anyone else still gets 409, as results always required the lease.
+    Two results racing for the same item may both be written; they are equally
+    valid, and faces are only ever added to an item that has none.
+    """
+    now = time.time() if now is None else now
+    if media_id not in leased_to(conn, [media_id], device_id, now):
+        if is_settled(conn, media_id, target, steps):
+            return "redundant"
+        live = conn.execute(
+            "SELECT 1 FROM ai_jobs WHERE meme_id = ? AND device_id != '' AND lease_expires_at >= ?",
+            (media_id, now),
+        ).fetchone()
+        if live and not taken_from_it:
+            raise AiJobError(409, "Este item não está reservado para este dispositivo")
+        take_lease(conn, media_id, device_id, now)
+    write()
+    return "stored"
+
+
 def record_failure(conn: sqlite3.Connection, media_id: int, device_id: str, error: str) -> None:
     """Count a failed attempt and give the item back; after a few it is skipped."""
     require_lease(conn, media_id, device_id)
@@ -859,6 +974,18 @@ def rebuild_vector_indices(db_path: Path) -> None:
     from core import vector_sidecar
 
     vector_sidecar.refresh(db_path)
+
+
+def settle_library(conn: sqlite3.Connection, db_path: Path, target: str = "") -> bool:
+    """After a run of results: group the new faces, finish a model move that is complete,
+    and bring the search index up to date. Returns whether the library switched models."""
+    from core import faces
+
+    if faces.has_face_tables(conn):
+        faces.cluster_faces(conn)
+    switched = bool(target) and model_migration.complete_if_ready(conn, target)
+    rebuild_vector_indices(db_path)
+    return switched
 
 
 # Columns the AI fills; forgetting a library's AI data empties them.

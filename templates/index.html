@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=13"></script>
-  <script src="/static/locales/en.js?v=13"></script>
+  <script src="/static/locales/pt.js?v=14"></script>
+  <script src="/static/locales/en.js?v=14"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
@@ -771,12 +771,18 @@
             <span data-i18n="page.a_computer_with_a_gpu">Um computador com GPU (o seu PC, por exemplo) busca as fotos que faltam e devolve o resultado.
               Serve todas as contas que permitiram.</span>
           </button>
+          <button type="button" class="choice-card" data-ai-mode="auto" aria-pressed="false">
+            <strong data-i18n="page.automatic">Automático</strong>
+            <span data-i18n="page.computers_first_then_this_server">Os computadores de processamento recebem cada foto na hora; quando nenhum
+              pode, este servidor processa, com prioridade baixa e um limite de núcleos.</span>
+          </button>
           <button type="button" class="choice-card" data-ai-mode="off" aria-pressed="false">
             <strong data-i18n="desktop.off">Desligado</strong>
             <span data-i18n="page.nothing_is_analysed_the_gallery">Nada é analisado. A galeria funciona; busca por conteúdo, documentos e pessoas, não.</span>
           </button>
         </fieldset>
         <small class="instance-source" data-source-for="ai_processing"></small>
+        <p id="ai-processing-now" class="system-hint" hidden></p>
         <p id="ai-server-warning" class="system-warning" hidden data-i18n-html="page.this_server_runs_without_the">Este servidor está sem os modelos de IA carregados
           (<code>IRIS_LOAD_MODEL=0</code>): no modo "Neste servidor", nada seria analisado.</p>
         <div class="system-form-grid">
@@ -804,6 +810,15 @@
               <option value="off" data-i18n="page.fast_a_single_reader_less">Rápida — um leitor só, menos preciso</option>
             </select>
             <small class="instance-source" data-source-for="ai_florence_ocr"></small>
+          </label>
+          <label data-ai-auto-only><span data-i18n="page.server_ai_threads">Núcleos para a IA deste servidor (modo automático)</span>
+            <input type="number" min="0" max="256" data-setting="ai_server_threads">
+            <small class="instance-source" data-source-for="ai_server_threads"></small>
+            <small class="system-hint" data-i18n="page.server_ai_threads_hint">0 usa metade dos núcleos. O resto fica livre para o que mais roda na máquina.</small>
+          </label>
+          <label data-ai-auto-only><span data-i18n="page.server_ai_idle_minutes">Liberar a memória dos modelos depois de (minutos sem trabalho)</span>
+            <input type="number" min="1" max="1440" data-setting="ai_server_idle_minutes">
+            <small class="instance-source" data-source-for="ai_server_idle_minutes"></small>
           </label>
           <label id="gpu-settings"><span data-i18n="page.use_this_server_s_nvidia">Usar GPU NVIDIA deste servidor</span>
             <select id="instance-gpu" data-setting="gpu">
@@ -1100,7 +1115,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=132"></script>
+<script type="module" src="/static/app.js?v=133"></script>
 
 </body>
 </html>

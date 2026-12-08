@@ -99,6 +99,7 @@ function searchSettings(query) {
 const WHERE = {
   server: 'ai.where_server',
   worker: 'ai.where_worker',
+  auto: 'ai.where_auto',
   off: 'ai.where_off',
 };
 
@@ -265,6 +266,10 @@ export function syncAiModeCards() {
   document.querySelectorAll('#ai-settings [data-ai-mode]').forEach((card) => {
     card.setAttribute('aria-pressed', String(card.dataset.aiMode === input.value));
   });
+  // The server's own limits only matter when it may process (automatic mode).
+  document.querySelectorAll('#ai-settings [data-ai-auto-only]').forEach((row) => {
+    row.hidden = input.value !== 'auto';
+  });
 }
 
 function bindModeCards() {
@@ -342,6 +347,22 @@ function bindWorkerActions() {
       toast(t('common.error', { message: error.message }), 'error');
     }
   });
+}
+
+/* Who processes now and why, in the automatic mode (ADR 0003). */
+function renderProcessingNow(state) {
+  const line = document.getElementById('ai-processing-now');
+  const now = state.processing;
+  if (!line || state.mode !== 'auto' || !now) {
+    if (line) line.hidden = true;
+    return;
+  }
+  let text;
+  if (now.accepting) text = t('ai.now_computers', { count: number(now.accepting) });
+  else if (!state.server_can_process) text = t('ai.now_nobody');
+  else text = t(now.server_working ? 'ai.now_server_working' : 'ai.now_server_ready');
+  line.textContent = text;
+  line.hidden = false;
 }
 
 function renderAccounts(accounts) {
@@ -431,6 +452,7 @@ export async function loadAdminAi() {
     bindWorkerActions();
     renderAccounts(state.accounts);
     renderMigration(state);
+    renderProcessingNow(state);
     renderWorkerInstructions();
   } catch {
     section.hidden = true;

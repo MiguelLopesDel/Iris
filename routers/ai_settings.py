@@ -98,6 +98,19 @@ def _workers(request: Request) -> list[dict]:
     return workers
 
 
+def _processing_now(request: Request) -> dict:
+    """Who processes now (ADR 0003): computers connected and accepting, the server's own work."""
+    dispatcher = getattr(request.app.state, "ai_dispatch", None)
+    fallback = getattr(request.app.state, "ai_fallback", None)
+    seen = dispatcher.describe() if dispatcher is not None else {"connected": [], "accepting": []}
+    return {
+        "connected": len(seen["connected"]),
+        "accepting": len(seen["accepting"]),
+        "server_working": bool(fallback is not None and fallback.current),
+        "server_done": fallback.totals.stored if fallback is not None else 0,
+    }
+
+
 @router.get("/api/admin/ai")
 async def admin_ai(request: Request):
     actor = _user(request)
@@ -123,6 +136,7 @@ async def admin_ai(request: Request):
             "server_can_process": bool(request.app.state.load_model),
             "accounts": accounts,
             "workers": _workers(request),
+            "processing": _processing_now(request),
         }
 
     return await run_in_threadpool(build)

@@ -26,7 +26,7 @@ import uuid
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,7 +45,10 @@ from starlette.middleware.sessions import SessionMiddleware
 sys.path.insert(0, str(Path(__file__).parent))
 
 from core import (
+    ai_dispatch,
+    ai_fallback,
     ai_jobs,
+    ai_pipeline,
     ai_policy,
     app_config,
     catalog_views,
@@ -90,7 +93,7 @@ from core.ingest_policy import IngestPolicy
 from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
-from core.polite import PressureGate
+from core.polite import PressureGate, make_current_thread_polite
 from core.record_catalog import IdPositions, RecordCatalog, records_by_ids
 from core.search_backend import SearchBackend
 from core.search_engine import (
@@ -107,6 +110,7 @@ from core.updates import AppReleaseChecker, UpdateChecker
 from core.upload_processing_workers import UploadProcessingWorkers
 from core.users_db import (
     IrisUser,
+    get_user_by_id,
     has_users,
     list_users,
     recently_active_user_ids,
@@ -819,6 +823,123 @@ def _open_folder_in_file_manager(path: Path) -> None:
 # ── Lifespan ──────────────────────────────────────────────────────────────────
 
 
+def _ai_job_models(user: IrisUser) -> tuple[str, str]:
+    """(model the library's items are produced in, migration target or "")."""
+    target = model_migration.migration_target(user.db_path, user.model_name)
+    return target or model_migration.library_model(user.db_path, user.model_name), target
+
+
+def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
+    """The server's own consumer of the AI queue, for the automatic mode (ADR 0003)."""
+    dispatcher: ai_dispatch.Dispatcher = app.state.ai_dispatch
+    pipeline = ai_pipeline.Pipeline()
+    device = ai_jobs.SERVER_DEVICE
+
+    def connect(user: IrisUser) -> sqlite3.Connection:
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    def libraries() -> list[ai_fallback.Library]:
+        return [ai_fallback.Library(user.id, user) for user in list_users(_USERS_DB)
+                if ai_policy.server_fallback(_USERS_DB, user, _LOAD_MODEL)]
+
+    def claim(user: IrisUser) -> dict | None:
+        model, target = _ai_job_models(user)
+        captions = instance_settings.ai_settings(_USERS_DB).captions
+        with closing(connect(user)) as conn:
+            jobs = ai_jobs.claim(conn, device, 1, target=target, captions=captions, faces=True)
+        if not jobs:
+            return None
+        job = jobs[0]
+        return {"id": f"{user.id}.{job.media_id}", "media_id": job.media_id, "filename": job.filename,
+                "sha256": job.sha256, "steps": list(job.steps), "faces": job.faces,
+                "model_name": model, "target": target, "captions": captions}
+
+    def original(user: IrisUser, job: dict) -> Path | None:
+        found = _original_for_user(user, job["media_id"])
+        return Path(found.path) if found is not None else None
+
+    def run(job: dict, original_path: Path, workdir: Path) -> dict | None:
+        # The pipeline reads a scratch folder, as on a processing computer: a link
+        # to the original, never the library folder itself.
+        path = workdir / f"{job['media_id']}{original_path.suffix.lower()}"
+        try:
+            path.symlink_to(original_path)
+        except OSError:
+            shutil.copy2(original_path, path)
+        settings = instance_settings.ai_settings(_USERS_DB)
+        pipeline.florence_ocr, pipeline.captions = settings.florence_ocr, job["captions"]
+        if job["steps"] == list(ai_jobs.STEPS_FACES):
+            results = pipeline.process_faces([path], workdir)
+        else:
+            results = pipeline.process_batch([path], job["model_name"], workdir, faces=job["faces"] is not False)
+        # One file per run: whatever name the indexer recorded it under.
+        result = results.get(path.name) or (next(iter(results.values())) if len(results) == 1 else None)
+        if result is None:
+            return None
+        result["sha256"] = job["sha256"]
+        if job["steps"] != list(ai_jobs.STEPS_FACES):
+            result["captioned"] = job["captions"]
+        return result
+
+    def store(user: IrisUser, job: dict, result: dict) -> str:
+        media_id, target = job["media_id"], job["target"]
+        with closing(connect(user)) as conn:
+            if job["steps"] == list(ai_jobs.STEPS_FACES):
+                write = lambda: ai_jobs.store_faces_result(  # noqa: E731
+                    conn, media_id, device, result, producer=ai_jobs.PRODUCER_INSTANCE)
+            else:
+                current = model_migration.library_model(user.db_path, user.model_name)
+                write = lambda: ai_jobs.store_result(  # noqa: E731
+                    conn, media_id, device, job["model_name"], result, migrating=bool(target),
+                    current_model=current, producer=ai_jobs.PRODUCER_INSTANCE)
+            return ai_jobs.finish_first(conn, media_id, device, write, target=target,
+                                        steps=tuple(job["steps"]), taken_from_it=True)
+
+    def fail(user: IrisUser, job: dict, error: str) -> None:
+        with closing(connect(user)) as conn:
+            if job["media_id"] in ai_jobs.leased_to(conn, [job["media_id"]], device):
+                ai_jobs.record_failure(conn, job["media_id"], device, error)
+
+    def release(user: IrisUser, job: dict) -> None:
+        with closing(connect(user)) as conn:
+            ai_jobs.release_lease(conn, job["media_id"], device)
+        dispatcher.notify()
+
+    def settle(user: IrisUser) -> None:
+        _model, target = _ai_job_models(user)
+        with closing(connect(user)) as conn:
+            ai_jobs.settle_library(conn, user.db_path, target)
+        registry = getattr(app.state, "backend_registry", None)
+        if registry is not None:
+            registry.refresh(user.id)
+
+    def threads() -> int:
+        chosen = instance_settings.ai_settings(_USERS_DB).server_threads
+        return chosen or max(1, (os.cpu_count() or 2) // 2)
+
+    def set_threads(count: int) -> int:
+        try:
+            import torch
+        except ImportError:
+            return count
+        previous = torch.get_num_threads()
+        torch.set_num_threads(max(1, count))
+        return previous
+
+    gate = PressureGate()
+    return ai_fallback.ServerFallback(
+        libraries=libraries, claim=claim, original=original, run=run, store=store, fail=fail,
+        release=release, settle=settle, available=dispatcher.available, wait=dispatcher.wait,
+        wake=dispatcher.notify, next_deadline=dispatcher.next_deadline, sweep=dispatcher.sweep,
+        polite=make_current_thread_polite, calm=gate.wait_until_calm, threads=threads,
+        set_threads=set_threads,
+        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        unload=pipeline.unload, loaded=lambda: pipeline.loaded,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Kill browsers leaked by a previous run (a crash that skipped shutdown);
@@ -961,6 +1082,9 @@ async def lifespan(app: FastAPI):
         )
         app.state.sync_recovery_stop_event = stop_event
         app.state.sync_recovery_worker = worker
+        if app.state.load_model:
+            app.state.ai_fallback = _build_ai_fallback(app)
+            app.state.ai_fallback.start()
     yield
     if perf_probe_task is not None:
         perf_probe_task.cancel()
@@ -977,6 +1101,9 @@ async def lifespan(app: FastAPI):
             recovery_worker.join(timeout=10)
             if recovery_worker.is_alive():
                 logger.warning("sync_recovery_shutdown_timeout")
+        fallback = getattr(app.state, "ai_fallback", None)
+        if fallback is not None:
+            fallback.stop(timeout=10)
         processing_workers = getattr(app.state, "upload_processing_workers", None)
         if processing_workers is not None and not processing_workers.stop(timeout=10):
             logger.warning("upload_processing_shutdown_timeout")
@@ -1029,6 +1156,26 @@ app.state.setup_required = app.state.multiuser_enabled and not _has_users
 app.state.setup_media_root = Path(_MEDIA_ROOT)
 # The newest Android app, asked of GitHub once for every phone of this server.
 app.state.app_release_checker = AppReleaseChecker()
+
+
+def _revoke_ai_lease(job_id: str, device_id: str) -> None:
+    """Give an item taken back from a quiet processing computer to the queue (ADR 0003)."""
+    try:
+        user_id, media_id = (int(part) for part in job_id.split(".", 1))
+    except ValueError:
+        return
+    user = get_user_by_id(_USERS_DB, user_id)
+    if user is None:
+        return
+    with closing(sqlite3.connect(user.db_path, timeout=30)) as conn:
+        ai_jobs.release_lease(conn, media_id, device_id)
+
+
+# AI work handed to processing computers the moment it arrives, and taken back on
+# deadlines learned from each one; in the automatic mode, the server processes
+# what no computer can take (core/ai_dispatch.py, core/ai_fallback.py).
+app.state.ai_dispatch = ai_dispatch.Dispatcher(revoke=_revoke_ai_lease)
+app.state.ai_fallback = None
 if app.state.multiuser_enabled:
     try:
         engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "1"))
@@ -1039,6 +1186,7 @@ if app.state.multiuser_enabled:
         cache_size=engine_cache_size,
         load_model=_LOAD_MODEL,
         on_new_backend=_invalidate_view_caches_for,
+        on_refresh=lambda _user_id: app.state.ai_dispatch.notify(),
     )
     # Shared-space storage policy: the administrator's choice in the interface,
     # else the installer's .env, else the defaults. An impossible .env choice

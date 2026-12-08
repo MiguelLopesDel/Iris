@@ -19,15 +19,12 @@ Needs this repository and its Python environment with the models' runtime
 from __future__ import annotations
 
 import argparse
-import base64
 import contextlib
 import getpass
 import hashlib
-import io
 import os
 import signal
 import socket
-import sqlite3
 import sys
 import tempfile
 import threading
@@ -42,6 +39,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import iris_sync  # noqa: E402
 from iris_sync import Client, SyncError  # noqa: E402
+
+from core.ai_pipeline import Pipeline, faces_on_cpu_warning, read_results  # noqa: E402,F401
 
 
 class WorkerConfig(iris_sync.Config):
@@ -71,225 +70,129 @@ RETRY_FIRST_SECONDS = 15
 VERBOSE = False
 
 
-@contextlib.contextmanager
-def _quiet():
-    if VERBOSE:
-        yield
-        return
-    import warnings
-
-    with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()), \
-            contextlib.redirect_stderr(io.StringIO()):
-        warnings.simplefilter("ignore")
-        yield
-
-
-def _b64(blob: bytes | None) -> str:
-    return base64.b64encode(blob).decode() if blob else ""
-
-
 # Florence-2 also reads the text of images that have some (merged with EasyOCR).
 FLORENCE_OCR = True
 # Florence-2 describes each image: the caption search reads. Loaded for OCR
 # anyway, so a caption costs one more pass of a model already in memory.
 CAPTIONS = True
 
+# The pipeline is the server's too (core/ai_pipeline.py); models stay loaded between batches.
+_pipeline = Pipeline()
 
-# Models stay loaded between batches: loading them took longer than the batch.
-_models: dict[tuple, object] = {}
-_faces_checked = False
-
-
-def faces_on_cpu_warning(device: str, providers: list[str]) -> str:
-    """The warning for a GPU computer whose face detector would run on the CPU, or ""."""
-    if device != "cuda" or "CUDAExecutionProvider" in providers:
-        return ""
-    return ("Aviso: a GPU está em uso, mas a detecção de rostos vai rodar no processador, "
-            "porque o onnxruntime deste ambiente não tem CUDA. Instale o onnxruntime-gpu "
-            "neste ambiente (pip install onnxruntime-gpu) para ela usar a GPU.")
+# What a server that hands work out on deadlines (ADR 0003) said about it, from
+# its last answer to a claim: {"ack": True, "heartbeat": s, "long_poll": s}; None
+# from an older server, with which the worker works as it always did.
+_dispatch: dict | None = None
+# Whether that last answer said this computer gets no work now (paused): then the
+# worker waits its interval instead of asking again at once.
+_paused = False
 
 
-def _check_faces_device(device: str) -> None:
-    global _faces_checked
-    if _faces_checked:
-        return
-    _faces_checked = True
-    try:
-        import onnxruntime
-        providers = list(onnxruntime.get_available_providers())
-    except Exception:  # no face runtime at all: the indexer says so itself
-        return
-    if warning := faces_on_cpu_warning(device, providers):
-        print(warning, file=sys.stderr, flush=True)
+class _Signals:
+    """Acks, heartbeats and goodbyes to a server that dispatches (ADR 0003).
+
+    Every request's round trip is measured and sent along, so the server can
+    learn this computer's timings; the heartbeat cadence is the server's answer.
+    The items held (claimed, not yet answered) are tracked here: a heartbeat
+    lists them, and a goodbye gives them back.
+    """
+
+    def __init__(self, client):
+        self.client = client
+        self.held: set[str] = set()
+        self.rtt: float | None = None
+        self.interval = 5.0
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    @property
+    def active(self) -> bool:
+        return bool(_dispatch and _dispatch.get("ack"))
+
+    def _post(self, path: str, body: dict) -> tuple[int, dict]:
+        started = time.monotonic()
+        status, answer = self.client.request("POST", path, json_body=body)
+        self.rtt = time.monotonic() - started
+        return status, answer
+
+    def hold(self, ids) -> None:
+        with self.lock:
+            self.held.update(ids)
+
+    def drop(self, job_id: str) -> None:
+        with self.lock:
+            self.held.discard(job_id)
+
+    def ack(self, job_id: str) -> None:
+        if self.active:
+            self._post("/api/ai-jobs/ack", {"ids": [job_id], "rtt": self.rtt})
+
+    def beat(self, ids=None, processed: list[str] | None = None, seconds: float | None = None) -> set[str] | None:
+        """One heartbeat; returns which of ``ids`` (default: all held) are still this computer's."""
+        if not self.active:
+            return None
+        with self.lock:
+            ids = list(self.held if ids is None else ids)
+        body: dict = {"ids": ids, "rtt": self.rtt}
+        if processed:
+            body["processed"] = {"ids": processed, "seconds": seconds}
+        status, answer = self._post("/api/ai-jobs/heartbeat", body)
+        if status != 200:
+            return None
+        if answer.get("interval"):
+            self.interval = float(answer["interval"])
+        return set(answer.get("mine", []))
+
+    def start(self) -> None:
+        if self.thread is not None:
+            return
+
+        def loop() -> None:
+            while not self.stop.wait(self.interval):
+                with self.lock:
+                    busy = bool(self.held)
+                if busy:
+                    with contextlib.suppress(Exception):
+                        self.beat()
+            if hasattr(self.client, "close_thread_connection"):
+                with contextlib.suppress(Exception):
+                    self.client.close_thread_connection()
+
+        self.thread = threading.Thread(target=loop, name="iris-ai-heartbeat", daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+            self.thread = None
+        self.stop = threading.Event()
+
+    def bye(self) -> None:
+        """Stopping: what is still held goes back to the queue at once."""
+        if not self.active:
+            return
+        with self.lock:
+            ids = list(self.held)
+        with contextlib.suppress(Exception):
+            self._post("/api/ai-jobs/bye", {"ids": ids})
+
+
+def _configured() -> Pipeline:
+    # The options are module settings the server's answers change between batches.
+    _pipeline.florence_ocr, _pipeline.captions, _pipeline.verbose = FLORENCE_OCR, CAPTIONS, VERBOSE
+    return _pipeline
 
 
 def process_batch(files: list[Path], model_name: str, workdir: Path, *, faces: bool = True) -> dict[str, dict]:
-    """Run the indexer on ``files`` into a scratch DB; results by file name.
-
-    Each result carries what the server stores: the AI columns, both
-    embeddings and the faces. A file the pipeline skipped is absent.
-    """
-    from core.indexer import (
-        DEFAULT_CAPTION_MODEL,
-        IndexerConfig,
-        load_models,
-        process_images,
-        resolve_device,
-    )
-    from core.indexer_db import init_db
-
-    db_path = workdir / "work.db"
-    init_db(db_path).close()
-    config = IndexerConfig(
-        media_dir=files[0].parent,
-        db_path=db_path,
-        model_name=model_name,
-        batch_size=8,
-        device=resolve_device("auto"),
-        recursive=False,
-        limit=None,
-        rebuild_faiss_only=False,
-        caption_model=DEFAULT_CAPTION_MODEL if CAPTIONS else "none",
-        whisper_model="none",
-        sample_manifest=None,
-        library_name="media",
-        library_root=workdir,
-        copy_to_library=False,
-        extract_faces=faces,
-        florence_ocr=FLORENCE_OCR,
-    )
-    key = (model_name, config.device, FLORENCE_OCR, CAPTIONS)
-    if faces:
-        _check_faces_device(config.device)
-    with _quiet():
-        if key not in _models:
-            _models.clear()  # a different model: free the GPU before loading it
-            _models[key] = load_models(config)
-        process_images(config, explicit_files=files, dedup_enabled=False, models=_models[key])
-    return read_results(db_path)
-
-
-def read_results(db_path: Path) -> dict[str, dict]:
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    try:
-        has_faces = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'faces'"
-        ).fetchone()
-        # Whether face detection ran on each item, as the indexer recorded it.
-        face_steps: dict[int, tuple[str, str]] = {}
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_steps'").fetchone():
-            face_steps = {
-                row["meme_id"]: (row["status"], row["error"])
-                for row in conn.execute("SELECT meme_id, status, error FROM ai_steps WHERE step = 'faces'")
-            }
-        results: dict[str, dict] = {}
-        for row in conn.execute(
-            "SELECT m.*, v.embedding, v.desc_embedding FROM memes m"
-            " LEFT JOIN media_vectors v ON v.media_id = m.id"
-        ):
-            if not row["embedding"]:
-                continue
-            result = {
-                "model_name": row["model_name"],
-                "embedding_dim": len(row["embedding"]) // 4,
-                "embedding": _b64(row["embedding"]),
-                "desc_embedding": _b64(row["desc_embedding"]),
-                **{name: row[name] or "" for name in TEXT_COLUMNS},
-                **{name: int(row[name] or 0) for name in INT_COLUMNS},
-                "faces": [],
-            }
-            if has_faces:
-                result["faces"] = [
-                    {"bbox": face["bbox"], "det_score": face["det_score"],
-                     "frame_time": face["frame_time"], "embedding": _b64(face["embedding"]),
-                     "thumbnail": _b64(face["thumbnail"])}
-                    for face in conn.execute(
-                        "SELECT bbox, det_score, frame_time, embedding, thumbnail FROM faces WHERE meme_id = ?",
-                        (row["id"],),
-                    )
-                ]
-            status, error = face_steps.get(row["id"], ("", ""))
-            if status:
-                result["faces_done"] = status == "done"
-                if error:
-                    result["faces_error"] = error
-            results[row["arquivo"]] = result
-        secondary = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'secondary_vectors'"
-        ).fetchone()
-        if secondary:
-            names = {r["id"]: r["arquivo"] for r in conn.execute("SELECT id, arquivo FROM memes")}
-            for row in conn.execute("SELECT meme_id, model_name, embedding, desc_embedding FROM secondary_vectors"):
-                name = names.get(row["meme_id"])
-                if name in results:
-                    # The current model's vectors, so an item without AI can be
-                    # searched before the library finishes moving.
-                    results[name]["current_vectors"] = {
-                        "model_name": row["model_name"],
-                        "embedding": _b64(row["embedding"]),
-                        "desc_embedding": _b64(row["desc_embedding"]),
-                    }
-        return results
-    finally:
-        conn.close()
+    """Run the indexer on ``files``; results by file name (core/ai_pipeline.Pipeline.process_batch)."""
+    return _configured().process_batch(files, model_name, workdir, faces=faces)
 
 
 def process_faces(files: list[Path], workdir: Path) -> dict[str, dict]:
-    """Face detection alone, for items that have everything else (a ``faces`` job).
-
-    The images are read as the indexer reads them for faces: the picture,
-    reduced to its working size, or six frames of a video.
-    """
-    from core import faces as faces_mod
-    from core.indexer import _sample_video_frames, load_media_preview, resolve_device
-
-    db_path = workdir / "faces.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
-    faces_mod.create_face_tables(conn)
-    device = resolve_device("auto")
-    _check_faces_device(device)
-    results: dict[str, dict] = {}
-    try:
-        for index, path in enumerate(files, start=1):
-            conn.execute("INSERT INTO memes (id, arquivo) VALUES (?, ?)", (index, path.name))
-            try:
-                if path.suffix.lower() in {".mp4", ".webm", ".mkv", ".mov", ".ogg"}:
-                    sampled = _sample_video_frames(path, 6)
-                    images, times = [img for img, _t in sampled], [t for _img, t in sampled]
-                else:
-                    image, _audio = load_media_preview(path, _NO_MODELS, None)
-                    images, times = [image], [None]
-                with _quiet():
-                    faces_mod.extract_faces_for_record(conn, index, images, frame_times=times, device=device)
-            except Exception as exc:  # reported per item, like the indexer
-                results[path.name] = {"steps": ["faces"], "faces": [], "faces_done": False,
-                                      "faces_error": f"{type(exc).__name__}: {exc}"[:300]}
-                continue
-            results[path.name] = {
-                "steps": ["faces"], "faces_done": True,
-                "faces": [
-                    {"bbox": face[0], "det_score": face[1], "frame_time": face[2],
-                     "embedding": _b64(face[3]), "thumbnail": _b64(face[4])}
-                    for face in conn.execute(
-                        "SELECT bbox, det_score, frame_time, embedding, thumbnail FROM faces WHERE meme_id = ?",
-                        (index,),
-                    )
-                ],
-            }
-    finally:
-        conn.close()
-    return results
-
-
-class _NoModels:
-    """load_media_preview reads pictures and frames without any model."""
-
-    whisper_model = None
-
-
-_NO_MODELS = _NoModels()
+    """Face detection alone, for items that have everything else (a ``faces`` job)."""
+    return _configured().process_faces(files, workdir)
 
 
 def _sha256(path: Path) -> str:
@@ -331,6 +234,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
               process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch,
               process_faces_only: Callable[[list[Path], Path], dict[str, dict]] = process_faces,
               progress: Callable[..., None] | None = None,
+              wait: float = 0.0, signals: _Signals | None = None,
               ) -> dict[str, int]:
     """Claim and process batches until the queue is empty or ``limit`` items were handled.
 
@@ -340,6 +244,12 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     ``progress(state=..., done=..., failed=..., queue=..., paused=...)`` follows
     it, for the Iris page ("working", then "idle" or "paused").
 
+    With a server that dispatches (ADR 0003), the first claim is held open up to
+    ``wait`` seconds until work arrives; each item is acknowledged once
+    downloaded, heartbeats go out while items are held, the worker asks before
+    each batch which items are still its own, and an item someone else already
+    did is counted as ``skipped``, not as a failure.
+
     The models run here, on the calling thread; talking to the server does not
     wait for them. While a batch is processed, the next one is claimed and
     downloaded, and the previous one's results are sent: on a home server those
@@ -347,6 +257,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     """
     totals = {"done": 0, "failed": 0}
     lock = threading.Lock()
+    own_signals = signals is None
+    signals = signals or _Signals(client)
     # Flushing makes the server group faces and rebuild the library's search
     # index: on a small server that took longer than the batch itself, so it
     # happens every few minutes and when the run ends, not after every batch.
@@ -359,19 +271,28 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         with lock:
             totals["failed"] += 1
         client.request("POST", f"/api/ai-jobs/{job['id']}/fail", json_body={"error": error[:500]})
+        signals.drop(job["id"])
         log(f"Falha no item {job['id']}: {error}")
 
-    def fetch(size: int, ahead: bool = False) -> _Batch:
+    def fetch(size: int, ahead: bool = False, hold: float = 0.0) -> _Batch:
+        global _dispatch
         started = time.monotonic()
         # Asking for captions also brings items that have AI but no caption.
         query = (f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
-                 + "&steps=faces" + ("&ahead=1" if ahead else ""))
+                 + "&steps=faces" + ("&ahead=1" if ahead else "") + "&dispatch=1"
+                 + (f"&wait={hold:g}" if hold > 0 else ""))
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
             raise SyncError(body.get("detail") or f"HTTP {status}")
+        global _paused
+        _dispatch = body.get("dispatch") if isinstance(body.get("dispatch"), dict) else None
+        _paused = bool(body.get("paused"))
         claimed = _Batch(body=body, jobs=body.get("jobs", []), queue=int(body.get("pending", 0)))
         if not claimed.jobs:
             return claimed
+        signals.hold(job["id"] for job in claimed.jobs)
+        if signals.active:
+            signals.start()
         claimed.scratch = tempfile.TemporaryDirectory(prefix="iris-ai-")
         claimed.media.mkdir()
         for job in claimed.jobs:
@@ -386,8 +307,21 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 fail(job, "o arquivo baixado não confere com o da biblioteca")
                 continue
             claimed.files[target.name] = job
+            signals.ack(job["id"])
         claimed.seconds = time.monotonic() - started
         return claimed
+
+    def still_mine(current: _Batch) -> None:
+        """Drop the items the server took back meanwhile (someone else does them)."""
+        mine = signals.beat([job["id"] for job in current.files.values()])
+        if mine is None:
+            return
+        for name, job in list(current.files.items()):
+            if job["id"] not in mine:
+                del current.files[name]
+                signals.drop(job["id"])
+                with lock:
+                    totals["skipped"] = totals.get("skipped", 0) + 1
 
     def run_models(current: _Batch) -> tuple[dict[str, dict], list[str]]:
         files, media, workdir = current.files, current.media, Path(current.scratch.name)
@@ -427,6 +361,11 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     def send(current: _Batch, results: dict[str, dict], faces_only: list[str], captioned: bool,
              ai_seconds: float) -> None:
         started = time.monotonic()
+        if results:
+            # How long the models took for these items: the server learns this computer's pace.
+            with contextlib.suppress(Exception):
+                signals.beat(processed=[job["id"] for name, job in current.files.items() if name in results],
+                             seconds=ai_seconds)
         for name, job in current.files.items():
             result = results.get(name)
             if result is None:
@@ -438,7 +377,11 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             if name not in faces_only:
                 result["captioned"] = captioned
             status, body = client.request("POST", f"/api/ai-jobs/{job['id']}/result", json_body=result)
-            if status == 200:
+            signals.drop(job["id"])
+            if status == 200 and body.get("already_done"):
+                with lock:
+                    totals["skipped"] = totals.get("skipped", 0) + 1
+            elif status == 200:
                 with lock:
                     totals["done"] += 1
             else:
@@ -474,8 +417,9 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 
         claimed = 0
         upcoming: Future | None = None
-        # The first claim also takes back what an earlier run left leased here.
-        current = fetch(batch if limit is None else min(batch, limit))
+        # The first claim also takes back what an earlier run left leased here. With
+        # a dispatching server it is held open until work arrives (ADR 0003).
+        current = fetch(batch if limit is None else min(batch, limit), hold=wait)
         # An older server would hand a batch claimed ahead the very items still
         # in flight: with one, each batch is sent before the next is claimed.
         ahead = bool(current.body.get("claim_ahead"))
@@ -488,6 +432,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 upcoming = fetcher.submit(fetch, size, True) if more and ahead else None
                 # Options apply to the batch they came with, never to one already running.
                 _apply_server_options(current.body.get("options") or {})
+                still_mine(current)
                 started = time.monotonic()
                 results, faces_only = run_models(current)
                 ai_seconds = time.monotonic() - started
@@ -523,6 +468,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             if flushing is not None:
                 flushing.result()
         finally:
+            if own_signals:
+                signals.close()
             current.cleanup()
             if upcoming is not None and not upcoming.cancel():
                 with contextlib.suppress(Exception):
@@ -683,13 +630,24 @@ def cmd_run(args) -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     failures = 0
+    signals = _Signals(client)
     try:
         while not stopping:
             try:
-                totals = work_once(client, batch=args.batch, progress=checkin.update)
+                # A dispatching server answers a held claim as soon as work arrives
+                # (ADR 0003): ask again at once. An older one is asked every interval.
+                hold = float(_dispatch.get("long_poll", 0)) if _dispatch else 0.0
+                asked = time.monotonic()
+                totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals)
                 if totals["done"] or totals["failed"]:
                     print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
                 failures = 0
+                if _dispatch and _dispatch.get("long_poll") and not _paused:
+                    # Safety rail: a held claim that came back at once with nothing
+                    # must not turn into a busy loop of claims.
+                    if not (totals["done"] or totals["failed"]) and time.monotonic() - asked < 1:
+                        time.sleep(1)
+                    continue
             except SyncError as exc:
                 failures += 1
                 print(str(exc), file=sys.stderr, flush=True)
@@ -704,6 +662,8 @@ def cmd_run(args) -> None:
             while not stopping and time.monotonic() < deadline:
                 time.sleep(1)
     finally:
+        signals.bye()
+        signals.close()
         checkin.stopping.set()
         checkin.wake()
         client.close()
