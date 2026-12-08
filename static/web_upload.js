@@ -75,7 +75,15 @@ function sourceOf(file) {
   };
 }
 
-function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+function sleep(ms, signal) {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 async function errorText(response) {
   try {
@@ -221,10 +229,11 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
       check();
       let response;
       try {
-        response = await fetch(url, { credentials: 'same-origin', ...init });
+        response = await fetch(url, { credentials: 'same-origin', signal, ...init });
       } catch (error) {
+        check();
         if (attempt >= MAX_ATTEMPTS) throw error;
-        await sleep(500 * 2 ** attempt);
+        await sleep(500 * 2 ** attempt, signal);
         continue;
       }
       if (response.status === 401) {
@@ -232,7 +241,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
         check();
       }
       if (response.status >= 500 && response.status !== 507 && attempt < MAX_ATTEMPTS) {
-        await sleep(500 * 2 ** attempt);
+        await sleep(500 * 2 ** attempt, signal);
         continue;
       }
       return response;

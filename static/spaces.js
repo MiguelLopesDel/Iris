@@ -160,9 +160,14 @@ function itemCard(item, { inAlbum = false } = {}) {
   </div>`;
 }
 
+let loadingItems = false;
+
 async function loadItems(reset) {
-  if (!current) return;
+  if (!current || (loadingItems && !reset)) return;
+  loadingItems = true;
   const grid = $('space-items');
+  const moreBtn = $('space-more');
+  if (moreBtn) moreBtn.disabled = true;
   if (reset) {
     itemsCursor = null;
     grid.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
@@ -176,9 +181,12 @@ async function loadItems(reset) {
         <p>${t('spaces.no_photos')}</p></div>`;
     }
     itemsCursor = page.next_before;
-    $('space-more').hidden = !itemsCursor;
+    moreBtn.hidden = !itemsCursor;
   } catch (error) {
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
+  } finally {
+    loadingItems = false;
+    if (moreBtn) moreBtn.disabled = false;
   }
 }
 
@@ -290,8 +298,14 @@ function openAlbum(entry) {
   loadAlbumItems(true);
 }
 
+let loadingAlbumItems = false;
+
 async function loadAlbumItems(reset) {
+  if (loadingAlbumItems && !reset) return;
+  loadingAlbumItems = true;
   const grid = $('space-album-items');
+  const moreBtn = $('space-album-more');
+  if (moreBtn) moreBtn.disabled = true;
   if (reset) {
     albumCursor = null;
     grid.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
@@ -304,9 +318,12 @@ async function loadAlbumItems(reset) {
       grid.innerHTML = `<p class="filter-empty">${t('spaces.album_empty')}</p>`;
     }
     albumCursor = page.next_before;
-    $('space-album-more').hidden = !albumCursor;
+    moreBtn.hidden = !albumCursor;
   } catch (error) {
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
+  } finally {
+    loadingAlbumItems = false;
+    if (moreBtn) moreBtn.disabled = false;
   }
 }
 
@@ -464,8 +481,14 @@ async function invite(event) {
 
 // ── Trash ───────────────────────────────────────────────────────────────
 
+let loadingTrash = false;
+
 async function loadTrash(reset) {
+  if (loadingTrash && !reset) return;
+  loadingTrash = true;
   const container = $('space-trash');
+  const moreBtn = $('space-trash-more');
+  if (moreBtn) moreBtn.disabled = true;
   $('space-trash-hint').textContent = current.role === 'manager'
     ? tn('spaces.trash_hint_manager', current.trashDays)
     : tn('spaces.trash_hint', current.trashDays);
@@ -484,9 +507,12 @@ async function loadTrash(reset) {
     if (reset) container.innerHTML = rows || `<p class="filter-empty">${t('trash.empty')}</p>`;
     else container.insertAdjacentHTML('beforeend', rows);
     trashCursor = page.next_before;
-    $('space-trash-more').hidden = !trashCursor;
+    moreBtn.hidden = !trashCursor;
   } catch (error) {
     container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
+  } finally {
+    loadingTrash = false;
+    if (moreBtn) moreBtn.disabled = false;
   }
 }
 

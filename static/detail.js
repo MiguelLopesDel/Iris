@@ -15,6 +15,8 @@ import {
   faceThumbUrl,
   getRecordFaces,
   getRecordMetadata,
+  listCollections,
+  listConcepts,
   listPersons,
   listSpaces,
   mediaUrl,
@@ -39,7 +41,30 @@ const state = {
   pos: -1,
   open: false,
   token: 0,      // guards async renders against fast navigation
+  abortController: null,
+  preloadTimer: null,
+  metadataByIndex: new Map(),
 };
+
+let toggleCatalogCache = null;
+let toggleCatalogFetchedAt = 0;
+const TOGGLE_CACHE_MS = 30000;
+
+window.addEventListener('iris:library-changed', () => {
+  toggleCatalogCache = null;
+  state.metadataByIndex.clear();
+});
+
+function cancelPendingDetailWork() {
+  if (state.abortController) {
+    state.abortController.abort();
+    state.abortController = null;
+  }
+  if (state.preloadTimer) {
+    clearTimeout(state.preloadTimer);
+    state.preloadTimer = null;
+  }
+}
 
 // ── Public API ─────────────────────────────────────────────────────────────
 
@@ -48,6 +73,8 @@ export function openDetail(records, pos) {
   state.records = records;
   state.pos = Math.max(0, Math.min(pos, records.length - 1));
   state.open = true;
+  state.metadataByIndex.clear();
+  toggleCatalogCache = null;
   modal.hidden = false;
   modal.classList.remove('immersive');
   document.body.classList.add('detail-open');
@@ -62,6 +89,8 @@ function closeDetail() {
   if (!state.open) return;
   state.open = false;
   state.token++;
+  cancelPendingDetailWork();
+  state.metadataByIndex.clear();
   teardownVideo();
   modal.hidden = true;
   modal.classList.remove('immersive');
@@ -143,20 +172,29 @@ function renderStage(r) {
   stageMedia.appendChild(img);
 }
 
-function preloadNeighbors() {
-  for (const delta of [1, -1]) {
-    const r = state.records[state.pos + delta];
-    if (r && hasFile(r) && r.media_type === 'image') {
-      const img = new Image();
-      img.src = mediaUrl(r.resolved_path);
+function schedulePreloadNeighbors(token) {
+  if (state.preloadTimer) clearTimeout(state.preloadTimer);
+  state.preloadTimer = setTimeout(() => {
+    state.preloadTimer = null;
+    if (!state.open || token !== state.token) return;
+    for (const delta of [1, -1]) {
+      const r = state.records[state.pos + delta];
+      if (r && hasFile(r) && r.media_type === 'image') {
+        const img = new Image();
+        img.src = mediaUrl(r.resolved_path);
+      }
     }
-  }
+  }, 250);
 }
 
 // ── Render orchestration ───────────────────────────────────────────────────
 
 async function render() {
+  cancelPendingDetailWork();
   const token = ++state.token;
+  const controller = new AbortController();
+  state.abortController = controller;
+  const { signal } = controller;
   const stub = state.records[state.pos];
   const total = state.records.length;
 
@@ -172,7 +210,8 @@ async function render() {
 
   let r;
   try {
-    const res = await fetch('/api/records/' + stub.index);
+    const res = await fetch('/api/records/' + stub.index, { signal });
+    if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
     if (!res.ok) throw new Error(t('detail.not_found'));
     r = await res.json();
     // The library changed under the viewer (a photo left on another tab, say):
@@ -181,7 +220,7 @@ async function render() {
       throw new Error(t('detail.library_changed'));
     }
   } catch (err) {
-    if (token !== state.token) return;
+    if (token !== state.token || err?.name === 'AbortError') return;
     asideEl.innerHTML = `<div class="detail-loading">${escapeHtml(t('common.error', { message: err.message }))}</div>`;
     return;
   }
@@ -190,8 +229,8 @@ async function render() {
   // Merge so stage/nav can reuse the full record from now on.
   state.records[state.pos] = Object.assign({}, stub, r);
   if (!stub.media_type) renderStage(r);
-  renderAside(r, token);
-  preloadNeighbors();
+  renderAside(r, token, signal);
+  schedulePreloadNeighbors(token);
 }
 
 // ── Aside ──────────────────────────────────────────────────────────────────
@@ -213,7 +252,7 @@ function formatWhen(date) {
   return `${day.charAt(0).toUpperCase()}${day.slice(1)} · ${time}`;
 }
 
-function renderAside(r, token) {
+function renderAside(r, token, signal) {
   const sizeKb = r.file_size != null ? `${Math.round(r.file_size / 1024)} KB` : '';
   const typeLabel = t({ video: 'detail.type_video', audio: 'detail.type_audio' }[r.media_type] || 'detail.type_image');
   const metaBits = [r.arquivo, typeLabel, sizeKb].filter(Boolean).join(' · ');
@@ -260,20 +299,24 @@ function renderAside(r, token) {
   `;
 
   wireAsideActions(r);
-  loadWhenWhere(r, token);
-  loadToggles(r, token);
-  loadFaces(r, token);
+  loadWhenWhere(r, token, signal);
+  loadToggles(r, token, signal);
+  loadFaces(r, token, signal);
 }
 
 // When and where the photo was taken, from its metadata, in the heading.
-async function loadWhenWhere(r, token) {
-  let curated = {};
-  try {
-    curated = (await getRecordMetadata(r.index)).curated || {};
-  } catch (err) {
-    return; // the file date already heads the panel
+async function loadWhenWhere(r, token, signal) {
+  let data = state.metadataByIndex.get(r.index);
+  if (!data) {
+    try {
+      data = await getRecordMetadata(r.index, { signal });
+      state.metadataByIndex.set(r.index, data);
+    } catch (err) {
+      return; // the file date already heads the panel
+    }
   }
   if (token !== state.token) return;
+  const curated = data.curated || {};
   const when = curated.captured_at ? formatWhen(new Date(curated.captured_at)) : '';
   if (when) document.getElementById('detail-when').textContent = when;
   const where = document.getElementById('detail-where');
@@ -417,12 +460,23 @@ async function redoCurrent(r) {
 
 // ── Collections / concepts toggles ─────────────────────────────────────────
 
-async function loadToggles(r, token) {
+async function getToggleCatalog(signal) {
+  const now = Date.now();
+  if (toggleCatalogCache && now - toggleCatalogFetchedAt < TOGGLE_CACHE_MS) {
+    return toggleCatalogCache;
+  }
+  const [colData, concData] = await Promise.all([
+    listCollections({ signal }),
+    listConcepts({ signal }),
+  ]);
+  toggleCatalogCache = { colData, concData };
+  toggleCatalogFetchedAt = Date.now();
+  return toggleCatalogCache;
+}
+
+async function loadToggles(r, token, signal) {
   try {
-    const [colData, concData] = await Promise.all([
-      fetch('/api/collections').then((x) => x.json()),
-      fetch('/api/concepts').then((x) => x.json()),
-    ]);
+    const { colData, concData } = await getToggleCatalog(signal);
     if (token !== state.token) return;
 
     const inCol = new Set((r.collections || []).map((c) => c.id));
@@ -445,7 +499,7 @@ async function loadToggles(r, token) {
       },
     );
   } catch (err) {
-    console.warn('detail toggles failed', err);
+    if (err?.name !== 'AbortError') console.warn('detail toggles failed', err);
   }
 }
 
@@ -479,14 +533,15 @@ function renderToggleChips(container, items, activeSet, apply) {
 
 // ── Faces / persons ────────────────────────────────────────────────────────
 
-async function loadFaces(r, token) {
+async function loadFaces(r, token, signal) {
   const container = document.getElementById('detail-faces');
   if (!container) return;
   let faces = [];
   try {
-    const data = await getRecordFaces(r.index);
+    const data = await getRecordFaces(r.index, { signal });
     faces = data.faces || [];
   } catch (err) {
+    if (err?.name === 'AbortError') return;
     console.warn('detail faces failed', err);
   }
   if (token !== state.token) return;
@@ -637,7 +692,8 @@ async function loadMetadata(r, btn) {
   btn.textContent = t('common.loading');
   const target = document.getElementById('detail-metadata');
   try {
-    const data = await getRecordMetadata(r.index);
+    const data = state.metadataByIndex.get(r.index) || await getRecordMetadata(r.index, { signal: state.abortController?.signal });
+    state.metadataByIndex.set(r.index, data);
     const c = data.curated || {};
     let html = '';
 

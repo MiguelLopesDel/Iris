@@ -4,6 +4,9 @@ import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=62';
 const { t, tn } = window.irisI18n;
 
 var viewMode = 'groups'; // 'groups' | 'flat'
+var lastGroups = null;
+var dupToken = 0;
+var dupController = null;
 var duplicateLevels = {
   exact: { threshold: 0.995, help: 'duplicates.mode_exact' },
   close: { threshold: 0.985, help: 'duplicates.mode_close' },
@@ -20,7 +23,8 @@ export function initDuplicates() {
   document.getElementById('btn-find-duplicates').onclick = loadDuplicates;
   document.getElementById('dup-view-mode').onchange = function() {
     viewMode = this.value;
-    loadDuplicates();
+    if (lastGroups) renderDuplicateResults(lastGroups);
+    else loadDuplicates();
   };
 
   // Delegate: copy-path buttons use data attributes (safe from onclick escaping bugs)
@@ -36,7 +40,19 @@ export function initDuplicates() {
   };
 }
 
+function renderDuplicateResults(groups) {
+  var container = document.getElementById('duplicates-results');
+  var totalItems = groups.reduce(function(s, g) { return s + g.items.length; }, 0);
+  container.innerHTML = '<p style="margin-bottom:10px;">' + tn('duplicates.summary_groups', groups.length) + ', ' + tn('duplicates.summary_items', totalItems) + '</p>'
+    + (viewMode === 'flat' ? renderFlat(groups) : renderGroups(groups));
+  installThumbnailFallbacks(container);
+}
+
 async function loadDuplicates() {
+  var token = ++dupToken;
+  if (dupController) dupController.abort();
+  dupController = new AbortController();
+  var signal = dupController.signal;
   var container = document.getElementById('duplicates-results');
   var threshold = parseFloat(document.getElementById('dup-threshold').value);
   var minGroup = parseInt(document.getElementById('dup-min-group')?.value) || 2;
@@ -44,20 +60,21 @@ async function loadDuplicates() {
   var sortMode = document.getElementById('dup-sort')?.value || 'similarity';
   container.innerHTML = '<p style="color:var(--text-muted);">' + t('duplicates.searching') + '</p>';
   try {
-    var data = await fetchDuplicates(threshold, neighbors, minGroup);
+    var data = await fetchDuplicates(threshold, neighbors, minGroup, { signal });
+    if (token !== dupToken) return;
     var groups = sortDuplicateGroups(data.groups, sortMode);
+    lastGroups = groups;
     if (!groups.length) {
       container.innerHTML = '<div class="empty-state"><span class="empty-state-icon">≋</span><p>' + t('duplicates.none') + '</p><small>' + (window.__irisCapabilities && window.__irisCapabilities.image_search === false
         ? t('duplicates.none_no_ai')
         : t('duplicates.none_hint')) + '</small></div>';
       return;
     }
-    await hydrateMissingThumbnails(groups);
-    var totalItems = groups.reduce(function(s, g) { return s + g.items.length; }, 0);
-    container.innerHTML = '<p style="margin-bottom:10px;">' + tn('duplicates.summary_groups', groups.length) + ', ' + tn('duplicates.summary_items', totalItems) + '</p>'
-      + (viewMode === 'flat' ? renderFlat(groups) : renderGroups(groups));
-    installThumbnailFallbacks(container);
+    await hydrateMissingThumbnails(groups, signal);
+    if (token !== dupToken) return;
+    renderDuplicateResults(groups);
   } catch (err) {
+    if (token !== dupToken || err?.name === 'AbortError') return;
     container.innerHTML = '<p style="color:var(--accent);">' + escapeHtml(t('common.error', { message: err.message })) + '</p>';
   }
 }
@@ -82,26 +99,28 @@ function sortDuplicateGroups(groups, mode) {
   });
 }
 
-async function hydrateMissingThumbnails(groups) {
+async function hydrateMissingThumbnails(groups, signal) {
   var queue = [];
   groups.forEach(function(group) {
     group.items.forEach(function(item) {
-      if (!item.thumbnail_url) queue.push(item);
+      if (!item.thumbnail_url && item.media_type !== 'audio') queue.push(item);
     });
   });
   if (!queue.length) return;
 
   var workerCount = Math.min(8, queue.length);
   await Promise.all(Array.from({ length: workerCount }, async function() {
-    while (queue.length) {
+    while (queue.length && !signal?.aborted) {
       var item = queue.shift();
       try {
-        var response = await fetch('/api/records/' + item.index);
+        var response = await fetch('/api/records/' + item.index, signal ? { signal } : undefined);
         if (!response.ok) throw new Error('API ' + response.status);
         var record = await response.json();
         item.thumbnail_url = record.thumbnail_url || '';
         item.resolved_path = item.resolved_path || record.resolved_path || '';
+        item.media_type = item.media_type || record.media_type || '';
       } catch (err) {
+        if (err?.name === 'AbortError') return;
         console.warn('Falha ao carregar miniatura da duplicata', item.index, err);
       }
     }
@@ -162,9 +181,10 @@ function renderFlat(groups) {
 function renderItem(item) {
   var thumbHtml;
   var originalUrl = mediaUrlFromPath(item.resolved_path);
-  var imageUrl = item.thumbnail_url || originalUrl;
+  var isImage = !item.media_type || item.media_type === 'image';
+  var imageUrl = item.thumbnail_url || (isImage ? originalUrl : '');
   if (imageUrl) {
-    var fallbackAttr = item.thumbnail_url && originalUrl && item.thumbnail_url !== originalUrl
+    var fallbackAttr = isImage && item.thumbnail_url && originalUrl && item.thumbnail_url !== originalUrl
       ? ' data-fallback-src="' + escapeHtml(originalUrl) + '"'
       : '';
     thumbHtml = '<img src="' + escapeHtml(imageUrl) + '" loading="lazy" data-duplicate-thumb'

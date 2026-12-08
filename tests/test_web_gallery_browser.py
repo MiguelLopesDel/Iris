@@ -651,3 +651,29 @@ def test_similar_items_come_quickly_and_the_exact_answer_only_moves_what_is_belo
         page.wait_for_timeout(300)
         assert page.locator('#gallery-grid .media-card[data-index="900"]').count() == 0
         browser.close()
+
+
+@pytest.mark.parametrize("server", [{"items": 300}], indirect=True)
+def test_switching_tabs_does_not_double_fire_or_cascade_hidden_gallery(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+
+        # Clicking the Settings tab once must fire /api/info and /api/admin/settings once, not twice.
+        system_requests: list[str] = []
+        page.on("request", lambda req: system_requests.append(req.url) if "/api/admin/settings" in req.url else None)
+        page.click('.settings-shortcut[data-go-tab="system"]')
+        page.wait_for_selector("#tab-system.active")
+        page.wait_for_timeout(400)
+        assert len(system_requests) == 1
+
+        # Invalidating the gallery cache while on another tab must not cascade through every page.
+        record_pages: list[str] = []
+        page.on("request", lambda req: record_pages.append(req.url) if "/api/records?" in req.url else None)
+        page.evaluate("() => window.dispatchEvent(new CustomEvent('iris:library-changed'))")
+        page.wait_for_timeout(600)
+        assert record_pages == []
+
+        browser.close()

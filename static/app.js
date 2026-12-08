@@ -109,6 +109,8 @@ function revealWhileLoading(target) {
   setTimeout(function() { observer.disconnect(); }, 1500);
 }
 
+var pendingHash = null;
+
 function switchTab(name) {
   var paneName = name === 'search' ? 'gallery' : name;
   var section = null;
@@ -229,7 +231,11 @@ function switchTab(name) {
   document.getElementById('sidebar-toggle').hidden = name !== 'gallery' && name !== 'search';
   document.body.classList.remove('sidebar-open');
   document.getElementById('sidebar-toggle').setAttribute('aria-expanded', 'false');
-  window.location.hash = name;
+  var targetHash = '#' + name;
+  if (window.location.hash !== targetHash) {
+    pendingHash = targetHash;
+    window.location.hash = name;
+  }
   if (section) revealWhileLoading(section);
 }
 
@@ -240,24 +246,59 @@ var homeLoaded = false;
 // is visible, ask the server every few seconds whether the library changed
 // (a token, no records), and right away when the tab comes back into view.
 var LIBRARY_POLL_MS = 8000;
+var LIBRARY_POLL_MAX_MS = 64000;
 var libraryVersion = null;
+var libraryPollTimer = null;
+var libraryPollInFlight = false;
+var libraryPollErrors = 0;
+
+function scheduleLibraryPoll(delayMs) {
+  if (libraryPollTimer) clearTimeout(libraryPollTimer);
+  libraryPollTimer = null;
+  if (document.visibilityState !== 'visible') return;
+  libraryPollTimer = setTimeout(checkLibraryVersion, delayMs);
+}
 
 async function checkLibraryVersion() {
-  if (document.visibilityState !== 'visible') return;
+  if (document.visibilityState !== 'visible') {
+    if (libraryPollTimer) { clearTimeout(libraryPollTimer); libraryPollTimer = null; }
+    return;
+  }
+  if (libraryPollInFlight) return;
+  if (libraryPollTimer) { clearTimeout(libraryPollTimer); libraryPollTimer = null; }
+  libraryPollInFlight = true;
   var data;
-  try { data = await fetchLibraryVersion(); } catch (_) { return; }
+  try {
+    data = await fetchLibraryVersion();
+    libraryPollErrors = 0;
+  } catch (_) {
+    libraryPollErrors += 1;
+    libraryPollInFlight = false;
+    scheduleLibraryPoll(Math.min(LIBRARY_POLL_MAX_MS, LIBRARY_POLL_MS * Math.pow(2, libraryPollErrors)));
+    return;
+  }
+  libraryPollInFlight = false;
   if (libraryVersion === null || data.version === libraryVersion) {
     libraryVersion = data.version;
+    scheduleLibraryPoll(LIBRARY_POLL_MS);
     return;
   }
   libraryVersion = data.version;
   homeLoaded = false;
   if (document.body.dataset.view === 'home') loadHomeRecent();
   onLibraryChanged();
+  scheduleLibraryPoll(LIBRARY_POLL_MS);
 }
 
-setInterval(checkLibraryVersion, LIBRARY_POLL_MS);
-document.addEventListener('visibilitychange', checkLibraryVersion);
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible') {
+    libraryPollErrors = 0;
+    checkLibraryVersion();
+  } else if (libraryPollTimer) {
+    clearTimeout(libraryPollTimer);
+    libraryPollTimer = null;
+  }
+});
 checkLibraryVersion();
 
 async function loadHomeRecent() {
@@ -842,11 +883,17 @@ document.getElementById('web-enrichment-research').addEventListener('click', asy
 
 document.getElementById('web-enrichment-close').addEventListener('click', function() {
   document.getElementById('web-enrichment-panel').hidden = true;
+  stopWePolling();
 });
 
 // Live status: keeps a per-step elapsed counter ticking every second (the
 // browser is hidden, so a long step must still *look* alive and not errored).
 var __weTick = null;
+var __wePollTimer = null;
+var __wePollRun = 0;
+var __weActiveJobId = null;
+var __wePollErrors = 0;
+var __weLastSuggestionsKey = '';
 var __weJob = null;
 var __weStepStart = 0;
 var __weLastMsg = '';
@@ -879,7 +926,38 @@ function stopWeHeartbeat() {
   if (__weTick) { clearInterval(__weTick); __weTick = null; }
 }
 
-async function pollWebEnrichmentJob(jobId) {
+function stopWePolling() {
+  __wePollRun += 1;
+  __weActiveJobId = null;
+  __wePollErrors = 0;
+  if (__wePollTimer) { clearTimeout(__wePollTimer); __wePollTimer = null; }
+  stopWeHeartbeat();
+}
+
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible' && __weActiveJobId && !document.getElementById('web-enrichment-panel')?.hidden) {
+    pollWebEnrichmentJob(__weActiveJobId, __wePollRun);
+  } else if (document.visibilityState !== 'visible' && __wePollTimer) {
+    clearTimeout(__wePollTimer);
+    __wePollTimer = null;
+  }
+});
+
+async function pollWebEnrichmentJob(jobId, runId) {
+  var isNewJob = runId === undefined;
+  if (isNewJob) {
+    stopWePolling();
+    runId = __wePollRun;
+    __weActiveJobId = jobId;
+    __weLastSuggestionsKey = '';
+  }
+  if (runId !== __wePollRun) return;
+  if (document.getElementById('web-enrichment-panel')?.hidden) {
+    stopWePolling();
+    return;
+  }
+  if (document.visibilityState !== 'visible') return;
+  if (__wePollTimer) { clearTimeout(__wePollTimer); __wePollTimer = null; }
   if (!__weTick) {
     __weStepStart = Date.now();
     __weLastMsg = '';
@@ -887,17 +965,24 @@ async function pollWebEnrichmentJob(jobId) {
   }
   try {
     var job = await getEnrichmentJob(jobId);
+    if (runId !== __wePollRun) return;
+    __wePollErrors = 0;
     if (job.message !== __weLastMsg || (job.done || 0) !== ((__weJob || {}).done || 0)) {
       __weStepStart = Date.now();  // a new step started -> reset the step timer
       __weLastMsg = job.message;
     }
     __weJob = job;
     renderWeStatus();
-    await loadWebEnrichmentSuggestions();
+    var suggestionsKey = job.status + ':' + (job.done || 0);
+    if (suggestionsKey !== __weLastSuggestionsKey) {
+      __weLastSuggestionsKey = suggestionsKey;
+      await loadWebEnrichmentSuggestions();
+      if (runId !== __wePollRun) return;
+    }
     if (job.status === 'queued' || job.status === 'running') {
-      setTimeout(function() { pollWebEnrichmentJob(jobId); }, 1400);
+      __wePollTimer = setTimeout(function() { pollWebEnrichmentJob(jobId, runId); }, 1400);
     } else {
-      stopWeHeartbeat();
+      stopWePolling();
       if (job.status === 'completed') {
         toast(t('enrich.completed'), 'success');
       } else if (job.status === 'failed') {
@@ -905,10 +990,18 @@ async function pollWebEnrichmentJob(jobId) {
       }
     }
   } catch (err) {
-    // A failed poll is not a job failure -- keep retrying, but show we know.
+    if (runId !== __wePollRun) return;
     var el = document.getElementById('web-enrichment-status');
     if (el) el.textContent = '⚠ ' + t('enrich.no_answer', { message: err.message });
-    setTimeout(function() { pollWebEnrichmentJob(jobId); }, 2500);
+    var permanent = /\bAPI 4\d\d\b/.test(err.message || '');
+    __wePollErrors += 1;
+    if (permanent || __wePollErrors >= 8) {
+      stopWePolling();
+      return;
+    }
+    stopWeHeartbeat();
+    var delay = Math.min(30000, 2500 * Math.pow(2, __wePollErrors - 1));
+    __wePollTimer = setTimeout(function() { pollWebEnrichmentJob(jobId, runId); }, delay);
   }
 }
 
@@ -1213,6 +1306,11 @@ window.__showStats = async function() {
     document.getElementById('gallery-image-search').click();
   });
   window.addEventListener('hashchange', function() {
+    if (pendingHash && window.location.hash === pendingHash) {
+      pendingHash = null;
+      return;
+    }
+    pendingHash = null;
     switchTab(window.location.hash.slice(1) || 'home');
   });
   buildSidebar();

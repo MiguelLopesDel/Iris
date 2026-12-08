@@ -37,8 +37,14 @@ function card(item) {
   </div>`;
 }
 
+let loading = false;
+
 async function load(reset) {
+  if (loading && !reset) return;
+  loading = true;
   const grid = $('trash-items');
+  const moreBtn = $('trash-more');
+  if (moreBtn) moreBtn.disabled = true;
   if (reset) {
     cursor = null;
     selected.clear();
@@ -54,9 +60,12 @@ async function load(reset) {
         <p>${t('trash.empty')}</p></div>`;
     }
     cursor = page.next_before;
-    $('trash-more').hidden = !cursor;
+    moreBtn.hidden = !cursor;
   } catch (error) {
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
+  } finally {
+    loading = false;
+    if (moreBtn) moreBtn.disabled = false;
   }
   syncSelection();
 }
