@@ -67,6 +67,32 @@ def test_utilities_may_be_imported_but_import_nothing_of_the_project(tmp_path):
     assert any("pkg.helper → pkg.service: utilitário importa o projeto" in p for p in problems)
 
 
+def test_the_composition_root_imports_anything_and_nothing_imports_it(tmp_path):
+    root = _project(tmp_path, {
+        "main": "from pkg import service, store\n",       # composition root → implementations
+        "service": "X = 1\n",
+        "store": "Y = 2\n",
+    })
+    config = _config([])
+    config["layers"]["composition"] = ["pkg.main"]
+    assert checker.check(config, root) == []
+    (root / "pkg" / "store.py").write_text("from pkg import main\n")
+    problems = checker.check(config, root)
+    assert any("pkg.store → pkg.main: importa a raiz de composição" in p for p in problems)
+
+
+def test_a_package_without_code_is_not_a_module(tmp_path):
+    root = _project(tmp_path, {
+        "__init__": '"""The package."""\n',
+        "contract": "X = 1\n",
+        "service": "from pkg import contract\n",          # names pkg, depends on pkg.contract
+    })
+    assert checker.check(_config(["pkg.contract"]), root) == []
+    # A package __init__ that runs code is a module like any other.
+    (root / "pkg" / "__init__.py").write_text("import pkg.contract\n")
+    assert "pkg" in checker.discover(["pkg"], root)
+
+
 def test_cycles_are_found_even_through_lazy_imports(tmp_path):
     root = _project(tmp_path, {
         "a": "import pkg.b\n",

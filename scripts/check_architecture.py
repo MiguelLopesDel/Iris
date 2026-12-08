@@ -17,6 +17,13 @@ helpers that import no module of the project (an HTTP cache helper, a file
 digest). Anyone may import them, and the checker fails if one starts to
 import the project.
 
+The composition root (``[layers] composition``, the server) builds the
+program from its parts: it may import any module, and no module may import it.
+
+A package whose ``__init__.py`` holds no code (empty, or a docstring) is not a
+module here: ``from core import faces`` depends on ``core.faces``, not on
+``core``.
+
 What already broke a rule when it was introduced is listed in
 ``architecture.toml`` with a reason, and only shrinks: an exception that is no
 longer needed fails too, so it gets removed.
@@ -42,8 +49,20 @@ def load_config(path: Path = CONFIG) -> dict:
         return tomllib.load(handle)
 
 
+def _holds_no_code(file: Path) -> bool:
+    """True for a file that is empty or only a docstring."""
+    body = ast.parse(file.read_text(encoding="utf-8"), str(file)).body
+    return not body or (len(body) == 1 and isinstance(body[0], ast.Expr)
+                        and isinstance(body[0].value, ast.Constant)
+                        and isinstance(body[0].value.value, str))
+
+
 def discover(paths: list[str], root: Path = ROOT) -> dict[str, Path]:
-    """Module name → file, for every Python file under ``paths``."""
+    """Module name → file, for every Python file under ``paths``.
+
+    A package's ``__init__.py`` that holds no code is left out (see the module
+    docstring).
+    """
     modules: dict[str, Path] = {}
     for entry in paths:
         target = root / entry
@@ -54,6 +73,8 @@ def discover(paths: list[str], root: Path = ROOT) -> dict[str, Path]:
             relative = file.relative_to(root).with_suffix("")
             parts = list(relative.parts)
             if parts[-1] == "__init__":
+                if _holds_no_code(file):
+                    continue
                 parts = parts[:-1]
             modules[".".join(parts)] = file
     return modules
@@ -138,7 +159,8 @@ def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
 
 
 def layer_violations(graph: dict[str, set[str]], api: set[str],
-                     util: frozenset[str] = frozenset()) -> dict[str, set[str]]:
+                     util: frozenset[str] = frozenset(),
+                     composition: frozenset[str] = frozenset()) -> dict[str, set[str]]:
     """importer → imported, for every API→API and implementation→implementation import.
 
     Importing a utility module is never a violation; a utility importing the
@@ -146,7 +168,7 @@ def layer_violations(graph: dict[str, set[str]], api: set[str],
     """
     out: dict[str, set[str]] = defaultdict(set)
     for importer, targets in graph.items():
-        if importer in util:
+        if importer in util or importer in composition:
             continue
         for imported in targets:
             if imported in util:
@@ -163,6 +185,7 @@ def check(config: dict, root: Path = ROOT) -> list[str]:
     graph = build_graph(modules, aliases)
     api = set(config["layers"]["api"])
     util = frozenset(config["layers"].get("util", []))
+    composition = frozenset(config["layers"].get("composition", []))
     problems: list[str] = []
     for name in sorted(api - set(modules)):
         problems.append(f"architecture.toml lista o módulo de API {name}, que não existe")
@@ -170,6 +193,16 @@ def check(config: dict, root: Path = ROOT) -> list[str]:
         problems.append(f"architecture.toml lista o utilitário {name}, que não existe")
     for name in sorted(util & api):
         problems.append(f"{name} está listado como API e como utilitário em architecture.toml")
+    for name in sorted(composition - set(modules)):
+        problems.append(f"architecture.toml lista a raiz de composição {name}, que não existe")
+    for name in sorted(composition & (api | util)):
+        problems.append(f"{name} está em [layers] composition e em outra camada de architecture.toml")
+    for importer in sorted(graph):
+        for imported in sorted(graph[importer] & composition):
+            problems.append(
+                f"{importer} → {imported}: importa a raiz de composição. Ela monta o programa e "
+                "ninguém depende dela; receba o que precisa por injeção."
+            )
     for name in sorted(util & set(graph)):
         problems.append(
             f"{name} → {', '.join(sorted(graph[name]))}: utilitário importa o projeto. Um utilitário "
@@ -177,7 +210,7 @@ def check(config: dict, root: Path = ROOT) -> list[str]:
         )
 
     allowed = {k: set(v) for k, v in config.get("exceptions", {}).items()}
-    found = layer_violations(graph, api, util)
+    found = layer_violations(graph, api, util, composition)
     for importer in sorted(found):
         for imported in sorted(found[importer] - allowed.get(importer, set())):
             kind = "API importa outra API" if importer in api else "implementação importa outra implementação"
