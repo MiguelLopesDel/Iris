@@ -23,11 +23,11 @@ import {
 } from './api.js?v=63';
 import { confirmModal } from './ui.js?v=14';
 import { loadDevices } from './devices.js?v=11';
-import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=17';
+import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=18';
 import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=13';
 import { uploadFiles } from './web_upload.js?v=3';
-import { bindSettingsNav, loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=12';
-import { loadUpdates } from './updates.js?v=12';
+import { bindSettingsNav, loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=15';
+import { loadUpdates } from './updates.js?v=13';
 const { t, tn } = window.irisI18n;
 const label = (map, value) => (map[value] ? t(map[value]) : value);
 
@@ -638,6 +638,11 @@ function renderInstanceSettings(state) {
     const key = element.dataset.sourceFor;
     const setting = settings[key];
     if (!setting) return;
+    // Only a value someone changed says where it comes from; the default says nothing.
+    if (setting.source === 'default') {
+      element.textContent = '';
+      return;
+    }
     const fallback = t(setting.env_value !== null ? 'system.use_env' : 'system.use_default');
     element.innerHTML = escapeHtml(label(SOURCE_LABELS, setting.source))
       + (setting.source === 'interface'
@@ -717,6 +722,17 @@ function bindSettingsSections() {
       if (event.target.closest('[data-save-settings]')) saveSettingsSection(section);
       const key = event.target.closest('[data-reset-setting]')?.dataset.resetSetting;
       if (key) resetSetting(section, key);
+    });
+    // A choice is saved as soon as it is made; a typed value when its field is left.
+    section.addEventListener('change', async (event) => {
+      const input = event.target.closest('[data-setting]');
+      if (!input) return;
+      if (input.dataset.setting === 'ai_model_next' && input.value
+          && !(await confirmModal(t('settings.switch_model_confirm'), { title: t('ai.migrate_to_siglip'), confirmLabel: t('settings.switch_model') }))) {
+        input.value = displayValue(input, instanceState.settings.ai_model_next.value);
+        return;
+      }
+      saveSettingsSection(section);
     });
   });
   document.getElementById('backup-run').addEventListener('click', runBackupNow);

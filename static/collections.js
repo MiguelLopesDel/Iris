@@ -3,8 +3,8 @@
    photo opens the viewer over the album. */
 
 import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=63';
-import { albumLabel, setFilters } from './gallery_filters.js?v=1';
-import { openDetail } from './detail.js?v=25';
+import { albumLabel, setFilters } from './gallery_filters.js?v=2';
+import { openDetail } from './detail.js?v=26';
 import { confirmModal, promptModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -43,7 +43,7 @@ async function loadSmartAlbums() {
         aria-label="${escapeHtml(t('common.open_named', { name: albumLabel(album.key) }))}">
         <span class="album-cover">${album.cover_url
           ? `<img src="${escapeHtml(album.cover_url)}" alt="" loading="lazy">`
-          : '<span class="album-cover-empty" aria-hidden="true">◇</span>'}</span>
+          : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
         <span class="album-name">${escapeHtml(albumLabel(album.key))}</span>
         <span class="album-count">${countLabel(album.count)}</span>
       </button>`).join('');
@@ -70,7 +70,7 @@ async function loadCollections() {
     const data = await listCollections();
     if (!data.collections.length) {
       container.className = 'entity-list';
-      container.innerHTML = `<div class="empty-state"><span class="empty-state-icon">◇</span><p>${t('albums.none')}</p><small>${t('albums.none_hint')}</small></div>`;
+      container.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span><p>${t('albums.none')}</p><small>${t('albums.none_hint')}</small></div>`;
       return;
     }
     container.className = 'album-grid';
@@ -78,7 +78,7 @@ async function loadCollections() {
       <button type="button" class="album-card" data-album="${c.id}" aria-label="${escapeHtml(t('common.open_named', { name: c.name || '' }))}">
         <span class="album-cover">${c.cover_url
           ? `<img src="${escapeHtml(c.cover_url)}" alt="" loading="lazy">`
-          : '<span class="album-cover-empty" aria-hidden="true">◇</span>'}</span>
+          : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
         <span class="album-name">${escapeHtml(c.name || t('common.unnamed'))}</span>
         <span class="album-count">${countLabel(c.count)}</span>
       </button>`).join('');
@@ -115,7 +115,7 @@ function renderAlbum() {
       <div class="media-card-img">
         ${r.thumbnail_url
           ? `<img src="${escapeHtml(r.thumbnail_url)}" alt="${escapeHtml(r.arquivo || '')}" loading="lazy" data-album-open="${pos}">`
-          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="${escapeHtml(t('common.open_named', { name: r.arquivo || '' }))}"><span aria-hidden="true">${{ video: '🎬', audio: '🎵' }[r.media_type] || '🖼️'}</span></button>`}
+          : `<button class="tile-missing" type="button" data-album-open="${pos}" aria-label="${escapeHtml(t('common.open_named', { name: r.arquivo || '' }))}"><span aria-hidden="true">${`<svg class="ico ico-em"><use href="#i-${{ video: 'video', audio: 'music' }[r.media_type] || 'photos'}"/></svg>`}</span></button>`}
         <div class="tile-actions">
           <button class="tile-action" type="button" data-album-remove="${r.db_id}"
                   title="${t('albums.remove_item')}" aria-label="${escapeHtml(t('albums.remove_named', { name: r.arquivo || '' }))}">✕</button>
@@ -136,7 +136,7 @@ function renderAlbum() {
     </div>
     ${records.length
       ? `<div class="media-grid timeline album-photos">${tiles}</div>`
-      : `<div class="empty-state"><span class="empty-state-icon">◇</span><p>${t('albums.empty')}</p><small>${t('albums.empty_hint')}</small></div>`}`;
+      : `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span><p>${t('albums.empty')}</p><small>${t('albums.empty_hint')}</small></div>`}`;
 }
 
 async function renameAlbum() {

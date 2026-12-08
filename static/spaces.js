@@ -73,7 +73,7 @@ async function showList() {
             <b>${escapeHtml(space.name)}</b>
             <span>${roleLabel(space.role)}</span>
           </button>`).join('')
-      : `<div class="empty-state"><span class="empty-state-icon">◎</span>
+      : `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-group"/></svg></span>
            <p>${t('spaces.none')}</p>
            <small>${t('spaces.none_hint')}</small></div>`;
   } catch (error) {
@@ -177,7 +177,7 @@ async function loadItems(reset) {
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map((item) => itemCard(item)).join(''));
     if (reset && !page.items.length) {
-      grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon">◎</span>
+      grid.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-group"/></svg></span>
         <p>${t('spaces.no_photos')}</p></div>`;
     }
     itemsCursor = page.next_before;
@@ -233,7 +233,7 @@ async function search(event) {
     const result = await searchSpace(current.id, q);
     grid.innerHTML = result.items.length
       ? result.items.map((item) => itemCard(item)).join('')
-      : `<div class="empty-state"><span class="empty-state-icon">⌕</span>
+      : `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span>
            <p>${t('spaces.nothing_found')}</p></div>`;
     $('space-items-hint').textContent = result.semantic
       ? t('spaces.results_semantic')
@@ -264,7 +264,7 @@ async function showAlbums() {
     container.innerHTML = albums.length
       ? albums.map((entry) => `
           <button class="space-card space-album-card" type="button" data-open-album="${entry.id}">
-            ${entry.cover_url ? `<img src="${escapeHtml(entry.cover_url)}" alt="" loading="lazy">` : '<span class="space-album-empty">◇</span>'}
+            ${entry.cover_url ? `<img src="${escapeHtml(entry.cover_url)}" alt="" loading="lazy">` : '<span class="space-album-empty"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}
             <b>${escapeHtml(entry.name)}</b>
             <span>${tn('spaces.photos', entry.count)}</span>
           </button>`).join('')

@@ -22,18 +22,18 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=63';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=66';
-import { openDetail } from './detail.js?v=25';
-import { initCollections } from './collections.js?v=46';
-import { initConcepts } from './concepts.js?v=45';
-import { initDuplicates } from './duplicates.js?v=45';
-import { initSystem, uploadDroppedFiles } from './system.js?v=83';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=67';
+import { openDetail } from './detail.js?v=26';
+import { initCollections } from './collections.js?v=47';
+import { initConcepts } from './concepts.js?v=46';
+import { initDuplicates } from './duplicates.js?v=46';
+import { initSystem, uploadDroppedFiles } from './system.js?v=87';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=16';
-import { initTrash } from './trash.js?v=13';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=17';
+import { initTrash } from './trash.js?v=14';
 import { confirmModal, toast } from './ui.js?v=14';
-import { announceUpdate } from './updates.js?v=12';
+import { announceUpdate } from './updates.js?v=13';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -101,6 +101,9 @@ document.addEventListener('click', async function(event) {
 // tab loads its content after it shows, which moves the target down; keep it
 // in view while that settles.
 function revealWhileLoading(target) {
+  // A settings card shows only on its own page: open that page first.
+  var page = target.closest('[data-settings-page]');
+  if (page) document.dispatchEvent(new CustomEvent('iris:settings-page', { detail: page.dataset.settingsPage }));
   var center = function() { target.scrollIntoView({ block: 'center' }); };
   center();
   if (typeof ResizeObserver === 'undefined') return;
@@ -110,6 +113,44 @@ function revealWhileLoading(target) {
 }
 
 var pendingHash = null;
+var PRIMARY_TABS = ['home', 'gallery', 'search', 'collections', 'persons', 'spaces'];
+
+// "Mais" in the top bar: a menu of the places without a tab of their own.
+function setMoreMenu(open) {
+  var button = document.getElementById('tabs-more-button');
+  var menu = document.getElementById('tabs-more-menu');
+  if (!button || !menu) return;
+  menu.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+}
+
+function bindMoreMenu() {
+  var button = document.getElementById('tabs-more-button');
+  var menu = document.getElementById('tabs-more-menu');
+  if (!button || !menu) return;
+  var items = function() { return Array.from(menu.querySelectorAll('[role="menuitem"]')).filter(function(item) { return !item.hidden; }); };
+  button.addEventListener('click', function(event) {
+    event.stopPropagation();
+    setMoreMenu(menu.hidden);
+    if (!menu.hidden) items()[0]?.focus();
+  });
+  menu.addEventListener('click', function() { setMoreMenu(false); });
+  menu.addEventListener('keydown', function(event) {
+    var list = items();
+    var at = list.indexOf(document.activeElement);
+    var keys = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: list.length - 1 }; // i18n-ignore: key names
+    if (event.key in keys) {
+      event.preventDefault();
+      list[(keys[event.key] + list.length) % list.length]?.focus();
+    } else if (event.key === 'Escape' || event.key === 'Tab') {
+      setMoreMenu(false);
+      if (event.key === 'Escape') button.focus();
+    }
+  });
+  document.addEventListener('click', function(event) {
+    if (!menu.hidden && !menu.contains(event.target)) setMoreMenu(false);
+  });
+}
 
 function switchTab(name) {
   var paneName = name === 'search' ? 'gallery' : name;
@@ -207,9 +248,12 @@ function switchTab(name) {
       tabContext.hidden = true;
     }
   }
-  document.querySelectorAll('[data-primary-tab]').forEach(function(button) {
-    button.classList.toggle('active', button.dataset.primaryTab === name);
+  // The tab that lights up: its own, or "Mais" for what lives in that menu.
+  var navKey = PRIMARY_TABS.indexOf(name) >= 0 ? name : 'more';
+  document.querySelectorAll('[data-primary-tab], [data-nav-key]').forEach(function(button) {
+    button.classList.toggle('active', (button.dataset.navKey || button.dataset.primaryTab) === navKey);
   });
+  setMoreMenu(false);
   var pane = document.getElementById('tab-' + paneName);
   // Leave the current pane alone: removing and re-adding "active" restarts its
   // entrance animation, and setting the hash below calls this again.
@@ -1257,6 +1301,7 @@ window.__showStats = async function() {
   document.querySelectorAll('[data-primary-tab]').forEach(function(btn) {
     btn.addEventListener('click', function() { switchTab(btn.dataset.primaryTab); });
   });
+  bindMoreMenu();
   var experienceSelect = document.getElementById('ui-experience');
   var experienceHelp = document.getElementById('ui-experience-help');
   function syncExperienceControls() {

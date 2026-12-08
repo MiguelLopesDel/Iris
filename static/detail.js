@@ -594,7 +594,7 @@ async function loadFaces(r, token, signal) {
     const item = document.createElement('div');
     item.className = 'detail-face detail-face-marked';
     item.innerHTML = `
-      <span class="detail-face-mark" aria-hidden="true">☺</span>
+      <span class="detail-face-mark" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-face"/></svg></span>
       <div class="detail-face-info">
         <span class="detail-face-name">${person.name ? escapeHtml(person.name) : `<em>${t('persons.unnamed')}</em>`}
           <small>${t('detail.marked_by_you')}</small></span>

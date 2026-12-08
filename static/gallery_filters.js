@@ -93,9 +93,9 @@ function render() {
   if (!bar) return;
   const count = activeCount();
   const chips = [];
-  if (state.album) chips.push(['album', `◇ ${albumLabel(state.album)}`]);
-  if (state.dateFrom || state.dateTo) chips.push(['period', `▦ ${periodLabel(state.dateFrom, state.dateTo)}`]);
-  if (state.personId) chips.push(['person', `☺ ${state.personName || t('persons.unnamed')}`]);
+  if (state.album) chips.push(['album', `${albumLabel(state.album)}`]);
+  if (state.dateFrom || state.dateTo) chips.push(['period', `${periodLabel(state.dateFrom, state.dateTo)}`]);
+  if (state.personId) chips.push(['person', `${state.personName || t('persons.unnamed')}`]);
   if (state.location) chips.push(['location', `⌖ ${state.location}`]);
   if (state.source) chips.push(['source', albumLabel(state.source)]);
   bar.innerHTML = `

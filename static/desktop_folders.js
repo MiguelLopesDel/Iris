@@ -406,8 +406,8 @@ function wizard(first) {
         <li>
           <strong>${t('desktop.which_os')}</strong>
           <div class="desktop-os-choice">
-            <button type="button" class="desktop-os ${os === 'windows' ? 'selected' : ''}" data-os="windows">🪟 Windows</button>
-            <button type="button" class="desktop-os ${os === 'linux' ? 'selected' : ''}" data-os="linux">🐧 Linux</button>
+            <button type="button" class="desktop-os ${os === 'windows' ? 'selected' : ''}" data-os="windows">Windows</button>
+            <button type="button" class="desktop-os ${os === 'linux' ? 'selected' : ''}" data-os="linux">Linux</button>
           </div>
         </li>
         <li>
@@ -457,12 +457,12 @@ async function downloadInstaller(os) {
 
 // The folders people usually mean, in the languages a computer names them.
 const COMMON = [
-  { names: ['pictures', 'imagens', 'fotos', 'photos'], label: 'desktop.common_pictures', icon: '🖼️' },
-  { names: ['videos', 'vídeos'], label: 'desktop.common_videos', icon: '🎬' }, // i18n-ignore: folder names as computers spell them
-  { names: ['music', 'músicas', 'musicas', 'música'], label: 'desktop.common_music', icon: '🎵' }, // i18n-ignore: folder names as computers spell them
-  { names: ['desktop', 'área de trabalho', 'area de trabalho'], label: 'desktop.common_desktop', icon: '🖥️' }, // i18n-ignore: folder names as computers spell them
-  { names: ['downloads', 'transferências'], label: 'desktop.common_downloads', icon: '⬇️' }, // i18n-ignore: folder names as computers spell them
-  { names: ['documents', 'documentos'], label: 'desktop.common_documents', icon: '📄' },
+  { names: ['pictures', 'imagens', 'fotos', 'photos'], label: 'desktop.common_pictures', icon: 'photos' },
+  { names: ['videos', 'vídeos'], label: 'desktop.common_videos', icon: 'video' }, // i18n-ignore: folder names as computers spell them
+  { names: ['music', 'músicas', 'musicas', 'música'], label: 'desktop.common_music', icon: 'music' }, // i18n-ignore: folder names as computers spell them
+  { names: ['desktop', 'área de trabalho', 'area de trabalho'], label: 'desktop.common_desktop', icon: 'monitor' }, // i18n-ignore: folder names as computers spell them
+  { names: ['downloads', 'transferências'], label: 'desktop.common_downloads', icon: 'download' }, // i18n-ignore: folder names as computers spell them
+  { names: ['documents', 'documentos'], label: 'desktop.common_documents', icon: 'file' },
 ];
 
 function waitAbortable(ms, signal) {
@@ -562,18 +562,18 @@ function pickFolder(agent) {
           ${note ? `<p class="system-hint">${escapeHtml(note)}</p>` : ''}
           ${native ? `
             <button type="button" class="desktop-native-pick" data-native>
-              <span aria-hidden="true">🗂️</span>
+              <span aria-hidden="true"><svg class="ico ico-em" aria-hidden="true"><use href="#i-folder"/></svg></span>
               <strong>${t('desktop.native_pick')}</strong>
               <small>${escapeHtml(t('desktop.native_pick_hint', { name: agent.name }))}</small>
             </button>
             ${found.length ? `<p class="system-hint">${t('desktop.or_tap')}</p>` : ''}` : (found.length ? `<p class="system-hint">${t('desktop.tap_folder')}</p>` : '')}
           <div class="desktop-suggestions">${found.map((kind) => `
             <button type="button" class="desktop-suggestion" data-pick="${escapeHtml(kind.entry.path)}">
-              <span aria-hidden="true">${kind.icon}</span>
+              <span aria-hidden="true"><svg class="ico ico-em"><use href="#i-${kind.icon}"/></svg></span>
               <strong>${escapeHtml(t(kind.label))}</strong>
               <small>${escapeHtml(mediaLabel(kind.entry.media))}</small>
             </button>`).join('')}</div>
-          <button type="button" class="btn btn-subtle" data-go="">📂 ${t(native ? 'desktop.browse_here' : 'desktop.browse_other')}</button>`;
+          <button type="button" class="btn btn-subtle" data-go=""><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ${t(native ? 'desktop.browse_here' : 'desktop.browse_other')}</button>`;
       } catch (err) {
         if (finished || signal.aborted || err?.name === 'AbortError') return;
         body.innerHTML = `<p class="system-warning">${escapeHtml(err.message)}</p>`;
@@ -594,7 +594,7 @@ function pickFolder(agent) {
           : `<button class="btn btn-subtle" type="button" data-suggest>← ${t('desktop.common_folders')}</button>`;
         const rows = listing.entries.map((entry) => `
           <li><button class="desktop-browse-entry" type="button" data-go="${escapeHtml(entry.path)}">
-            <span>📁 ${escapeHtml(entry.name)}</span><small>${entry.media ? escapeHtml(mediaLabel(entry.media)) : ''}</small>
+            <span><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg> ${escapeHtml(entry.name)}</span><small>${entry.media ? escapeHtml(mediaLabel(entry.media)) : ''}</small>
           </button></li>`).join('');
         body.innerHTML = `
           <div class="desktop-browse-path">${up}<strong>${escapeHtml(listing.path ? folderName(listing.path) : t('desktop.this_computer'))}</strong></div>
@@ -927,17 +927,17 @@ export async function openAddMediaWindow() {
   body.className = 'add-media-choices';
   body.innerHTML = `
     ${accounts ? `<button type="button" class="add-media-choice" data-desktop-open>
-      <span aria-hidden="true">💻</span>
+      <span aria-hidden="true"><svg class="ico ico-em" aria-hidden="true"><use href="#i-laptop"/></svg></span>
       <strong>${t('add.computer')}</strong>
       <small>${t('add.computer_hint')}</small>
     </button>` : ''}
     <button type="button" class="add-media-choice" data-go-tab="system" data-go-target="import-section">
-      <span aria-hidden="true">📤</span>
+      <span aria-hidden="true"><svg class="ico ico-em" aria-hidden="true"><use href="#i-upload"/></svg></span>
       <strong>${t('add.now')}</strong>
       <small>${t('add.now_hint')}</small>
     </button>
     ${accounts ? `<button type="button" class="add-media-choice" data-go-tab="system" data-go-target="devices-panel">
-      <span aria-hidden="true">📱</span>
+      <span aria-hidden="true"><svg class="ico ico-em" aria-hidden="true"><use href="#i-phone"/></svg></span>
       <strong>${t('add.phone')}</strong>
       <small>${t('add.phone_hint')}</small>
     </button>` : ''}`;

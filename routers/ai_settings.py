@@ -111,7 +111,9 @@ async def admin_ai(request: Request):
         for user in list_users(path):
             counts = _library_counts(user)
             accounts.append({"username": user.username, "display_name": user.display_name,
-                             "ai_enabled": user_ai_enabled(path, user.id), **counts})
+                             "ai_enabled": user_ai_enabled(path, user.id),
+                             "model": model_migration.library_model(user.db_path, user.model_name),
+                             **counts})
         return {
             "mode": settings.mode,
             "paused": settings.paused,

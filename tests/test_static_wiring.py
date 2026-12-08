@@ -81,7 +81,7 @@ def test_shared_spaces_only_show_up_with_accounts() -> None:
     """Spaces exist between accounts; a single-user install must not offer them."""
     html = INDEX.read_text(encoding="utf-8")
     entries = re.findall(r"<[^>]*data-(?:primary|go)-tab=\"spaces\"[^>]*>", html)
-    assert len(entries) >= 3  # desktop tab, mobile tab, Organizar card
+    assert len(entries) >= 2  # desktop tab, Organizar card (phones reach it through "Mais")
     for entry in entries:
         assert "data-requires-accounts" in entry and " hidden" in entry, entry
     assert re.search(r'id="btn-space-selected"[^>]*data-requires-accounts[^>]*hidden', html)

@@ -53,7 +53,7 @@ function render(state) {
     ? t('updates.done_detail', { text, from: status.from || '?', to: status.to || '?', when: formatWhen(status.finished_at) })
     : text;
 
-  document.querySelector('[data-nav-for="update-settings"]')?.classList.toggle('has-update', !!state.available);
+  document.querySelector('.settings-nav [data-page="server"]')?.classList.toggle('has-update', !!state.available);
   section.dataset.busy = busy ? '1' : '';
   return busy;
 }
@@ -241,6 +241,6 @@ export async function announceUpdate(user) {
   if (isBusy(state)) { refresh(); return; }
   if (!state.available || !state.latest) return;
   document.querySelector('.settings-shortcut')?.classList.add('has-update');
-  document.querySelector('[data-nav-for="update-settings"]')?.classList.add('has-update');
+  document.querySelector('.settings-nav [data-page="server"]')?.classList.add('has-update');
   if (dismissedVersion() !== state.latest) showNotice(state.latest);
 }
