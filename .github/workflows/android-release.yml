@@ -20,7 +20,34 @@ permissions:
   contents: read
 
 jobs:
+  # A release that changed nothing in the app gets no APK: installed apps would
+  # otherwise be asked to "update" to the same app under a new number. Phones
+  # are offered the newest release that has one (core/updates.py).
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Did the app change since the previous release?
+        id: diff
+        run: |
+          set -euo pipefail
+          # The previous stable tag: a release candidate's APK is never offered.
+          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' \
+            "$GITHUB_REF_NAME^" 2>/dev/null || true)"
+          if [ -z "$previous" ] || ! git diff --quiet "$previous" "$GITHUB_REF_NAME" -- android; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Nothing changed in android/ since $previous: no APK for $GITHUB_REF_NAME."
+          fi
+
   build:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
