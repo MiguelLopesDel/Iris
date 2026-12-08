@@ -157,6 +157,10 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
 - O APK de release é assinado com a **chave fixa do projeto**, que nunca entra no
   git (`.release-keys/` e `*.jks` são ignorados). Quem assina é o workflow
   **Release APK** (`.github/workflows/android-release.yml`), disparado pela tag:
+  - o job `changes` compara `android/` com a tag estável anterior: se nada mudou
+    no app, o release sai **sem APK**, e os celulares não são chamados a
+    "atualizar" para o mesmo app. O servidor oferece a eles o release mais novo
+    que tem APK (`core/updates.py`);
   - o job `build` compila o APK sem assinatura e sem acesso a segredo nenhum;
   - o job `sign` não faz checkout nem roda o Gradle: só o `apksigner` do SDK do
     runner, confere o certificado (SHA-256 fixo no workflow) e anexa o
@@ -167,7 +171,7 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
     commit ou se aparecer `pull_request_target`.
 
   A segunda execução de `./iris release X.Y.Z` cria a tag e o GitHub Release com as
-  notas; o APK chega alguns minutos depois. Configurar a chave (uma vez, do
+  notas; o APK, quando o app mudou, chega alguns minutos depois. Configurar a chave (uma vez, do
   computador que a guarda):
 
   ```bash

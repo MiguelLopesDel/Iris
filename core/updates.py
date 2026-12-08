@@ -238,12 +238,16 @@ class AppRelease:
 
 
 def parse_app_release(payload: object) -> AppRelease | None:
-    """The installable APK of GitHub's latest release, or None.
+    """The installable APK of a GitHub release, or None; given GitHub's list of
+    releases, the newest one that has an APK.
 
     A draft, a pre-release, a tag other than ``vX.Y.Z``, or a release whose APK is
-    missing (the signing workflow attaches it minutes later) or not on HTTPS is
-    not offered.
+    missing (the signing workflow attaches it minutes later, and a release that
+    changed nothing in the app has none) or not on HTTPS is not offered.
     """
+    if isinstance(payload, list):
+        found = [release for release in map(parse_app_release, payload) if release is not None]
+        return max(found, key=lambda release: parse_version(release.version), default=None)
     if not isinstance(payload, dict) or payload.get("draft") or payload.get("prerelease"):
         return None
     tag = str(payload.get("tag_name") or "")
@@ -261,11 +265,15 @@ def parse_app_release(payload: object) -> AppRelease | None:
 def fetch_latest_release(
     repository: str, etag: str | None, *, opener: Callable[..., object] = urlrequest.urlopen
 ) -> tuple[object | None, str | None]:
-    """GitHub's latest release and its ETag; ``(None, etag)`` when unchanged (304)."""
+    """GitHub's recent releases and their ETag; ``(None, etag)`` when unchanged (304).
+
+    The list, not ``releases/latest``: a release that changed nothing in the app
+    carries no APK, and the phones still need the newest one that does.
+    """
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "iris-update-check"}
     if etag:
         headers["If-None-Match"] = etag
-    req = urlrequest.Request(f"https://api.github.com/repos/{repository}/releases/latest", headers=headers)
+    req = urlrequest.Request(f"https://api.github.com/repos/{repository}/releases?per_page=20", headers=headers)
     try:
         with opener(req, timeout=_APP_RELEASE_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
             return json.loads(response.read().decode("utf-8")), response.headers.get("ETag")

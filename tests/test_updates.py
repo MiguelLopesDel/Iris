@@ -176,6 +176,22 @@ def test_only_a_stable_release_with_an_https_apk_is_offered():
     assert updates.parse_app_release(insecure) is None
 
 
+def test_a_release_without_an_apk_leaves_the_newest_one_that_has_it():
+    """A release that changed nothing in the app has no APK; phones behind still update."""
+    releases = [
+        _github_release("v0.19.0", apk=False),
+        _github_release("v0.20.0-rc.1"),
+        {**_github_release("v0.18.0"), "assets": [
+            {"name": "iris-0.18.0.apk", "browser_download_url": "https://example.com/0.18.apk"}]},
+        _github_release("v0.17.0"),
+    ]
+    assert updates.parse_app_release(releases) == updates.AppRelease(
+        "0.18.0", "https://example.com/0.18.apk"
+    )
+    assert updates.parse_app_release([_github_release(apk=False)]) is None
+    assert updates.parse_app_release([]) is None
+
+
 def test_phones_share_one_question_to_github_and_repeat_it_with_the_etag():
     now = [0.0]
     asked: list[str | None] = []
