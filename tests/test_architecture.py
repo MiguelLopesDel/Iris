@@ -52,6 +52,21 @@ def test_exceptions_allow_what_existed_and_only_shrink(tmp_path):
     assert "não é mais necessária: pkg.service → pkg.store" in stale
 
 
+def test_utilities_may_be_imported_but_import_nothing_of_the_project(tmp_path):
+    root = _project(tmp_path, {
+        "helper": "import hashlib\n",                     # utility: stdlib only
+        "service": "from pkg import helper\n",            # implementation → utility: fine
+        "contract": "from pkg import helper\n",           # API → utility: fine
+    })
+    config = _config(["pkg.contract"])
+    config["layers"]["util"] = ["pkg.helper"]
+    assert checker.check(config, root) == []
+    # A utility that starts importing the project is no longer one.
+    (root / "pkg" / "helper.py").write_text("from pkg import service\n")
+    problems = checker.check(config, root)
+    assert any("pkg.helper → pkg.service: utilitário importa o projeto" in p for p in problems)
+
+
 def test_cycles_are_found_even_through_lazy_imports(tmp_path):
     root = _project(tmp_path, {
         "a": "import pkg.b\n",

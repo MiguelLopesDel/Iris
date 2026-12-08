@@ -22,6 +22,13 @@ api = [
     "core.search_backend",  # SearchBackend: what the routes need from a library
     "core.search_types",    # records, results, options of a search
 ]
+# Utilities: self-contained helpers that import no module of the project.
+# Anyone may import them; the checker fails if one starts to import Iris.
+util = [
+    "core.file_digest",       # hashing a file in chunks
+    "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
+    "core.query_translation", # translating a query, pooled and cached
+]
 
 [cycles]
 # Groups of modules that import each other. Only removed from, never added to.
@@ -38,7 +45,7 @@ allowed = [
 "core.auth" = ["core.password_policy"]
 "core.backend" = ["core.concepts", "core.duplicates", "core.faces", "core.search_engine"]
 "core.backend_registry" = ["core", "core.backend", "core.compute_device", "core.indexer_db", "core.model_migration", "core.polite", "core.users_db"]
-"core.backup" = ["core.file_digest", "core.file_ops"]
+"core.backup" = ["core.file_ops"]
 "core.backup_scheduler" = ["core", "core.instance_backup", "core.instance_settings", "core.users_db"]
 "core.concepts" = ["core.timestamps"]
 "core.db_manager" = ["core.indexer_db"]
@@ -53,7 +60,6 @@ allowed = [
 "core.indexed_media_ingest" = ["core.indexer", "core.media_dates", "core.upload_catalog_writer"]
 "core.indexer" = ["core", "core.ai_steps", "core.compute_device", "core.embedding_models", "core.faces", "core.fingerprint_index", "core.import_review", "core.indexer_db", "core.media_dates", "core.media_inventory", "core.media_metadata", "core.media_vectors", "core.search_engine", "core.taxonomy", "core.thumb_hash", "core.vector_sidecar"]
 "core.indexer_db" = ["core.concepts", "core.faces", "core.import_review", "core.media_dates", "core.media_vectors", "core.nocow", "core.web_enrichment"]
-"core.instance_backup" = ["core.file_digest"]
 "core.instance_settings" = ["core", "core.fs_clone", "core.pairing", "core.space_catalog", "core.users_db"]
 "core.library_attach" = ["core.embedding_models", "core.first_setup", "core.instance_lock", "core.users_db"]
 # upload_reservations: the quota is the one the phone uploads use (usage counter plus queued bytes).
@@ -61,17 +67,15 @@ allowed = [
 "core.library_trash" = ["core.deleted_registry", "core.media_vectors"]
 "core.media_dates" = ["core.media_metadata"]
 "core.media_ingest" = ["core.media_dates", "core.sync_db", "core.sync_durability", "core.upload_catalog_writer"]
-"core.media_inventory" = ["core.file_digest"]
 "core.model_migration" = ["core.embedding_models"]
 "core.record_catalog" = ["core.record_text"]
-"core.search_engine" = ["core", "core.catalog_views", "core.compute_device", "core.concepts", "core.db_manager", "core.embedding_models", "core.query_translation", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
+"core.search_engine" = ["core", "core.catalog_views", "core.compute_device", "core.concepts", "core.db_manager", "core.embedding_models", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
 "core.search_filters" = ["core", "core.smart_albums"]
 "core.shared_spaces" = ["core.users_db"]
 "core.smart_albums" = ["core.search_engine"]
-"core.space_catalog" = ["core.file_digest", "core.fs_clone", "core.users_db"]
+"core.space_catalog" = ["core.fs_clone", "core.users_db"]
 "core.sqlite_write_registry" = ["core.sqlite_write_coordinator"]
 "core.sync_db" = ["core.library_quota"]
-"core.sync_file_ops" = ["core.file_digest"]
 "core.sync_ingest" = ["core.file_durability", "core.media_ingest", "core.sync_db", "core.sync_upload_service", "core.upload_catalog_writer", "core.upload_finalization", "core.users_db"]
 "core.sync_processor" = ["core.indexed_media_ingest", "core.library_operation_lock", "core.media_ingest", "core.sqlite_write_registry", "core.upload_processing_store"]
 "core.sync_recovery" = ["core.library_operation_lock", "core.sqlite_write_registry", "core.sync_db", "core.sync_file_ops", "core.upload_finalization", "core.upload_processing_workers", "core.users_db"]
@@ -105,4 +109,4 @@ allowed = [
 "routers.spaces" = ["core", "core.library_intake", "core.shared_spaces", "core.space_catalog"]
 "routers.trash" = ["core", "core.equivalence_graph", "core.library_trash", "core.perf"]
 "routers.sync" = ["core", "core.desktop_agents", "core.desktop_installer", "core.server_identity", "core.sync_db", "core.sync_upload_service", "core.users_db"]
-"server" = ["core", "core.ai_jobs", "core.ai_policy", "core.ai_preview", "core.app_config", "core.catalog_views", "core.auth", "core.backend", "core.backend_registry", "core.backup", "core.backup_scheduler", "core.browser_session", "core.compute_device", "core.device_tokens", "core.embedding_models", "core.equivalence_graph", "core.favorites", "core.file_durability", "core.file_ops", "core.first_setup", "core.import_review", "core.import_suggestions", "core.indexer", "core.indexer_db", "core.ingest_policy", "core.instance_backup", "core.instance_lock", "core.instance_settings", "core.library_trash", "core.model_migration", "core.observability", "core.pairing", "core.perf", "core.perf_probe", "core.polite", "core.query_translation", "core.record_catalog", "core.search_engine", "core.server_identity", "core.session_cookie", "core.space_catalog", "core.sqlite_write_registry", "core.sync_recovery", "core.sync_upload_service", "core.thumbnail_warmer", "core.updates", "core.upload_processing_workers", "core.users_db", "core.web_enrichment", "core.web_sessions", "routers.admin", "routers.ai_jobs", "routers.ai_settings", "routers.app_release", "routers.auth", "routers.backup", "routers.collections", "routers.concepts", "routers.duplicates", "routers.enrichment", "routers.pairing", "routers.persons", "routers.records", "routers.search", "routers.setup", "routers.spaces", "routers.sync", "routers.trash"]
+"server" = ["core", "core.ai_jobs", "core.ai_policy", "core.ai_preview", "core.app_config", "core.catalog_views", "core.auth", "core.backend", "core.backend_registry", "core.backup", "core.backup_scheduler", "core.browser_session", "core.compute_device", "core.device_tokens", "core.embedding_models", "core.equivalence_graph", "core.favorites", "core.file_durability", "core.file_ops", "core.first_setup", "core.import_review", "core.import_suggestions", "core.indexer", "core.indexer_db", "core.ingest_policy", "core.instance_backup", "core.instance_lock", "core.instance_settings", "core.library_trash", "core.model_migration", "core.observability", "core.pairing", "core.perf", "core.perf_probe", "core.polite", "core.record_catalog", "core.search_engine", "core.server_identity", "core.session_cookie", "core.space_catalog", "core.sqlite_write_registry", "core.sync_recovery", "core.sync_upload_service", "core.thumbnail_warmer", "core.updates", "core.upload_processing_workers", "core.users_db", "core.web_enrichment", "core.web_sessions", "routers.admin", "routers.ai_jobs", "routers.ai_settings", "routers.app_release", "routers.auth", "routers.backup", "routers.collections", "routers.concepts", "routers.duplicates", "routers.enrichment", "routers.pairing", "routers.persons", "routers.records", "routers.search", "routers.setup", "routers.spaces", "routers.sync", "routers.trash"]

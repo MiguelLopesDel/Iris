@@ -12,6 +12,11 @@ annotations and do not count):
    factory);
 3. no module imports itself back through others (no cycles).
 
+Utility modules (``[layers] util``) sit outside both layers: self-contained
+helpers that import no module of the project (an HTTP cache helper, a file
+digest). Anyone may import them, and the checker fails if one starts to
+import the project.
+
 What already broke a rule when it was introduced is listed in
 ``architecture.toml`` with a reason, and only shrinks: an exception that is no
 longer needed fails too, so it gets removed.
@@ -132,11 +137,20 @@ def cycles(graph: dict[str, set[str]]) -> list[list[str]]:
     return sorted(groups)
 
 
-def layer_violations(graph: dict[str, set[str]], api: set[str]) -> dict[str, set[str]]:
-    """importer → imported, for every API→API and implementation→implementation import."""
+def layer_violations(graph: dict[str, set[str]], api: set[str],
+                     util: frozenset[str] = frozenset()) -> dict[str, set[str]]:
+    """importer → imported, for every API→API and implementation→implementation import.
+
+    Importing a utility module is never a violation; a utility importing the
+    project is reported by :func:`check`.
+    """
     out: dict[str, set[str]] = defaultdict(set)
     for importer, targets in graph.items():
+        if importer in util:
+            continue
         for imported in targets:
+            if imported in util:
+                continue
             if (importer in api) == (imported in api):
                 out[importer].add(imported)
     return out
@@ -148,12 +162,22 @@ def check(config: dict, root: Path = ROOT) -> list[str]:
     aliases = config["scan"].get("aliases", {})
     graph = build_graph(modules, aliases)
     api = set(config["layers"]["api"])
+    util = frozenset(config["layers"].get("util", []))
     problems: list[str] = []
     for name in sorted(api - set(modules)):
         problems.append(f"architecture.toml lista o módulo de API {name}, que não existe")
+    for name in sorted(util - set(modules)):
+        problems.append(f"architecture.toml lista o utilitário {name}, que não existe")
+    for name in sorted(util & api):
+        problems.append(f"{name} está listado como API e como utilitário em architecture.toml")
+    for name in sorted(util & set(graph)):
+        problems.append(
+            f"{name} → {', '.join(sorted(graph[name]))}: utilitário importa o projeto. Um utilitário "
+            "não depende de nenhum módulo do Iris; tire-o de [layers] util ou remova o import."
+        )
 
     allowed = {k: set(v) for k, v in config.get("exceptions", {}).items()}
-    found = layer_violations(graph, api)
+    found = layer_violations(graph, api, util)
     for importer in sorted(found):
         for imported in sorted(found[importer] - allowed.get(importer, set())):
             kind = "API importa outra API" if importer in api else "implementação importa outra implementação"
