@@ -3,7 +3,7 @@
    the server deletes the original. Restoring brings the photo back with its
    albums, description and faces. */
 
-import { escapeHtml, listTrash, restoreTrash } from './api.js?v=62';
+import { escapeHtml, listTrash, restoreTrash } from './api.js?v=63';
 import { toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -37,8 +37,14 @@ function card(item) {
   </div>`;
 }
 
+let loading = false;
+
 async function load(reset) {
+  if (loading && !reset) return;
+  loading = true;
   const grid = $('trash-items');
+  const moreBtn = $('trash-more');
+  if (moreBtn) moreBtn.disabled = true;
   if (reset) {
     cursor = null;
     selected.clear();
@@ -54,9 +60,12 @@ async function load(reset) {
         <p>${t('trash.empty')}</p></div>`;
     }
     cursor = page.next_before;
-    $('trash-more').hidden = !cursor;
+    moreBtn.hidden = !cursor;
   } catch (error) {
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
+  } finally {
+    loading = false;
+    if (moreBtn) moreBtn.disabled = false;
   }
   syncSelection();
 }

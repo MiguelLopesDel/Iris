@@ -4,41 +4,41 @@ const { t, tn } = window.irisI18n;
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-async function apiGet(path, params = {}) {
+async function apiGet(path, params = {}, { signal } = {}) {
   const url = new URL(path, window.location.origin);
   for (const [k, v] of Object.entries(params)) {
     if (v !== '' && v !== undefined && v !== null) url.searchParams.set(k, v);
   }
-  const res = await fetch(url);
+  const res = await fetch(url, signal ? { signal } : undefined);
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
-async function apiPost(path, body = {}) {
+async function apiPost(path, body = {}, { signal } = {}) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(body)) {
     if (v !== undefined && v !== null) fd.append(k, v);
   }
-  const res = await fetch(path, { method: 'POST', body: fd });
+  const res = await fetch(path, signal ? { method: 'POST', body: fd, signal } : { method: 'POST', body: fd });
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
-async function apiDelete(path, body = {}) {
+async function apiDelete(path, body = {}, { signal } = {}) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(body)) {
     if (v !== undefined && v !== null) fd.append(k, v);
   }
-  const res = await fetch(path, { method: 'DELETE', body: fd });
+  const res = await fetch(path, signal ? { method: 'DELETE', body: fd, signal } : { method: 'DELETE', body: fd });
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
 
-async function apiFilePost(path, formData) {
-  const res = await fetch(path, { method: 'POST', body: formData });
+async function apiFilePost(path, formData, { signal } = {}) {
+  const res = await fetch(path, signal ? { method: 'POST', body: formData, signal } : { method: 'POST', body: formData });
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
@@ -293,52 +293,52 @@ export async function fetchLibraryVersion() {
 
 // ── Search ────────────────────────────────────────────────────────────────
 
-export async function searchText(q, options = {}) {
-  return apiGet('/api/search', { q, ...options });
+export async function searchText(q, options = {}, requestOptions = {}) {
+  return apiGet('/api/search', { q, ...options }, requestOptions);
 }
 
-export async function searchFilename(q, options = {}) {
-  return apiGet('/api/search/filename', { q, ...options });
+export async function searchFilename(q, options = {}, requestOptions = {}) {
+  return apiGet('/api/search/filename', { q, ...options }, requestOptions);
 }
 
-export async function searchImage(file, options = {}) {
+export async function searchImage(file, options = {}, requestOptions = {}) {
   const fd = new FormData();
   fd.append('file', file);
   for (const [k, v] of Object.entries(options)) {
     if (v !== '' && v !== undefined && v !== null) fd.append(k, v);
   }
-  return apiFilePost('/api/search/image', fd);
+  return apiFilePost('/api/search/image', fd, requestOptions);
 }
 
-export async function searchSimilar(idx, options = {}) {
-  return apiGet(`/api/search/similar/${idx}`, options);
+export async function searchSimilar(idx, options = {}, requestOptions = {}) {
+  return apiGet(`/api/search/similar/${idx}`, options, requestOptions);
 }
 
-export async function searchFace(file, options = {}) {
+export async function searchFace(file, options = {}, requestOptions = {}) {
   const fd = new FormData();
   fd.append('file', file);
   for (const [k, v] of Object.entries(options)) {
     if (v !== '' && v !== undefined && v !== null) fd.append(k, v);
   }
-  return apiFilePost('/api/search/face', fd);
+  return apiFilePost('/api/search/face', fd, requestOptions);
 }
 
-export async function searchFaceByRecord(idx, options = {}) {
-  return apiGet(`/api/search/face/by-record/${idx}`, options);
+export async function searchFaceByRecord(idx, options = {}, requestOptions = {}) {
+  return apiGet(`/api/search/face/by-record/${idx}`, options, requestOptions);
 }
 
-export async function searchFaceByFace(faceId, options = {}) {
-  return apiGet(`/api/search/face/by-face/${faceId}`, options);
+export async function searchFaceByFace(faceId, options = {}, requestOptions = {}) {
+  return apiGet(`/api/search/face/by-face/${faceId}`, options, requestOptions);
 }
 
-export async function searchRandom(n = 20) {
-  return apiGet('/api/search/random', { n });
+export async function searchRandom(n = 20, requestOptions = {}) {
+  return apiGet('/api/search/random', { n }, requestOptions);
 }
 
 // ── Collections ───────────────────────────────────────────────────────────
 
-export async function listCollections() {
-  return apiGet('/api/collections');
+export async function listCollections(requestOptions = {}) {
+  return apiGet('/api/collections', {}, requestOptions);
 }
 
 export async function createCollection(name) {
@@ -367,8 +367,8 @@ export async function removeCollectionMembers(id, dbIds) {
 
 // ── Concepts ──────────────────────────────────────────────────────────────
 
-export async function listConcepts() {
-  return apiGet('/api/concepts');
+export async function listConcepts(requestOptions = {}) {
+  return apiGet('/api/concepts', {}, requestOptions);
 }
 
 export async function createConceptWithReferences(data, files) {
@@ -426,8 +426,8 @@ export async function listPersons(includeSingle = false) {
   return apiGet('/api/persons', includeSingle ? { include_single: 'true' } : {});
 }
 
-export async function getPersonMedia(id) {
-  return apiGet(`/api/persons/${id}/media`);
+export async function getPersonMedia(id, requestOptions = {}) {
+  return apiGet(`/api/persons/${id}/media`, {}, requestOptions);
 }
 
 export async function renamePerson(id, name) {
@@ -472,12 +472,12 @@ export async function removePersonMedia(personId, mediaIds) {
   return apiJson('POST', `/api/persons/${personId}/media/remove`, { media_ids: mediaIds });
 }
 
-export async function getRecordFaces(idx) {
-  return apiGet(`/api/records/${idx}/faces`);
+export async function getRecordFaces(idx, requestOptions = {}) {
+  return apiGet(`/api/records/${idx}/faces`, {}, requestOptions);
 }
 
-export async function getRecordMetadata(idx) {
-  return apiGet(`/api/records/${idx}/metadata`);
+export async function getRecordMetadata(idx, requestOptions = {}) {
+  return apiGet(`/api/records/${idx}/metadata`, {}, requestOptions);
 }
 
 export function faceThumbUrl(faceId) {
@@ -486,12 +486,12 @@ export function faceThumbUrl(faceId) {
 
 // ── Duplicates ────────────────────────────────────────────────────────────
 
-export async function fetchDuplicates(threshold = 0.985, maxNeighbors = 12, minGroupSize = 2) {
+export async function fetchDuplicates(threshold = 0.985, maxNeighbors = 12, minGroupSize = 2, requestOptions = {}) {
   return apiGet('/api/duplicates', {
     threshold,
     max_neighbors: maxNeighbors,
     min_group_size: minGroupSize,
-  });
+  }, requestOptions);
 }
 
 // ── System operations ────────────────────────────────────────────────────

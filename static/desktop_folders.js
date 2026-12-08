@@ -4,17 +4,18 @@
 // shortcuts (Imagens, Vídeos...) or by browsing the computer from here.
 // iris-sync does the work on the computer; it checks in every few seconds and
 // picks up what is chosen here (see core/desktop_agents.py).
-import { escapeHtml, fetchInfo } from './api.js?v=62';
+import { escapeHtml, fetchInfo } from './api.js?v=63';
 import { confirmModal, openModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
 const refreshTimers = new WeakMap();
 let waitingForComputer = null; // ids known when an installer was downloaded
 
-async function call(method, path, body) {
+async function call(method, path, body, { signal } = {}) {
   const response = await fetch(path, {
     method,
     credentials: 'same-origin',
+    signal,
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -464,12 +465,22 @@ const COMMON = [
   { names: ['documents', 'documentos'], label: 'desktop.common_documents', icon: '📄' },
 ];
 
+function waitAbortable(ms, signal) {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.reject(new DOMException('', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(new DOMException('', 'AbortError')); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 // Asks the computer for a folder's subfolders and waits for its answer.
-async function listOnComputer(agentId, path, seconds = 40) {
-  const { request_id: requestId } = await call('POST', `${base(agentId)}/browse`, { path });
+async function listOnComputer(agentId, path, seconds = 40, signal = undefined) {
+  const { request_id: requestId } = await call('POST', `${base(agentId)}/browse`, { path }, { signal });
   for (let attempt = 0; attempt < seconds + 5; attempt += 1) {
-    await new Promise((resolve) => setTimeout(resolve, attempt < 10 ? 300 : 1000));
-    const result = await call('GET', `${base(agentId)}/browse/${encodeURIComponent(requestId)}`);
+    await waitAbortable(attempt < 10 ? 300 : 1000, signal);
+    const result = await call('GET', `${base(agentId)}/browse/${encodeURIComponent(requestId)}`, undefined, { signal });
     if (result.state === 'done') return result;
     if (result.state === 'superseded') throw new Error(t('desktop.browse_superseded'));
   }
@@ -485,7 +496,22 @@ function pickFolder(agent) {
     body.className = 'desktop-browser';
     let chosen = null;
     let finished = false;
-    const finish = (value) => { if (!finished) { finished = true; resolve(value); } };
+    let activeController = null;
+    const cancelActive = () => {
+      if (activeController) { activeController.abort(); activeController = null; }
+    };
+    const nextSignal = () => {
+      cancelActive();
+      activeController = new AbortController();
+      return activeController.signal;
+    };
+    const finish = (value) => {
+      if (!finished) {
+        finished = true;
+        cancelActive();
+        resolve(value);
+      }
+    };
     const modal = openModal({
       kicker: agent.name,
       title: t('desktop.which_folder'),
@@ -504,22 +530,27 @@ function pickFolder(agent) {
     // The computer's own folder window (Explorer, the GNOME/KDE picker), opened
     // there for the person sitting at it; Iris's browser stays as the fallback.
     async function nativeWindow() {
+      const signal = nextSignal();
       loading(t('desktop.native_opened_html', { name: `<strong>${escapeHtml(agent.name)}</strong>` }));
       try {
-        const result = await listOnComputer(agent.device_id, '::pick::', 300);
+        const result = await listOnComputer(agent.device_id, '::pick::', 300, signal);
+        if (finished || signal.aborted) return;
         if (result.path) { modal.close(); finish(result.path); return; }
         const unavailable = result.error === 'unavailable';
         await suggestions(t(unavailable ? 'desktop.native_unavailable' : 'desktop.none_chosen'), unavailable);
       } catch (err) {
+        if (finished || signal.aborted || err?.name === 'AbortError') return;
         body.innerHTML = `<p class="system-warning">${escapeHtml(err.message)}</p>`;
       }
     }
 
     async function suggestions(note = '', nativeFailed = false) {
+      const signal = nextSignal();
       loading(t('desktop.looking'));
       const home = agent.roots[0] || '';
       try {
-        const listing = await listOnComputer(agent.device_id, home);
+        const listing = await listOnComputer(agent.device_id, home, 40, signal);
+        if (finished || signal.aborted) return;
         const found = COMMON.map((kind) => ({
           ...kind,
           entry: listing.entries.find((e) => kind.names.includes(e.name.toLowerCase())),
@@ -544,14 +575,17 @@ function pickFolder(agent) {
             </button>`).join('')}</div>
           <button type="button" class="btn btn-subtle" data-go="">📂 ${t(native ? 'desktop.browse_here' : 'desktop.browse_other')}</button>`;
       } catch (err) {
+        if (finished || signal.aborted || err?.name === 'AbortError') return;
         body.innerHTML = `<p class="system-warning">${escapeHtml(err.message)}</p>`;
       }
     }
 
     async function show(path) {
+      const signal = nextSignal();
       loading(t('desktop.opening'));
       try {
-        const listing = await listOnComputer(agent.device_id, path);
+        const listing = await listOnComputer(agent.device_id, path, 40, signal);
+        if (finished || signal.aborted) return;
         chosen = listing.path || null;
         confirm.hidden = !chosen;
         if (chosen) confirm.textContent = t('desktop.send_named', { name: folderName(chosen) });
@@ -570,6 +604,7 @@ function pickFolder(agent) {
             ? t('desktop.open_or_send_html', { name: `<strong>${escapeHtml(folderName(listing.path))}</strong>` })
             : t('desktop.open_a_place')}</p>`;
       } catch (err) {
+        if (finished || signal.aborted || err?.name === 'AbortError') return;
         body.innerHTML = `<p class="system-warning">${escapeHtml(err.message)}</p>`;
       }
     }
@@ -673,10 +708,20 @@ function render(box) {
   if (focused !== undefined) box.querySelector(`[data-pick-computer="${CSS.escape(focused)}"]`)?.focus();
 }
 
+function isBoxVisible(box) {
+  if (!box || !box.isConnected || document.hidden || box.closest('[hidden]')) return false;
+  const tabPane = box.closest('.tab-pane');
+  return !tabPane || tabPane.classList.contains('active');
+}
+
 // Draws the computers (or the "connect a computer" steps) into ``box``: the
 // settings section, or the window opened from Importar, Organizar or Início.
 export async function loadDesktopFolders(box = document.getElementById('desktop-agents')) {
   if (!box || !box.isConnected) return;
+  clearTimeout(refreshTimers.get(box));
+  if (document.hidden) return;
+  const tabPane = box.closest('.tab-pane');
+  if (tabPane && !tabPane.classList.contains('active')) return;
   let computers = [];
   let hours = {};
   try {
@@ -701,11 +746,19 @@ export async function loadDesktopFolders(box = document.getElementById('desktop-
   const openWizard = box.querySelector('.desktop-wizard:not([hidden])') && waitingForComputer;
   if (!openWizard) render(box);
   clearTimeout(refreshTimers.get(box));
-  const panelShown = !box.closest('[hidden]');
-  if (panelShown && (computers.length || waitingForComputer)) {
+  if (isBoxVisible(box) && (computers.length || waitingForComputer)) {
     refreshTimers.set(box, setTimeout(() => loadDesktopFolders(box), waitingForComputer ? 3000 : 5000));
   }
 }
+
+// Back from another browser tab: every box on screen picks up where it stopped
+// (the settings section and the "Backup e sincronização" window alike).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  document.querySelectorAll('.desktop-agents').forEach((box) => {
+    if (isBoxVisible(box)) loadDesktopFolders(box);
+  });
+});
 
 export function bindDesktopFolders(box = document.getElementById('desktop-agents')) {
   if (!box || box.dataset.bound) return;

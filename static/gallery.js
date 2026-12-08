@@ -2,9 +2,9 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=62';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=63';
 import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=1';
-import { openDetail } from './detail.js?v=24';
+import { openDetail } from './detail.js?v=25';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -126,10 +126,18 @@ export function initGallery() {
   }
 
   if (!searchActive && !loadedPages) loadFirst();
+  else if (!searchActive) loadMoreIfSentinelVisible();
 }
 
 function invalidateCache() {
   resetGallerySearchState();
+  const visible = document.getElementById('tab-gallery')?.classList.contains('active');
+  if (!visible) {
+    loadedPages = 0;
+    totalPages = 1;
+    browseToken++;
+    return;
+  }
   loadFirst();
 }
 
@@ -215,7 +223,10 @@ function observeSentinel() {
 // observer only fires on a change: keep loading until the screen is full.
 function loadMoreIfSentinelVisible() {
   const sentinel = document.getElementById('gallery-sentinel');
-  if (!sentinel || searchActive) return;
+  const pane = document.getElementById('tab-gallery');
+  // In a hidden tab (display: none), getBoundingClientRect().top is 0, which
+  // would cascade through every page in the library while the user is elsewhere.
+  if (!sentinel || searchActive || !pane?.classList.contains('active') || sentinel.offsetParent === null) return;
   const rect = sentinel.getBoundingClientRect();
   if (rect.top < window.innerHeight + 1500) loadMore();
 }
@@ -248,6 +259,7 @@ let dbIdByIndex = new Map();
 // Bumped by every search and by leaving one: an answer that arrives after
 // that belongs to nothing on screen.
 let searchRun = 0;
+let searchController = null;
 
 function resetRecordIndexes(records) {
   shownIndices = new Set();
@@ -433,26 +445,28 @@ function gallerySearchOptions() {
 }
 
 async function runGalleryTextSearch(query) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching')}</p>`;
   try {
     const semanticSearch = window.__irisCapabilities?.semantic_search !== false;
     const mode = document.getElementById('search-mode')?.value || 'hybrid';
     const data = mode === 'filename' || !semanticSearch
-      ? await searchFilename(query, gallerySearchOptions())
-      : await searchText(query, gallerySearchOptions());
+      ? await searchFilename(query, gallerySearchOptions(), { signal })
+      : await searchText(query, gallerySearchOptions(), { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
     const kind = t(semanticSearch ? 'gallery.search' : 'gallery.filename');
     setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 async function runGalleryImageSearch(file) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching_image')}</p>`;
   try {
@@ -462,27 +476,31 @@ async function runGalleryImageSearch(file) {
       group_threshold: document.getElementById('image-group-threshold').value,
       show_singletons: document.getElementById('image-group-singletons').checked,
     };
-    const data = await searchImage(file, opts);
+    const data = await searchImage(file, opts, { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
     setGalleryContext(`${t('gallery.image_search')} · ${tn('gallery.results', data.total)}`);
     if (Array.isArray(data.groups)) renderGroupedGrid(data.groups);
     else renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 // Busca por pessoa: detecta o rosto da foto enviada e traz mídias com aquela pessoa.
 export async function runGalleryFaceSearch(file) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_person')}</p>`;
   try {
-    const data = await searchFace(file, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
+    const data = await searchFace(file, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 }, { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
     setGalleryContext(`${t('gallery.person_of_upload')} · ${tn('common.media', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     const friendly = /422/.test(error.message)
       ? t('gallery.no_face_upload')
       : t('common.error', { message: error.message });
@@ -492,15 +510,17 @@ export async function runGalleryFaceSearch(file) {
 
 // Busca por pessoa usando um item JÁ na galeria como referência (rosto mais forte).
 export async function runGalleryFaceByRecord(index) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_person_library')}</p>`;
   try {
-    const data = await searchFaceByRecord(index, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
+    const data = await searchFaceByRecord(index, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 }, { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
     setGalleryContext(`${t('gallery.person_of_media')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     const friendly = /422/.test(error.message)
       ? t('gallery.no_face_media')
       : t('common.error', { message: error.message });
@@ -510,31 +530,35 @@ export async function runGalleryFaceByRecord(index) {
 
 // Busca por pessoa a partir de um rosto específico (chip no painel de detalhe).
 export async function runGalleryFaceByFace(faceId) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_that_person')}</p>`;
   try {
-    const data = await searchFaceByFace(faceId, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 });
+    const data = await searchFaceByFace(faceId, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 }, { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
     setGalleryContext(`${t('gallery.selected_face')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
 
 // Navega todas as mídias de uma pessoa (clusters da aba Pessoas / rosto no detalhe).
 export async function runGalleryPerson(personId) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.loading_person')}</p>`;
   try {
-    const data = await getPersonMedia(personId);
+    const data = await getPersonMedia(personId, { signal });
+    if (run !== searchRun) return;
     setPersonView({ id: personId, name: data.person_name || '' });
     document.getElementById('gallery-page-info').textContent = tn('gallery.of_that_person', data.total);
     setGalleryContext(`${t('gallery.person')}: <strong>${escapeHtml(data.person_name || t('persons.unnamed'))}</strong> · ${tn('common.media', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
@@ -545,22 +569,21 @@ export async function runGalleryPerson(personId) {
 // then the exact one, which only reorders what is below the screen -- the
 // items already in view never move.
 export async function runGallerySimilar(index) {
-  enterSearchMode();
-  const run = searchRun;
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_similar')}</p>`;
   const options = gallerySearchOptions();
   try {
-    const first = await searchSimilar(index, { ...options, stage: 'first' });
+    const first = await searchSimilar(index, { ...options, stage: 'first' }, { signal });
     if (run !== searchRun) return;
     renderGrid(first.results);
     showSimilarCount();
-    const exact = await searchSimilar(index, options);
+    const exact = await searchSimilar(index, options, { signal });
     if (run !== searchRun) return;
     mergeBelowScreen(exact.results);
     showSimilarCount();
   } catch (error) {
-    if (run !== searchRun) return;
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
@@ -592,15 +615,17 @@ function mergeBelowScreen(results) {
 }
 
 export async function runGalleryRandom(n = 50) {
-  enterSearchMode();
+  const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.loading_random')}</p>`;
   try {
-    const data = await searchRandom(n);
+    const data = await searchRandom(n, { signal });
+    if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.random_count', data.total);
     setGalleryContext(`${t('gallery.random')} · ${tn('common.items', data.total)}`);
     renderGrid(data.results);
   } catch (error) {
+    if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
@@ -641,12 +666,15 @@ function setBrowseControlsDisabled(disabled) {
 
 function enterSearchMode() {
   searchRun++;
+  if (searchController) searchController.abort();
+  searchController = new AbortController();
   searchActive = true;
   setPersonView(null);
   browseToken++;  // a batch still in flight belongs to the listing, not the results
   setSentinel('');
   document.getElementById('gallery-clear-search').hidden = false;
   setBrowseControlsDisabled(true);
+  return { run: searchRun, signal: searchController.signal };
 }
 
 // Context bar: tells the user WHAT the grid is currently showing (search
@@ -673,6 +701,7 @@ function setPersonView(person) {
 
 function resetGallerySearchState() {
   searchRun++;
+  if (searchController) { searchController.abort(); searchController = null; }
   searchActive = false;
   document.getElementById('gallery-search').value = '';
   document.getElementById('gallery-image-search').value = '';

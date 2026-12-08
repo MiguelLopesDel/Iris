@@ -3,7 +3,7 @@
 // (scripts/server.sh updater install). The server restarts during an update,
 // so progress is polled until it answers again.
 
-import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=62';
+import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=63';
 import { toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -113,16 +113,25 @@ function finished(state) {
   else if (bar) { bar.remove(); startedAt = null; }
 }
 
+let pollErrors = 0;
+const MAX_UPDATE_POLL_ERRORS = 60;
+
 async function refresh(load = getUpdateStatus) {
   clearTimeout(poll);
+  if (document.hidden) return;
   let state;
   try {
     state = await load();
+    pollErrors = 0;
   } catch (error) {
-    // While the update restarts the server, requests fail: keep waiting.
+    // While the update restarts the server, requests fail: keep waiting with bounded backoff.
     if (startedAt !== null) {
+      pollErrors += 1;
       showUnderWay(null, true);
-      poll = setTimeout(refresh, 5000);
+      if (pollErrors < MAX_UPDATE_POLL_ERRORS) {
+        const delay = Math.min(15000, 5000 + (pollErrors - 1) * 1000);
+        poll = setTimeout(refresh, delay);
+      }
     } else {
       const checked = document.getElementById('update-checked');
       if (checked) checked.textContent = t('common.error', { message: error.message });
@@ -138,6 +147,15 @@ async function refresh(load = getUpdateStatus) {
     finished(state);
   }
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && startedAt !== null) {
+    pollErrors = 0;
+    refresh();
+  } else if (document.hidden) {
+    clearTimeout(poll);
+  }
+});
 
 function isBusy(state) {
   const updater = state.updater || {};
