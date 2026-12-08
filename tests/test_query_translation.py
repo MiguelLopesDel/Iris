@@ -83,15 +83,16 @@ def _web(monkeypatch, answer):
     query_translation.reset_online_translation_state()
 
 
-def test_clip_averages_the_typed_query_and_its_local_translation(monkeypatch):
+def test_clip_searches_a_translated_query_by_the_translation_alone(monkeypatch):
+    """To CLIP the typed Portuguese is near noise: averaging it in ranked worse than the English."""
     monkeypatch.setattr(query_translation, "to_english", lambda text: "dog")
     _web(monkeypatch, "never asked")
     engine = _engine("sentence-transformers/clip-ViT-L-14")
 
     vector, shown = engine.encode_text("cachorro")
 
-    assert engine.model.calls == ["cachorro", "dog"]
-    assert np.allclose(vector[0][:2], [2 ** -0.5, 2 ** -0.5])
+    assert engine.model.calls == ["dog"]
+    assert np.allclose(vector[0][:2], [0.0, 1.0])
     assert shown == "dog"
     assert _Web.calls == []  # the local model answered: nothing left the machine
 
@@ -114,7 +115,7 @@ def test_a_blocked_web_translator_no_longer_leaves_clip_searching_portuguese(mon
 
     vector, shown = engine.encode_text("cachorro")
 
-    assert shown == "dog" and np.allclose(vector[0][:2], [2 ** -0.5, 2 ** -0.5])
+    assert shown == "dog" and np.allclose(vector[0][:2], [0.0, 1.0])
 
 
 def test_a_query_no_translator_rendered_is_flagged(monkeypatch):
