@@ -1832,10 +1832,14 @@ def merge_ocr(easyocr_text: str, florence_text: str) -> str:
 def translate_text(text: str) -> str:
     if not text:
         return text
-    try:
-        return GoogleTranslator(source="auto", target="en").translate(text)
-    except Exception:
+    from core import query_translation
+    from core.search_engine import queries_may_leave_the_machine
+
+    if not queries_may_leave_the_machine():
         return text
+    return query_translation.translate_online(
+        text, source="auto", target="en", translator_cls=GoogleTranslator
+    )
 
 
 def build_visual_profile(

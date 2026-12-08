@@ -61,8 +61,12 @@ def fetch_tags(repository: str, *, opener: Callable[..., object] = urlrequest.ur
     req = urlrequest.Request(
         url, headers={"Accept": "application/vnd.github+json", "User-Agent": "iris-update-check"}
     )
-    with opener(req, timeout=_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with opener(req, timeout=_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
+            payload = json.loads(response.read().decode("utf-8"))
+    except urlerror.HTTPError as exc:
+        exc.close()
+        raise
     if not isinstance(payload, list):
         raise ValueError("unexpected answer from the tags API")
     return [str(item.get("name", "")) for item in payload if isinstance(item, dict)]
@@ -100,6 +104,7 @@ class UpdateChecker:
         self._clock = clock
         self.enabled = checks_enabled() if enabled is None else enabled
         self._lock = threading.Lock()
+        self._checking = False
         self._latest: str | None = None
         self._checked_at: float | None = None
         self._error: str | None = None
@@ -110,12 +115,19 @@ class UpdateChecker:
         """Ask GitHub now; a failure keeps the previous answer and records why."""
         if not self.enabled:
             return self.info()
+        with self._lock:
+            if self._checking:
+                return self.info()
+            self._checking = True
         try:
             latest = newest_stable(self._fetch(self.repository))
             error = None
         except Exception as exc:  # network down, rate limit, bad JSON: try again later
             logger.info("update_check_failed error_type=%s", type(exc).__name__)
             latest, error = None, "Não foi possível consultar as versões publicadas."
+        finally:
+            with self._lock:
+                self._checking = False
         with self._lock:
             if latest is not None:
                 self._latest = latest
@@ -278,9 +290,12 @@ def fetch_latest_release(
         with opener(req, timeout=_APP_RELEASE_TIMEOUT_SECONDS) as response:  # type: ignore[attr-defined]
             return json.loads(response.read().decode("utf-8")), response.headers.get("ETag")
     except urlerror.HTTPError as exc:
-        if exc.code == 304:
-            return None, etag
-        raise
+        try:
+            if exc.code == 304:
+                return None, etag
+            raise
+        finally:
+            exc.close()
 
 
 class AppReleaseChecker:
@@ -304,6 +319,7 @@ class AppReleaseChecker:
         self.enabled = checks_enabled() if enabled is None else enabled
         self._fetch, self._clock, self._every = fetch, clock, every
         self._lock = threading.Lock()
+        self._refreshing = False
         self._release: AppRelease | None = None
         self._etag: str | None = None
         self._checked_at: float | None = None
@@ -313,20 +329,26 @@ class AppReleaseChecker:
             return None
         with self._lock:
             now = self._clock()
-            if self._checked_at is not None and now - self._checked_at < self._every:
+            if self._refreshing or (self._checked_at is not None and now - self._checked_at < self._every):
                 return self._release
+            self._refreshing = True
             self._checked_at = now
-            try:
-                payload, etag = self._fetch(self.repository, self._etag)
-            except Exception as exc:  # network down, rate limit, bad JSON: keep the last answer
-                logger.info("app_release_check_failed error_type=%s", type(exc).__name__)
+            etag = self._etag
+        try:
+            payload, new_etag = self._fetch(self.repository, etag)
+        except Exception as exc:  # network down, rate limit, bad JSON: keep the last answer
+            logger.info("app_release_check_failed error_type=%s", type(exc).__name__)
+            with self._lock:
+                self._refreshing = False
                 return self._release
+        with self._lock:
             if payload is not None:
                 release = parse_app_release(payload)
                 if release is not None:
                     self._release = release
-                    self._etag = etag
+                    self._etag = new_etag
                 else:
                     # No APK yet: keep no ETag, so the next question sees it once attached.
                     self._etag = None
+            self._refreshing = False
             return self._release

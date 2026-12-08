@@ -26,7 +26,7 @@ import uuid
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -35,9 +35,10 @@ from typing import Annotated, Any
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from starlette.middleware.sessions import SessionMiddleware
 
 # Ensure core/ is importable
@@ -638,13 +639,17 @@ def _record_for_db_id(db_id: int) -> IndexRecord | None:
     return held[position] if held is not None else _get_backend().get_record(position)
 
 
-def _import_db() -> sqlite3.Connection:
+@contextmanager
+def _import_db():
     """Short-lived connection to the active DB for import_jobs / import_review ops."""
     engine = getattr(_get_backend(), "engine", None)
     db_path = getattr(engine, "db_path", None)
-    if db_path:
-        return sqlite3.connect(str(db_path))
-    return sqlite3.connect(str(_active_config["db_path"]))
+    conn = sqlite3.connect(str(db_path if db_path else _active_config["db_path"]))
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _get_backend() -> SearchBackend:
@@ -920,15 +925,21 @@ async def lifespan(app: FastAPI):
             registry = app.state.backend_registry
 
             def preload() -> None:
-                registry.preload(
-                    recently_active_user_ids(app.state.users_db_path, registry.cache_size)
-                )
+                user_ids = recently_active_user_ids(app.state.users_db_path, registry.cache_size)
+                registry.preload(user_ids)
                 if app.state.load_model:
-                    # The first search also loaded the local query translator
-                    # (about 8 s on a small server), with the person waiting.
                     from core import query_translation
+                    from core.embedding_models import is_siglip
 
-                    query_translation.to_english("bom dia")
+                    # MarianMT (~300 MB) is only needed for multilingual SigLIP models.
+                    active_ids = set(user_ids)
+                    uses_siglip = is_siglip(str(_active_config.get("model_name") or "")) or any(
+                        is_siglip(u.model_name)
+                        for u in list_users(app.state.users_db_path)
+                        if u.id in active_ids
+                    )
+                    if uses_siglip:
+                        query_translation.to_english("bom dia")
 
             threading.Thread(target=preload, name="iris-backend-preload", daemon=True).start()
         from core.sync_recovery import settle_interrupted_batches, start_pending_upload_recovery
@@ -1277,7 +1288,19 @@ async def check_client_version(request: Request, call_next):
     return response
 
 
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=1024,
+    compresslevel=6,
+    exclude_content_types=(
+        *DEFAULT_EXCLUDED_CONTENT_TYPES,
+        "image/heic",
+        "image/heif",
+        "image/tiff",
+        "image/bmp",
+        "application/octet-stream",
+    ),
+)
 if app.state.multiuser_enabled:
     _cookie_mode = session_cookie.https_only_mode(os.environ)
     # Must be outermost so the authentication middleware can read request.session.
@@ -2367,33 +2390,43 @@ async def create_collection_from_suggestion(
 
 
 @app.get("/api/import/review/{item_id}/thumb")
-async def import_review_thumb(item_id: int):
+async def import_review_thumb(request: Request, item_id: int):
+    from core.http_cache import cached_bytes_response
+
     with _import_db() as conn:
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Sem miniatura")
-    return Response(content=blob, media_type="image/jpeg")
+    return cached_bytes_response(
+        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+    )
 
 
 @app.get("/api/import/review/{item_id}/full")
-async def import_review_full(item_id: int):
+async def import_review_full(request: Request, item_id: int):
     """Serve the candidate file at full size for the review lightbox.
 
     The candidate isn't in the DB (it's a pending import), so it can't go through
     /media. Serve it straight from its recorded path; if the file is gone (e.g. the
     source was unmounted), fall back to the stored thumbnail so the panel still works.
     """
+    from core.http_cache import cached_bytes_response, cached_file_response
+
     with _import_db() as conn:
         row = conn.execute(
             "SELECT candidate_path FROM import_review WHERE id = ?", (item_id,)
         ).fetchone()
         path = row[0] if row else None
         if path and os.path.exists(path):
-            return FileResponse(path, media_type=_guess_mime(path))
+            return cached_file_response(
+                request, path, media_type=_guess_mime(path), cache_control="private, max-age=3600"
+            )
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Arquivo indisponível")
-    return Response(content=blob, media_type="image/jpeg")
+    return cached_bytes_response(
+        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+    )
 
 
 @app.post("/api/import/review/resolve", response_model=OkOut)
@@ -2888,13 +2921,15 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
 
 
 @app.get("/thumbs/{index}/{filename}")
-async def serve_record_thumbnail(index: int, filename: str):
+async def serve_record_thumbnail(request: Request, index: int, filename: str):
     """Serve a record's thumbnail, generating it on this request if missing.
 
     This is where the decode-and-resize moved to (see ``_thumbnail_url``). The
     cost is the same per image, but it is now paid concurrently by the requests
     that display the pixels, instead of serially inside the metadata response.
     """
+    from core.http_cache import cached_file_response
+
     thumb_dir = _thumbnail_dir()
     thumb_path = (thumb_dir / filename).resolve()
     if not thumb_path.is_relative_to(thumb_dir.resolve()) or not filename.endswith(".jpg"):
@@ -2912,15 +2947,18 @@ async def serve_record_thumbnail(index: int, filename: str):
         if not thumb_path.exists():
             raise HTTPException(404, "Thumbnail not found")
 
-    return FileResponse(
+    return cached_file_response(
+        request,
         thumb_path,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+        cache_control="private, max-age=86400, immutable",
     )
 
 
 @app.get("/thumbs/{filename}")
-async def serve_thumbnail(filename: str):
+async def serve_thumbnail(request: Request, filename: str):
+    from core.http_cache import cached_file_response
+
     # Prevent path traversal and keep cached previews inside the caller's library.
     thumb_dir = _thumbnail_dir()
     thumb_path = (thumb_dir / filename).resolve()
@@ -2928,10 +2966,11 @@ async def serve_thumbnail(filename: str):
         raise HTTPException(404, "Thumbnail not found")
     if not thumb_path.exists():
         raise HTTPException(404, "Thumbnail not found")
-    return FileResponse(
+    return cached_file_response(
+        request,
         thumb_path,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+        cache_control="private, max-age=86400",
     )
 
 
@@ -3011,12 +3050,19 @@ async def ai_preview_results(q: str = ""):
 
 
 @app.get("/media/{file_path:path}")
-async def serve_media(file_path: str):
+async def serve_media(request: Request, file_path: str):
     """Serve an original media file. Path is relative to filesystem root."""
+    from core.http_cache import cached_file_response
+
     path = _media_request_path(file_path)
     if path is None or not os.path.exists(path):
         raise HTTPException(404, f"File not found: {file_path}")
-    return FileResponse(path, media_type=_guess_mime(path))
+    return cached_file_response(
+        request,
+        path,
+        media_type=_guess_mime(path),
+        cache_control="private, max-age=3600",
+    )
 
 
 def _private_original_for(db_id: int) -> PrivateOriginal | None:
@@ -3062,7 +3108,7 @@ def _private_original_for(db_id: int) -> PrivateOriginal | None:
 
 def _ai_from_member_worker(db_id: int) -> bool:
     try:
-        with closing(_import_db()) as conn:
+        with _import_db() as conn:
             return ai_jobs.produced_by_member(conn, db_id)
     except sqlite3.Error:
         return False

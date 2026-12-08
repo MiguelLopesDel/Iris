@@ -26,6 +26,12 @@ anotações e não contam):
    ou de uma **factory**.
 3. **Sem ciclos**, nem por import tardio dentro de função.
 
+Fora das duas camadas ficam os **utilitários** (`[layers] util`): auxiliares
+autocontidos, que não importam nenhum módulo do Iris (o cache HTTP com `304`, o
+hash de arquivo, a tradução de consultas). Qualquer módulo pode importá-los, e
+o verificador falha se um deles passar a importar o projeto: aí ele deixou de
+ser utilitário e volta a valer a regra 2.
+
 ## Como cumprir
 
 O exemplo do projeto: as rotas precisam de uma biblioteca para buscar.
