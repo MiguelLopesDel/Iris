@@ -195,6 +195,12 @@ def process_faces(files: list[Path], workdir: Path) -> dict[str, dict]:
     return _configured().process_faces(files, workdir)
 
 
+def process_vectors(files: list[Path], model_name: str, texts: dict[str, dict], *,
+                    alone: bool = False) -> dict[str, dict]:
+    """Only the search vectors, for items that have their AI (a ``vectors`` job)."""
+    return _configured().process_vectors(files, model_name, texts, alone=alone)
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -233,6 +239,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
               only: str = "",
               process: Callable[[list[Path], str, Path], dict[str, dict]] = process_batch,
               process_faces_only: Callable[[list[Path], Path], dict[str, dict]] = process_faces,
+              process_vectors_only: Callable[..., dict[str, dict]] = process_vectors,
               progress: Callable[..., None] | None = None,
               wait: float = 0.0, signals: _Signals | None = None,
               ) -> dict[str, int]:
@@ -279,7 +286,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         started = time.monotonic()
         # Asking for captions also brings items that have AI but no caption.
         query = (f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
-                 + "&steps=faces" + ("&ahead=1" if ahead else "") + "&dispatch=1"
+                 + "&steps=faces,vectors" + ("&ahead=1" if ahead else "") + "&dispatch=1"
                  + (f"&wait={hold:g}" if hold > 0 else ""))
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
@@ -324,9 +331,11 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                     totals["skipped"] = totals.get("skipped", 0) + 1
 
     def run_models(current: _Batch) -> tuple[dict[str, dict], list[str]]:
+        """Results by file name, and the names of jobs that ran only some steps."""
         files, media, workdir = current.files, current.media, Path(current.scratch.name)
         results: dict[str, dict] = {}
         faces_only = [name for name, job in files.items() if job.get("steps") == ["faces"]]
+        vectors_only = [name for name, job in files.items() if job.get("steps") == ["vectors"]]
         if faces_only:
             faces_dir = workdir / "faces-only"
             faces_dir.mkdir()
@@ -341,7 +350,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         # faces are not even computed here.
         by_model: dict[tuple[str, bool], list[str]] = {}
         for name, job in files.items():
-            if name in faces_only:
+            if name in faces_only or name in vectors_only:
                 continue
             key = (job.get("model_name") or current.body.get("model_name", ""), job.get("faces", True) is not False)
             by_model.setdefault(key, []).append(name)
@@ -356,9 +365,25 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             except Exception as exc:  # the whole group: report each item
                 for name in names:
                     fail(files.pop(name), f"{type(exc).__name__}: {exc}")
-        return results, faces_only
+        # A model change: items that have their AI need only the new model's
+        # vectors, from the encoder alone (after the whole pipeline, which may
+        # lend its own). A batch of nothing else frees the other models.
+        alone = not by_model
+        vectors_by_model: dict[str, list[str]] = {}
+        for name in vectors_only:
+            model_name = files[name].get("model_name") or current.body.get("model_name", "")
+            vectors_by_model.setdefault(model_name, []).append(name)
+        for model_name, names in vectors_by_model.items():
+            try:
+                paths = sorted(media / name for name in names)
+                texts = {name: files[name].get("text") or {} for name in names}
+                results.update(process_vectors_only(paths, model_name, texts, alone=alone))
+            except Exception as exc:
+                for name in names:
+                    fail(files.pop(name), f"{type(exc).__name__}: {exc}")
+        return results, faces_only + vectors_only
 
-    def send(current: _Batch, results: dict[str, dict], faces_only: list[str], captioned: bool,
+    def send(current: _Batch, results: dict[str, dict], partial: list[str], captioned: bool,
              ai_seconds: float) -> None:
         started = time.monotonic()
         if results:
@@ -374,7 +399,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             result["sha256"] = job.get("sha256", "")
             # Tells the server captioning ran: an item still without one is
             # not offered again for it.
-            if name not in faces_only:
+            if name not in partial:
                 result["captioned"] = captioned
             status, body = client.request("POST", f"/api/ai-jobs/{job['id']}/result", json_body=result)
             signals.drop(job["id"])
@@ -434,11 +459,11 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 _apply_server_options(current.body.get("options") or {})
                 still_mine(current)
                 started = time.monotonic()
-                results, faces_only = run_models(current)
+                results, partial = run_models(current)
                 ai_seconds = time.monotonic() - started
                 current.cleanup()
                 settle()
-                sending = sender.submit(send, current, results, faces_only, CAPTIONS, ai_seconds)
+                sending = sender.submit(send, current, results, partial, CAPTIONS, ai_seconds)
                 dirty = True
                 if time.monotonic() - last_flush > FLUSH_EVERY:
                     flush_in_background()

@@ -216,13 +216,21 @@ def test_a_worker_moves_a_library_to_the_new_model(server, tmp_path, monkeypatch
     assert body["model_name"] == SIGLIP
     assert body["migration"] == {"target": SIGLIP, "done": 0, "total": 4}
 
-    def fake_pipeline(files, model_name, _workdir):
-        assert model_name == SIGLIP
-        return {path.name: _result(int(path.stem.split(".")[1])) for path in files}
+    texts: list[dict] = []
 
-    totals = iris_ai_worker.work_once(client, batch=3, process=fake_pipeline, log=lambda _m: None)
+    def fake_pipeline(_files, _model_name, _workdir):
+        raise AssertionError("items that have AI need only the new vectors")
+
+    def fake_vectors(files, model_name, by_name, *, alone=False):
+        assert model_name == SIGLIP and alone
+        texts.extend(by_name[path.name] for path in files)
+        return {path.name: _vectors(int(path.stem.split(".")[1])) for path in files}
+
+    totals = iris_ai_worker.work_once(client, batch=3, process=fake_pipeline,
+                                      process_vectors_only=fake_vectors, log=lambda _m: None)
 
     assert totals == {"done": 4, "failed": 0}
+    assert texts == [{"visual": "", "ocr": "", "tags": ""}] * 4
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
         assert {r[0] for r in conn.execute("SELECT model_name FROM memes")} == {SIGLIP}
@@ -362,3 +370,107 @@ def test_current_vectors_of_another_model_are_ignored(library):
                          migrating=True, current_model=CLIP)
 
     assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+
+
+# ── Items that have AI: only the new model's vectors ───────────────────────
+
+
+def _vectors(seed: int, **overrides) -> dict:
+    payload = {"steps": ["vectors"], "model_name": SIGLIP, "embedding_dim": DIM,
+               "embedding": base64.b64encode(_blob(seed)).decode(),
+               "desc_embedding": base64.b64encode(_blob(seed + 50)).decode()}
+    payload.update(overrides)
+    return payload
+
+
+def test_a_worker_that_computes_vectors_alone_gets_them_for_items_that_have_ai(library):
+    library.execute(
+        "UPDATE memes SET descricao_ia = 'Tags: cat. Visual: a cat on a sofa', visual_json = ? WHERE id = 1",
+        (json.dumps({"caption": "a cat on a sofa", "tags": "cat, sofa", "ocr_translated": "x"}),),
+    )
+    library.commit()
+
+    jobs = {j.filename: j for j in ai_jobs.claim(library, "pc", 10, target=SIGLIP, vectors=True)}
+
+    assert {name: j.steps for name, j in jobs.items()} == {
+        "IMG_0.jpg": ("vectors",), "IMG_1.jpg": ("vectors",), "IMG_2.jpg": ("all",),
+    }
+    assert jobs["IMG_0.jpg"].text == {"visual": "a cat on a sofa", "ocr": "leitura velha", "tags": "cat, sofa"}
+    # Without a profile, the caption in the description and the tags column.
+    assert jobs["IMG_1.jpg"].text == {"visual": "", "ocr": "leitura velha", "tags": "tags velhas"}
+    assert jobs["IMG_2.jpg"].text is None
+
+
+def test_an_older_worker_still_gets_the_whole_pipeline_for_every_item(library):
+    jobs = ai_jobs.claim(library, "pc", 10, target=SIGLIP)
+
+    assert {j.steps for j in jobs} == {("all",)} and all(j.text is None for j in jobs)
+
+
+def test_vectors_jobs_are_only_for_a_library_that_is_moving(library):
+    jobs = ai_jobs.claim(library, "pc", 10, vectors=True)
+
+    assert [(j.filename, j.steps) for j in jobs] == [("IMG_2.jpg", ("all",))]
+
+
+def test_the_caption_comes_from_the_description_without_a_profile():
+    text = ai_jobs.embedding_text("hello", "Tags: cat. Visual: a cat", "cat, meme", None)
+
+    assert text == {"visual": "a cat", "ocr": "hello", "tags": "cat, meme"}
+
+
+def test_a_vectors_result_leaves_the_text_and_the_faces_as_they_are(library):
+    library.execute("UPDATE memes SET descricao_ia = 'Visual: a cat', ocr_normalized = 'lv' WHERE id = 1")
+    library.commit()
+    before = library.execute("SELECT * FROM memes WHERE id = 1").fetchone()
+    job = next(j for j in ai_jobs.claim(library, "pc", 10, target=SIGLIP, vectors=True) if j.media_id == 1)
+    steps = [tuple(r) for r in library.execute("SELECT * FROM ai_steps WHERE meme_id = 1")]
+
+    outcome = ai_jobs.finish_first(
+        library, job.media_id, "pc",
+        lambda: ai_jobs.store_vectors_result(library, job.media_id, "pc", SIGLIP, _vectors(5), migrating=True),
+        target=SIGLIP, steps=ai_jobs.STEPS_VECTORS)
+
+    assert outcome == "stored"
+    assert tuple(library.execute("SELECT * FROM memes WHERE id = 1").fetchone()) == tuple(before)
+    assert bytes(library.execute("SELECT embedding FROM media_vectors WHERE media_id = 1").fetchone()[0]) == _blob(0)
+    row = library.execute("SELECT model_name, embedding, desc_embedding FROM embedding_next WHERE meme_id = 1").fetchone()
+    assert (row[0], bytes(row[1]), bytes(row[2])) == (SIGLIP, _blob(5), _blob(55))
+    assert [r[0] for r in library.execute("SELECT person_id FROM faces WHERE meme_id = 1")] == [1]
+    assert library.execute("SELECT COUNT(*) FROM ai_producers").fetchone()[0] == 0
+    assert [tuple(r) for r in library.execute("SELECT * FROM ai_steps WHERE meme_id = 1")] == steps
+    assert library.execute("SELECT COUNT(*) FROM ai_jobs WHERE meme_id = 1").fetchone()[0] == 0
+    # Settled: a late copy of the same result is redundant.
+    assert ai_jobs.is_settled(library, 1, SIGLIP, ai_jobs.STEPS_VECTORS)
+    assert ai_jobs.finish_first(library, 1, "other-pc", lambda: None, target=SIGLIP,
+                                steps=ai_jobs.STEPS_VECTORS) == "redundant"
+
+
+def test_vectors_alone_are_refused_for_an_item_without_ai(library):
+    job = ai_jobs.claim(library, "pc", 10, target=SIGLIP, only="new")[0]
+
+    with pytest.raises(ai_jobs.AiJobError) as refused:
+        ai_jobs.store_vectors_result(library, job.media_id, "pc", SIGLIP, _vectors(1), migrating=True)
+
+    assert refused.value.status == 409
+    assert library.execute("SELECT COUNT(*) FROM embedding_next").fetchone()[0] == 0
+
+
+def test_a_vectors_job_is_settled_once_the_library_stopped_moving(library):
+    assert ai_jobs.is_settled(library, 1, "", ai_jobs.STEPS_VECTORS)
+    assert not ai_jobs.is_settled(library, 1, SIGLIP, ai_jobs.STEPS_VECTORS)
+
+
+def test_the_library_switches_when_the_last_vectors_arrive(library):
+    for job in ai_jobs.claim(library, "pc", 10, target=SIGLIP, vectors=True):
+        if job.steps == ai_jobs.STEPS_VECTORS:
+            ai_jobs.store_vectors_result(library, job.media_id, "pc", SIGLIP, _vectors(job.media_id),
+                                         migrating=True)
+        else:
+            ai_jobs.store_result(library, job.media_id, "pc", SIGLIP, _result(job.media_id), migrating=True)
+
+    assert model_migration.complete_if_ready(library, SIGLIP) is True
+    rows = library.execute(
+        "SELECT m.model_name, m.texto_extraido, v.embedding FROM memes m JOIN media_vectors v ON v.media_id = m.id"
+        " WHERE m.id = 1").fetchone()
+    assert (rows[0], rows[1], bytes(rows[2])) == (SIGLIP, "leitura velha", _blob(1))

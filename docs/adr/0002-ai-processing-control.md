@@ -75,7 +75,10 @@ so far, processed on workers, not on the server's CPU.
 
 Within a tier, accounts take turns, as today, so a large library never holds
 back another account's new photos. A worker may claim a single step (faces
-only), so a backfill does not recompute everything.
+only, or, while a library moves to another embedding model, that model's
+vectors only for an item that has its AI), so a backfill or a model change
+does not recompute everything. A worker says which it can run when it claims
+(`steps=faces,vectors`); one that does not say gets whole-pipeline jobs.
 
 ### 3. Pause, consent and erase are different actions
 
