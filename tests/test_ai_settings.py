@@ -257,3 +257,37 @@ def test_the_counts_on_the_ai_screens_come_from_the_kept_counters(tmp_path, monk
     assert (counts["items"], counts["without_ai"]) == (3, 2)
     # Counting them would read every item and the vector row behind it.
     assert not [s for s in statements if "media_vectors" in s or "FROM memes" in s]
+
+
+def test_the_administrator_chooses_and_frees_the_search_model_memory(server, tmp_path, monkeypatch):
+    base, _data = server
+    ana = _client(base, tmp_path, monkeypatch, "ana")
+    status, body = ana.request("GET", "/api/admin/ai")
+    assert status == 200
+    state = body["search_model"]
+    # Started without models (IRIS_LOAD_MODEL=0): nothing to hold, and the screen says so.
+    assert (state["available"], state["mode"], state["loaded"]) == (False, "auto", [])
+
+    status, _ = ana.request("PUT", "/api/admin/settings",
+                            json_body={"search_model": "off", "search_model_idle_minutes": 5})
+    assert status == 200
+    status, body = ana.request("GET", "/api/admin/ai")
+    assert body["search_model"]["mode"] == "off"
+
+    status, body = ana.request("POST", "/api/admin/ai/search-model/unload")
+    assert status == 200 and body["unloaded"] == []
+    bob = _client(base, tmp_path, monkeypatch, "bob")
+    status, _ = bob.request("POST", "/api/admin/ai/search-model/unload")
+    assert status == 403
+
+
+def test_content_search_turned_off_answers_with_the_reason():
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from routers import search
+
+    with pytest.raises(HTTPException) as refused:
+        search._require_search_model(SimpleNamespace(load_model=True, search_model_off=lambda: True))
+    assert refused.value.status_code == 409 and "desligada" in refused.value.detail

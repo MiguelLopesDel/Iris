@@ -143,9 +143,22 @@ async def admin_ai(request: Request):
             "accounts": accounts,
             "workers": _workers(request),
             "processing": _processing_now(request),
+            "search_model": _search_model_state(request),
         }
 
     return await run_in_threadpool(build)
+
+
+def _search_model_state(request: Request) -> dict:
+    """What of the search model is in this server's memory now (core/model_host,
+    set by the server as ``app.state.search_models``)."""
+    models = request.app.state.search_models
+    return {
+        "available": bool(request.app.state.load_model),
+        "mode": models.policy().mode,
+        "loaded": models.status(),
+        "memory_short": models.memory_is_short(),
+    }
 
 
 class MyAiIn(BaseModel):
@@ -428,6 +441,14 @@ async def retry_failed(request: Request):
     if total:
         _wake_processing(request)
     return {"ok": True, "retried": total}
+
+
+@router.post("/api/admin/ai/search-model/unload")
+async def unload_search_model(request: Request):
+    """Give the search model's memory back now; the next search loads what it needs."""
+    _admin(request)
+    dropped = await run_in_threadpool(request.app.state.search_models.unload_all)
+    return {"ok": True, "unloaded": dropped, "search_model": _search_model_state(request)}
 
 
 class FacesIn(BaseModel):

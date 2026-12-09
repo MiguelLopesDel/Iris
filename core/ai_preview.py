@@ -9,23 +9,9 @@ things better -- and what the new text reading looks like.
 from __future__ import annotations
 
 import sqlite3
-import threading
 from dataclasses import dataclass
 
 import numpy as np
-
-_encoders: dict[str, object] = {}
-_lock = threading.Lock()
-
-
-def encoder_for(model_name: str):
-    """The target model's encoder, loaded once (on CPU: a preview, not search)."""
-    from core.embedding_models import load_encoder
-
-    with _lock:
-        if model_name not in _encoders:
-            _encoders[model_name] = load_encoder(model_name, device="cpu")
-        return _encoders[model_name]
 
 
 @dataclass(frozen=True)

@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=15"></script>
-  <script src="/static/locales/en.js?v=15"></script>
+  <script src="/static/locales/pt.js?v=17"></script>
+  <script src="/static/locales/en.js?v=17"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
@@ -820,6 +820,19 @@
             <input type="number" min="1" max="1440" data-setting="ai_server_idle_minutes">
             <small class="instance-source" data-source-for="ai_server_idle_minutes"></small>
           </label>
+          <label><span data-i18n="page.search_model_memory">Modelo de busca na memória deste servidor</span>
+            <select data-setting="search_model">
+              <option value="auto" data-i18n="page.search_model_auto">Sob demanda (recomendado)</option>
+              <option value="always" data-i18n="page.search_model_always">Sempre pronto</option>
+              <option value="off" data-i18n="page.search_model_off">Desligado</option>
+            </select>
+            <small class="instance-source" data-source-for="search_model"></small>
+            <small class="system-hint" data-i18n="page.search_model_hint">Sob demanda carrega só a parte que a busca usa e a libera quando fica parada. Sempre pronto mantém a parte de texto carregada. Desligado nunca carrega: as buscas ficam só por texto e nome. Nos dois primeiros, a memória volta para o servidor quando fica apertada.</small>
+          </label>
+          <label><span data-i18n="page.search_model_idle">Liberar o modelo de busca depois de (minutos sem busca)</span>
+            <input type="number" min="1" max="1440" data-setting="search_model_idle_minutes">
+            <small class="instance-source" data-source-for="search_model_idle_minutes"></small>
+          </label>
           <label id="gpu-settings"><span data-i18n="page.use_this_server_s_nvidia">Usar GPU NVIDIA deste servidor</span>
             <select id="instance-gpu" data-setting="gpu">
               <option value="on" data-i18n="page.on_use_it_when_available">Ligada — usar quando disponível</option>
@@ -836,6 +849,10 @@
             <option value="google/siglip2-base-patch16-224"></option>
           </select>
           <div id="ai-migration" class="ai-migration"></div>
+          <p id="search-model-state" class="system-hint"></p>
+          <div class="ai-model-actions">
+            <button type="button" class="btn btn-subtle" id="search-model-unload" data-i18n="page.search_model_unload">Liberar a memória agora</button>
+          </div>
         </div>
         <button class="btn btn-primary" type="button" data-save-settings data-i18n="common.save">Salvar</button>
         <span class="system-status" data-settings-status></span>
@@ -1115,7 +1132,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=134"></script>
+<script type="module" src="/static/app.js?v=135"></script>
 
 </body>
 </html>

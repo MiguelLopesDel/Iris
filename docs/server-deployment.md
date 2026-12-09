@@ -96,6 +96,22 @@ deve ficar em outro disco.
 Para mudar uma biblioteca que já existe: `docker compose stop iris`, mova as
 duas pastas, ajuste o `.env` e rode `./scripts/server.sh update`.
 
+### Memória do modelo de busca
+
+Com `IRIS_LOAD_MODEL=1`, o modelo de busca não fica mais carregado o tempo todo.
+Uma busca por texto carrega só a metade de texto do modelo (no CLIP ViT-L/14, cerca
+de 0,5 GB das quase 2 GB do modelo inteiro); uma busca por imagem, só a metade de
+imagem. Cada metade é liberada depois de alguns minutos sem uso, quando a memória
+fica apertada ou quando o processo começa a ir para a swap: carregar de novo é mais
+rápido que trazer o modelo de volta da swap a cada busca. Antes de carregar, o
+servidor confere a memória livre; sem espaço, a busca responde com o motivo em vez
+de empurrar a máquina para a swap.
+
+A escolha fica em Configurações › IA e busca (ou `IRIS_SEARCH_MODEL`): sob demanda
+(`auto`, o padrão), sempre pronto (`always`, a metade de texto fica carregada) ou
+desligado (`off`, sem busca pelo conteúdo, sem reiniciar nada). O botão "Liberar a
+memória agora" descarrega o que estiver carregado.
+
 ### Uploads do celular sem inferência de IA
 
 Por padrão, o servidor recebe o original, verifica o hash, registra a mídia no

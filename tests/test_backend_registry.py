@@ -182,43 +182,27 @@ def test_records_for_background_work_never_evict_the_cached_backend(
     assert registry.get(busy.id) is in_use
 
 
-def test_rebuilds_reuse_the_embedding_model_instead_of_reading_it_again(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
+def test_building_a_backend_never_reads_the_model(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """The model lives in core/model_host, shared and loaded by the first search:
+    a rebuild (every sync batch, every AI result) does not read it again."""
     from types import SimpleNamespace
 
     users_db = tmp_path / "users.db"
     user = create_user(users_db, tmp_path, username="ana", password_hash="hash-ana")
-    loads: list[object] = []
-    given: list[object] = []
+    built: list[dict] = []
 
     def fake_backend(**kwargs):
-        # What IrisEngine does: use the encoder it is handed, or load one.
-        given.append(kwargs.get("encoder"))
-        model = kwargs.get("encoder")
-        if model is None:
-            model = object()
-            loads.append(model)
-        return SimpleNamespace(engine=SimpleNamespace(model=model))
+        built.append(kwargs)
+        return SimpleNamespace(engine=SimpleNamespace())
 
     monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
     monkeypatch.setattr("core.backend_registry.compute_device.resolve", lambda _requested: "cpu")
     registry = BackendRegistry(users_db, load_model=True, refresh_delay=0.01)
     first = registry.get(user.id)
-
     registry.refresh(user.id)
     _wait_until(lambda: registry.get(user.id) is not first)
-    registry.invalidate(user.id)
-    registry.get(user.id)
 
-    # Three backends, one model read from disk.
-    assert len(loads) == 1 and given == [None, loads[0], loads[0]]
-
-    # A new device (the GPU setting changed) loads its own.
-    registry.clear()
-    monkeypatch.setattr("core.backend_registry.compute_device.resolve", lambda _requested: "cuda")
-    registry.get(user.id)
-    assert len(loads) == 2
+    assert [(kw["load_model"], kw.get("encoder")) for kw in built] == [(True, None), (True, None)]
 
 
 def test_the_engine_uses_a_given_encoder_without_loading_one(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -227,10 +211,10 @@ def test_the_engine_uses_a_given_encoder_without_loading_one(tmp_path: Path, mon
     db = tmp_path / "iris.db"
     init_db(db).close()
 
-    def no_load(_self):
+    def no_load(*_args, **_kwargs):
         raise AssertionError("the model was read from disk again")
 
-    monkeypatch.setattr(IrisEngine, "_load_model", no_load)
+    monkeypatch.setattr("core.model_host.load_tower", no_load)
     shared = object()
     engine = IrisEngine(db_path=db, media_root=tmp_path, weights_path=tmp_path / "w.json", encoder=shared, device="cpu")
     assert engine.model is shared

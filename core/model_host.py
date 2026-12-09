@@ -1,0 +1,343 @@
+"""The server's search model in memory: loaded by halves, on demand, and let go.
+
+A typed search needs only the text tower of the model and a search by image
+only the image tower (core/embedding_models.load_tower), so each is loaded the
+first time it is needed. Memory is given back:
+
+- after ``idle`` without use (the ``search_model_idle_minutes`` setting);
+- when memory runs short or the process starts going to swap: a tower unused
+  for half a minute is dropped rather than paged out and back in at the next
+  search, which is slower than reading it again and slows everything else;
+- on request (Settings › AI and search), or for good with the ``off`` choice.
+
+Before a load, the free memory is checked against the tower's size (read from
+the checkpoint): with too little, the other tower is dropped if it is idle and,
+failing that, the search is refused with a clear message instead of pushing the
+server into swap.
+"""
+from __future__ import annotations
+
+import contextlib
+import gc
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from core.embedding_models import IMAGE, TEXT, load_tower, splits_into_towers, tower_bytes
+
+logger = logging.getLogger("iris")
+
+TOWERS = (TEXT, IMAGE)
+MODES = ("auto", "always", "off")
+MB = 2**20
+# Memory a load must leave free, for the rest of the server and the page cache.
+RESERVE_BYTES = 512 * MB
+# A load needs a bit more than the weights: the processor, temporary buffers.
+LOAD_FACTOR = 1.3
+# With memory short, a tower unused this long is dropped.
+PRESSURE_IDLE_SECONDS = 30.0
+# The process has this much in swap: memory is short for it.
+SWAP_BYTES = 256 * MB
+# The kernel reports tasks stalled on memory this share of the time (PSI "some", 10 s).
+PRESSURE_STALL_PERCENT = 10.0
+# After dropping a tower for lack of memory, the "always" choice waits this
+# long before loading it again, so it does not load and drop in a loop.
+RELOAD_BACKOFF_SECONDS = 600.0
+CHECK_SECONDS = 15.0
+
+
+class ModelUnavailable(RuntimeError):
+    """The search model cannot be used now: turned off, or not enough memory."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason  # "off" | "memory" | "error"
+
+
+@dataclass(frozen=True)
+class Policy:
+    mode: str = "auto"  # auto: on demand | always: keep the text tower | off: never
+    idle_seconds: float = 600.0
+
+
+_policy_provider: Callable[[], Policy] = Policy
+
+
+def set_policy_provider(provider: Callable[[], Policy]) -> None:
+    """Where the choice comes from (the instance settings, in the server)."""
+    global _policy_provider
+    _policy_provider = provider
+
+
+def policy() -> Policy:
+    try:
+        return _policy_provider()
+    except Exception:  # noqa: BLE001 - a broken settings read must not break search
+        logger.exception("search model policy unreadable; using the default")
+        return Policy()
+
+
+# ── Memory readings ────────────────────────────────────────────────────────
+
+
+def _read(path: str) -> str:
+    try:
+        return Path(path).read_text()
+    except OSError:
+        return ""
+
+
+def _meminfo(key: str) -> int | None:
+    for line in _read("/proc/meminfo").splitlines():
+        if line.startswith(key + ":"):
+            return int(line.split()[1]) * 1024
+    return None
+
+
+def available_bytes() -> int | None:
+    """Memory a load can take without swapping: the machine's, or the container's if lower."""
+    values = []
+    if (machine := _meminfo("MemAvailable")) is not None:
+        values.append(machine)
+    limit, used = _read("/sys/fs/cgroup/memory.max").strip(), _read("/sys/fs/cgroup/memory.current").strip()
+    if limit.isdigit() and used.isdigit():
+        values.append(max(0, int(limit) - int(used)))
+    return min(values) if values else None
+
+
+def process_swap_bytes() -> int:
+    for line in _read("/proc/self/status").splitlines():
+        if line.startswith("VmSwap:"):
+            return int(line.split()[1]) * 1024
+    return 0
+
+
+def memory_stall_percent() -> float:
+    """Share of the last 10 s some task waited for memory (Linux PSI); 0 if unknown."""
+    for path in ("/sys/fs/cgroup/memory.pressure", "/proc/pressure/memory"):
+        for line in _read(path).splitlines():
+            if line.startswith("some "):
+                fields = dict(part.split("=", 1) for part in line.split()[1:] if "=" in part)
+                with contextlib.suppress(KeyError, ValueError):
+                    return float(fields["avg10"])
+    return 0.0
+
+
+def memory_is_short() -> bool:
+    available = available_bytes()
+    return (
+        (available is not None and available < 2 * RESERVE_BYTES)
+        or process_swap_bytes() > SWAP_BYTES
+        or memory_stall_percent() > PRESSURE_STALL_PERCENT
+    )
+
+
+def free_memory() -> None:
+    """Hand the memory of dropped models back to the system."""
+    gc.collect()
+    with contextlib.suppress(Exception):
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    with contextlib.suppress(Exception):
+        import ctypes
+
+        # Without this, glibc keeps the freed pages and the process stays as large.
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+# ── The host ────────────────────────────────────────────────────────────────
+
+
+class _Slot:
+    def __init__(self) -> None:
+        self.encoder: Any = None
+        self.last_used = 0.0
+        self.bytes = 0
+        self.lock = threading.Lock()
+
+
+class ModelHost:
+    """One checkpoint on one device, shared by every library searched with it."""
+
+    def __init__(
+        self,
+        model_name: str,
+        device: str,
+        *,
+        loader: Callable[[str], Any] | None = None,
+        size_of: Callable[[str], int | None] | None = None,
+        split: bool | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.model_name = model_name
+        self.device = device
+        self._loader = loader or (lambda tower: load_tower(model_name, tower, device=device, half=True))
+        self._size_of = size_of or (lambda tower: tower_bytes(model_name, tower))
+        self._split = splits_into_towers(model_name) if split is None else split
+        self._clock = clock
+        self._slots = {tower: _Slot() for tower in TOWERS}
+        self.dropped_for_memory_at = float("-inf")
+
+    def _slot(self, tower: str) -> tuple[str, _Slot]:
+        # A checkpoint that does not split serves both kinds of input whole.
+        tower = tower if self._split else TEXT
+        return tower, self._slots[tower]
+
+    def get(self, tower: str) -> Any:
+        """The tower's encoder, loaded if needed; raises ModelUnavailable."""
+        if policy().mode == "off":
+            raise ModelUnavailable("off", "A busca pelo conteúdo está desligada nas configurações de IA")
+        tower, slot = self._slot(tower)
+        with slot.lock:
+            if slot.encoder is None:
+                self._make_room(tower)
+                try:
+                    slot.encoder = self._loader(tower)
+                except Exception as exc:
+                    logger.exception("Could not load the %s tower of %s", tower, self.model_name)
+                    raise ModelUnavailable("error", "Não foi possível carregar o modelo de busca") from exc
+                slot.bytes = self._size_of(tower if self._split else IMAGE) or 0
+                if not self._split:
+                    slot.bytes += self._size_of(TEXT) or 0
+                logger.info("search model %s: %s tower loaded", self.model_name, tower)
+            slot.last_used = self._clock()
+            return slot.encoder
+
+    def _make_room(self, tower: str) -> None:
+        size = self._size_of(tower) if self._split else None
+        if not size:
+            return
+        needed = int(size * LOAD_FACTOR) + RESERVE_BYTES
+        available = available_bytes()
+        if available is None or available >= needed:
+            return
+        others = [name for name in TOWERS if name != tower]
+        if self.unload(*others, idle_for=PRESSURE_IDLE_SECONDS):
+            available = available_bytes()
+            if available is None or available >= needed:
+                return
+        raise ModelUnavailable(
+            "memory",
+            f"Memória insuficiente para carregar o modelo de busca agora: precisa de cerca de "
+            f"{needed // MB} MB livres e há {available // MB} MB",
+        )
+
+    def unload(self, *towers: str, idle_for: float = 0.0) -> list[str]:
+        """Drop these towers (all by default) if unused for ``idle_for`` seconds.
+
+        A tower being loaded or used right now is skipped, never waited for.
+        """
+        now = self._clock()
+        dropped = []
+        for name in towers or TOWERS:
+            slot = self._slots[name]
+            if not slot.lock.acquire(blocking=False):
+                continue
+            try:
+                if slot.encoder is not None and now - slot.last_used >= idle_for:
+                    slot.encoder = None
+                    slot.bytes = 0
+                    dropped.append(name)
+            finally:
+                slot.lock.release()
+        if dropped:
+            free_memory()
+            logger.info("search model %s: %s unloaded", self.model_name, ", ".join(dropped))
+        return dropped
+
+    def loaded(self) -> dict[str, int]:
+        """The towers in memory and their approximate size in bytes."""
+        return {name: slot.bytes for name, slot in self._slots.items() if slot.encoder is not None}
+
+
+class FixedHost:
+    """An encoder given from outside (tests, a shared fake): always there, never dropped."""
+
+    def __init__(self, encoder: Any):
+        self.encoder = encoder
+
+    def get(self, _tower: str) -> Any:
+        return self.encoder
+
+    def unload(self, *_towers: str, idle_for: float = 0.0) -> list[str]:  # noqa: ARG002
+        return []
+
+    def loaded(self) -> dict[str, int]:
+        return {}
+
+
+# ── Every host of the process, and their upkeep ─────────────────────────────
+
+_hosts: dict[tuple[str, str], ModelHost] = {}
+_hosts_lock = threading.Lock()
+_reaper: threading.Thread | None = None
+
+
+def host_for(model_name: str, device: str) -> ModelHost:
+    """The shared host of this checkpoint and device; a new device drops the others' (the GPU choice changed)."""
+    global _reaper
+    with _hosts_lock:
+        host = _hosts.get((model_name, device))
+        if host is None:
+            for key in [key for key in _hosts if key[1] != device]:
+                _hosts.pop(key).unload()
+            host = _hosts[(model_name, device)] = ModelHost(model_name, device)
+        if _reaper is None:
+            _reaper = threading.Thread(target=_reap_forever, name="iris-model-memory", daemon=True)
+            _reaper.start()
+        return host
+
+
+def hosts() -> list[ModelHost]:
+    with _hosts_lock:
+        return list(_hosts.values())
+
+
+def unload_all() -> list[str]:
+    """Drop every loaded tower now; returns what was dropped, as "model: tower"."""
+    return [f"{host.model_name}: {tower}" for host in hosts() for tower in host.unload()]
+
+
+def status() -> list[dict]:
+    return [
+        {"model": host.model_name, "tower": tower, "bytes": size}
+        for host in hosts()
+        for tower, size in host.loaded().items()
+    ]
+
+
+def reap(now: float | None = None) -> None:
+    """One round of upkeep: drop what the choice, idleness or memory say to drop."""
+    chosen = policy()
+    short = memory_is_short()
+    for host in hosts():
+        clock = host._clock() if now is None else now
+        if chosen.mode == "off":
+            host.unload()
+        elif short:
+            if host.unload(idle_for=PRESSURE_IDLE_SECONDS):
+                host.dropped_for_memory_at = clock
+        elif chosen.mode == "auto":
+            host.unload(idle_for=chosen.idle_seconds)
+        elif (chosen.mode == "always" and TEXT not in host.loaded()
+              and clock - host.dropped_for_memory_at >= RELOAD_BACKOFF_SECONDS):
+            # Kept ready for the first search; a failure is retried next round.
+            # Only a missing tower is loaded: touching a loaded one would make it
+            # look in use and never idle enough to give way when memory runs short.
+            with contextlib.suppress(ModelUnavailable):
+                host.get(TEXT)
+
+
+def _reap_forever() -> None:
+    while True:
+        time.sleep(CHECK_SECONDS)
+        try:
+            reap()
+        except Exception:  # noqa: BLE001 - upkeep must outlive one bad round
+            logger.exception("search model upkeep failed")

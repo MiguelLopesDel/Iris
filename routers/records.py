@@ -510,6 +510,9 @@ def _document_kinds(backend) -> catalog_views.PositionLabels | None:
 
 
 def _prompts(engine) -> documents.PromptMatrix | None:
+    known = _PROMPTS.get(str(getattr(engine, "model_name", "") or ""))
+    if known is not None:
+        return known  # built once per model: never loads the model again
     model = getattr(engine, "model", None)
     if model is None:
         return None

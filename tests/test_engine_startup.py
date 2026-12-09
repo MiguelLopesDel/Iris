@@ -2,14 +2,13 @@
 
 A server answers once its engine is built, so building one does only what a
 request cannot do without: no file lookups for every item, no vectors read
-from SQLite when the sidecars already hold them, and the model read in the
-background while the catalogue loads.
+from SQLite when the sidecars already hold them, and the model left for the
+first search (core/model_host).
 """
 
 from __future__ import annotations
 
 import sqlite3
-import threading
 from pathlib import Path
 
 import numpy as np
@@ -107,34 +106,59 @@ def test_file_paths_are_found_when_asked_for_not_when_the_catalogue_opens(tmp_pa
     assert len(looked_up) == 1  # found once, then remembered
 
 
-def test_the_catalogue_opens_while_the_model_is_still_being_read(tmp_path, monkeypatch):
+@pytest.fixture
+def towers(monkeypatch):
+    """The model host loading fake towers, counted, with no checkpoint on disk."""
+    from core import model_host
+
+    loaded: list[str] = []
+
+    def load(model_name, tower, device="cpu", half=False):
+        loaded.append(tower)
+        return object()
+
+    monkeypatch.setattr(model_host, "load_tower", load)
+    monkeypatch.setattr(model_host, "splits_into_towers", lambda _name: True)
+    monkeypatch.setattr(model_host, "tower_bytes", lambda _name, _tower: None)
+    monkeypatch.setattr(model_host, "_hosts", {})
+    return loaded
+
+
+def test_the_catalogue_opens_without_reading_the_model(tmp_path, towers):
     db = _catalogue(tmp_path, rows=2)
-    release = threading.Event()
-    encoder = object()
-
-    def slow_load(_self):
-        assert release.wait(5)
-        return encoder
-
-    monkeypatch.setattr(IrisEngine, "_load_model", slow_load)
     engine = _engine(tmp_path, db, load_model=True, device="cpu")
     assert len(engine.records) == 2
-    assert not engine._model_ready.is_set()
+    assert towers == []
 
-    release.set()
-    assert engine.model is encoder
+    # A typed search needs only the text tower, a search by image only the image one.
+    assert engine.tower("text") is engine.tower("text")
+    assert towers == ["text"]
+    engine.tower("image")
+    assert towers == ["text", "image"]
 
 
-def test_a_model_that_fails_to_load_leaves_a_server_without_search(tmp_path, monkeypatch):
+def test_libraries_searched_with_one_model_share_it(tmp_path, towers):
+    engines = []
+    for name in ("a", "b"):
+        folder = tmp_path / name
+        folder.mkdir()
+        engines.append(_engine(folder, _catalogue(folder, rows=1), load_model=True, device="cpu"))
+    assert engines[0].model is engines[1].model
+    assert towers == ["text"]
+
+
+def test_a_model_that_fails_to_load_leaves_a_server_without_search(tmp_path, monkeypatch, towers):
+    from core import model_host
+
     db = _catalogue(tmp_path, rows=1)
 
-    def broken(_self):
+    def broken(*_args, **_kwargs):
         raise OSError("no weights")
 
-    monkeypatch.setattr(IrisEngine, "_load_model", broken)
+    monkeypatch.setattr(model_host, "load_tower", broken)
     engine = _engine(tmp_path, db, load_model=True, device="cpu")
     assert engine.model is None
-    with pytest.raises(RuntimeError, match="not loaded"):
+    with pytest.raises(model_host.ModelUnavailable, match="Não foi possível carregar"):
         engine.encode_text("bicycle", translate=False)
 
 
