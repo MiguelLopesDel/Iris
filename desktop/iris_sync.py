@@ -65,7 +65,7 @@ ALREADY_THERE = {"duplicate", "ready", "pending_processing", "processing"}
 
 # This program's version, the same as the Iris it ships with (tests check
 # pyproject.toml), and the API protocol it speaks (core/compat.py).
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 PROTOCOL = 2
 CLIENT_HEADER = "X-Iris-Client"
 SERVER_HEADER = "X-Iris-Server"
