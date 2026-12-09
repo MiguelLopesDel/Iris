@@ -1979,6 +1979,8 @@ class IrisEngine:
         if not text_index.exists(conn):
             with conn:
                 text_index.ensure(conn)
+        # What changed since the last search (an import, an AI result): only those items.
+        text_index.follow(conn, catalog_changes.current, catalog_changes.since)
         positions = self._id_positions()
         keep = self._word_filter(options)
         text_record = getattr(self.records, "text_record", self.records.__getitem__)
