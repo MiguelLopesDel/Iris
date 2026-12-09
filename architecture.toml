@@ -43,6 +43,8 @@ allowed = [
 # importador = [módulos de implementação que ele ainda importa direto].
 [exceptions]
 "core.ai_jobs" = ["core.ai_steps", "core.faces", "core.media_vectors", "core.model_migration", "core.vector_sidecar"]
+# ai_pipeline: the worker's indexer run, moved here so the server runs the very same one (ADR 0003).
+"core.ai_pipeline" = ["core.faces", "core.indexer", "core.indexer_db"]
 "core.ai_policy" = ["core.desktop_agents", "core.instance_settings", "core.users_db"]
 "core.ai_preview" = ["core.embedding_models"]
 "core.auth" = ["core.password_policy"]
@@ -94,9 +96,9 @@ allowed = [
 "core.users_db" = ["core.embedding_models", "core.nocow"]
 "core.web_enrichment" = ["core.browser_session"]
 "core.web_sessions" = ["core.device_tokens", "core.users_db"]
-"desktop.iris_ai_worker" = ["core.faces", "core.indexer", "core.indexer_db", "core.instance_backup", "desktop.iris_sync"]
+"desktop.iris_ai_worker" = ["core.ai_pipeline", "core.instance_backup", "desktop.iris_sync"]
 "routers.admin" = ["core.compute_device", "core.faces", "core.fs_clone", "core.instance_backup", "core.instance_settings", "core.updates"]
-"routers.ai_jobs" = ["core.ai_jobs", "core.ai_policy", "core.faces", "core.instance_settings", "core.model_migration", "core.users_db"]
+"routers.ai_jobs" = ["core.ai_jobs", "core.ai_policy", "core.instance_settings", "core.model_migration", "core.users_db"]
 "routers.ai_settings" = ["core.ai_jobs", "core.ai_steps", "core.faces", "core.instance_settings", "core.model_migration", "core.users_db"]
 "routers.auth" = ["core.auth", "core.desktop_agents", "core.device_tokens", "core.login_throttle", "core.password_policy", "core.users_db", "core.web_sessions"]
 "routers.backup" = ["core.app_config", "core.backup"]

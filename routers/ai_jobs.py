@@ -8,9 +8,18 @@ on workers. A job id carries the library: ``<user_id>.<media_id>``.
 The worker claims a batch, downloads each original, posts a result or a failure
 per item, and flushes now and then so the search indices and the people
 grouping of the libraries it touched are rebuilt once, not once per photo.
+
+A worker that says ``dispatch=1`` (ADR 0003) may also hold its claim open
+(``wait``) and is answered the moment work arrives; it acknowledges each item
+once downloaded, sends heartbeats while its models run, and says goodbye when
+it stops. Every answer to a claim carries ``dispatch``, so a worker knows this
+server understands it; an older one ignores it and works as before. When the
+dispatcher takes items back from a worker that went quiet, its late results are
+still taken while the item is pending, and are "already done" otherwise.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import itertools
 import sqlite3
@@ -114,6 +123,23 @@ def _activity(request: Request, device_id: str, **changes) -> None:
             entry[key] += value
 
 
+def _dispatcher(request: Request):
+    """core/ai_dispatch.Dispatcher, built by the server (absent in a bare app)."""
+    return getattr(request.app.state, "ai_dispatch", None)
+
+
+def _ids(value) -> list[str]:
+    return [str(item) for item in value][:256] if isinstance(value, list) else []
+
+
+def _seconds(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number < 86_400 else None
+
+
 def _options(request: Request) -> dict:
     settings = instance_settings.ai_settings(_users_db(request))
     return {"florence_ocr": settings.florence_ocr, "captions": settings.captions}
@@ -174,7 +200,7 @@ async def status(request: Request, captions: bool = False, steps: str = ""):
 
 @router.post("/claim")
 async def claim(request: Request, limit: int = 8, only: str = "", captions: bool = False, steps: str = "",
-                ahead: bool = False):
+                ahead: bool = False, wait: float = 0.0, dispatch: bool = False):
     """``captions``: the worker writes captions, so items lacking one are offered.
     ``steps=faces``: it can also run face detection alone, on items that have
     everything else (each job says which: ``"steps": ["all"]`` or ``["faces"]``).
@@ -186,10 +212,15 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
     flight, so items already leased to it are skipped. ``claim_ahead`` in the
     answer tells a worker this server understands it; one without it gets the
     worker's earlier one-batch-at-a-time behaviour.
+
+    ``dispatch`` and ``wait`` (ADR 0003): with nothing to hand out, the claim is
+    held open up to ``wait`` seconds (at most the dispatcher's rail) and answered
+    as soon as work arrives; the items handed out then wait for the worker's ack.
     """
     faces = _can(steps, ai_jobs.ai_steps.FACES)
     actor, device_id = _worker(request)
     _activity(request, device_id)
+    dispatcher = _dispatcher(request)
 
     def build():
         libraries, paused = _active_libraries(request, actor, device_id)
@@ -220,9 +251,140 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:
             body["model_name"] = models.pop()
-        return body
+        return body, [user.id for user in libraries]
 
-    return await run_in_threadpool(build)
+    if dispatcher is not None:
+        await run_in_threadpool(dispatcher.sweep)
+    body, serves = await run_in_threadpool(build)
+    if dispatcher is None:
+        return body
+    if dispatch:
+        dispatcher.seen(device_id, dispatch=True, serves=serves, paused=body["paused"])
+        hold = min(max(0.0, float(wait)), dispatcher.long_poll_max)
+        if hold and not body["jobs"] and not body["paused"]:
+            body = await _hold(request, dispatcher, device_id, hold, build)
+        if body["jobs"]:
+            dispatcher.handed(device_id, body["jobs"])
+    body["dispatch"] = {"ack": True, "heartbeat": dispatcher.interval(device_id),
+                        "long_poll": dispatcher.long_poll_max}
+    return body
+
+
+async def _hold(request: Request, dispatcher, device_id: str, hold: float, build) -> dict:
+    """Keep a claim open until work arrives, the worker is paused, or ``hold`` runs out."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + hold
+    body: dict = {"jobs": [], "paused": ""}
+    dispatcher.poll_started(device_id)
+    try:
+        while True:
+            left = end - loop.time()
+            if left <= 0 or await request.is_disconnected():
+                break
+            step = min(left, dispatcher.long_poll_recheck)
+            deadline = dispatcher.next_deadline()
+            if deadline is not None:
+                step = min(step, max(0.05, deadline))
+            await dispatcher.wait_for_work(step)
+            await run_in_threadpool(dispatcher.sweep)
+            body, _serves = await run_in_threadpool(build)
+            if body["jobs"] or body["paused"]:
+                break
+    finally:
+        dispatcher.poll_ended(device_id, handed_work=bool(body["jobs"]))
+    return body
+
+
+def _held_by_library(request: Request, actor, job_ids: list[str]) -> dict:
+    """Job ids grouped by the library they name, dropping any this worker may not touch."""
+    groups: dict = {}
+    for job_id in job_ids:
+        try:
+            user, media_id = _job(request, actor, job_id)
+        except HTTPException:
+            continue
+        groups.setdefault(user.id, (user, []))[1].append((job_id, media_id))
+    return groups
+
+
+@router.post("/ack")
+async def ack(request: Request):
+    """First confirmation: the worker has these items' files (ADR 0003)."""
+    _actor, device_id = _worker(request)
+    _activity(request, device_id)
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Confirmação inválida") from exc
+    dispatcher = _dispatcher(request)
+    if dispatcher is not None and isinstance(body, dict):
+        dispatcher.acked(device_id, _ids(body.get("ids")), rtt=_seconds(body.get("rtt")))
+    return {"ok": True}
+
+
+@router.post("/heartbeat")
+async def heartbeat(request: Request):
+    """The worker is alive; ``processed`` items took ``seconds`` of its models.
+
+    Answers which of ``ids`` are still leased to it (a worker asks before a
+    batch, and skips the rest) and when to send the next heartbeat.
+    """
+    actor, device_id = _worker(request)
+    _activity(request, device_id)
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Sinal inválido") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Sinal inválido")
+    ids = _ids(body.get("ids"))
+    processed = body.get("processed") if isinstance(body.get("processed"), dict) else {}
+    dispatcher = _dispatcher(request)
+    interval = None
+    if dispatcher is not None:
+        _mine, interval = dispatcher.heartbeat(
+            device_id, ids, rtt=_seconds(body.get("rtt")),
+            processed=_ids(processed.get("ids")), seconds=_seconds(processed.get("seconds")))
+
+    def still_mine() -> list[str]:
+        mine: list[str] = []
+        for user, items in _held_by_library(request, actor, ids).values():
+            def check(conn, i=items):
+                held = ai_jobs.leased_to(conn, [m for _j, m in i], device_id)
+                ai_jobs.renew_leases(conn, sorted(held), device_id)
+                return held
+            held = _run(user, check)
+            mine += [job_id for job_id, media_id in items if media_id in held]
+        return mine
+
+    answer = {"mine": await run_in_threadpool(still_mine)}
+    if interval is not None:
+        answer["interval"] = interval
+    return answer
+
+
+@router.post("/bye")
+async def bye(request: Request):
+    """The worker stops: the items it still holds go back to the queue at once."""
+    actor, device_id = _worker(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    ids = _ids(body.get("ids")) if isinstance(body, dict) else []
+
+    def release() -> None:
+        for user, items in _held_by_library(request, actor, ids).values():
+            for _job_id, media_id in items:
+                _run(user, lambda conn, m=media_id: ai_jobs.release_lease(conn, m, device_id))
+
+    await run_in_threadpool(release)
+    dispatcher = _dispatcher(request)
+    if dispatcher is not None:
+        for job_id in ids:
+            dispatcher.finished(job_id, device_id)
+        dispatcher.gone(device_id)
+    return {"ok": True}
 
 
 @router.get("/{job_id}/file")
@@ -238,44 +400,74 @@ async def download(request: Request, job_id: str):
 
 @router.post("/{job_id}/result")
 async def result(request: Request, job_id: str):
+    """Store a result, unless someone already did: then ``already_done`` (not an error)."""
     actor, device_id = _worker(request)
     user, media_id = _job(request, actor, job_id)
     try:
         payload = await request.json()
     except ValueError as exc:
         raise HTTPException(400, "Resultado inválido") from exc
+    dispatcher = _dispatcher(request)
+    taken = dispatcher is not None and dispatcher.taken_from(job_id) == device_id
     if isinstance(payload, dict) and payload.get("steps") == list(ai_jobs.STEPS_FACES):
-        await run_in_threadpool(
+        outcome = await run_in_threadpool(
             _run, user,
-            lambda conn: ai_jobs.store_faces_result(conn, media_id, device_id, payload, producer=_producer(actor)),
+            lambda conn: ai_jobs.finish_first(
+                conn, media_id, device_id,
+                lambda: ai_jobs.store_faces_result(conn, media_id, device_id, payload, producer=_producer(actor)),
+                steps=ai_jobs.STEPS_FACES, taken_from_it=taken),
         )
-        _activity(request, device_id, done=1, touched=user.id)
-        return {"ok": True}
-    model, target = _models(user)
-    await run_in_threadpool(
-        _run, user,
-        lambda conn: ai_jobs.store_result(
-            conn, media_id, device_id, model, payload, migrating=bool(target),
-            current_model=model_migration.library_model(user.db_path, user.model_name),
-            producer=_producer(actor),
-        ),
-    )
+    else:
+        model, target = _models(user)
+        outcome = await run_in_threadpool(
+            _run, user,
+            lambda conn: ai_jobs.finish_first(
+                conn, media_id, device_id,
+                lambda: ai_jobs.store_result(
+                    conn, media_id, device_id, model, payload, migrating=bool(target),
+                    current_model=model_migration.library_model(user.db_path, user.model_name),
+                    producer=_producer(actor),
+                ),
+                target=target, taken_from_it=taken),
+        )
+    if dispatcher is not None:
+        dispatcher.contact(device_id)
+        dispatcher.finished(job_id)
+    if outcome == "redundant":
+        _activity(request, device_id)
+        return {"ok": True, "already_done": True}
     _activity(request, device_id, done=1, touched=user.id)
     return {"ok": True}
 
 
 @router.post("/{job_id}/fail")
 async def fail(request: Request, job_id: str):
+    """Count a failed attempt; an item no longer held is left to whoever holds it."""
     actor, device_id = _worker(request)
     user, media_id = _job(request, actor, job_id)
     try:
         error = str((await request.json()).get("error", ""))
     except (ValueError, AttributeError):
         error = ""
-    await run_in_threadpool(
-        _run, user, lambda conn: ai_jobs.record_failure(conn, media_id, device_id, error)
-    )
+
+    def record() -> bool:
+        def operation(conn) -> bool:
+            if media_id not in ai_jobs.leased_to(conn, [media_id], device_id):
+                return False
+            ai_jobs.record_failure(conn, media_id, device_id, error)
+            return True
+        return _run(user, operation)
+
+    recorded = await run_in_threadpool(record)
+    dispatcher = _dispatcher(request)
+    if dispatcher is not None:
+        dispatcher.contact(device_id)
+        dispatcher.finished(job_id, device_id)
+    if not recorded:
+        return {"ok": True, "not_held": True}
     _activity(request, device_id, failed=1)
+    if dispatcher is not None:
+        dispatcher.notify()  # the item is free for another try
     return {"ok": True}
 
 
@@ -283,24 +475,16 @@ async def fail(request: Request, job_id: str):
 async def flush(request: Request):
     """Group the new faces, rebuild the indices and reload search, per library touched."""
     _actor, device_id = _worker(request)
+    if (dispatcher := _dispatcher(request)) is not None:
+        dispatcher.contact(device_id)
     entry = request.app.state.__dict__.get("ai_worker_activity", {}).get(device_id)
     touched = set(entry["touched"]) if entry else set()
     path = _users_db(request)
     libraries = [user for user in (get_user_by_id(path, uid) for uid in touched) if user is not None]
 
     def rebuild(user) -> bool:
-        from core import faces
-
         _model, target = _models(user)
-
-        def operation(conn):
-            if faces.has_face_tables(conn):
-                faces.cluster_faces(conn)
-            switched = bool(target) and model_migration.complete_if_ready(conn, target)
-            ai_jobs.rebuild_vector_indices(user.db_path)
-            return switched
-
-        return _run(user, operation)
+        return _run(user, lambda conn: ai_jobs.settle_library(conn, user.db_path, target))
 
     switched = False
     registry = getattr(request.app.state, "backend_registry", None)

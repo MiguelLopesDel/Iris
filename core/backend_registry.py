@@ -43,6 +43,7 @@ class BackendRegistry:
         load_model: bool = True,
         on_new_backend: Callable[[Path], None] | None = None,
         refresh_delay: float = 2.0,
+        on_refresh: Callable[[int], None] | None = None,
     ):
         self.users_db_path = users_db_path
         self.cache_size = max(1, cache_size)
@@ -50,6 +51,9 @@ class BackendRegistry:
         # Told the library's database path whenever a backend is built for it,
         # so caches keyed by that path drop what the previous backend saw.
         self._on_new_backend = on_new_backend
+        # Told the account whenever its library changed (an upload was catalogued):
+        # the AI dispatcher hands the new items out at once (ADR 0003).
+        self._on_refresh = on_refresh
         self._backends: OrderedDict[int, SearchBackend] = OrderedDict()
         self._lock = threading.RLock()
         # Waits this long after a refresh before rebuilding, so the uploads of
@@ -181,6 +185,11 @@ class BackendRegistry:
 
     def refresh(self, user_id: int) -> None:
         """Apply this account's changes in the background, serving the current backend meanwhile."""
+        if self._on_refresh is not None:
+            try:
+                self._on_refresh(user_id)
+            except Exception:
+                logger.exception("a library-change listener failed")
         with self._lock:
             if user_id not in self._backends:
                 return  # nothing cached: the next request builds a fresh one

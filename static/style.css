@@ -4865,6 +4865,11 @@ body.drop-upload::after {
   border: 0;
 }
 
+/* Four ways to run AI: two by two rather than three and an orphan. */
+#ai-settings .choice-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
 .choice-cards legend {
   margin-bottom: 8px;
   font-weight: 700;
