@@ -171,6 +171,49 @@ class TextRelevanceTests(unittest.TestCase):
         self.assertAlmostEqual(results[0].score, results[1].score, places=5)
 
 
+class WholeWordMatchTests(unittest.TestCase):
+    """A query word matches words, not the inside of other words.
+
+    Matched anywhere, the translated "man" found "human" in nearly every tag list
+    and screenshots full of text outranked the item the query described.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.engine = build_quality_engine(Path(self.tmp.name), [
+            {"arquivo": "inside.jpg", "image": _vec(1.0, 0.0, 0.0, 0.0),
+             "ocr": "humano no programa", "tags": "human face"},
+            {"arquivo": "word.jpg", "image": _vec(1.0, 0.0, 0.0, 0.0),
+             "ocr": "um homem fumando", "tags": "man"},
+        ])
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _details(self, query: str) -> dict[str, dict]:
+        results = self.engine.search_by_embedding(_vec(1.0, 0.0, 0.0, 0.0), _opts(), text_query=query)
+        return {result.arquivo: result.score_details for result in results}
+
+    def test_a_short_word_does_not_match_inside_another(self) -> None:
+        details = self._details("man pro")
+
+        self.assertEqual(float(details["inside.jpg"]["lexical"]), 0.0)
+        self.assertGreater(float(details["word.jpg"]["lexical"]), 0.0)
+
+    def test_a_longer_word_matches_the_start_of_a_word(self) -> None:
+        details = self._details("fuma")
+
+        self.assertGreater(float(details["word.jpg"]["lexical"]), 0.0)
+
+    def test_the_item_with_the_words_ranks_first(self) -> None:
+        results = self.engine.search_by_embedding(
+            _vec(1.0, 0.0, 0.0, 0.0), _opts(), text_query="man pro"
+        )
+
+        self.assertEqual(results[0].arquivo, "word.jpg")
+        self.assertGreater(results[0].score, results[1].score)
+
+
 class BalanceBlendTests(unittest.TestCase):
     """The balance knob must move ranking between the visual and description channels."""
 
