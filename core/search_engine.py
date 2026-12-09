@@ -58,6 +58,17 @@ logger = logging.getLogger("iris")
 # Fewer items than this on either side and the score statistics used to put
 # descriptions on the image scale say little; see IrisEngine._on_image_scale.
 _CALIBRATION_MIN = 50
+# Iris's scale for text search scores. Each model places a query's similarities
+# around its own level: on one real library CLIP ViT-L/14 put a query's mean
+# image score at 0.08-0.16 with a spread of 0.025-0.036, SigLIP 2 at -0.03-0.07
+# with 0.016-0.035, and a close match 4-8 spreads above the mean under both.
+# The search thresholds (0.30 precise, 0.15 balanced), the text bonus and the
+# lexical weight are numbers on one scale, so a text search's semantic scores
+# are moved to this one: a score's standing among the whole catalogue's for
+# that query (its distance from the mean, in spreads) placed around these.
+# They are where CLIP already sat, so its users see the scores they knew.
+_SEARCH_SCORE_MEAN = 0.12
+_SEARCH_SCORE_SPREAD = 0.03
 # Fewest candidates a first answer takes from each kind of vector. Measured on
 # real vectors (similar search, 10% of the regions): 100 candidates put a
 # median 90% of the final ten on the first screen and at worst none; 600, a
@@ -1461,6 +1472,43 @@ class IrisEngine:
         scale = float(image_all.std()) / desc_std
         return ((desc_scores - float(desc_all.mean())) * scale + float(image_all.mean())).astype(np.float32)
 
+    def _on_search_scale(
+        self, image_scores: np.ndarray, desc_scores: np.ndarray | None, query_embedding: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        """A text query's semantic scores moved onto Iris's search scale, whatever the model.
+
+        Description scores arrive on the image scale (_on_image_scale), so one
+        move serves both. The statistics come from the whole catalogue, as
+        there; below _CALIBRATION_MIN images the scores are left as they are.
+        """
+        moments = self._image_moments(query_embedding)
+        if moments is None:
+            return image_scores, desc_scores
+        mean, spread = moments
+        if spread < 1e-6:
+            return image_scores, desc_scores
+        scale = _SEARCH_SCORE_SPREAD / spread
+
+        def move(scores: np.ndarray) -> np.ndarray:
+            return ((scores - mean) * scale + _SEARCH_SCORE_MEAN).astype(np.float32)
+
+        return move(image_scores), None if desc_scores is None else move(desc_scores)
+
+    def _image_moments(self, query_embedding: np.ndarray) -> tuple[float, float] | None:
+        """Mean and spread of the query's image scores over the catalogue, or None below _CALIBRATION_MIN."""
+        if self.image_matrix is None:
+            return None
+        image_present = self._image_present()
+        if int(image_present.sum()) < _CALIBRATION_MIN:
+            return None
+        if isinstance(self.image_matrix, AlignedVectors) and self.image_matrix.summary is not None:
+            query = np.asarray(query_embedding, dtype=np.float32).reshape(-1)
+            moments = self.image_matrix.score_moments(query / max(float(np.linalg.norm(query)), 1e-12))
+            if moments is not None:
+                return moments
+        scores = self._full_scores("image", query_embedding)[image_present]
+        return float(scores.mean()), float(scores.std())
+
     def _score_moments(self, query_embedding: np.ndarray):
         """Mean and spread of the query's image and description scores, from the summaries' sums."""
         image, desc = self.image_matrix, self.desc_matrix
@@ -2231,6 +2279,8 @@ class IrisEngine:
 
         if desc_scores is not None:
             desc_scores = self._on_image_scale(np.asarray(desc_scores, dtype=np.float32), query_embedding)
+        if text_query and self.image_matrix is not None:
+            image_scores, desc_scores = self._on_search_scale(image_scores, desc_scores, query_embedding)
 
         # One statement per batch instead of one per candidate: the loop below
         # reads text from every candidate it does not reject, and negative terms
