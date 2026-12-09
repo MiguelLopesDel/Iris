@@ -409,6 +409,66 @@ class DescriptionScaleTests(unittest.TestCase):
         self.assertTrue(np.array_equal(moved, raw))
 
 
+class ModelIndependentScoreTests(unittest.TestCase):
+    """A text search scores the same whatever level the model puts similarities at.
+
+    The thresholds were set on CLIP's scale; SigLIP 2 puts a close match where
+    CLIP puts an unrelated item, and the balanced 0.15 cut kept almost nothing.
+    Two models that rank alike must give the same scores and results.
+    """
+
+    def _rows(self, offset: float):
+        """Images of one catalogue as two models see them.
+
+        ``offset`` mixes a direction shared by every image (and the query) into
+        each vector: cosines become offset² + (1 - offset²) · the plain cosine,
+        the same ranking on another level and spread.
+        """
+        rng = np.random.default_rng(11)
+        spread = np.array([0.1, 1.0, 1.0])  # most items far from the query, as in a library
+        keep = np.sqrt(1.0 - offset * offset)
+        rows = []
+        for i in range(80):
+            plain = rng.normal(0, 1, 3) * spread
+            if i < 3:
+                plain = np.array([1.0, 0.1 * i, 0.0])  # close to the query
+            plain /= np.linalg.norm(plain)
+            image = np.concatenate([[offset], keep * plain])
+            rows.append((f"item-{i}.jpg", "", image, np.zeros(4)))
+        query = np.concatenate([[offset], keep * np.array([1.0, 0.0, 0.0])])
+        return rows, np.asarray([query], dtype=np.float32)
+
+    _engine = DescriptionScaleTests._engine
+
+    def _scores(self, offset: float, threshold: float = -2.0):
+        from core.search_engine import SearchOptions
+
+        rows, query = self._rows(offset)
+        engine = self._engine(rows)
+        options = SearchOptions(top_k=80, threshold=threshold, lexical_weight=0.0)
+        results = engine.search_by_embedding(query, options, text_query="sea")
+        return {result.arquivo: result.score for result in results}
+
+    def test_two_models_on_different_scales_score_alike(self) -> None:
+        low, high = self._scores(0.0), self._scores(0.6)
+
+        self.assertEqual(set(low), set(high))
+        for name, score in low.items():
+            self.assertAlmostEqual(score, high[name], places=3)
+
+    def test_the_threshold_keeps_the_same_results_under_both(self) -> None:
+        low, high = self._scores(0.0, threshold=0.15), self._scores(0.6, threshold=0.15)
+
+        self.assertTrue(3 <= len(low) < 80)  # the cut keeps the matches and drops the rest
+        self.assertEqual(set(low), set(high))
+
+    def test_a_close_match_scores_well_above_the_average(self) -> None:
+        scores = self._scores(0.6)
+
+        self.assertGreater(scores["item-0.jpg"], 0.2)
+        self.assertLess(float(np.median(list(scores.values()))), 0.15)
+
+
 class WeightedSignalMeanTests(unittest.TestCase):
     """Ranking averages the signals an item has, never a stand-in for one it lacks.
 
