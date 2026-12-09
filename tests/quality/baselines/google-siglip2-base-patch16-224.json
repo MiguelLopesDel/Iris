@@ -1,0 +1,124 @@
+{
+  "model": "google/siglip2-base-patch16-224",
+  "generator_version": 1,
+  "seed": 7,
+  "catalog": "498192ab2f96a35b",
+  "metrics": {
+    "caption.names_the_subject": {
+      "value": 1.0,
+      "n": 14
+    },
+    "duplicates.pair_precision": {
+      "value": 1.0,
+      "n": 38
+    },
+    "duplicates.pair_recall": {
+      "value": 0.6333,
+      "n": 60
+    },
+    "ocr.pictures_read_whole": {
+      "value": 1.0,
+      "n": 16
+    },
+    "ocr.word_recall": {
+      "value": 1.0,
+      "n": 16
+    },
+    "search.description.mrr": {
+      "value": 0.6042,
+      "n": 12
+    },
+    "search.description.recall@1": {
+      "value": 0.5833,
+      "n": 12
+    },
+    "search.description.recall@10": {
+      "value": 0.6667,
+      "n": 12
+    },
+    "search.description.recall@5": {
+      "value": 0.6667,
+      "n": 12
+    },
+    "search.hybrid.mrr": {
+      "value": 0.8118,
+      "n": 31
+    },
+    "search.hybrid.recall@1": {
+      "value": 0.6774,
+      "n": 31
+    },
+    "search.hybrid.recall@10": {
+      "value": 1.0,
+      "n": 31
+    },
+    "search.hybrid.recall@5": {
+      "value": 1.0,
+      "n": 31
+    },
+    "search.quick.mrr": {
+      "value": 0.9375,
+      "n": 12
+    },
+    "search.quick.recall@1": {
+      "value": 0.9167,
+      "n": 12
+    },
+    "search.quick.recall@10": {
+      "value": 1.0,
+      "n": 12
+    },
+    "search.quick.recall@5": {
+      "value": 1.0,
+      "n": 12
+    },
+    "search.quick_translated.mrr": {
+      "value": 0.7576,
+      "n": 11
+    },
+    "search.quick_translated.recall@1": {
+      "value": 0.6364,
+      "n": 11
+    },
+    "search.quick_translated.recall@10": {
+      "value": 0.9091,
+      "n": 11
+    },
+    "search.quick_translated.recall@5": {
+      "value": 0.9091,
+      "n": 11
+    },
+    "search.visual.mrr": {
+      "value": 0.8788,
+      "n": 11
+    },
+    "search.visual.recall@1": {
+      "value": 0.8182,
+      "n": 11
+    },
+    "search.visual.recall@10": {
+      "value": 1.0,
+      "n": 11
+    },
+    "search.visual.recall@5": {
+      "value": 1.0,
+      "n": 11
+    },
+    "search.written.mrr": {
+      "value": 0.9375,
+      "n": 12
+    },
+    "search.written.recall@1": {
+      "value": 0.9167,
+      "n": 12
+    },
+    "search.written.recall@10": {
+      "value": 1.0,
+      "n": 12
+    },
+    "search.written.recall@5": {
+      "value": 1.0,
+      "n": 12
+    }
+  }
+}
