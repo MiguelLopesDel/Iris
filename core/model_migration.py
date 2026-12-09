@@ -4,7 +4,10 @@ Vectors from two models are not comparable, so a library cannot be searched
 while half of it has been re-encoded. With ``IRIS_MODEL_NEXT`` set, the new
 vectors are computed (by an AI worker, see core/ai_jobs.py) into
 ``embedding_next`` beside the catalogue, while search keeps answering from the
-current ones. When every item of a library has its new vectors, they replace
+current ones. An item that already has its AI needs only the new vectors: a
+worker that can compute them alone gets a vectors job with the item's text
+(core/ai_jobs.claim), not the whole pipeline. When every item of a library
+has its new vectors, they replace
 the old ones in one transaction and the library records the switch, from which
 point it is searched with the new model. Libraries switch one by one; once all
 have, ``IRIS_MODEL`` can be set to the new model and ``IRIS_MODEL_NEXT``

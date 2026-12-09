@@ -437,3 +437,64 @@ def test_serve_configures_keep_alive_above_polling_intervals():
 
     assert serve.TIMEOUT_KEEP_ALIVE >= 60
     assert 0 < serve.TIMEOUT_GRACEFUL_SHUTDOWN < 10
+
+
+class _MigratingServer:
+    """Hands out one batch of a model change: whole-pipeline and vectors jobs."""
+
+    def __init__(self, steps: dict[str, list[str]]):
+        self.steps = steps
+        self.claims: list[str] = []
+        self.results: dict[str, dict] = {}
+
+    def request(self, method, path, json_body=None):
+        if path.startswith("/api/ai-jobs/claim"):
+            self.claims.append(path)
+            jobs = [{"id": i, "filename": f"{i}.jpg", "sha256": "", "model_name": "next", "steps": steps,
+                     **({"text": {"visual": f"caption {i}", "ocr": "", "tags": ""}} if steps == ["vectors"] else {})}
+                    for i, steps in self.steps.items()]
+            self.steps = {}
+            return 200, {"jobs": jobs, "pending": 0, "options": {}}
+        if path.endswith("/result"):
+            self.results[path.split("/")[3]] = json_body
+        return 200, {"ok": True}
+
+    def download(self, _path, target):
+        target.write_bytes(b"x")
+
+
+def test_vectors_jobs_run_the_encoder_alone_and_say_so():
+    server = _MigratingServer({"1.1": ["all"], "1.2": ["vectors"], "1.3": ["vectors"]})
+    calls: list[tuple] = []
+
+    def process(files, model, _workdir):
+        calls.append(("all", model, [f.stem for f in files]))
+        return {f.name: {"model_name": model} for f in files}
+
+    def vectors(files, model, texts, *, alone=False):
+        calls.append(("vectors", model, {f.stem: texts[f.name]["visual"] for f in files}, alone))
+        return {f.name: {"steps": ["vectors"], "model_name": model} for f in files}
+
+    totals = iris_ai_worker.work_once(server, process=process, process_vectors_only=vectors, log=lambda _m: None)
+
+    assert totals == {"done": 3, "failed": 0}
+    assert "steps=faces,vectors" in server.claims[0]
+    # The whole pipeline runs first (its encoder can be lent); with it in the batch,
+    # its models are kept.
+    assert calls == [("all", "next", ["1.1"]),
+                     ("vectors", "next", {"1.2": "caption 1.2", "1.3": "caption 1.3"}, False)]
+    assert server.results["1.2"]["steps"] == ["vectors"] and "captioned" not in server.results["1.2"]
+    assert "captioned" in server.results["1.1"]
+
+
+def test_a_batch_of_vectors_only_frees_the_other_models():
+    server = _MigratingServer({"1.1": ["vectors"]})
+    seen: list[bool] = []
+
+    def vectors(files, model, texts, *, alone=False):
+        seen.append(alone)
+        return {f.name: {"steps": ["vectors"], "model_name": model} for f in files}
+
+    iris_ai_worker.work_once(server, process=lambda *_a: {}, process_vectors_only=vectors, log=lambda _m: None)
+
+    assert seen == [True]

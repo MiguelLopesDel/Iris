@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import json
 import math
 import sqlite3
 import threading
@@ -58,9 +59,13 @@ class AiJobError(Exception):
         self.detail = detail
 
 
-#: A job's work: the whole pipeline, or face detection alone on an item that has the rest.
+#: A job's work: the whole pipeline, face detection alone on an item that has the rest,
+#: or, while the library moves to another model, only that model's vectors for an item
+#: that already has its AI (its text is sent along for the description vector).
 STEPS_ALL = ("all",)
 STEPS_FACES = (ai_steps.FACES,)
+VECTORS = "vectors"
+STEPS_VECTORS = (VECTORS,)
 
 
 @dataclass(frozen=True)
@@ -72,6 +77,8 @@ class Job:
     steps: tuple[str, ...] = STEPS_ALL
     #: Whether the library's owner lets faces be looked for: a worker skips detection when not.
     faces: bool = True
+    #: For a vectors job, the text its description vector is computed from (embedding_text).
+    text: dict[str, str] | None = None
 
 
 def ensure_table(conn: sqlite3.Connection) -> None:
@@ -443,6 +450,7 @@ def pending_count(
 def claim(
     conn: sqlite3.Connection, device_id: str, limit: int, now: float | None = None, target: str = "",
     only: str = "", captions: bool = False, faces: bool = False, ahead: bool = False,
+    vectors: bool = False,
 ) -> list[Job]:
     """Lease up to ``limit`` pending items to this device.
 
@@ -453,6 +461,12 @@ def claim(
     whose faces were never looked for come last, an item asked about before
     one never run, before a whole library asked again.
 
+    With ``vectors`` (a worker that can compute the vectors alone), an item
+    that already has its AI is offered, while the library moves to ``target``,
+    as a vectors job carrying its text: only the new model's vectors are
+    missing, and running OCR and captions again for them took about fifteen
+    times as long. Without it, every item is a whole-pipeline job, as before.
+
     An item leased to another device is skipped until its lease runs out; one
     already leased to this device is offered again (a worker that restarted),
     except with ``ahead``: a worker claiming its next batch while earlier ones
@@ -461,7 +475,7 @@ def claim(
     now = time.time() if now is None else now
     limit = max(1, min(MAX_CLAIM, int(limit)))
     ensure_table(conn)
-    quiet_key = ("claim", target, only, bool(captions), bool(faces), device_id, bool(ahead))
+    quiet_key = ("claim", target, only, bool(captions), bool(faces), device_id, bool(ahead), bool(vectors))
     state = _queue_state(conn)
     if _remembered(quiet_key, state, now)[0]:
         return []
@@ -473,7 +487,10 @@ def claim(
     else:
         free += " OR j.device_id = ?)"
         free_params += (device_id,)
-    columns = "m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0), COALESCE(m.content_hash, '')"
+    columns = (
+        "m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0), COALESCE(m.content_hash, ''),"
+        f" NOT {_NO_AI}"
+    )
     if not target:
         _build_order(conn)
     with conn:
@@ -503,7 +520,13 @@ def claim(
                 (*params, *free_params, limit),
             ).fetchall()
         allowed = _faces_allowed(conn)
-        jobs = [Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), faces=allowed) for r in rows]
+        only_vectors = bool(target) and vectors
+        texts = _embedding_texts(conn, [int(r[0]) for r in rows if r[4]]) if only_vectors else {}
+        jobs = [
+            Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), STEPS_VECTORS, allowed, texts[int(r[0])])
+            if int(r[0]) in texts else Job(int(r[0]), str(r[1]), int(r[2]), str(r[3]), faces=allowed)
+            for r in rows
+        ]
         if faces and allowed and not target and only == "" and len(jobs) < limit:
             taken = {job.media_id for job in jobs}
             if followed:
@@ -538,6 +561,46 @@ def claim(
     if not jobs:
         _remember(quiet_key, state, _next_lease_end(conn, now), None)
     return jobs
+
+
+def embedding_text(texto_extraido: str | None, descricao_ia: str | None, tags: str | None,
+                   visual_json: str | None) -> dict[str, str]:
+    """The text an item's description vector is computed from, as the pipeline wrote it.
+
+    The indexer (core/indexer.build_embedding_text) composes it from the
+    caption, the text read from the file and the caption model's own tags;
+    the profile in ``visual_json`` keeps the caption and those tags as they
+    were (the ``tags`` column also has the taxonomy's). An item without a
+    profile falls back to the caption in its description and its tags.
+    """
+    try:
+        profile = json.loads(visual_json or "{}")
+    except ValueError:
+        profile = {}
+    if not isinstance(profile, dict):
+        profile = {}
+    visual = profile.get("caption")
+    if not isinstance(visual, str):
+        description = descricao_ia or ""
+        visual = description.partition("Visual:")[2] if "Visual:" in description else ""
+    raw_tags = profile.get("tags")
+    if not isinstance(raw_tags, str):
+        raw_tags = tags or ""
+    return {"visual": visual.strip()[:_MAX_TEXT], "ocr": (texto_extraido or "")[:_MAX_TEXT],
+            "tags": raw_tags.strip()[:_MAX_TEXT]}
+
+
+def _embedding_texts(conn: sqlite3.Connection, media_ids: list[int]) -> dict[int, dict[str, str]]:
+    if not media_ids:
+        return {}
+    marks = ",".join("?" * len(media_ids))
+    return {
+        int(row[0]): embedding_text(row[1], row[2], row[3], row[4])
+        for row in conn.execute(
+            f"SELECT id, texto_extraido, descricao_ia, tags, visual_json FROM memes WHERE id IN ({marks})",  # noqa: S608
+            media_ids,
+        )
+    }
 
 
 def require_lease(conn: sqlite3.Connection, media_id: int, device_id: str, now: float | None = None) -> None:
@@ -614,11 +677,15 @@ def is_settled(conn: sqlite3.Connection, media_id: int, target: str = "",
     """Whether someone already did this item's work: a result arriving now is redundant.
 
     A faces job is settled once faces were looked for; any other once the item
-    has AI (or, while the library moves, the new model's vectors). A deleted
-    item is settled too: there is nothing left to write to.
+    has AI (or, while the library moves, the new model's vectors). A vectors
+    job is settled once the new model's vectors are there, or when the library
+    is no longer moving. A deleted item is settled too: there is nothing left
+    to write to.
     """
     ensure_table(conn)
     if conn.execute("SELECT 1 FROM memes WHERE id = ?", (media_id,)).fetchone() is None:
+        return True
+    if tuple(steps) == STEPS_VECTORS and not target:
         return True
     if tuple(steps) == STEPS_FACES:
         pending = ai_steps.faces_pending_sql()
@@ -715,6 +782,21 @@ def _reencoded_face_thumbnail(raw: bytes) -> bytes:
 
 
 def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tuple]]:
+    columns = _validated_vectors(payload, model_name)
+    for name in TEXT_COLUMNS:
+        if name in payload:
+            columns[name] = str(payload[name] or "")[:_MAX_TEXT]
+    for name in INT_COLUMNS:
+        value = payload.get(name)
+        # Zero means "not measured" (the indexer leaves dimensions unset):
+        # it must not erase what the catalogue already knows.
+        if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 1_000_000:
+            columns[name] = value
+
+    return columns, _validated_faces(payload)
+
+
+def _validated_vectors(payload: Any, model_name: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise AiJobError(400, "Resultado inválido")
     if payload.get("model_name") != model_name:
@@ -729,17 +811,7 @@ def _validated(payload: Any, model_name: str) -> tuple[dict[str, Any], list[tupl
     }
     if payload.get("desc_embedding"):
         columns["desc_embedding"] = _vector(payload["desc_embedding"], dim, "desc_embedding")
-    for name in TEXT_COLUMNS:
-        if name in payload:
-            columns[name] = str(payload[name] or "")[:_MAX_TEXT]
-    for name in INT_COLUMNS:
-        value = payload.get(name)
-        # Zero means "not measured" (the indexer leaves dimensions unset):
-        # it must not erase what the catalogue already knows.
-        if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 1_000_000:
-            columns[name] = value
-
-    return columns, _validated_faces(payload)
+    return columns
 
 
 def _validated_faces(payload: dict) -> list[tuple]:
@@ -880,6 +952,41 @@ def store_result(
             )
         else:
             conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+
+
+def store_vectors_result(
+    conn: sqlite3.Connection, media_id: int, device_id: str, model_name: str, payload: Any,
+    migrating: bool = False,
+) -> None:
+    """Write a vectors-only result (a ``vectors`` job) and release the lease.
+
+    The new model's vectors go to ``embedding_next``; the item's text, caption,
+    taxonomy, faces and the record of who produced its AI stay as they are.
+    A library no longer moving needs nothing from it. An item without AI needs
+    the whole pipeline, so vectors alone are refused for it.
+    """
+    require_lease(conn, media_id, device_id)
+    columns = _validated_vectors(payload, model_name)
+    current = conn.execute(
+        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM memes m"
+        " LEFT JOIN media_vectors v ON v.media_id = m.id WHERE m.id = ?",
+        (media_id,),
+    ).fetchone()
+    if current is None:
+        raise AiJobError(404, "Item não existe mais")
+    if payload.get("sha256") and current[0] and payload["sha256"] != current[0]:
+        raise AiJobError(409, "O arquivo processado não é o desta biblioteca")
+    if not current[1]:
+        raise AiJobError(409, "Este item não tem IA: precisa do processamento completo")
+    with conn:
+        if migrating:
+            conn.execute(
+                """INSERT OR REPLACE INTO embedding_next
+                   (meme_id, model_name, embedding_dim, embedding, desc_embedding) VALUES (?, ?, ?, ?, ?)""",
+                (media_id, model_name, columns["embedding_dim"], columns["embedding"],
+                 columns.get("desc_embedding")),
+            )
+        conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
 
 
 def _faces_allowed(conn: sqlite3.Connection) -> bool:

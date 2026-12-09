@@ -154,10 +154,10 @@ def _pending(libraries, only: str = "", captions: bool = False, faces: bool = Fa
 
 
 def _can(steps: str, step: str) -> bool:
-    """Whether the worker said it can run ``step`` on its own (``steps=faces``).
+    """Whether the worker said it can run ``step`` on its own (``steps=faces,vectors``).
 
     An older worker does not say, and is offered only whole-pipeline jobs: it
-    would post a full result for a faces job.
+    would post a full result for a faces or vectors job.
     """
     return step in {part.strip() for part in steps.split(",")}
 
@@ -204,6 +204,9 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
     """``captions``: the worker writes captions, so items lacking one are offered.
     ``steps=faces``: it can also run face detection alone, on items that have
     everything else (each job says which: ``"steps": ["all"]`` or ``["faces"]``).
+    ``steps=vectors``: while the library moves to another model, it can compute
+    only that model's vectors for an item that has its AI: a ``["vectors"]``
+    job, with the item's ``text`` for the description vector.
 
     An older worker does not ask, and is offered what it always was: handing it
     those items would come back without a caption and mark them as done.
@@ -218,6 +221,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
     as soon as work arrives; the items handed out then wait for the worker's ack.
     """
     faces = _can(steps, ai_jobs.ai_steps.FACES)
+    vectors = _can(steps, ai_jobs.VECTORS)
     actor, device_id = _worker(request)
     _activity(request, device_id)
     dispatcher = _dispatcher(request)
@@ -239,11 +243,12 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                 if not actor.is_admin and _run(user, ai_jobs.member_limit_reached):
                     continue
                 claimed = _run(user, lambda conn, t=target, n=room: ai_jobs.claim(
-                    conn, device_id, n, target=t, only=only, captions=captioning, faces=faces, ahead=ahead))
+                    conn, device_id, n, target=t, only=only, captions=captioning, faces=faces, ahead=ahead,
+                    vectors=vectors))
                 jobs += [
                     {"id": f"{user.id}.{job.media_id}", "filename": job.filename, "size": job.size,
                      "sha256": job.sha256, "model_name": model, "steps": list(job.steps),
-                     "faces": job.faces}
+                     "faces": job.faces, **({"text": job.text} if job.text is not None else {})}
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
@@ -416,6 +421,16 @@ async def result(request: Request, job_id: str):
                 conn, media_id, device_id,
                 lambda: ai_jobs.store_faces_result(conn, media_id, device_id, payload, producer=_producer(actor)),
                 steps=ai_jobs.STEPS_FACES, taken_from_it=taken),
+        )
+    elif isinstance(payload, dict) and payload.get("steps") == list(ai_jobs.STEPS_VECTORS):
+        model, target = _models(user)
+        outcome = await run_in_threadpool(
+            _run, user,
+            lambda conn: ai_jobs.finish_first(
+                conn, media_id, device_id,
+                lambda: ai_jobs.store_vectors_result(conn, media_id, device_id, model, payload,
+                                                     migrating=bool(target)),
+                target=target, steps=ai_jobs.STEPS_VECTORS, taken_from_it=taken),
         )
     else:
         model, target = _models(user)

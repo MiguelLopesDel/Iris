@@ -87,6 +87,10 @@ class Pipeline:
     def unload(self) -> None:
         """Free the models' memory (the server's fallback, once idle)."""
         self._models.clear()
+        self._free()
+
+    @staticmethod
+    def _free() -> None:
         gc.collect()
         with contextlib.suppress(Exception):
             import torch
@@ -156,6 +160,46 @@ class Pipeline:
                 self._models[key] = load_models(config)
             process_images(config, explicit_files=files, dedup_enabled=False, models=self._models[key])
         return read_results(db_path)
+
+    def process_vectors(self, files: list[Path], model_name: str, texts: dict[str, dict], *,
+                        alone: bool = False) -> dict[str, dict]:
+        """Only the search vectors of items that have their AI (a ``vectors`` job).
+
+        ``texts`` holds each file's text by name, as the server sent it; the
+        vectors come out as the whole pipeline computes them
+        (core/indexer.search_vectors). Only the model's encoder is needed: the
+        whole pipeline's is used when loaded for the same model. ``alone`` (no
+        other job in the batch) frees the OCR and caption models first, so a
+        small GPU holds the encoder alone.
+        """
+        from core.indexer import load_encoder, resolve_device, search_vectors
+
+        device = resolve_device("auto")
+        full_key = next((key for key in self._models if key[:2] == (model_name, device)), None)
+        if alone and any(key[0] != "encoder" for key in self._models):
+            for key in [key for key in self._models if key[0] != "encoder"]:
+                del self._models[key]
+            self._free()
+            full_key = None
+        with quiet(self.verbose):
+            if full_key is not None:
+                encoder = self._models[full_key].clip_model
+            else:
+                key = ("encoder", model_name, device)
+                if key not in self._models:
+                    for other in [k for k in self._models if k[0] == "encoder"]:
+                        del self._models[other]
+                    self._models[key] = load_encoder(model_name, device=device, half=True)
+                encoder = self._models[key]
+            vectors = search_vectors(files, [texts.get(path.name) or {} for path in files],
+                                     encoder, model_name)
+        return {
+            path.name: {
+                "steps": ["vectors"], "model_name": model_name, "embedding_dim": int(image.shape[0]),
+                "embedding": b64(image.tobytes()), "desc_embedding": b64(description.tobytes()),
+            }
+            for path, (image, description) in vectors.items()
+        }
 
     def process_faces(self, files: list[Path], workdir: Path) -> dict[str, dict]:
         """Face detection alone, for items that have everything else (a ``faces`` job).

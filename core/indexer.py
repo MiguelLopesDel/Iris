@@ -1068,12 +1068,7 @@ def process_images(
                             storage_path = indexed_path.relative_to(library_root).as_posix()
                         image, audio_text = load_media_preview(indexed_path, models, config)
                         extracted_text = extract_text(indexed_path, image, audio_text, models)
-                        # A multilingual model reads the text as it is; only
-                        # CLIP needs it in English (and that goes to Google).
-                        ocr_en = (
-                            extracted_text if is_siglip(config.model_name)
-                            else translate_text(extracted_text)
-                        )
+                        ocr_en = ocr_for_search(extracted_text, config.model_name)
                         visual, tags = describe_image(image, models, config)
                         visual_profile = build_visual_profile(
                             image=image,
@@ -1096,13 +1091,8 @@ def process_images(
                                     indexed_path, models.clap_model,
                                     models.clap_processor, config.device,
                                 )
-                        _is_video_file = _file_suffix in (_VIDEO_EXTS | frozenset({".ogg"}))
-                        if _is_video_file:
-                            _precomp = _compute_video_multi_frame_embedding(
-                                indexed_path, models.clip_model
-                            )
-                        else:
-                            _precomp = None
+                        _is_video_file = _file_suffix in _MULTI_FRAME_EXTS
+                        _precomp = video_search_vector(indexed_path, models.clip_model)
 
                         # Perceptual hash — images only (not video/audio).
                         # Reuse the one already computed by the dedup gate when available.
@@ -1529,6 +1519,8 @@ def has_audio_stream(path: Path) -> bool:
 
 _AUDIO_ONLY_EXTS = frozenset({".mp3"})
 _VIDEO_EXTS = frozenset({".mp4", ".webm", ".mkv", ".mov"})
+# Searched by the mean of several frames (an .ogg without a real frame falls back).
+_MULTI_FRAME_EXTS = _VIDEO_EXTS | frozenset({".ogg"})
 # Extensions eligible for force-reimport (video + audio — images are excluded by design)
 _FORCE_REIMPORT_EXTS = frozenset({
     ".mp4", ".webm", ".mkv", ".mov", ".avi", ".flv", ".ogg", ".og",
@@ -1646,6 +1638,76 @@ def _compute_video_multi_frame_embedding(
     if norm > 0:
         avg /= norm
     return avg
+
+
+def video_search_vector(path: Path, encoder: EmbeddingEncoder) -> np.ndarray | None:
+    """A video's image vector, the mean of its frames.
+
+    None for any other file, and for a video without a meaningful frame: those
+    are searched by their preview image (load_media_preview).
+    """
+    if path.suffix.lower() not in _MULTI_FRAME_EXTS:
+        return None
+    return _compute_video_multi_frame_embedding(path, encoder)
+
+
+class _Untranscribed:
+    """Stands in for the loaded models where only pictures and frames are read."""
+
+    whisper_model = None
+
+
+def search_vectors(
+    paths: list[Path], texts: list[dict[str, str]], encoder: EmbeddingEncoder, model_name: str,
+) -> dict[Path, tuple[np.ndarray, np.ndarray]]:
+    """Both search vectors of files whose text is already known, as process_images computes them.
+
+    For an item that has its AI and only needs the vectors of another model (a
+    model change, core/model_migration.py). The image vector is computed from
+    the same preview (a GIF's first frame, an SVG rasterised, the audio
+    placeholder) or a video's frames, and the description vector from
+    ``texts``: each the ``visual`` caption, the ``ocr`` text and the ``tags``
+    the pipeline wrote (core/ai_jobs.embedding_text). No OCR, caption,
+    transcription or face model runs. A file that cannot be read is left out.
+    """
+    read: list[tuple[Path, Image.Image | None, np.ndarray | None, dict[str, str]]] = []
+    with torch.inference_mode():
+        for path, text in zip(paths, texts, strict=True):
+            try:
+                image, _audio = load_media_preview(path, _Untranscribed(), None)  # type: ignore[arg-type]
+                precomputed = video_search_vector(path, encoder)
+            except Exception as exc:  # noqa: BLE001 -- reported per item, like process_images
+                print(f"\nErro ao processar {path.name}: {exc}")
+                continue
+            read.append((path, None if precomputed is not None else image, precomputed, text))
+        if not read:
+            return {}
+        pictures = [(index, image) for index, (_p, image, _v, _t) in enumerate(read) if image is not None]
+        encoded: dict[int, np.ndarray] = {}
+        if pictures:
+            indices, images = zip(*pictures, strict=True)
+            out = encoder.encode(list(images), batch_size=len(images), show_progress_bar=False)
+            encoded = dict(zip(indices, out, strict=True))
+        descriptions = encoder.encode(
+            [
+                build_embedding_text(
+                    visual=str(text.get("visual") or ""),
+                    ocr=ocr_for_search(str(text.get("ocr") or ""), model_name),
+                    tags=str(text.get("tags") or ""),
+                    model=encoder,
+                )
+                for _p, _i, _v, text in read
+            ],
+            batch_size=len(read),
+            show_progress_bar=False,
+        )
+    return {
+        path: (
+            np.asarray(precomputed if precomputed is not None else encoded[index], dtype=np.float32),
+            np.asarray(descriptions[index], dtype=np.float32),
+        )
+        for index, (path, _image, precomputed, _text) in enumerate(read)
+    }
 
 
 def _is_meaningful_frame(frame_bgr: object) -> bool:
@@ -1827,6 +1889,15 @@ def merge_ocr(easyocr_text: str, florence_text: str) -> str:
     known = set(normalize_text(easyocr_text).split())
     new = [w for w in normalize_text(florence_text).split() if w not in known and len(w) > 1]
     return f"{easyocr_text}\n{florence_text}" if new else easyocr_text
+
+
+def ocr_for_search(text: str, model_name: str) -> str:
+    """The text read from a file as its description vector reads it.
+
+    A multilingual model reads the text as it is; only CLIP needs it in
+    English (and that may go to Google, see translate_text).
+    """
+    return text if is_siglip(model_name) else translate_text(text)
 
 
 def translate_text(text: str) -> str:
