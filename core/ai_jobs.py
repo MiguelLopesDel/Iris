@@ -740,6 +740,23 @@ def record_failure(conn: sqlite3.Connection, media_id: int, device_id: str, erro
         )
 
 
+def failed_count(conn: sqlite3.Connection) -> int:
+    """Items skipped after failing every attempt."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM ai_jobs WHERE attempts >= ?", (MAX_ATTEMPTS,)
+    ).fetchone()[0]
+
+
+def retry_failed(conn: sqlite3.Connection) -> int:
+    """Offer the items that failed every attempt again; returns how many."""
+    with conn:
+        return conn.execute(
+            """UPDATE ai_jobs SET attempts = 0, last_error = '', lease_expires_at = 0,
+                   device_id = '' WHERE attempts >= ?""",
+            (MAX_ATTEMPTS,),
+        ).rowcount
+
+
 def _vector(value: Any, dim: int, name: str) -> bytes:
     try:
         raw = base64.b64decode(str(value), validate=True)

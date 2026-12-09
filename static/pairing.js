@@ -1,6 +1,6 @@
 // "Conectar um celular": the pairing code (QR + link) any signed-in person can show,
 // and, for administrators, the addresses and certificate authority it offers.
-import { escapeHtml } from './api.js?v=63';
+import { escapeHtml } from './api.js?v=64';
 import { openModal } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 

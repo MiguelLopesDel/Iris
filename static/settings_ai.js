@@ -5,9 +5,9 @@
    and its search looks through every page. */
 
 import {
-  escapeHtml, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces, setMyAi, setMyAiPaused,
-  setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=63';
+  escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
+  retryFailedAi, setMyAi, setMyAiPaused, setMyFaces, setMyWorkerPaused, setWorkerPaused,
+} from './api.js?v=64';
 import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -388,21 +388,34 @@ const MODEL_LABELS = { [SIGLIP]: 'ai.model_siglip' };
 function renderMigration(state) {
   const box = document.getElementById('ai-migration');
   const counted = state.accounts.filter((a) => a.ai_enabled);
+  const failed = counted.reduce((sum, a) => sum + (a.failed || 0), 0);
+  const retry = failed
+    ? `<p class="system-hint">${tn('ai.failed_items', failed, { count: number(failed) })}</p>
+      <div class="ai-model-actions">
+        <button type="button" class="btn btn-subtle" data-retry-failed>${t('ai.retry_failed')}</button>
+      </div>`
+    : '';
   const current = counted.every((a) => a.model === SIGLIP) && counted.length ? SIGLIP : '';
   const currentLine = `<p>${escapeHtml(t('ai.model_current', { model: t(MODEL_LABELS[current] || 'ai.model_clip') }))}</p>`;
   const compare = `<a href="/ai-preview" target="_blank" rel="noopener">${t('ai.compare_models')} ↗</a>`;
   if (!state.model_next || current === state.model_next) {
-    box.innerHTML = current === SIGLIP ? currentLine : `${currentLine}
+    box.innerHTML = current === SIGLIP ? currentLine + retry : `${currentLine}
       <p class="system-hint">${t('ai.migrate_note')}</p>
       <div class="ai-model-actions">
         <button type="button" class="btn btn-subtle" data-migrate="${SIGLIP}">${t('ai.migrate_to_siglip')}</button>
         ${compare}
-      </div>`;
+      </div>${retry}`;
     return;
   }
   const total = counted.reduce((sum, a) => sum + a.items, 0);
-  const done = state.accounts.reduce((sum, a) => sum + (a.migrated || 0), 0);
+  // A library that already switched counts whole: its new vectors are its vectors now.
+  const done = counted.reduce((sum, a) => sum + (a.model === state.model_next ? a.items : (a.migrated || 0)), 0);
   const switched = state.accounts.filter((a) => a.model === state.model_next).length;
+  // Libraries the switch button can move: started, not switched. A library with
+  // no new vectors at all is left moving by the server, so it adds nothing here.
+  const left = counted
+    .filter((a) => a.model !== state.model_next && a.migrated > 0)
+    .reduce((sum, a) => sum + a.items - a.migrated, 0);
   const percent = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
   box.innerHTML = `${currentLine}
     <p class="system-hint">${t('ai.migration', { done: number(done), total: number(total), percent })}${switched ? ` · ${tn('ai.migration_switched', switched)}` : ''}. ${t('ai.migration_note')}</p>
@@ -410,16 +423,43 @@ function renderMigration(state) {
       <span style="width:${percent}%"></span>
     </div>
     <div class="ai-model-actions">
+      ${left ? `<button type="button" class="btn btn-subtle" data-finish-migration data-left="${left}">${t('ai.finish_migration')}</button>` : ''}
       <button type="button" class="btn btn-subtle" data-migrate="">${t('ai.migrate_cancel')}</button>
       ${compare}
-    </div>`;
+    </div>${retry}`;
 }
 
 function bindMigration() {
   const box = document.getElementById('ai-migration');
   if (box.dataset.bound) return;
   box.dataset.bound = '1';
-  box.addEventListener('click', (event) => {
+  box.addEventListener('click', async (event) => {
+    if (event.target.closest('[data-finish-migration]')) {
+      const left = Number(event.target.closest('[data-finish-migration]').dataset.left) || 0;
+      const ok = await confirmModal(
+        tn('ai.finish_migration_confirm', left, { count: number(left) }),
+        { kicker: t('ai.model_title'), title: t('ai.finish_migration_title'), confirmLabel: t('ai.finish_migration') },
+      );
+      if (!ok) return;
+      try {
+        const { switched } = await finishMigration();
+        toast(tn('ai.finish_migration_done', switched), 'success');
+      } catch (error) {
+        toast(t('common.error', { message: error.message }), 'error');
+      }
+      loadAdminAi();
+      return;
+    }
+    if (event.target.closest('[data-retry-failed]')) {
+      try {
+        const { retried } = await retryFailedAi();
+        toast(tn('ai.retry_failed_done', retried, { count: number(retried) }), 'success');
+      } catch (error) {
+        toast(t('common.error', { message: error.message }), 'error');
+      }
+      loadAdminAi();
+      return;
+    }
     const button = event.target.closest('[data-migrate]');
     if (!button) return;
     const input = document.querySelector('#ai-settings [data-setting="ai_model_next"]');

@@ -60,7 +60,13 @@ def _library_counts(user) -> dict:
                 ).fetchone()[0]
             except sqlite3.OperationalError:
                 migrated = 0
-        return {"items": items, "without_ai": without, "migrated": migrated,
+        try:
+            failed = conn.execute(
+                "SELECT COUNT(*) FROM ai_jobs WHERE attempts >= ?", (ai_jobs.MAX_ATTEMPTS,)
+            ).fetchone()[0]
+        except sqlite3.OperationalError:  # no table: nothing was ever handed out
+            failed = 0
+        return {"items": items, "without_ai": without, "migrated": migrated, "failed": failed,
                 "model": model_migration.library_model(user.db_path, user.model_name)}
     except sqlite3.OperationalError:
         return {"items": 0, "without_ai": 0, "migrated": 0}
@@ -349,6 +355,79 @@ async def pause_worker(request: Request, device_id: str, body: PauseIn):
     if not await run_in_threadpool(set_device_ai_paused, request.app.state.users_db_path, device_id, body.paused):
         raise HTTPException(404, "Computador não encontrado")
     return {"ok": True, "paused": body.paused}
+
+
+def _admin(request: Request):
+    actor = _user(request)
+    if not actor.is_admin:
+        raise HTTPException(403, "Apenas administradores alteram a instalação")
+    return actor
+
+
+def _wake_processing(request: Request) -> None:
+    """Items became pending again: let waiting workers claim them now."""
+    dispatcher = getattr(request.app.state, "ai_dispatch", None)
+    if dispatcher is not None:
+        dispatcher.notify()
+
+
+@router.post("/api/admin/ai/migration/finish")
+async def finish_migration(request: Request):
+    """Switch every library still moving to the new model with what it has.
+
+    For a move stuck short of the end (files gone, items that failed every
+    attempt): the items left behind are processed again with the new model.
+    A library whose account turned AI off is left moving, since nothing would
+    process those items again.
+    """
+    _admin(request)
+    path = request.app.state.users_db_path
+
+    def run(user) -> bool:
+        target = model_migration.migration_target(user.db_path, user.model_name)
+        if not target or not user_ai_enabled(path, user.id):
+            return False
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        try:
+            ai_jobs.ensure_table(conn)
+            switched = model_migration.complete_if_ready(conn, target, force=True)
+        finally:
+            conn.close()
+        if switched:
+            ai_jobs.rebuild_vector_indices(user.db_path)
+        return switched
+
+    registry = getattr(request.app.state, "backend_registry", None)
+    switched = 0
+    for user in await run_in_threadpool(list_users, path):
+        if await run_in_threadpool(run, user):
+            switched += 1
+            if registry is not None:
+                registry.refresh(user.id)
+    if switched:
+        _wake_processing(request)
+    return {"ok": True, "switched": switched}
+
+
+@router.post("/api/admin/ai/failed/retry")
+async def retry_failed(request: Request):
+    """Offer again, in every library, the items that failed every attempt."""
+    _admin(request)
+
+    def run(user) -> int:
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        try:
+            ai_jobs.ensure_table(conn)
+            return ai_jobs.retry_failed(conn)
+        finally:
+            conn.close()
+
+    total = 0
+    for user in await run_in_threadpool(list_users, request.app.state.users_db_path):
+        total += await run_in_threadpool(run, user)
+    if total:
+        _wake_processing(request)
+    return {"ok": True, "retried": total}
 
 
 class FacesIn(BaseModel):
