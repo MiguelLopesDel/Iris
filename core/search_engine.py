@@ -15,6 +15,7 @@ import numpy as np
 from deep_translator import GoogleTranslator
 from PIL import Image
 
+import core.text_index as text_index
 from core import (
     catalog_changes,
     catalog_views,
@@ -1957,6 +1958,97 @@ class IrisEngine:
             translated_query=translated_query,
             negative_terms=negative_terms,
         )
+
+    def search_words(
+        self, query: str, options: SearchOptions | None = None, fields: str = text_index.ALL
+    ) -> list[SearchResult]:
+        """Items whose text holds the query's words, best first; no model involved.
+
+        Reads the full-text index (core/text_index) over the text written on
+        the image, the annotations, the tags and the file name, or only the
+        written text and the name (``fields="written"``). The score is the
+        share of the query's words the item holds.
+        """
+        options = options or SearchOptions()
+        positive, negative = parse_query_terms(query)
+        words = text_index.query_words(normalize_text(positive), STOP_WORDS)
+        if not words or not self.records:
+            return []
+        excluded = text_index.query_words(normalize_text(" ".join(negative)), STOP_WORDS)
+        conn = self.db.get_connection()
+        if not text_index.exists(conn):
+            with conn:
+                text_index.ensure(conn)
+        positions = self._id_positions()
+        keep = self._word_filter(options)
+        text_record = getattr(self.records, "text_record", self.records.__getitem__)
+        results: list[SearchResult] = []
+        for db_id, relevance in text_index.search(conn, words, fields, excluded):
+            position = positions.get(db_id)
+            if position is None or not keep(position):
+                continue
+            joined = text_record(position).normalized_text()[1] + " " + normalize_text(
+                self._record_filename(position)
+            )
+            matched = sum(1 for word in words if _has_term(joined, word))
+            record = self.records[position]
+            results.append(
+                SearchResult(
+                    score=matched / len(words),
+                    index=position,
+                    arquivo=record.arquivo,
+                    caminho=record.caminho,
+                    resolved_path=record.resolved_path,
+                    texto_extraido=record.texto_extraido,
+                    descricao_ia=record.descricao_ia,
+                    tags=record.tags,
+                    embedding=record.embedding,
+                    score_details={"kind": "words", "fields": fields, "matched": matched, "relevance": relevance},
+                )
+            )
+            if len(results) >= options.top_k:
+                break
+        return results
+
+    def _id_positions(self) -> Mapping[int, int]:
+        if isinstance(self.records, RecordCatalog):
+            return self.records.id_positions
+        return {self._record_db_id(i): i for i in range(len(self.records))}
+
+    def _word_filter(self, options: SearchOptions) -> Callable[[int], bool]:
+        """Whether a position passes the filters of ``options``."""
+        restricted = (
+            options.collection_ids or options.concept_ids or options.media_type != "all"
+            or options.allowed_db_ids is not None or options.excluded_db_ids
+        )
+        if not restricted:
+            return lambda _position: True
+        mask = self._restriction_mask(options)
+        if mask is not None:
+            return lambda position: bool(mask[position])
+        allowed = options.allowed_db_ids
+        if options.collection_ids:
+            ids = self.db.get_collection_db_ids(options.collection_ids)
+            allowed = ids if allowed is None else allowed & ids
+        if options.concept_ids:
+            from core.concepts import get_concept_meme_ids_for_filter
+
+            ids = frozenset(get_concept_meme_ids_for_filter(self.db.get_connection(), options.concept_ids))
+            allowed = ids if allowed is None else allowed & ids
+        extensions = (
+            media_type_extensions(options.media_type) or IMAGE_EXTENSIONS
+            if options.media_type != "all" else None
+        )
+
+        def keep(position: int) -> bool:
+            db_id = self._record_db_id(position)
+            if allowed is not None and db_id not in allowed:
+                return False
+            if db_id in options.excluded_db_ids:
+                return False
+            return extensions is None or os.path.splitext(self._record_filename(position))[1].lower() in extensions
+
+        return keep
 
     def search_image(
         self, image: Image.Image, options: SearchOptions | None = None

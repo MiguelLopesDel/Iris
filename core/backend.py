@@ -89,6 +89,9 @@ class LocalBackend(SearchBackend):
     def search_image(self, image: Image.Image, options: SearchOptions) -> list[SearchResult]:
         return self.engine.search_image(image, options)
 
+    def search_words(self, query: str, options: SearchOptions, fields: str = "all") -> list[SearchResult]:
+        return self.engine.search_words(query, options, fields)
+
     def search_similar(self, idx: int, options: SearchOptions) -> list[SearchResult]:
         return self.engine.search_similar(idx, options)
 

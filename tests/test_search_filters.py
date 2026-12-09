@@ -131,6 +131,16 @@ def test_filename_search_takes_the_same_filters(app):
     assert [r["arquivo"] for r in body["results"]] == ["praia-2025.jpg"]
 
 
+def test_word_search_takes_the_same_filters_and_needs_no_model(app):
+    body = _call(app, "/api/search/words?q=praia&date_from=2025-01-01").json()
+
+    assert [r["arquivo"] for r in body["results"]] == ["praia-2025.jpg"]
+
+
+def test_word_search_refuses_an_unknown_field_set(app):
+    assert _call(app, "/api/search/words?q=praia&fields=everything").status_code == 422
+
+
 @pytest.mark.parametrize("query", ["date_from=ontem", "source=nope"])
 def test_a_malformed_filter_is_refused(app, query):
     assert _call(app, f"/api/records?{query}").status_code == 422

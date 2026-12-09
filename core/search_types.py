@@ -244,6 +244,8 @@ STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "da", "de", "do", "dos", "das",
     "e", "em", "for", "in", "is", "na", "no", "of", "on", "or",
     "para", "the", "to", "um", "uma", "with",
+    # Portuguese contractions: "pro mar" is "para o mar".
+    "pra", "pras", "pro", "pros", "num", "numa", "com", "por", "que",
 }
 
 

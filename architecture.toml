@@ -31,6 +31,7 @@ util = [
     "core.file_digest",       # hashing a file in chunks
     "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.query_translation", # translating a query, pooled and cached
+    "core.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
 ]
 
 [cycles]
