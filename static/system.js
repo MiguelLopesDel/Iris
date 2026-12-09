@@ -20,7 +20,7 @@ import {
   startImport,
   updateSettings,
   escapeHtml,
-} from './api.js?v=65';
+} from './api.js?v=66';
 import { confirmModal } from './ui.js?v=14';
 import { loadDevices } from './devices.js?v=11';
 import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=18';

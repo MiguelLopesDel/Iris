@@ -7,7 +7,7 @@
 import {
   escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
   retryFailedAi, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=65';
+} from './api.js?v=66';
 import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
