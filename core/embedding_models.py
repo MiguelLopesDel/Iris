@@ -9,8 +9,10 @@ the checkpoint's fixed text length and keeps indexing deterministic.
 
 from __future__ import annotations
 
+import functools
 import os
 from enum import Enum
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
@@ -159,6 +161,187 @@ def load_encoder(
         from sentence_transformers import SentenceTransformer
 
         encoder = SentenceTransformer(model_name, device=device)
+    if half and device == "cuda":
+        encoder.half()
+    return encoder
+
+
+# ── One half of a checkpoint ────────────────────────────────────────────────
+#
+# Search encodes a typed query with the text tower and a query image with the
+# image tower; it never needs both at once. Loading one tower takes a third to
+# two thirds of the memory of the whole model (CLIP ViT-L/14: 0.7 GB for text,
+# 1.5 GB for images, 1.9 GB for both), and gives the very same vectors.
+
+TEXT = "text"
+IMAGE = "image"
+
+# Which tower each weight of a checkpoint belongs to, by name prefix.
+_TOWER_PREFIXES = {
+    TEXT: ("text_model.", "text_projection."),
+    IMAGE: ("vision_model.", "visual_projection."),
+}
+
+
+@functools.lru_cache(maxsize=16)
+def _clip_folder(model_name: str) -> str | None:
+    """The subfolder holding the Hugging Face CLIP model of a Sentence Transformers checkpoint.
+
+    None when the checkpoint is not a single CLIP model (a multilingual text
+    encoder paired with a CLIP image one, say): those load whole.
+    """
+    import json
+
+    from huggingface_hub import hf_hub_download
+
+    modules = None
+    for local in (True, False):  # the cached copy first: no request per server start
+        try:
+            path = hf_hub_download(model_name, "modules.json", local_files_only=local)
+            modules = json.loads(Path(path).read_text())
+            break
+        except Exception:  # noqa: BLE001 - not cached, not a Sentence Transformers checkpoint, offline
+            continue
+    if not isinstance(modules, list):
+        return None
+    if len(modules) != 1 or not str(modules[0].get("type", "")).endswith("CLIPModel"):
+        return None
+    return str(modules[0].get("path") or "")
+
+
+def splits_into_towers(model_name: str) -> bool:
+    """Whether ``load_tower`` can load this checkpoint one tower at a time."""
+    if encoder_family(model_name) is EncoderFamily.SIGLIP:
+        return True
+    return _clip_folder(model_name) is not None
+
+
+def _checkpoint(model_name: str) -> tuple[str, dict[str, str]]:
+    if encoder_family(model_name) is EncoderFamily.SIGLIP:
+        return model_name, {}
+    folder = _clip_folder(model_name)
+    return model_name, ({"subfolder": folder} if folder else {})
+
+
+def tower_bytes(model_name: str, tower: str) -> int | None:
+    """Bytes of one tower's weights, read from the checkpoint's header; None if unknown."""
+    import json
+    import struct
+
+    from huggingface_hub import try_to_load_from_cache
+
+    name, kwargs = _checkpoint(model_name)
+    folder = kwargs.get("subfolder")
+    path = try_to_load_from_cache(name, f"{folder}/model.safetensors" if folder else "model.safetensors")
+    if not isinstance(path, str):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            (size,) = struct.unpack("<Q", handle.read(8))
+            header = json.loads(handle.read(size))
+    except (OSError, ValueError, struct.error):
+        return None
+    prefixes = _TOWER_PREFIXES[tower]
+    return sum(
+        int(entry["data_offsets"][1]) - int(entry["data_offsets"][0])
+        for key, entry in header.items()
+        if key != "__metadata__" and key.startswith(prefixes)
+    )
+
+
+class TowerEncoder:
+    """The text or the image tower of a CLIP or SigLIP checkpoint, alone.
+
+    ``encode`` behaves as the whole model's does for its kind of input (one
+    item gives a vector, a list a matrix) and returns the same vectors.
+    """
+
+    def __init__(self, model_name: str, tower: str, device: str = "cpu"):
+        import transformers
+        from transformers import AutoConfig, AutoProcessor
+
+        if tower not in (TEXT, IMAGE):
+            raise ValueError(f"unknown tower: {tower}")
+        name, kwargs = _checkpoint(model_name)
+        config = AutoConfig.from_pretrained(name, **kwargs)
+        family = config.model_type
+        self.model_name = model_name
+        self.tower = tower
+        self.device = device
+        self._clip = family == "clip"
+        sub = config.text_config if tower == TEXT else config.vision_config
+        part = "Text" if tower == TEXT else "Vision"
+        if self._clip:
+            # The tower alone would get the default projection width otherwise.
+            sub.projection_dim = config.projection_dim
+            cls = getattr(transformers, f"CLIP{part}ModelWithProjection")
+        else:
+            prefix = {"siglip": "Siglip", "siglip2": "Siglip2"}[family]
+            cls = getattr(transformers, f"{prefix}{part}Model")
+        self.processor = AutoProcessor.from_pretrained(name, **kwargs)
+        self.tokenizer = getattr(self.processor, "tokenizer", None)
+        verbosity = transformers.logging.get_verbosity()
+        # The other tower's weights are in the file on purpose: no load report about them.
+        transformers.logging.set_verbosity_error()
+        try:
+            self.model = cls.from_pretrained(name, config=sub, **kwargs).to(device).eval()
+        finally:
+            transformers.logging.set_verbosity(verbosity)
+        self.max_text_tokens = int(getattr(config.text_config, "max_position_embeddings", 0) or 0) or (
+            _FALLBACK_TEXT_TOKENS if self._clip else 64
+        )
+        self._dimension = int(config.projection_dim if self._clip else config.text_config.hidden_size)
+
+    def half(self) -> TowerEncoder:
+        self.model = self.model.half()
+        return self
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return self._dimension
+
+    def encode(self, inputs: Any, batch_size: int = 32, show_progress_bar: bool = False, **_: Any) -> np.ndarray:  # noqa: ARG002
+        single = isinstance(inputs, str) or not isinstance(inputs, (list, tuple))
+        items = [inputs] if single else list(inputs)
+        if not items:
+            return np.empty((0, self._dimension), dtype=np.float32)
+        size = max(batch_size, 1)
+        matrix = np.concatenate([self._encode_batch(items[i : i + size]) for i in range(0, len(items), size)])
+        return matrix[0] if single else matrix
+
+    def _encode_batch(self, items: list[Any]) -> np.ndarray:
+        import torch
+
+        texts = all(isinstance(item, str) for item in items)
+        if texts != (self.tower == TEXT):
+            raise ValueError(f"the {self.tower} tower cannot encode this input")
+        if texts:
+            encoded = self.processor(
+                text=items,
+                # SigLIP needs fixed-length text, CLIP pads to the longest item.
+                padding=True if self._clip else "max_length",
+                max_length=self.max_text_tokens,
+                truncation=True,
+                return_tensors="pt",
+            )
+        else:
+            encoded = self.processor(images=items, return_tensors="pt")
+        encoded = {key: value.to(self.device) for key, value in encoded.items()}
+        if next(self.model.parameters()).dtype == torch.float16:
+            encoded = {key: (value.half() if value.is_floating_point() else value) for key, value in encoded.items()}
+        with torch.no_grad():
+            output = self.model(**encoded)
+        if self._clip:
+            tensor = output.text_embeds if self.tower == TEXT else output.image_embeds
+        else:
+            tensor = output.pooler_output
+        return tensor.float().cpu().numpy().astype(np.float32)
+
+
+def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = False) -> EmbeddingEncoder:
+    """One tower of the checkpoint, or the whole model when it does not split."""
+    if not splits_into_towers(model_name):
+        return load_encoder(model_name, device=device, half=half)
+    encoder = TowerEncoder(model_name, tower, device=device)
     if half and device == "cuda":
         encoder.half()
     return encoder

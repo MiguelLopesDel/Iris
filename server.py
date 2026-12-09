@@ -61,6 +61,7 @@ from core import (
     instance_lock,
     instance_settings,
     library_trash,
+    model_host,
     model_migration,
     pairing,
     perf_probe,
@@ -1145,6 +1146,23 @@ app.state.ai_on_server = lambda user: ai_policy.on_server(_USERS_DB, user, _LOAD
 model_migration.set_next_model_provider(
     lambda: instance_settings.ai_settings(_USERS_DB).model_next
 )
+
+
+def _search_model_policy() -> model_host.Policy:
+    settings = instance_settings.ai_settings(_USERS_DB)
+    return model_host.Policy(settings.search_model, 60.0 * settings.search_model_idle_minutes)
+
+
+model_host.set_policy_provider(_search_model_policy)
+
+
+@app.exception_handler(model_host.ModelUnavailable)
+async def _search_model_unavailable(_request: Request, exc: model_host.ModelUnavailable):
+    # Turned off is a choice (409); short of memory or failing to load, a state
+    # that passes (503): the message says which.
+    return JSONResponse({"detail": str(exc)}, status_code=409 if exc.reason == "off" else 503)
+
+
 _server_mode = os.environ.get("IRIS_SERVER_MODE", "legacy").lower()
 _private_server_requested = _server_mode in {"private", "multiuser"}
 _has_users = has_users(_USERS_DB)
@@ -2192,8 +2210,8 @@ async def get_info(check_missing: int = Query(0)):
             "fingerprint_coverage": fingerprint_coverage,
             "databases": [] if user else _available_databases(),
             "capabilities": {
-                "semantic_search": _LOAD_MODEL,
-                "image_search": _LOAD_MODEL,
+                "semantic_search": _LOAD_MODEL and model_host.policy().mode != "off",
+                "image_search": _LOAD_MODEL and model_host.policy().mode != "off",
                 "face_search": _LOAD_MODEL and backend.has_face_tables(),
                 "host_administration": not private_library,
                 "folder_import": not private_library,
@@ -3162,7 +3180,10 @@ async def ai_preview_results(q: str = ""):
         return result
 
     def build():
-        new_query, _shown = query_translation.encode_multilingual(ai_preview.encoder_for(target), query)
+        # The target's text tower, held like the search model's: loaded for the
+        # page and let go when unused (core/model_host).
+        encoder = model_host.host_for(target, compute_device.resolve("auto")).get(model_host.TEXT)
+        new_query, _shown = query_translation.encode_multilingual(encoder, query)
         engine = getattr(_get_backend(), "engine", None)
         current_query = None
         if engine is not None and getattr(engine, "model", None) is not None:
@@ -3379,4 +3400,7 @@ app.state.search_route_operations = SearchRouteOperations(
     results_to_json=_results_to_json,
     filter_ids=_filter_ids,
     search_executor=_search_executor,
+    search_model_off=lambda: model_host.policy().mode == "off",
 )
+# What Settings › AI shows and frees of the search model (routers/ai_settings.py).
+app.state.search_models = model_host

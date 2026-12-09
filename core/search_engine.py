@@ -15,14 +15,20 @@ import numpy as np
 from deep_translator import GoogleTranslator
 from PIL import Image
 
-from core import catalog_changes, catalog_views, compute_device, query_translation, vector_sidecar
+from core import (
+    catalog_changes,
+    catalog_views,
+    compute_device,
+    model_host,
+    query_translation,
+    vector_sidecar,
+)
 from core.catalog_views import CatalogStep
 from core.db_manager import DatabaseManager
 from core.embedding_models import DEFAULT_MODEL as DEFAULT_MODEL  # historical re-export
 from core.embedding_models import (
     EmbeddingEncoder,
     is_siglip,
-    load_encoder,
     resolve_embedding_model,
 )
 from core.record_catalog import (
@@ -429,17 +435,11 @@ def _follow_audio(
     return AudioVectors(matrix, positions.tolist(), index)
 
 
-def _ready_event() -> threading.Event:
-    event = threading.Event()
-    event.set()
-    return event
-
-
 class IrisEngine:
     # Defaults for an engine made without __init__ (tests build bare ones):
     # no model being read, no device chosen yet.
-    _model: EmbeddingEncoder | None = None
-    _model_ready: threading.Event = _ready_event()
+    _host: model_host.ModelHost | model_host.FixedHost | None = None
+    _load_model = False
     _device: str | None = None
     _device_lock: threading.Lock = threading.Lock()
     _catch_up_lock: threading.Lock = threading.Lock()
@@ -503,12 +503,11 @@ class IrisEngine:
         self.media_root = Path(media_root or ".").resolve()
         self._device = device
         self._device_lock = threading.Lock()
-        # A model already loaded for this checkpoint and device is reused: reading
-        # it again costs seconds of disk and, while both live, its memory twice.
-        self._model = encoder
-        self._model_ready = threading.Event()
-        if encoder is not None or not load_model:
-            self._model_ready.set()
+        # The model is held by core/model_host, shared by every library searched
+        # with it, loaded a tower at a time when a search needs it. A given
+        # encoder (tests, a shared fake) is used as it is.
+        self._host = model_host.FixedHost(encoder) if encoder is not None else None
+        self._load_model = load_model and encoder is None
         self.weights = self._load_weights(Path(weights_path))
         
         self.library_roots = self.db.get_library_roots()
@@ -519,15 +518,12 @@ class IrisEngine:
         self._face_lock = threading.Lock()
         self._install(self._load_records(), changed=None)
 
-        if not self._model_ready.is_set():
-            # Reading the model takes most of a start (seconds, against well
-            # under one for the catalogue), and only a search needs it, so it
-            # is read after the catalogue, while the server already answers; a
-            # search made before it is ready waits in the model property. It
-            # starts last on purpose: importing torch and assembling weights
-            # is Python work that holds the GIL, and running it alongside the
-            # catalogue load made both slow (0.6 s became 3.5 s for 40k items).
-            threading.Thread(target=self._load_model_in_background, name="iris-model", daemon=True).start()
+        if self._load_model and model_host.policy().mode == "always":
+            # Kept ready for the first search: read after the catalogue, while the
+            # server already answers. It starts last on purpose: importing torch
+            # and assembling weights is Python work that holds the GIL, and
+            # running it alongside the catalogue load made both slow.
+            threading.Thread(target=self._preload_text_tower, name="iris-model", daemon=True).start()
         self._clap_model = None
         self._clap_processor = None
 
@@ -547,25 +543,38 @@ class IrisEngine:
         self._device = value
 
     @property
+    def host(self) -> model_host.ModelHost | model_host.FixedHost | None:
+        """Where the model lives; None for an engine made without one."""
+        if self._host is None and self._load_model:
+            self._host = model_host.host_for(self.model_name, self.device)
+        return self._host
+
+    def tower(self, tower: str) -> EmbeddingEncoder:
+        """The text or image tower, loaded if needed; raises ModelUnavailable."""
+        host = self.host
+        if host is None:
+            raise model_host.ModelUnavailable("off", "Search model is not loaded.")
+        return host.get(tower)
+
+    @property
     def model(self) -> EmbeddingEncoder | None:
-        """The embedding model, waiting for it while it is still being read."""
-        self._model_ready.wait()
-        return self._model
+        """The text tower, or None when it cannot be had (turned off, no memory, failed)."""
+        try:
+            return self.tower(model_host.TEXT)
+        except model_host.ModelUnavailable:
+            return None
 
     @model.setter
     def model(self, value: EmbeddingEncoder | None) -> None:
-        self._model = value
-        self._model_ready.set()
+        self._host = model_host.FixedHost(value) if value is not None else None
+        self._load_model = False
 
-    def _load_model_in_background(self) -> None:
+    def _preload_text_tower(self) -> None:
         try:
-            self._model = self._load_model()
-        except Exception:
-            # The same state as a server started without a model: searches
-            # answer "model not loaded" instead of the server failing to start.
-            logger.exception("Could not load the search model %s", self.model_name)
-        finally:
-            self._model_ready.set()
+            self.tower(model_host.TEXT)
+        except model_host.ModelUnavailable:
+            # Searches say why; the upkeep retries (core/model_host.reap).
+            logger.warning("search model %s not preloaded", self.model_name)
 
     @staticmethod
     def _detect_device() -> str:
@@ -577,9 +586,6 @@ class IrisEngine:
         if Path("data/teste_playground.db").exists():
             return "data/teste_playground.db"
         return "data/iris.db"
-
-    def _load_model(self) -> EmbeddingEncoder:
-        return load_encoder(self.model_name, device=self.device, half=True)
 
     def _load_weights(self, weights_path: Path) -> dict[str, float]:
         if not weights_path.exists():
@@ -1810,14 +1816,15 @@ class IrisEngine:
         return self._dados_cache
 
     def encode_text(self, query: str, translate: bool = True) -> tuple[np.ndarray, str]:
-        if self.model is None:
-            raise RuntimeError("Search model is not loaded.")
+        model = self.tower(model_host.TEXT)
         if is_siglip(self.model_name):
-            return self._encode_multilingual(query, translate)
-        vector, shown, _english = self._encode_english_only(query, translate)
+            return self._encode_multilingual(model, query, translate)
+        vector, shown, _english = self._encode_english_only(query, translate, model)
         return vector, shown
 
-    def _encode_english_only(self, query: str, translate: bool) -> tuple[np.ndarray, str, str]:
+    def _encode_english_only(
+        self, query: str, translate: bool, model: EmbeddingEncoder | None = None
+    ) -> tuple[np.ndarray, str, str]:
         """Vector, text shown and English rendering ("" if none) for CLIP.
 
         CLIP reads English only, so a translated query is searched by its English
@@ -1826,26 +1833,23 @@ class IrisEngine:
         below the translation alone (Flickr30k, Portuguese queries: R@1 40% against
         57.5%). The query as typed is searched only when there is no translation.
         """
-        if self.model is None:
-            raise RuntimeError("Search model is not loaded.")
+        model = model if model is not None else self.tower(model_host.TEXT)
         english = ""
         if translate and query:
             english = query_translation.english_for(
                 query, allow_online=queries_may_leave_the_machine(), translator_cls=GoogleTranslator
             )
         text = english if english and english.casefold() != query.casefold() else query
-        vector = self._normalize_vector(self.model.encode(text).astype("float32"))
+        vector = self._normalize_vector(model.encode(text).astype("float32"))
         return vector, english or query, english
 
-    def _encode_multilingual(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
+    def _encode_multilingual(self, model: EmbeddingEncoder, query: str, translate: bool) -> tuple[np.ndarray, str]:
         """A multilingual model needs no translation service: nothing leaves
         the machine (see core/query_translation.encode_multilingual)."""
-        return query_translation.encode_multilingual(self.model, query, translate)
+        return query_translation.encode_multilingual(model, query, translate)
 
     def encode_image(self, image: Image.Image) -> np.ndarray:
-        if self.model is None:
-            raise RuntimeError("Search model is not loaded.")
-        embedding = self.model.encode(image.convert("RGB")).astype("float32")
+        embedding = self.tower(model_host.IMAGE).encode(image.convert("RGB")).astype("float32")
         return self._normalize_vector(embedding)
 
     def _normalize_vector(self, vector: np.ndarray) -> np.ndarray:

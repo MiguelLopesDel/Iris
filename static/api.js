@@ -149,6 +149,10 @@ export async function retryFailedAi() {
   return apiJson('POST', '/api/admin/ai/failed/retry', {});
 }
 
+export async function unloadSearchModel() {
+  return apiJson('POST', '/api/admin/ai/search-model/unload', {});
+}
+
 // ── Shared spaces ─────────────────────────────────────────────────────────
 
 const spaceUrl = (id, rest = '') => `/api/spaces/${encodeURIComponent(id)}${rest}`;

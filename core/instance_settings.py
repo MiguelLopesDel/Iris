@@ -174,6 +174,12 @@ SETTINGS: dict[str, Setting] = {
         Setting("ai_captions", "IRIS_AI_CAPTIONS", "on", _choice("on", "off")),
         # A model libraries are being moved to, without a search outage.
         Setting("ai_model_next", "IRIS_MODEL_NEXT", "", _next_model),
+        # The search model in this server's memory (core/model_host): loaded by
+        # halves when a search needs it and let go after these minutes unused
+        # ("auto"), its text half kept ready ("always"), or never loaded ("off").
+        # Both give memory back when it runs short.
+        Setting("search_model", "IRIS_SEARCH_MODEL", "auto", _choice("auto", "always", "off")),
+        Setting("search_model_idle_minutes", "IRIS_SEARCH_MODEL_IDLE_MINUTES", 10, _positive_int(24 * 60)),
     )
 }
 
@@ -386,6 +392,8 @@ class AiSettings:
     member_workers: bool = True
     server_threads: int = 0
     server_idle_minutes: int = 10
+    search_model: str = "auto"
+    search_model_idle_minutes: int = 10
 
 
 def ai_settings(path: Path) -> AiSettings:
@@ -399,4 +407,6 @@ def ai_settings(path: Path) -> AiSettings:
         member_workers=resolved["ai_member_workers"].value == "on",
         server_threads=int(resolved["ai_server_threads"].value),
         server_idle_minutes=int(resolved["ai_server_idle_minutes"].value),
+        search_model=str(resolved["search_model"].value),
+        search_model_idle_minutes=int(resolved["search_model_idle_minutes"].value),
     )

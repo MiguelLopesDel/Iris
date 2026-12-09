@@ -46,7 +46,6 @@ allowed = [
 # ai_pipeline: the worker's indexer run, moved here so the server runs the very same one (ADR 0003).
 "core.ai_pipeline" = ["core.faces", "core.indexer", "core.indexer_db"]
 "core.ai_policy" = ["core.desktop_agents", "core.instance_settings", "core.users_db"]
-"core.ai_preview" = ["core.embedding_models"]
 "core.auth" = ["core.password_policy"]
 "core.backend" = ["core.concepts", "core.duplicates", "core.faces", "core.search_engine"]
 "core.backend_registry" = ["core.backend", "core.compute_device", "core.indexer_db", "core.model_migration", "core.polite", "core.users_db"]
@@ -73,8 +72,11 @@ allowed = [
 "core.media_dates" = ["core.media_metadata"]
 "core.media_ingest" = ["core.media_dates", "core.sync_db", "core.sync_durability", "core.upload_catalog_writer"]
 "core.model_migration" = ["core.embedding_models"]
+# model_host holds the search encoder: it loads and drops the towers embedding_models builds.
+"core.model_host" = ["core.embedding_models"]
 "core.record_catalog" = ["core.record_text"]
-"core.search_engine" = ["core.catalog_views", "core.compute_device", "core.concepts", "core.db_manager", "core.embedding_models", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
+# model_host: the engine asks it for the tower a search needs; scripts build engines directly, with no server to inject one.
+"core.search_engine" = ["core.catalog_views", "core.compute_device", "core.concepts", "core.db_manager", "core.embedding_models", "core.model_host", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
 "core.search_filters" = ["core.smart_albums"]
 "core.shared_spaces" = ["core.users_db"]
 "core.smart_albums" = ["core.search_engine"]

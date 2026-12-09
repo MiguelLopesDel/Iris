@@ -6,8 +6,8 @@
 
 import {
   escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
-  retryFailedAi, setMyAi, setMyAiPaused, setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=64';
+  retryFailedAi, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused, setWorkerPaused,
+} from './api.js?v=65';
 import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -429,6 +429,43 @@ function renderMigration(state) {
     </div>${retry}`;
 }
 
+/* What of the search model sits in this server's memory, and a way to free it (core/model_host). */
+function renderSearchModel(state) {
+  const line = document.getElementById('search-model-state');
+  const button = document.getElementById('search-model-unload');
+  if (!line || !state) return;
+  if (!state.available) {
+    line.textContent = t('ai.search_model_unavailable');
+    button.hidden = true;
+    return;
+  }
+  const parts = state.loaded.map((part) => {
+    const size = part.bytes ? ` (≈${number(Math.round(part.bytes / 2 ** 20))} MB)` : '';
+    return `${t(part.tower === 'image' ? 'ai.search_model_image' : 'ai.search_model_text')}${size}`;
+  });
+  line.textContent = (parts.length ? t('ai.search_model_loaded', { parts: parts.join(', ') }) : t('ai.search_model_none'))
+    + (state.memory_short ? ` ${t('ai.search_model_short')}` : '');
+  button.hidden = !parts.length;
+}
+
+function bindSearchModel() {
+  const button = document.getElementById('search-model-unload');
+  if (!button || button.dataset.bound) return;
+  button.dataset.bound = '1';
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const result = await unloadSearchModel();
+      renderSearchModel(result.search_model);
+      toast(t('ai.search_model_unloaded'), 'success');
+    } catch (error) {
+      toast(t('common.error', { message: error.message }), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function bindMigration() {
   const box = document.getElementById('ai-migration');
   if (box.dataset.bound) return;
@@ -492,6 +529,8 @@ export async function loadAdminAi() {
     bindWorkerActions();
     renderAccounts(state.accounts);
     renderMigration(state);
+    renderSearchModel(state.search_model);
+    bindSearchModel();
     renderProcessingNow(state);
     renderWorkerInstructions();
   } catch {

@@ -52,6 +52,8 @@ class SearchRouteOperations:
     results_to_json: Callable[[list[SearchResult]], Awaitable[list[dict[str, Any]]]]
     filter_ids: Callable[..., Awaitable[Any]]
     search_executor: Executor
+    # Whether the administrator turned content search off (core/model_host).
+    search_model_off: Callable[[], bool] = lambda: False
 
 
 def _ops(request: Request) -> SearchRouteOperations:
@@ -65,6 +67,8 @@ def _require_search_model(ops: SearchRouteOperations, ) -> None:
     """Return a clear API error when semantic features were intentionally disabled."""
     if not ops.load_model:
         raise HTTPException(409, "Semantic search is disabled because IRIS_LOAD_MODEL=0")
+    if ops.search_model_off():
+        raise HTTPException(409, "A busca pelo conteúdo está desligada nas configurações de IA")
 
 
 async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any) -> Any:

@@ -21,13 +21,13 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=64';
+} from './api.js?v=65';
 import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=67';
 import { openDetail } from './detail.js?v=26';
 import { initCollections } from './collections.js?v=47';
 import { initConcepts } from './concepts.js?v=46';
 import { initDuplicates } from './duplicates.js?v=46';
-import { initSystem, uploadDroppedFiles } from './system.js?v=89';
+import { initSystem, uploadDroppedFiles } from './system.js?v=90';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
 import { chooseSpaceFor, initSpaces } from './spaces.js?v=17';
