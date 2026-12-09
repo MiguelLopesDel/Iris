@@ -9,7 +9,9 @@ worker that can compute them alone gets a vectors job with the item's text
 (core/ai_jobs.claim), not the whole pipeline. When every item of a library
 has its new vectors, they replace
 the old ones in one transaction and the library records the switch, from which
-point it is searched with the new model. Libraries switch one by one; once all
+point it is searched with the new model. An administrator can switch a library
+before that, when the items left cannot be processed (``complete_if_ready``
+with ``force``): those are processed again with the new model. Libraries switch one by one; once all
 have, ``IRIS_MODEL`` can be set to the new model and ``IRIS_MODEL_NEXT``
 removed.
 """
@@ -100,12 +102,41 @@ def progress(conn: sqlite3.Connection, target: str) -> tuple[int, int]:
     return done, total
 
 
-def complete_if_ready(conn: sqlite3.Connection, target: str) -> bool:
-    """Swap in the new vectors once every item has them; True if it switched."""
+# Items of the library that do not have the target's vectors yet.
+_LEFT_BEHIND = "SELECT id FROM memes WHERE id NOT IN (SELECT meme_id FROM embedding_next WHERE model_name = ?)"
+
+
+def complete_if_ready(conn: sqlite3.Connection, target: str, *, force: bool = False) -> bool:
+    """Swap in the new vectors once every item has them; True if it switched.
+
+    With ``force`` the library switches with what it has, when the rest cannot
+    come (files gone, items that failed every attempt). The items left behind
+    lose their old vectors, which cannot be searched next to the new model's,
+    and wait to be processed again with it: their failed attempts are forgotten.
+    A library with no new vectors at all does not switch.
+    """
     done, total = progress(conn, target)
-    if not total or done < total:
+    if not done or (done < total and not force):
         return False
     with conn:
+        if done < total:
+            conn.execute(
+                f"UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL"
+                f" WHERE media_id IN ({_LEFT_BEHIND})",
+                (target,),
+            )
+            conn.execute(
+                f"UPDATE memes SET embedding_dim = 0, model_name = '' WHERE id IN ({_LEFT_BEHIND})",
+                (target,),
+            )
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ai_jobs'"
+            ).fetchone():
+                conn.execute(
+                    f"UPDATE ai_jobs SET attempts = 0, last_error = '', lease_expires_at = 0,"
+                    f" device_id = '' WHERE meme_id IN ({_LEFT_BEHIND})",
+                    (target,),
+                )
         conn.execute(
             """INSERT INTO media_vectors (media_id, embedding, desc_embedding)
                SELECT meme_id, embedding, desc_embedding FROM embedding_next WHERE model_name = ?

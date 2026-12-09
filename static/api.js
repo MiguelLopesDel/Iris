@@ -141,6 +141,14 @@ export async function forgetWorkerResults(deviceId) {
   return apiJson('POST', `/api/admin/ai/workers/${encodeURIComponent(deviceId)}/forget`, {});
 }
 
+export async function finishMigration() {
+  return apiJson('POST', '/api/admin/ai/migration/finish', {});
+}
+
+export async function retryFailedAi() {
+  return apiJson('POST', '/api/admin/ai/failed/retry', {});
+}
+
 // ── Shared spaces ─────────────────────────────────────────────────────────
 
 const spaceUrl = (id, rest = '') => `/api/spaces/${encodeURIComponent(id)}${rest}`;

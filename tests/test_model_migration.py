@@ -474,3 +474,89 @@ def test_the_library_switches_when_the_last_vectors_arrive(library):
         "SELECT m.model_name, m.texto_extraido, v.embedding FROM memes m JOIN media_vectors v ON v.media_id = m.id"
         " WHERE m.id = 1").fetchone()
     assert (rows[0], rows[1], bytes(rows[2])) == (SIGLIP, "leitura velha", _blob(1))
+
+
+# ── A move that cannot reach every item ─────────────────────────────────────
+
+
+def test_a_forced_switch_takes_what_is_ready_and_sends_the_rest_back_to_the_queue(library):
+    ai_jobs.ensure_table(library)
+    first = ai_jobs.claim(library, "pc", 1, target=SIGLIP)[0]
+    ai_jobs.store_result(library, first.media_id, "pc", SIGLIP, _result(first.media_id), migrating=True)
+    for job in ai_jobs.claim(library, "pc", 10, target=SIGLIP):
+        for _ in range(ai_jobs.MAX_ATTEMPTS):
+            library.execute("UPDATE ai_jobs SET device_id = 'pc', lease_expires_at = ? WHERE meme_id = ?",
+                            (time.time() + 60, job.media_id))
+            ai_jobs.record_failure(library, job.media_id, "pc", "Download recusado: HTTP 404")
+    assert ai_jobs.claim(library, "pc", 10, target=SIGLIP) == []
+    assert model_migration.complete_if_ready(library, SIGLIP) is False
+
+    assert model_migration.complete_if_ready(library, SIGLIP, force=True) is True
+
+    rows = dict(library.execute(
+        "SELECT m.id, m.model_name FROM memes m").fetchall())
+    left = [media_id for media_id in rows if media_id != first.media_id]
+    assert rows[first.media_id] == SIGLIP
+    assert all(rows[media_id] == "" for media_id in left)
+    # The old vectors cannot be searched next to the new ones: they are gone.
+    vectors = library.execute(
+        f"SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL AND media_id IN ({','.join('?' * len(left))})",
+        left,
+    ).fetchone()[0]
+    assert vectors == 0
+    assert ai_jobs.failed_count(library) == 0
+    # The library searches with the new model, and the rest is offered again, in full.
+    assert model_migration.library_model(library_path(library), CLIP) == SIGLIP
+    jobs = ai_jobs.claim(library, "pc", 10, target="")
+    assert sorted(j.media_id for j in jobs) == sorted(left)
+
+
+def test_a_library_without_any_new_vectors_never_switches(library):
+    assert model_migration.complete_if_ready(library, SIGLIP, force=True) is False
+    assert model_migration.library_model(library_path(library), CLIP) == CLIP
+
+
+def test_items_that_failed_every_attempt_can_be_offered_again(library):
+    ai_jobs.ensure_table(library)
+    job = ai_jobs.claim(library, "pc", 1, target=SIGLIP)[0]
+    for _ in range(ai_jobs.MAX_ATTEMPTS):
+        library.execute("UPDATE ai_jobs SET device_id = 'pc', lease_expires_at = ? WHERE meme_id = ?",
+                        (time.time() + 60, job.media_id))
+        ai_jobs.record_failure(library, job.media_id, "pc", "CUDA out of memory")
+    assert ai_jobs.failed_count(library) == 1
+    assert job.media_id not in [j.media_id for j in ai_jobs.claim(library, "pc", 10, target=SIGLIP)]
+
+    assert ai_jobs.retry_failed(library) == 1
+
+    assert ai_jobs.failed_count(library) == 0
+    assert job.media_id in [j.media_id for j in ai_jobs.claim(library, "other-pc", 10, target=SIGLIP)]
+
+
+def test_the_administrator_switches_a_stuck_move_and_retries_failures(server):
+    base, data = server
+    cookie = _web_login(base)
+
+    def call(method, path):
+        request = urllib.request.Request(base + path, method=method, data=b"{}" if method == "POST" else None,
+                                         headers={"Cookie": cookie, "Content-Type": "application/json"})
+        return json.load(urllib.request.urlopen(request))
+
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        ai_jobs.ensure_table(conn)
+        conn.execute("INSERT INTO embedding_next (meme_id, model_name, embedding_dim, embedding)"
+                     " VALUES (1, ?, ?, ?)", (SIGLIP, DIM, _blob(9)))
+        conn.execute("INSERT INTO ai_jobs (meme_id, attempts, last_error) VALUES (2, ?, 'HTTP 404')",
+                     (ai_jobs.MAX_ATTEMPTS,))
+    accounts = call("GET", "/api/admin/ai")["accounts"]
+    assert [(a["migrated"], a["failed"]) for a in accounts] == [(1, 1)]
+
+    assert call("POST", "/api/admin/ai/migration/finish") == {"ok": True, "switched": 1}
+
+    with sqlite3.connect(db) as conn:
+        assert dict(conn.execute("SELECT id, model_name FROM memes")) == {1: SIGLIP, 2: "", 3: "", 4: ""}
+    info = json.load(urllib.request.urlopen(urllib.request.Request(base + "/api/info", headers={"Cookie": cookie})))
+    assert info["model_name"] == SIGLIP
+    # The forced switch already forgot the failures of the items it sent back.
+    assert call("POST", "/api/admin/ai/failed/retry") == {"ok": True, "retried": 0}
+    assert call("POST", "/api/admin/ai/migration/finish") == {"ok": True, "switched": 0}
