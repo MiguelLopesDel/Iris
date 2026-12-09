@@ -169,6 +169,28 @@ class _QueryText:
 _TEXT_CHUNK = 512
 
 
+# Query words of up to this many letters match whole words only; longer ones
+# also match the start of a word ("fuma" finds "fumando"). Matched anywhere, a
+# word matched inside others: on a real library the translated "man" found
+# "human" in nearly every tag list, "mar" found "smart" and "pro" "profile",
+# and screenshots full of text outranked the item the query described.
+_WHOLE_WORD_LENGTH = 3
+
+
+def _has_term(text: str, term: str) -> bool:
+    """Whether folded ``text`` holds ``term`` as a word, or a word starting with it."""
+    whole = len(term) <= _WHOLE_WORD_LENGTH
+    start = text.find(term)
+    while start >= 0:
+        end = start + len(term)
+        if (start == 0 or not text[start - 1].isalnum()) and (
+            not whole or end == len(text) or not text[end].isalnum()
+        ):
+            return True
+        start = text.find(term, start + 1)
+    return False
+
+
 def _weighted_mean(signals: list[tuple[float, bool, float]]) -> float | None:
     """Weighted mean over the signals an item actually has.
 
@@ -2380,10 +2402,10 @@ class IrisEngine:
             normalized = fields[position]
             for word in q_words:
                 max_score += weight
-                if word in normalized:
+                if _has_term(normalized, word):
                     score += weight
 
-        if query.normalized and query.normalized in full_content:
+        if query.normalized and _has_term(full_content, query.normalized):
             score += 2.0
             max_score += 2.0
         return score / max(max_score, 1.0)
@@ -2400,8 +2422,11 @@ class IrisEngine:
         ocr_content = fields[_OCR]
         desc_content = " ".join(fields[position] for position in _DESCRIPTIVE)
 
-        matched_tags = [word for word in q_words if word in tags_content]
-        matched_text = [word for word in q_words if word in ocr_content or word in desc_content]
+        matched_tags = [word for word in q_words if _has_term(tags_content, word)]
+        matched_text = [
+            word for word in q_words
+            if _has_term(ocr_content, word) or _has_term(desc_content, word)
+        ]
         match_score = (
             sum(len(word) for word in matched_tags) * 1.5
             + sum(len(word) for word in matched_text)
@@ -2409,10 +2434,10 @@ class IrisEngine:
 
         multiplier = 1.0 + min(1.0, match_score) * text_bonus
         if query.bigrams:
-            matched = sum(1 for bigram in query.bigrams if bigram in joined)
+            matched = sum(1 for bigram in query.bigrams if _has_term(joined, bigram))
             multiplier += (matched / len(query.bigrams)) * text_bonus * 0.3
 
-        if query.normalized and query.normalized in joined:
+        if query.normalized and _has_term(joined, query.normalized):
             multiplier += text_bonus * 0.2
         return multiplier
 
