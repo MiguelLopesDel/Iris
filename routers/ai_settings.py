@@ -15,15 +15,25 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import ai_jobs, ai_steps, catalog_changes, instance_settings, model_migration
+from core import (
+    ai_jobs,
+    ai_steps,
+    annotation_languages,
+    catalog_changes,
+    instance_settings,
+    model_migration,
+    text_index,
+)
 from core.users_db import (
     get_device,
     list_users,
     set_device_ai_paused,
     set_user_ai_enabled,
     set_user_ai_paused,
+    set_user_annotation_language,
     user_ai_enabled,
     user_ai_paused,
+    user_annotation_language,
 )
 
 router = APIRouter(tags=["ai-settings"])
@@ -165,12 +175,43 @@ class MyAiIn(BaseModel):
     enabled: bool
 
 
+class AnnotationLanguageIn(BaseModel):
+    language: str
+    # "chosen" in the settings; "interface" when the browser reports its language.
+    source: str = "chosen"
+
+
+def _annotation_state(request: Request, user) -> dict:
+    """The language this account's annotations go into, and how far the translation is."""
+    path = request.app.state.users_db_path
+    language, source = user_annotation_language(path, user.id)
+    translator = instance_settings.ai_settings(path).annotation_translator
+    pending = translated = 0
+    try:
+        conn = sqlite3.connect(f"file:{user.db_path}?mode=ro", uri=True, timeout=10)
+    except sqlite3.OperationalError:
+        conn = None
+    if conn is not None:
+        try:
+            pending = text_index.pending(conn)
+            translated = text_index.translated(conn, language)
+        finally:
+            conn.close()
+    return {
+        "language": language, "source": source, "translator": translator,
+        "languages": annotation_languages.languages(translator),
+        "available": bool(request.app.state.load_model),
+        "pending": pending, "translated": translated,
+    }
+
+
 def _my_state(request: Request, user) -> dict:
     path = request.app.state.users_db_path
     settings = instance_settings.ai_settings(path)
     return {"enabled": user_ai_enabled(path, user.id), "mode": settings.mode,
             "paused": user_ai_paused(path, user.id), "instance_paused": settings.paused,
             "member_workers": settings.member_workers, "faces": _faces_allowed(user),
+            "annotations": _annotation_state(request, user),
             **_library_counts(user)}
 
 
@@ -197,6 +238,43 @@ async def my_ai(request: Request):
 async def set_my_ai(request: Request, body: MyAiIn):
     user = _user(request)
     await run_in_threadpool(set_user_ai_enabled, request.app.state.users_db_path, user.id, body.enabled)
+    return await run_in_threadpool(_my_state, request, user)
+
+
+@router.put("/api/me/ai/annotation-language")
+async def set_my_annotation_language(request: Request, body: AnnotationLanguageIn):
+    """Choose the language this account's annotations are translated into ("off": keep English)."""
+    user = _user(request)
+    path = request.app.state.users_db_path
+    if body.source not in ("chosen", "interface"):
+        raise HTTPException(422, "Unknown source")
+    translator = instance_settings.ai_settings(path).annotation_translator
+    allowed = {annotation_languages.OFF, annotation_languages.SOURCE_LANGUAGE,
+               *annotation_languages.languages(translator)}
+    if body.language not in allowed:
+        raise HTTPException(422, "The translator does not write this language")
+
+    def run() -> None:
+        current, source = user_annotation_language(path, user.id)
+        # The interface's language does not override one the account chose.
+        if body.source == "interface" and source == "chosen":
+            return
+        set_user_annotation_language(path, user.id, body.language, body.source)
+        if body.language == current:
+            return
+        conn = sqlite3.connect(user.db_path, timeout=30)
+        try:
+            with conn:
+                text_index.enqueue_all(conn)
+        except sqlite3.OperationalError:
+            pass  # a catalogue without the queue yet gets it, full, when it opens
+        finally:
+            conn.close()
+
+    await run_in_threadpool(run)
+    runner = getattr(request.app.state, "translation", None)
+    if runner is not None:
+        runner.wake()
     return await run_in_threadpool(_my_state, request, user)
 
 

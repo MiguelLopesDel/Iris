@@ -406,6 +406,24 @@ def test_settings_let_the_admin_choose_where_ai_runs_and_anyone_opt_out(server) 
         browser.close()
 
 
+def test_each_account_picks_the_language_its_annotations_are_translated_into(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.evaluate("window.location.hash = 'system'")
+        page.locator(".settings-nav").get_by_role("link", name="IA e busca").click()
+        select = page.locator("#my-ai-annotation-language")
+        # The interface's language until the account picks one.
+        sync_api.expect(select).to_have_value("pt")
+        sync_api.expect(select.locator("option")).to_contain_text(["Não traduzir (deixar em inglês)", "Espanhol"])
+
+        select.select_option("es")
+        sync_api.expect(page.locator("#my-ai-status")).to_contain_text("Idioma das anotações salvo")
+        annotations = page.request.get(base + "/api/me/ai").json()["annotations"]
+        assert (annotations["language"], annotations["source"]) == ("es", "chosen")
+        browser.close()
+
+
 def _boxes_overlap(a: dict, b: dict) -> bool:
     return not (a["x"] + a["width"] <= b["x"] or b["x"] + b["width"] <= a["x"]
                 or a["y"] + a["height"] <= b["y"] or b["y"] + b["height"] <= a["y"])

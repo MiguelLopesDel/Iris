@@ -2,7 +2,7 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=66';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=67';
 import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=2';
 import { openDetail } from './detail.js?v=26';
 const { t, tn } = window.irisI18n;

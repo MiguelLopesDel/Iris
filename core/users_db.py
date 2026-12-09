@@ -543,6 +543,36 @@ def set_user_ai_paused(path: Path, user_id: int, paused: bool) -> None:
         )
 
 
+def user_annotation_language(path: Path, user_id: int) -> tuple[str, str]:
+    """The language this account's annotations are translated into, and who chose it.
+
+    ``("pt", "default")`` until someone says otherwise; ``"interface"`` when the
+    browser reported the account's interface language, ``"chosen"`` when the
+    account picked one in its settings (which the interface no longer moves).
+    """
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        rows = dict(conn.execute(
+            "SELECT key, value FROM user_settings WHERE user_id = ?"
+            " AND key IN ('annotation_language', 'annotation_language_source')",
+            (user_id,),
+        ).fetchall())
+    if "annotation_language" not in rows:
+        return "pt", "default"
+    return rows["annotation_language"], rows.get("annotation_language_source", "chosen")
+
+
+def set_user_annotation_language(path: Path, user_id: int, language: str, source: str) -> None:
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        for key, value in (("annotation_language", language), ("annotation_language_source", source)):
+            conn.execute(
+                """INSERT INTO user_settings (user_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at""",
+                (user_id, key, value, now_iso()),
+            )
+
+
 def user_ai_enabled(path: Path, user_id: int) -> bool:
     """Whether this account lets its photos be processed by AI (yes by default)."""
     _ensure_schema(path)

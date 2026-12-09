@@ -50,6 +50,7 @@ from core import (
     ai_jobs,
     ai_pipeline,
     ai_policy,
+    annotation_translation,
     app_config,
     catalog_views,
     compat,
@@ -117,6 +118,9 @@ from core.users_db import (
     recently_active_user_ids,
     resolve_device_session,
     touch_device,
+    user_ai_enabled,
+    user_ai_paused,
+    user_annotation_language,
 )
 from core.web_enrichment import (
     create_web_enrichment_tables,
@@ -941,6 +945,43 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
     )
 
 
+def _build_translation() -> annotation_translation.TranslationRunner:
+    """Translates the accounts' annotations into their languages, in the background."""
+    translators: dict[str, annotation_translation.Translator] = {}
+
+    def translator() -> annotation_translation.Translator:
+        name = instance_settings.ai_settings(_USERS_DB).annotation_translator
+        if name not in translators:
+            for other in translators.values():
+                other.unload()
+            translators.clear()
+            translators[name] = annotation_translation.Translator(name, compute_device.resolve("auto"))
+        return translators[name]
+
+    def libraries() -> list[annotation_translation.Library]:
+        settings = instance_settings.ai_settings(_USERS_DB)
+        if settings.mode == "off":
+            return []
+        out = []
+        for user in list_users(_USERS_DB):
+            if not user_ai_enabled(_USERS_DB, user.id) or user_ai_paused(_USERS_DB, user.id):
+                continue
+            language, _source = user_annotation_language(_USERS_DB, user.id)
+
+            def connect(path=user.db_path) -> sqlite3.Connection:
+                return sqlite3.connect(path, timeout=30)
+
+            out.append(annotation_translation.Library(user.id, connect, language))
+        return out
+
+    gate = PressureGate()
+    return annotation_translation.TranslationRunner(
+        libraries=libraries, translator=translator, polite=make_current_thread_polite,
+        calm=gate.wait_until_calm,
+        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Kill browsers leaked by a previous run (a crash that skipped shutdown);
@@ -1086,6 +1127,8 @@ async def lifespan(app: FastAPI):
         if app.state.load_model:
             app.state.ai_fallback = _build_ai_fallback(app)
             app.state.ai_fallback.start()
+            app.state.translation = _build_translation()
+            app.state.translation.start()
     yield
     if perf_probe_task is not None:
         perf_probe_task.cancel()
@@ -1105,6 +1148,9 @@ async def lifespan(app: FastAPI):
         fallback = getattr(app.state, "ai_fallback", None)
         if fallback is not None:
             fallback.stop(timeout=10)
+        translation = getattr(app.state, "translation", None)
+        if translation is not None:
+            translation.stop()
         processing_workers = getattr(app.state, "upload_processing_workers", None)
         if processing_workers is not None and not processing_workers.stop(timeout=10):
             logger.warning("upload_processing_shutdown_timeout")
@@ -1194,6 +1240,7 @@ def _revoke_ai_lease(job_id: str, device_id: str) -> None:
 # what no computer can take (core/ai_dispatch.py, core/ai_fallback.py).
 app.state.ai_dispatch = ai_dispatch.Dispatcher(revoke=_revoke_ai_lease)
 app.state.ai_fallback = None
+app.state.translation = None
 if app.state.multiuser_enabled:
     try:
         engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "1"))

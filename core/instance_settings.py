@@ -180,6 +180,11 @@ SETTINGS: dict[str, Setting] = {
         # Both give memory back when it runs short.
         Setting("search_model", "IRIS_SEARCH_MODEL", "auto", _choice("auto", "always", "off")),
         Setting("search_model_idle_minutes", "IRIS_SEARCH_MODEL_IDLE_MINUTES", 10, _positive_int(24 * 60)),
+        # The model that translates Iris's annotations into each account's
+        # language (core/annotation_translation): MarianMT, small and fast, for
+        # Portuguese, Spanish, French, Italian and Romanian; NLLB for about 200
+        # languages, several times heavier.
+        Setting("annotation_translator", "IRIS_ANNOTATION_TRANSLATOR", "marian", _choice("marian", "nllb")),
     )
 }
 
@@ -394,6 +399,7 @@ class AiSettings:
     server_idle_minutes: int = 10
     search_model: str = "auto"
     search_model_idle_minutes: int = 10
+    annotation_translator: str = "marian"
 
 
 def ai_settings(path: Path) -> AiSettings:
@@ -409,4 +415,5 @@ def ai_settings(path: Path) -> AiSettings:
         server_idle_minutes=int(resolved["ai_server_idle_minutes"].value),
         search_model=str(resolved["search_model"].value),
         search_model_idle_minutes=int(resolved["search_model_idle_minutes"].value),
+        annotation_translator=str(resolved["annotation_translator"].value),
     )

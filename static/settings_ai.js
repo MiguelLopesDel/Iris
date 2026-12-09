@@ -6,8 +6,9 @@
 
 import {
   escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
-  retryFailedAi, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused, setWorkerPaused,
-} from './api.js?v=66';
+  retryFailedAi, setAnnotationLanguage, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused,
+  setWorkerPaused,
+} from './api.js?v=67';
 import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
@@ -107,6 +108,34 @@ function number(value) {
   return Number(value || 0).toLocaleString(window.irisI18n.locale());
 }
 
+function languageName(code) {
+  try {
+    const name = new Intl.DisplayNames([window.irisI18n.locale()], { type: 'language' }).of(code);
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : code;
+  } catch {
+    return code;
+  }
+}
+
+function renderAnnotationLanguage(annotations) {
+  const select = document.getElementById('my-ai-annotation-language');
+  const progress = document.getElementById('my-ai-annotation-progress');
+  if (!select || !annotations) return;
+  const kept = annotations.language === 'en' ? 'off' : annotations.language;
+  const codes = [...annotations.languages];
+  if (kept !== 'off' && !codes.includes(kept)) codes.push(kept);
+  select.innerHTML = [`<option value="off">${escapeHtml(t('ai.annotation_language_off'))}</option>`,
+    ...codes.map((code) => `<option value="${escapeHtml(code)}">${escapeHtml(languageName(code))}</option>`)].join('');
+  select.value = kept;
+  if (kept === 'off') progress.textContent = t('ai.annotation_language_kept');
+  else if (!annotations.available) progress.textContent = t('ai.annotation_translation_unavailable');
+  else if (annotations.pending > 0) {
+    progress.textContent = t('ai.annotation_translating', {
+      done: number(annotations.translated), pending: number(annotations.pending),
+    });
+  } else progress.textContent = tn('ai.annotation_translated', annotations.translated);
+}
+
 function renderMyAi(state) {
   document.getElementById('my-ai-enabled').checked = !!state.enabled;
   document.getElementById('my-ai-where').textContent = state.enabled
@@ -116,6 +145,7 @@ function renderMyAi(state) {
   document.getElementById('my-ai-counts').textContent = state.items
     ? t('ai.analysed', { done: number(analysed), total: number(state.items) })
     : '';
+  renderAnnotationLanguage(state.annotations);
   const faces = document.getElementById('my-ai-faces');
   faces.checked = state.faces !== false;
   faces.disabled = !state.enabled;
@@ -216,6 +246,15 @@ export async function loadMyAi() {
         : erase ? t('ai.faces_erased', { count: number(state.erased) }) : t('ai.faces_off_kept');
     } catch (error) {
       event.target.checked = !enabled;
+      status.textContent = t('common.error', { message: error.message });
+    }
+  });
+  document.getElementById('my-ai-annotation-language').addEventListener('change', async (event) => {
+    status.textContent = t('common.saving');
+    try {
+      renderMyAi(await setAnnotationLanguage(event.target.value));
+      status.textContent = t('ai.annotation_language_saved');
+    } catch (error) {
       status.textContent = t('common.error', { message: error.message });
     }
   });

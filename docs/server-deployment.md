@@ -112,6 +112,21 @@ A escolha fica em Configurações › IA e busca (ou `IRIS_SEARCH_MODEL`): sob d
 desligado (`off`, sem busca pelo conteúdo, sem reiniciar nada). O botão "Liberar a
 memória agora" descarrega o que estiver carregado.
 
+### Tradução das anotações
+
+O modelo de legendas anota cada foto em inglês. Com `IRIS_LOAD_MODEL=1`, o servidor
+traduz essas anotações, em segundo plano e com prioridade mínima, para o idioma de
+cada conta (o da interface, até a conta escolher outro em Configurações › IA e busca),
+e a busca por palavras passa a achá-las nos dois idiomas. Só as anotações novas ou
+alteradas entram na fila; trocar o idioma traduz a biblioteca da conta de novo. A
+tradução respeita a IA desligada ou pausada da conta e o modo `off` da instância.
+
+O tradutor (`IRIS_ANNOTATION_TRANSLATOR`) é o MarianMT `opus-mt-en-ROMANCE` (`marian`,
+o padrão: cerca de 300 MB; português, espanhol, francês, italiano e romeno) ou o NLLB
+`nllb-200-distilled-600M` (`nllb`: cerca de 200 idiomas, uns 2,4 GB e várias vezes
+mais lento). Ele é baixado no primeiro uso e liberado da memória depois de
+`IRIS_AI_SERVER_IDLE_MINUTES` sem trabalho.
+
 ### Uploads do celular sem inferência de IA
 
 Por padrão, o servidor recebe o original, verifica o hash, registra a mídia no
