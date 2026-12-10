@@ -88,6 +88,8 @@ class Translator:
         self._model: Any = None
         self._tokenizer: Any = None
         self._lock = threading.Lock()
+        # Seconds the last load took: what letting the model go costs later.
+        self.load_seconds = 0.0
 
     @property
     def loaded(self) -> bool:
@@ -96,10 +98,12 @@ class Translator:
     def _load(self) -> None:
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
+        started = time.monotonic()
         name = MODELS[self.translator]
         options = {"src_lang": "eng_Latn"} if self.translator == NLLB else {}
         self._tokenizer = AutoTokenizer.from_pretrained(name, **options)
         self._model = AutoModelForSeq2SeqLM.from_pretrained(name).to(self.device).eval()
+        self.load_seconds = time.monotonic() - started
         logger.info("translator %s loaded", name)
 
     def unload(self) -> None:

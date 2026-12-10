@@ -36,6 +36,8 @@ from core.users_db import get_user_by_id, list_users, user_annotation_language
 router = APIRouter(prefix="/api/ai-jobs", tags=["ai-jobs"])
 # Annotations handed out per translation claim, and taken back per result.
 MAX_TRANSLATIONS = 256
+# Upload sessions whose item is not in the catalogue yet: it will need AI soon.
+_INCOMING = ("uploading", "finalizing", "pending_processing", "processing")
 _MAX_TRANSLATION_TEXT = 20_000
 _rotation = itertools.count()
 
@@ -157,6 +159,24 @@ def _pending(libraries, only: str = "", captions: bool = False, faces: bool = Fa
     return total
 
 
+def _incoming(libraries) -> int:
+    """Uploads on their way into these libraries: work that is coming, though not queued yet.
+
+    A worker keeps its models loaded while some are (desktop/iris_ai_worker.ModelHold).
+    """
+    marks = ", ".join("?" for _ in _INCOMING)
+
+    def count(conn: sqlite3.Connection) -> int:
+        try:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM sync_uploads WHERE state IN ({marks})", _INCOMING  # noqa: S608
+            ).fetchone()[0]
+        except sqlite3.OperationalError:  # a library no device ever synchronized
+            return 0
+
+    return sum(_run(user, count) for user in libraries)
+
+
 def _can(steps: str, step: str) -> bool:
     """Whether the worker said it can run ``step`` on its own (``steps=faces,vectors``).
 
@@ -183,6 +203,7 @@ async def status(request: Request, captions: bool = False, steps: str = ""):
             "pending": _pending(libraries, captions=captions and settings.captions,
                                 faces=_can(steps, ai_jobs.ai_steps.FACES)),
             "without_ai": _pending(libraries, "new"),
+            "incoming": _incoming(libraries),
             "options": _options(request),
         }
         done = total = 0
@@ -256,6 +277,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
+                "incoming": _incoming(libraries),
                 "options": _options(request), "paused": paused, "claim_ahead": True}
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:

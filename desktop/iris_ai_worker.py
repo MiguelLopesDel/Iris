@@ -97,6 +97,9 @@ _dispatch: dict | None = None
 # Whether that last answer said this computer gets no work now (paused): then the
 # worker waits its interval instead of asking again at once.
 _paused = False
+# What that last answer said is ahead: items waiting for AI, and uploads on their
+# way (None from a server that does not say). ModelHold decides from it.
+_outlook: dict = {"pending": 0, "incoming": None}
 
 
 class _Signals:
@@ -302,9 +305,12 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
             raise SyncError(body.get("detail") or f"HTTP {status}")
-        global _paused
+        global _paused, _outlook
         _dispatch = body.get("dispatch") if isinstance(body.get("dispatch"), dict) else None
         _paused = bool(body.get("paused"))
+        incoming = body.get("incoming")
+        _outlook = {"pending": int(body.get("pending", 0)),
+                    "incoming": int(incoming) if isinstance(incoming, int) else None}
         claimed = _Batch(body=body, jobs=body.get("jobs", []), queue=int(body.get("pending", 0)))
         if not claimed.jobs:
             return claimed
@@ -560,6 +566,14 @@ class Translations:
             getattr(model, "unload", lambda: None)()
         self._models.clear()
 
+    @property
+    def loaded(self) -> bool:
+        return any(getattr(model, "loaded", True) for model in self._models.values())
+
+    @property
+    def load_seconds(self) -> float:
+        return max((getattr(model, "load_seconds", 0.0) for model in self._models.values()), default=0.0)
+
     def run(self, budget_s: float = TRANSLATE_BUDGET_S) -> int:
         """Translate claims for up to ``budget_s``; returns how many annotations the server kept."""
         from core.annotation_translation import translate_items
@@ -591,6 +605,43 @@ class Translations:
                 return kept
             kept += int(answer.get("stored", 0))
         return kept
+
+
+class ModelHold:
+    """When the worker lets its models go and gives the GPU back: from what the server says.
+
+    Each answer to a claim says how many items wait for AI (``pending``) and how
+    many uploads are on their way (``incoming``). With nothing waiting and
+    nothing coming, or the worker paused, the models go at once: no wait chosen
+    in advance. With work in sight that is not handed to this worker yet (an
+    upload under way, items another computer holds), they stay, but only as
+    long as loading them again takes, as measured here: past that, keeping
+    them costs more than a reload would, and an upload abandoned half way
+    cannot hold the GPU for good. An older server does not say ``incoming``;
+    then the same measured wait applies whenever nothing is pending.
+    """
+
+    def __init__(self, release: Callable[[], Any], loaded: Callable[[], bool],
+                 reload_seconds: Callable[[], float], clock: Callable[[], float] = time.monotonic) -> None:
+        self._release = release
+        self._loaded = loaded
+        self._reload_seconds = reload_seconds
+        self._clock = clock
+        self._last = clock()
+
+    def worked(self) -> None:
+        self._last = self._clock()
+
+    def decide(self, *, pending: int, incoming: int | None, paused: bool) -> bool:
+        """Let the models go if the server's outlook says so; whether it did."""
+        if not self._loaded():
+            return False
+        nothing_coming = pending == 0 and incoming == 0
+        waited = self._clock() - self._last
+        if not (paused or nothing_coming or waited >= self._reload_seconds()):
+            return False
+        self._release()
+        return True
 
 
 def worker_version() -> str:
@@ -739,6 +790,25 @@ def cmd_run(args) -> None:
     signals = _Signals(client)
     translations = Translations(client)
     translating = False
+
+    def release() -> None:
+        translations.unload()
+        _pipeline.unload()  # also hands the freed GPU memory back
+        print("Sem trabalho à vista: modelos descarregados, a placa de vídeo está livre.", flush=True)
+
+    # What a reload costs: the photo models' last load and the translator's, as measured.
+    reload_cost = {"seconds": 0.0}
+
+    def reload_seconds() -> float:
+        reload_cost["seconds"] = max(reload_cost["seconds"], _pipeline.load_seconds + translations.load_seconds)
+        return reload_cost["seconds"]
+
+    models = ModelHold(release, lambda: _pipeline.loaded or translations.loaded, reload_seconds)
+
+    def decide() -> None:
+        # Translation work counts as pending while its queue is not empty.
+        pending = _outlook["pending"] + (1 if translating else 0)
+        models.decide(pending=pending, incoming=_outlook["incoming"], paused=_paused)
     try:
         while not stopping:
             try:
@@ -753,12 +823,18 @@ def cmd_run(args) -> None:
                     print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
                 failures = 0
                 translating = False
-                if not (totals["done"] or totals["failed"]) and not _paused:
-                    translated = translations.run()
+                if totals["done"] or totals["failed"]:
+                    # The photos just done may have queued annotations to translate:
+                    # nothing is decided until a round finds no work at all.
+                    models.worked()
+                else:
+                    translated = translations.run() if not _paused else 0
                     translating = translated > 0
                     if translated:
+                        models.worked()
                         print(f"{translated} anotações traduzidas", flush=True)
                         continue
+                    decide()
                 if _dispatch and _dispatch.get("long_poll") and not _paused:
                     # Safety rail: a held claim that came back at once with nothing
                     # must not turn into a busy loop of claims.
@@ -777,6 +853,7 @@ def cmd_run(args) -> None:
             wait = retry_delay(failures, args.interval) if failures else args.interval
             deadline = time.monotonic() + wait
             while not stopping and time.monotonic() < deadline:
+                decide()
                 time.sleep(1)
     finally:
         signals.bye()

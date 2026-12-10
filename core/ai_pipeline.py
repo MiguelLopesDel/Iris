@@ -18,6 +18,7 @@ import gc
 import io
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 TEXT_COLUMNS = (
@@ -78,6 +79,8 @@ class Pipeline:
         self.captions = captions
         self.verbose = verbose
         self._models: dict[tuple, object] = {}
+        # Seconds the last model load took: what letting the models go costs later.
+        self.load_seconds = 0.0
         self._faces_checked = False
 
     @property
@@ -85,8 +88,13 @@ class Pipeline:
         return bool(self._models)
 
     def unload(self) -> None:
-        """Free the models' memory (the server's fallback, once idle)."""
+        """Free the models' memory (the server's fallback, once idle; a worker with nothing ahead)."""
         self._models.clear()
+        # The face detector is kept by core/faces, not here: it holds GPU memory too.
+        with contextlib.suppress(Exception):
+            from core import faces
+
+            faces.release_detector()
         self._free()
 
     @staticmethod
@@ -157,7 +165,9 @@ class Pipeline:
         with quiet(self.verbose):
             if key not in self._models:
                 self._models.clear()  # a different model: free the GPU before loading it
+                started = time.monotonic()
                 self._models[key] = load_models(config)
+                self.load_seconds = time.monotonic() - started
             process_images(config, explicit_files=files, dedup_enabled=False, models=self._models[key])
         return read_results(db_path)
 
@@ -189,7 +199,9 @@ class Pipeline:
                 if key not in self._models:
                     for other in [k for k in self._models if k[0] == "encoder"]:
                         del self._models[other]
+                    started = time.monotonic()
                     self._models[key] = load_encoder(model_name, device=device, half=True)
+                    self.load_seconds = time.monotonic() - started
                 encoder = self._models[key]
             vectors = search_vectors(files, [texts.get(path.name) or {} for path in files],
                                      encoder, model_name)

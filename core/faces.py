@@ -130,6 +130,13 @@ def set_detector(detector: FaceDetector | None) -> None:
     _detector = detector
 
 
+def release_detector() -> None:
+    """Let the default detector's model go (its GPU memory with it); a fake one injected stays."""
+    global _detector
+    if isinstance(_detector, InsightFaceDetector):
+        _detector = None
+
+
 def _crop_thumb(rgb: Image.Image, x1: float, y1: float, x2: float, y2: float, pad: float = 0.25) -> bytes:
     w, h = rgb.size
     bw, bh = x2 - x1, y2 - y1

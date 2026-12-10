@@ -474,3 +474,19 @@ def test_the_person_list_counts_media_from_the_index_without_reading_faces(conn)
     plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query))
     assert "SCAN faces" not in plan
     assert "SEARCH faces USING COVERING INDEX idx_faces_person_media" in plan
+
+
+def test_letting_the_ai_models_go_releases_the_face_detector_but_not_an_injected_one():
+    from core.ai_pipeline import Pipeline
+
+    faces.set_detector(faces.InsightFaceDetector())  # lazy: nothing is loaded here
+    Pipeline().unload()
+    assert faces._detector is None
+
+    fake = object()
+    faces.set_detector(fake)
+    try:
+        Pipeline().unload()
+        assert faces._detector is fake
+    finally:
+        faces.set_detector(None)
