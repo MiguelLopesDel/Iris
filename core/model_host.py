@@ -5,9 +5,13 @@ only the image tower (core/embedding_models.load_tower), so each is loaded the
 first time it is needed. Memory is given back:
 
 - after ``idle`` without use (the ``search_model_idle_minutes`` setting);
-- when memory runs short or the process starts going to swap: a tower unused
-  for half a minute is dropped rather than paged out and back in at the next
-  search, which is slower than reading it again and slows everything else;
+- when memory runs short or the process is being paged out now: a tower
+  unused for half a minute is dropped rather than paged out and back in at the
+  next search, which is slower than reading it again and slows everything else.
+  What the process already has in swap is no sign of that: a machine with
+  compressed swap (zram) moves idle pages there on purpose, with gigabytes
+  still available, and reading that as "short" dropped the tower after every
+  search;
 - on request (Settings › AI and search), or for good with the ``off`` choice.
 
 Before a load, the free memory is checked against the tower's size (read from
@@ -22,6 +26,7 @@ import gc
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,8 +45,10 @@ RESERVE_BYTES = 512 * MB
 LOAD_FACTOR = 1.3
 # With memory short, a tower unused this long is dropped.
 PRESSURE_IDLE_SECONDS = 30.0
-# The process has this much in swap: memory is short for it.
-SWAP_BYTES = 256 * MB
+# The process's swap grew this much within SWAP_WINDOW_SECONDS: it is being
+# paged out now. Its size alone says nothing (see the module's docstring).
+SWAP_GROWTH_BYTES = 128 * MB
+SWAP_WINDOW_SECONDS = 60.0
 # The kernel reports tasks stalled on memory this share of the time (PSI "some", 10 s).
 PRESSURE_STALL_PERCENT = 10.0
 # After dropping a tower for lack of memory, the "always" choice waits this
@@ -116,6 +123,21 @@ def process_swap_bytes() -> int:
     return 0
 
 
+_swap_seen: deque[tuple[float, int]] = deque()
+_swap_lock = threading.Lock()
+
+
+def swap_growth_bytes(now: float | None = None) -> int:
+    """How much the process's swap grew within the last SWAP_WINDOW_SECONDS."""
+    now = time.monotonic() if now is None else now
+    current = process_swap_bytes()
+    with _swap_lock:
+        _swap_seen.append((now, current))
+        while now - _swap_seen[0][0] > SWAP_WINDOW_SECONDS:
+            _swap_seen.popleft()
+        return max(0, current - min(seen for _, seen in _swap_seen))
+
+
 def memory_stall_percent() -> float:
     """Share of the last 10 s some task waited for memory (Linux PSI); 0 if unknown."""
     for path in ("/sys/fs/cgroup/memory.pressure", "/proc/pressure/memory"):
@@ -131,7 +153,7 @@ def memory_is_short() -> bool:
     available = available_bytes()
     return (
         (available is not None and available < 2 * RESERVE_BYTES)
-        or process_swap_bytes() > SWAP_BYTES
+        or swap_growth_bytes() > SWAP_GROWTH_BYTES
         or memory_stall_percent() > PRESSURE_STALL_PERCENT
     )
 
