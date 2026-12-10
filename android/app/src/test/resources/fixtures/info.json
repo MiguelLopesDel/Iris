@@ -26,6 +26,7 @@
   "capabilities": {
     "semantic_search": true,
     "annotation_synonyms": false,
+    "query_may_leave": false,
     "image_search": true,
     "face_search": true,
     "host_administration": true,

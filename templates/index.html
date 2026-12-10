@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=20"></script>
-  <script src="/static/locales/en.js?v=20"></script>
+  <script src="/static/locales/pt.js?v=21"></script>
+  <script src="/static/locales/en.js?v=21"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
@@ -102,9 +102,9 @@
         <input type="checkbox" id="search-translate" checked>
         <span data-i18n="page.translate_the_search_into_english">Traduzir a busca para inglês</span>
       </label>
-      <p class="filter-help" data-advanced-control data-i18n="page.improves_results_in_portuguese_but">
-        Melhora resultados em português, mas envia o texto digitado a um
-        tradutor externo. Suas mídias não saem daqui; a consulta sai.
+      <p id="search-translate-help" class="filter-help" data-advanced-control data-i18n="search.translate_here">
+        Melhora os resultados em português. A tradução é feita no próprio servidor: o que
+        você digita não sai daqui.
       </p>
     </section>
 
@@ -1148,7 +1148,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=138"></script>
+<script type="module" src="/static/app.js?v=139"></script>
 
 </body>
 </html>

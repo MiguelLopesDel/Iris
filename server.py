@@ -89,7 +89,7 @@ from core.backend import create_backend
 from core.backend_registry import BackendRegistry
 from core.backup_scheduler import BackupService
 from core.device_tokens import read_access_token
-from core.embedding_models import resolve_embedding_model
+from core.embedding_models import is_siglip, resolve_embedding_model
 from core.file_durability import FileDurabilityService
 from core.file_ops import move_to_trash
 from core.indexer_db import init_db, needs_rebuild
@@ -106,6 +106,7 @@ from core.search_engine import (
     VIDEO_EXTENSIONS,
     media_kind,
     media_type_extensions,
+    queries_may_leave_the_machine,
 )
 from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
@@ -954,6 +955,17 @@ _phrase_encoder = phrase_encoder.PhraseEncoder()
 
 def _synonyms_on() -> bool:
     return _LOAD_MODEL and instance_settings.ai_settings(_USERS_DB).annotation_synonyms == "on"
+
+
+def _query_may_leave(backend: SearchBackend) -> bool:
+    """Whether a translated query can go to a web translator (core/search_engine.queries_may_leave_the_machine).
+
+    Only for a model that reads English alone (CLIP), and only when the local
+    translator cannot load: a multilingual one (SigLIP) translates on the server.
+    """
+    engine = getattr(backend, "engine", None)
+    model = getattr(engine, "model_name", "") or ""
+    return bool(_LOAD_MODEL and model and not is_siglip(model) and queries_may_leave_the_machine())
 
 
 def _query_phrase_encoder(backend: SearchBackend) -> Callable[[str], Any] | None:
@@ -2300,6 +2312,7 @@ async def get_info(check_missing: int = Query(0)):
             "capabilities": {
                 "semantic_search": _LOAD_MODEL and model_host.policy().mode != "off",
                 "annotation_synonyms": await run_in_threadpool(_query_phrase_encoder, backend) is not None,
+                "query_may_leave": _query_may_leave(backend),
                 "image_search": _LOAD_MODEL and model_host.policy().mode != "off",
                 "face_search": _LOAD_MODEL and backend.has_face_tables(),
                 "host_administration": not private_library,

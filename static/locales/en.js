@@ -1005,6 +1005,7 @@
   "page.balanced": "Balanced",
   "page.broader": "Broader",
   "page.translate_the_search_into_english": "Translate the search into English",
+  "search.translate_here": "Improves results in Portuguese. The translation is made on the server itself: what you type does not leave it.",
   "page.improves_results_in_portuguese_but": "Improves results in Portuguese, but sends the typed text to an external translator. Your media stays here; the query leaves.",
   "page.explore_at_random": "Explore at random",
   "page.refresh": "Refresh",

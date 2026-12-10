@@ -1005,6 +1005,7 @@
   "page.balanced": "Equilibrada",
   "page.broader": "Mais abrangente",
   "page.translate_the_search_into_english": "Traduzir a busca para inglês",
+  "search.translate_here": "Melhora os resultados em português. A tradução é feita no próprio servidor: o que você digita não sai daqui.",
   "page.improves_results_in_portuguese_but": "Melhora resultados em português, mas envia o texto digitado a um tradutor externo. Suas mídias não saem daqui; a consulta sai.",
   "page.explore_at_random": "Explorar aleatoriamente",
   "page.refresh": "Atualizar",
