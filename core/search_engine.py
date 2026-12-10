@@ -44,7 +44,7 @@ from core.record_catalog import (
     RecordCatalog,
     RecordColumns,
 )
-from core.record_text import TEXT_COLUMNS, TextStore
+from core.record_text import SCORING_COLUMNS, TEXT_COLUMNS, TextStore
 from core.search_types import (
     STOP_WORDS,
     IndexRecord,
@@ -155,6 +155,21 @@ _LEXICAL_WEIGHTS: tuple[tuple[int, float], ...] = (
 _DESCRIPTIVE: tuple[int, ...] = tuple(
     position for position, _ in _LEXICAL_WEIGHTS if position not in (_TAGS, _OCR)
 )
+# The columns the multiplier counts as text, as bits of a column mask over
+# SCORING_COLUMNS (the same positions as TEXT_COLUMNS).
+_TEXT_BITS = sum(1 << position for position in (_OCR, *_DESCRIPTIVE))
+
+
+@dataclass
+class _WordHits:
+    """Where a candidate holds the query's words, read from the word index instead of its text."""
+
+    # Per query word, a bit per scoring column holding it.
+    words: list[int]
+    # Per pair of consecutive query words, whether it is held.
+    pairs: list[bool]
+    # Whether the whole query is held.
+    whole: bool
 
 @dataclass(frozen=True)
 class _QueryText:
@@ -2452,19 +2467,17 @@ class IrisEngine:
             image_scores, desc_scores = self._on_search_scale(image_scores, desc_scores, query_embedding)
 
         query_text = self._prepare_query_text(text_query, translated_query)
-        # Only the candidates that may hold a word of the query have their text
-        # read: for the others the word score is 0 and the bonus 1, whatever
-        # the text says. Read in batches, one statement each.
-        worded = self._worded_candidates(candidate_indices, query_text, negative_terms)
-        self._prefetch_text(
-            candidate_indices if worded is None else [idx for idx in candidate_indices if idx in worded]
-        )
+        # The word score from the word index when it can answer; otherwise
+        # from the text, read in batches, one statement each.
+        hits = self._word_hits(candidate_indices, query_text, negative_terms)
+        if hits is None:
+            self._prefetch_text(candidate_indices)
 
         scores: dict[int, float] = {}
         details: dict[int, dict[str, float | str]] = {}
         text_record = getattr(self.records, "text_record", self.records.__getitem__)
         for local_idx, record_idx in enumerate(candidate_indices):
-            record = text_record(record_idx) if worded is None or record_idx in worded else None
+            record = text_record(record_idx) if hits is None else None
             if record is not None and self._matches_negative(record, negative_terms):
                 continue
 
@@ -2478,7 +2491,12 @@ class IrisEngine:
                     (1.0 - options.balance, has_description, desc_score),
                 ]
             )
-            lexical_score = self._lexical_score(record, query_text) if text_query and record is not None else 0.0
+            if not text_query:
+                lexical_score = 0.0
+            elif record is not None:
+                lexical_score = self._lexical_score(record, query_text)
+            else:
+                lexical_score = self._lexical_from_hits(hits.get(record_idx), query_text)
             if semantic_score is None:
                 # Media accepted while AI indexing is paused still participates
                 # in filename/metadata search, but never receives a fabricated
@@ -2491,8 +2509,10 @@ class IrisEngine:
             if text_query:
                 if semantic_score is not None:
                     score += lexical_score * options.lexical_weight
-                if record is not None:
-                    score *= self._text_multiplier(record, query_text, options.text_bonus)
+                score *= (
+                    self._text_multiplier(record, query_text, options.text_bonus) if record is not None
+                    else self._multiplier_from_hits(hits.get(record_idx), query_text, options.text_bonus)
+                )
             scores[record_idx] = score
             details[record_idx] = {
                 "image": image_score,
@@ -2505,36 +2525,91 @@ class IrisEngine:
             }
         return scores, details
 
-    def _worded_candidates(
+    def _word_hits(
         self, candidate_indices: list[int], query: _QueryText, negative_terms: list[str]
-    ) -> set[int] | None:
-        """The candidates whose text may hold a word of the query; None to read them all.
+    ) -> dict[int, _WordHits] | None:
+        """Which candidates hold each word of the query, and where, from the word index; None to read their text.
 
-        Asked of the word index (core/text_index), which answers from the words
-        alone: the text of every candidate, read from the catalogue, was most
-        of a search's time on a hard disk. All are read when the text is in
-        memory anyway, when an excluded word is to be found inside other words
-        (the index finds words, not parts of them), when a query word is not a
-        word to the index, or when the index cannot answer.
+        The word score needs only that: in which ranking columns each query
+        word is, and whether each pair of words and the whole query are there.
+        The index (core/text_index) answers it from the words, read in order,
+        instead of the text of every candidate read from the catalogue, which
+        was most of a search's time on a hard disk. A candidate missing from
+        the answer holds no word of the query.
+
+        The text is read instead when it is in memory anyway, when an excluded
+        word is to be found inside other words (the index finds words, not
+        parts of them), when the query has something the index does not
+        tokenize as it is, or when the index cannot answer.
         """
         if self._text_store is None or negative_terms:
             return None
         if not query.words:
-            return set()
-        if not all(text_index.searchable(word) for word in query.words):
+            return {}
+        phrases = [*query.words, *query.bigrams, *([query.normalized] if query.normalized else [])]
+        if not all(text_index.searchable(phrase) for phrase in phrases):
             return None
+        ids = [self._record_db_id(idx) for idx in candidate_indices]
         try:
             conn = self.db.get_connection()
             text_index.ensure(conn)
             text_index.follow(conn, catalog_changes.current, catalog_changes.since)
-            holding = np.fromiter(text_index.matching(conn, query.words), dtype=np.int64)
+            held = [text_index.held(conn, ids, phrase, SCORING_COLUMNS) for phrase in phrases]
         except sqlite3.Error:
             logger.warning("word index unavailable; reading the text of every candidate", exc_info=True)
             return None
-        ids = np.fromiter(
-            (self._record_db_id(idx) for idx in candidate_indices), dtype=np.int64, count=len(candidate_indices)
-        )
-        return {candidate_indices[k] for k in np.flatnonzero(np.isin(ids, holding))}
+        position_of = dict(zip(ids, candidate_indices, strict=True))
+        words, pairs = len(query.words), len(query.bigrams)
+        hits: dict[int, _WordHits] = {}
+        for k, found in enumerate(held):
+            for db_id, columns in found.items():
+                position = position_of.get(db_id)
+                if position is None:
+                    continue
+                hit = hits.get(position)
+                if hit is None:
+                    hit = hits[position] = _WordHits([0] * words, [False] * pairs, False)
+                if k < words:
+                    hit.words[k] = columns
+                elif k < words + pairs:
+                    hit.pairs[k - words] = True
+                else:
+                    hit.whole = True
+        return hits
+
+    @staticmethod
+    def _lexical_from_hits(hit: _WordHits | None, query: _QueryText) -> float:
+        """_lexical_score, from where the words are instead of the text."""
+        if not query.words or hit is None:
+            return 0.0
+        score = 0.0
+        max_score = 0.0
+        for position, weight in _LEXICAL_WEIGHTS:
+            for columns in hit.words:
+                max_score += weight
+                if columns >> position & 1:
+                    score += weight
+        if query.normalized and hit.whole:
+            score += 2.0
+            max_score += 2.0
+        return score / max(max_score, 1.0)
+
+    @staticmethod
+    def _multiplier_from_hits(hit: _WordHits | None, query: _QueryText, text_bonus: float) -> float:
+        """_text_multiplier, from where the words are instead of the text."""
+        if not query.words or hit is None:
+            return 1.0
+        in_tags = [word for word, columns in zip(query.words, hit.words, strict=True) if columns >> _TAGS & 1]
+        in_text = [word for word, columns in zip(query.words, hit.words, strict=True) if columns & _TEXT_BITS]
+        match_score = (
+            sum(len(word) for word in in_tags) * 1.5 + sum(len(word) for word in in_text)
+        ) / (query.total_weight * 1.5)
+        multiplier = 1.0 + min(1.0, match_score) * text_bonus
+        if query.bigrams:
+            multiplier += (sum(hit.pairs) / len(query.bigrams)) * text_bonus * 0.3
+        if query.normalized and hit.whole:
+            multiplier += text_bonus * 0.2
+        return multiplier
 
     def _prefetch_text(self, record_indices: Iterable[int]) -> None:
         """Warm the text store for a set of records, if there is one."""

@@ -10,11 +10,12 @@ it, so a query in either language finds the item; core/annotation_translation
 writes the translations and rewrites their rows (:func:`reindex`).
 
 The other columns the model search's word score reads (objects, style, source
-work, humour, context) are indexed too, for :func:`matching`: the model search
-asks it which of its candidates hold a word of the query and reads the text of
-those only. Reading every candidate's text from the catalogue was most of a
-search's time on a hard disk (thousands of rows, in random places). A search
-by words never looks at those columns.
+work, humour, context) are indexed too, for :func:`held`: the model search asks
+it which of its candidates hold each word of the query, and in which columns,
+and scores their words from that, without their text. Reading every
+candidate's text from the catalogue was most of a search's time on a hard disk
+(thousands of rows in random places); the index is small and read in order. A
+search by words never looks at those columns.
 
 The index keeps no text of its own (contentless) and follows the catalogue by
 its change numbers (core/catalog_changes), as the search engine does: an
@@ -33,7 +34,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Any
 
 logger = logging.getLogger("iris")
@@ -57,14 +58,16 @@ COLUMNS = _OWN + _TRANSLATED + _SCORED
 # what is written (the text on the image and the name).
 ALL = "all"
 WRITTEN = "written"
-# Every indexed column, the scored ones included (:func:`matching`).
-EVERY = "every"
-_FIELDS = {ALL: _OWN + _TRANSLATED, WRITTEN: ("arquivo", "texto_extraido"), EVERY: COLUMNS}
+_FIELDS = {ALL: _OWN + _TRANSLATED, WRITTEN: ("arquivo", "texto_extraido")}
 # bm25 weight of each column: a tag is a chosen word, a name says little.
 _WEIGHTS = (0.5, 1.0, 1.0, 1.5, 1.0, 1.5) + (0.0,) * len(_SCORED)
 # Up to this many letters a query word matches whole words only.
 _WHOLE_WORD_LENGTH = 3
 _TOKEN = re.compile(r"\w+")
+# Folded words separated by single spaces: a phrase the index can look up.
+_PHRASE = re.compile(r"\w+(?: \w+)*")
+# Ids per statement in :func:`held`, under SQLite's limit on bound values.
+_IDS = 30_000
 # Shorter words say nothing to a word search.
 MIN_WORD_LENGTH = 3
 # Past this many changes since the index last caught up, it is rebuilt: one
@@ -261,12 +264,14 @@ def query_words(folded: str, stop_words: Iterable[str] = ()) -> list[str]:
     return list(dict.fromkeys(w for w in words if len(w) >= MIN_WORD_LENGTH and w not in stop))
 
 
+def _term(word: str) -> str:
+    quoted = '"' + word.replace('"', '""') + '"'
+    return quoted if len(word) <= _WHOLE_WORD_LENGTH else quoted + "*"
+
+
 def match_expression(words: list[str], fields: str = ALL, excluded: list[str] | None = None) -> str:
     """An FTS5 MATCH for ``words``: any of them, short ones whole, longer ones as prefixes."""
-    def term(word: str) -> str:
-        quoted = '"' + word.replace('"', '""') + '"'
-        return quoted if len(word) <= _WHOLE_WORD_LENGTH else quoted + "*"
-
+    term = _term
     expression = " OR ".join(term(word) for word in words)
     columns = _FIELDS[fields]
     if columns != COLUMNS:
@@ -278,22 +283,47 @@ def match_expression(words: list[str], fields: str = ALL, excluded: list[str] | 
     return expression
 
 
-def searchable(word: str) -> bool:
-    """Whether ``word`` (folded) is one token to the index, so :func:`matching` can look it up."""
-    return bool(_TOKEN.fullmatch(word))
+def searchable(phrase: str) -> bool:
+    """Whether ``phrase`` (folded) is words the index tokenizes as they are, so :func:`held` can look it up."""
+    return bool(_PHRASE.fullmatch(phrase))
 
 
-def matching(conn: sqlite3.Connection, words: list[str]) -> Iterator[int]:
-    """Ids of the items holding any of ``words`` in any indexed column, in no order.
+def held(
+    conn: sqlite3.Connection, ids: Sequence[int], phrase: str, columns: Sequence[str]
+) -> dict[int, int]:
+    """The items among ``ids`` that hold ``phrase``, each with a bit per column of ``columns`` holding it.
 
-    Each word as :func:`match_expression` takes it: whole when short, else as
-    the start of a word. Every column counts, the scored ones included.
+    ``phrase`` is one folded word or several (:func:`searchable`), taken as
+    :func:`match_expression` takes a word: whole when short, else its last word
+    also as the start of a word. The work follows how many items hold the
+    phrase, read from the index in order; ``ids`` only filter the answer (as a
+    constraint, they made SQLite look the phrase up once per id).
     """
-    if not words:
-        return
-    expression = match_expression(words, EVERY)
-    for row in conn.execute(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?", (expression,)):  # noqa: S608
-        yield int(row[0])
+    unknown = set(columns) - set(COLUMNS)
+    if unknown:
+        raise ValueError(f"not indexed: {sorted(unknown)}")
+    if not ids:
+        return {}
+    # bm25 weighted on one column is not 0 exactly when that column holds the phrase.
+    picks = ", ".join(
+        f"bm25({TABLE}, {', '.join('1' if name == column else '0' for name in COLUMNS)})" for column in columns
+    )
+    expression = "{" + " ".join(columns) + "} : " + _term(phrase)
+    found: dict[int, int] = {}
+    for start in range(0, len(ids), _IDS):
+        chunk = list(ids[start:start + _IDS])
+        rows = conn.execute(
+            f"SELECT rowid, {picks} FROM {TABLE} WHERE {TABLE} MATCH ?"  # noqa: S608
+            f" AND +rowid IN ({', '.join('?' * len(chunk))})",
+            (expression, *chunk),
+        )
+        for row in rows:
+            mask = 0
+            for bit, value in enumerate(row[1:]):
+                if value:
+                    mask |= 1 << bit
+            found[int(row[0])] = mask
+    return found
 
 
 def search(

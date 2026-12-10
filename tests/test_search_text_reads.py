@@ -1,9 +1,10 @@
-"""A search reads the text of the candidates that hold a word of the query, not of all of them.
+"""A search scores the candidates' words from the word index, not from their text.
 
 The text comes from the catalogue, one row per candidate. On a hard disk
 reading a few thousand of them, in random places, was most of a search's
-time, though only the candidates with a word of the query can score by
-their words. The word index says which those are; the ranking must not move.
+time. The word index says which candidates hold each word of the query, and
+in which columns, which is all the word score needs; the ranking must not
+move. Only the results returned have their text read, for their details.
 """
 from __future__ import annotations
 
@@ -75,20 +76,20 @@ def _reads(engine: IrisEngine, monkeypatch) -> list[int]:
 
 
 def test_the_ranking_is_the_one_of_reading_every_candidate(engine, monkeypatch):
-    for text in ("beach", "dog beach", "street", "nothing here"):
+    for text in ("beach", "dog beach", "beach party", "quiet street", "street", "nothing here"):
         found = _search(engine, text)
         with monkeypatch.context() as patch:
-            patch.setattr(engine, "_worded_candidates", lambda *_args: None)
+            patch.setattr(engine, "_word_hits", lambda *_args: None)
             assert _search(engine, text) == found, text
 
 
-def test_only_the_candidates_holding_a_word_are_read(engine, monkeypatch):
+def test_only_the_results_are_read(engine, monkeypatch):
     read = _reads(engine, monkeypatch)
     options = SearchOptions(top_k=5, threshold=-2.0, candidate_pool=120)
     engine.search_by_embedding(np.ones((1, DIM), dtype=np.float32), options, text_query="beach")
 
-    # The 24 holding the word, wherever it is, and the 5 returned.
-    assert 24 <= len(set(read)) <= 24 + 5
+    # Not the 24 holding the word: only the 5 returned, for their details.
+    assert 0 < len(set(read)) <= 5
 
 
 def test_an_excluded_word_still_reads_every_candidate(engine, monkeypatch):
