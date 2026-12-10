@@ -539,6 +539,15 @@ function applyCapabilities(capabilities) {
       ? t('app.search_placeholder_semantic')
       : t('app.search_placeholder_name');
   }
+  // The query leaves the machine only for a model that reads English alone,
+  // when the local translator cannot load and the instance allows it.
+  var translateHelp = document.getElementById('search-translate-help');
+  if (translateHelp) {
+    translateHelp.dataset.i18n = capabilities.query_may_leave === true
+      ? 'page.improves_results_in_portuguese_but'
+      : 'search.translate_here';
+    translateHelp.textContent = t(translateHelp.dataset.i18n);
+  }
   var searchMode = document.getElementById('search-mode');
   var annotationsOnly = capabilities.annotation_synonyms === true && searchMode && searchMode.value === 'description';
   if (!semanticSearch && searchMode && !annotationsOnly) searchMode.value = 'quick';

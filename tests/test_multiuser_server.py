@@ -41,6 +41,7 @@ with TestClient(server.app) as client:
     assert info.json()["capabilities"] == {
         "semantic_search": False,
         "annotation_synonyms": False,
+        "query_may_leave": False,
         "image_search": False,
         "face_search": False,
         "host_administration": False,

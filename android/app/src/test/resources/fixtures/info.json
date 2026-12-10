@@ -32,6 +32,7 @@
     "folder_import": true,
     "host_backup": true,
     "open_host_folder": true,
-    "webchat_enrichment": true
+    "webchat_enrichment": true,
+    "query_may_leave": true
   }
 }

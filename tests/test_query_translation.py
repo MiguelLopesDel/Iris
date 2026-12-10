@@ -177,3 +177,25 @@ def test_a_search_says_when_its_query_went_untranslated(monkeypatch):
         options = SearchOptions()
         engine.search_text("cachorro", options)
         assert options.untranslated is flagged
+
+
+def test_the_hint_says_the_query_may_leave_only_for_a_model_that_reads_english_alone(monkeypatch):
+    # A multilingual model translates on the server; only CLIP can fall back
+    # to the web translator, and only when the instance allows it.
+    from types import SimpleNamespace
+
+    import server
+
+    def may_leave(model: str) -> bool:
+        return server._query_may_leave(SimpleNamespace(engine=SimpleNamespace(model_name=model)))
+
+    monkeypatch.setattr(server, "_LOAD_MODEL", True)
+    monkeypatch.setenv("IRIS_TRANSLATE_QUERIES", "1")
+    assert not may_leave("google/siglip2-base-patch16-224")
+    assert may_leave("sentence-transformers/clip-ViT-L-14")
+
+    monkeypatch.setenv("IRIS_TRANSLATE_QUERIES", "0")
+    assert not may_leave("sentence-transformers/clip-ViT-L-14")
+    monkeypatch.setattr(server, "_LOAD_MODEL", False)
+    monkeypatch.setenv("IRIS_TRANSLATE_QUERIES", "1")
+    assert not may_leave("sentence-transformers/clip-ViT-L-14")
