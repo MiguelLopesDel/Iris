@@ -2,7 +2,7 @@
 
 A small multilingual model (MiniLM, 12 layers) puts a sentence and its
 paraphrase, or its translation, close together: "carinha sorrindo" beside "a
-smiley face". The search by meaning in Iris's annotations (core/annotation_phrases)
+smiley face". The search by meaning in Iris's annotations (core/phrase_index)
 is built on it. It compares text with text, which the model that looks at the
 pictures does not do well, and needs none of that model.
 
