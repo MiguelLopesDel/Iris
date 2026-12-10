@@ -31,6 +31,7 @@ from core.api_models import (
     UploadSearchResponseOut,
 )
 from core.perf import trace
+from core.polite import FOREGROUND
 from core.search_engine import (
     folded_file_names,
     media_type_extensions,
@@ -83,9 +84,14 @@ def _require_search_model(ops: SearchRouteOperations, ) -> None:
 
 
 async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any) -> Any:
-    """Run blocking model/FAISS work away from FastAPI's event-loop thread."""
+    """Run blocking model/FAISS work away from FastAPI's event-loop thread.
+
+    Background work (translation, the server's own AI) waits while it runs
+    (core/polite.FOREGROUND): beside it, a model made a search several times slower.
+    """
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(ops.search_executor, callable_, *args)
+    with FOREGROUND.active():
+        return await loop.run_in_executor(ops.search_executor, callable_, *args)
 
 
 def _group_search_results(ops: SearchRouteOperations, 

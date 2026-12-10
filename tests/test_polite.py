@@ -5,6 +5,7 @@ import os
 import threading
 
 from core.polite import (
+    Foreground,
     Pressure,
     PressureGate,
     make_current_thread_polite,
@@ -84,3 +85,48 @@ def test_only_the_calling_thread_is_lowered():
 
     assert seen["nice"] == 19
     assert os.getpriority(os.PRIO_PROCESS, 0) == before
+
+
+def test_a_search_in_progress_holds_background_work_until_it_has_been_quiet_a_while():
+    clock = _Clock()
+    foreground = Foreground(quiet_s=5, clock=clock)
+    gate = PressureGate(max_wait_s=600, foreground_poll_s=1, foreground=foreground,
+                        read=lambda: Pressure(0, 0), sleep=clock.sleep, clock=clock)
+    with foreground.active():
+        assert foreground.busy()
+        clock.now = 3.0
+    # The search ended at t=3: background work goes at t=8, five quiet seconds later.
+    assert gate.wait_until_calm() == 5.0
+    assert not foreground.busy()
+
+
+def test_no_search_no_wait():
+    gate = PressureGate(foreground=Foreground(quiet_s=5), read=lambda: Pressure(0, 0),
+                        sleep=lambda s: (_ for _ in ()).throw(AssertionError))
+
+    assert gate.wait_until_calm() < 0.01
+
+
+def test_a_search_that_never_ends_delays_background_work_only_up_to_the_limit():
+    clock = _Clock()
+    foreground = Foreground(quiet_s=5, clock=clock)
+    gate = PressureGate(max_wait_s=30, foreground_poll_s=1, foreground=foreground,
+                        read=lambda: Pressure(0, 0), sleep=clock.sleep, clock=clock)
+    with foreground.active():
+        assert gate.wait_until_calm() == 30
+
+
+def test_a_search_route_counts_as_foreground_work_while_it_runs():
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from core.polite import FOREGROUND
+    from routers.search import _run_search
+
+    seen = []
+    with ThreadPoolExecutor(1) as executor:
+        asyncio.run(_run_search(SimpleNamespace(search_executor=executor), lambda: seen.append(FOREGROUND.busy())))
+
+    assert seen == [True]
+    assert FOREGROUND._running == 0

@@ -226,3 +226,39 @@ def test_the_account_language_follows_the_interface_until_chosen(tmp_path: Path)
 
     refused = client.put("/api/me/ai/annotation-language", json={"language": "xx"})
     assert refused.status_code == 422
+
+
+class _Tokens(dict):
+    def to(self, _device):
+        return self
+
+
+class _Tokenizer:
+    def __call__(self, chunk, **_options):
+        return _Tokens(texts=list(chunk))
+
+    def batch_decode(self, generated, **_options):
+        return list(generated)
+
+
+class _Model:
+    def __init__(self, log):
+        self.log = log
+
+    def generate(self, texts, **_options):
+        self.log.append(("chunk", len(texts)))
+        return [text.split(" ", 1)[1].upper() for text in texts]
+
+
+def test_the_model_pauses_between_chunks_so_a_search_does_not_share_the_cpu_with_it():
+    log: list = []
+    model = translation.Translator(translation.MARIAN, pause=lambda: log.append("pause"))
+    model._model, model._tokenizer = _Model(log), _Tokenizer()
+    sentences = [f"sentence {i}." for i in range(20)]
+
+    out = model.translate([" ".join(sentences)], "pt")
+
+    assert out == [" ".join(f"SENTENCE {i}." for i in range(20))]
+    # 20 sentences in chunks of 8: a pause before the second and the third.
+    assert log == [("chunk", 8), "pause", ("chunk", 8), "pause", ("chunk", 4)]
+

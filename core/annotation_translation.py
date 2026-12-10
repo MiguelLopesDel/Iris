@@ -43,6 +43,8 @@ logger = logging.getLogger("iris.translation")
 
 # Items translated per transaction.
 BATCH = 32
+# Sentences generated at once: small, so a search waits for at most one chunk.
+_CHUNK = 8
 # With nothing queued, look again this often (a setting changed, nobody said so).
 IDLE_RECHECK_S = 60.0
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -69,12 +71,17 @@ def tags_text(tags: str | None) -> str:
 class Translator:
     """A translation model, loaded on first use and let go on :meth:`unload`."""
 
-    def __init__(self, translator: str = MARIAN, device: str = "cpu", *, max_new_tokens: int = 256) -> None:
+    def __init__(
+        self, translator: str = MARIAN, device: str = "cpu", *, max_new_tokens: int = 256,
+        pause: Callable[[], Any] = lambda: None,
+    ) -> None:
         if translator not in MODELS:
             raise ValueError(f"unknown translator: {translator}")
         self.translator = translator
         self.device = device
         self.max_new_tokens = max_new_tokens
+        # Called between chunks: on a server, it waits while a person waits for a search.
+        self._pause = pause
         self._model: Any = None
         self._tokenizer: Any = None
         self._lock = threading.Lock()
@@ -124,8 +131,10 @@ class Translator:
             else:
                 prefix = MARIAN_TARGETS[language]
             out: list[str] = []
-            for start in range(0, len(sentences), 16):
-                chunk = [prefix + sentence for sentence in sentences[start:start + 16]]
+            for start in range(0, len(sentences), _CHUNK):
+                if start:
+                    self._pause()
+                chunk = [prefix + sentence for sentence in sentences[start:start + _CHUNK]]
                 encoded = self._tokenizer(
                     chunk, return_tensors="pt", padding=True, truncation=True, max_length=256
                 ).to(self.device)

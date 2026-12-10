@@ -988,6 +988,7 @@ def _release_phrase_encoder() -> None:
 def _build_translation() -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
     translators: dict[str, annotation_translation.Translator] = {}
+    gate = PressureGate()
 
     def translator() -> annotation_translation.Translator:
         name = instance_settings.ai_settings(_USERS_DB).annotation_translator
@@ -995,7 +996,9 @@ def _build_translation() -> annotation_translation.TranslationRunner:
             for other in translators.values():
                 other.unload()
             translators.clear()
-            translators[name] = annotation_translation.Translator(name, compute_device.resolve("auto"))
+            translators[name] = annotation_translation.Translator(
+                name, compute_device.resolve("auto"), pause=gate.wait_until_calm
+            )
         return translators[name]
 
     def libraries() -> list[annotation_translation.Library]:
@@ -1014,7 +1017,6 @@ def _build_translation() -> annotation_translation.TranslationRunner:
             out.append(annotation_translation.Library(user.id, connect, language))
         return out
 
-    gate = PressureGate()
     return annotation_translation.TranslationRunner(
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
