@@ -101,6 +101,11 @@ export async function getMyAi() {
   return apiGet('/api/me/ai');
 }
 
+// The language this account's annotations are translated into (source: chosen | interface).
+export async function setAnnotationLanguage(language, source = 'chosen') {
+  return apiJson('PUT', '/api/me/ai/annotation-language', { language, source });
+}
+
 export async function setMyAi(enabled) {
   return apiJson('PUT', '/api/me/ai', { enabled });
 }

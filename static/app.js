@@ -8,6 +8,7 @@ import {
   createEnrichmentJob,
   escapeHtml,
   fetchInfo,
+  setAnnotationLanguage,
   fetchLibraryVersion,
   fetchOnThisDay,
   fetchRecords,
@@ -21,13 +22,13 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=66';
+} from './api.js?v=67';
 import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=68';
 import { openDetail } from './detail.js?v=26';
 import { initCollections } from './collections.js?v=47';
 import { initConcepts } from './concepts.js?v=46';
 import { initDuplicates } from './duplicates.js?v=46';
-import { initSystem, uploadDroppedFiles } from './system.js?v=90';
+import { initSystem, uploadDroppedFiles } from './system.js?v=91';
 import { choosePersonToMark, initPersons } from './persons.js?v=19';
 import { initImportReview } from './import-review.js?v=19';
 import { chooseSpaceFor, initSpaces } from './spaces.js?v=17';
@@ -461,6 +462,7 @@ async function buildSidebar() {
   try {
     var info = await fetchInfo();
     applyCapabilities(info.capabilities || {});
+    reportInterfaceLanguage();
     // Shared spaces exist only between accounts of a private server.
     document.querySelectorAll('[data-requires-accounts]').forEach(function(element) {
       element.hidden = !info.multiuser;
@@ -494,6 +496,22 @@ async function buildSidebar() {
   } catch (err) {
     document.getElementById('status-badge').innerHTML = '<i></i>' + t('app.offline');
   }
+}
+
+// The account's annotations follow its interface language until it picks one
+// in the settings: said once per browser and language (the server keeps a
+// language the account chose).
+function reportInterfaceLanguage() {
+  var lang = window.irisI18n.lang;
+  var key = 'iris-annotation-lang-reported';
+  try {
+    if (localStorage.getItem(key) === lang) return;
+  } catch (_error) {
+    return;
+  }
+  setAnnotationLanguage(lang, 'interface').then(function() {
+    try { localStorage.setItem(key, lang); } catch (_error) { /* private mode */ }
+  }).catch(function() { /* a language the translator does not write: stays as it was */ });
 }
 
 function applyCapabilities(capabilities) {

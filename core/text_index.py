@@ -5,6 +5,10 @@ annotations (captions), the tags and the file name. Scanning those columns
 for every item grows with the library; an SQLite FTS5 index answers from the
 words alone, in milliseconds, and takes no memory beyond SQLite's cache.
 
+Each item's annotation translated into its account's language is indexed with
+it, so a query in either language finds the item; core/annotation_translation
+writes the translations and rewrites their rows (:func:`reindex`).
+
 The index keeps no text of its own (contentless) and follows the catalogue by
 its change numbers (core/catalog_changes), as the search engine does: an
 import, a worker's result or a rename rewrites only the rows it touched, at
@@ -30,14 +34,22 @@ logger = logging.getLogger("iris")
 TABLE = "media_text"
 # The change number the index has caught up to (core/catalog_changes).
 STATE = "media_text_state"
+# Annotations translated into the account's language (core/annotation_translation),
+# kept apart from ``memes`` so that writing one does not mark the item as changed.
+TRANSLATIONS = "media_translations"
+# Items whose annotation is to be translated (again): filled by triggers (plain
+# writes, no FTS5), so the translator reads a short list, not the library.
+QUEUE = "translation_queue"
 # Indexed columns, in order; the weights below follow it.
-COLUMNS = ("arquivo", "texto_extraido", "descricao_ia", "tags")
+_OWN = ("arquivo", "texto_extraido", "descricao_ia", "tags")
+_TRANSLATED = ("descricao_traduzida", "tags_traduzidas")
+COLUMNS = _OWN + _TRANSLATED
 # Every column, or only what is written: the text on the image and the name.
 ALL = "all"
 WRITTEN = "written"
 _FIELDS = {ALL: COLUMNS, WRITTEN: ("arquivo", "texto_extraido")}
 # bm25 weight of each column: a tag is a chosen word, a name says little.
-_WEIGHTS = (0.5, 1.0, 1.0, 1.5)
+_WEIGHTS = (0.5, 1.0, 1.0, 1.5, 1.0, 1.5)
 # Up to this many letters a query word matches whole words only.
 _WHOLE_WORD_LENGTH = 3
 _TOKEN = re.compile(r"\w+")
@@ -51,6 +63,22 @@ _CHUNK = 500
 # other triggers of the same statement once another connection changed the
 # schema (SQLite before 3.50: "no such table: memes" on a delete).
 _OLD_TRIGGERS = ("media_text_insert", "media_text_delete", "media_text_update")
+_QUEUE_TRIGGERS = {
+    f"{QUEUE}_insert": (
+        "AFTER INSERT ON memes",
+        f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
+    ),
+    # A new or changed annotation is translated (again).
+    f"{QUEUE}_annotation": (
+        "AFTER UPDATE OF descricao_ia, tags ON memes"
+        " WHEN old.descricao_ia IS NOT new.descricao_ia OR old.tags IS NOT new.tags",
+        f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
+    ),
+    f"{QUEUE}_delete": (
+        "AFTER DELETE ON memes",
+        f"DELETE FROM {TRANSLATIONS} WHERE media_id = old.id; DELETE FROM {QUEUE} WHERE media_id = old.id;",
+    ),
+}
 
 
 def exists(conn: sqlite3.Connection) -> bool:
@@ -71,20 +99,29 @@ def _create(conn: sqlite3.Connection) -> None:
 
 
 def _insert(conn: sqlite3.Connection, ids: list[int] | None) -> None:
-    columns = ", ".join(COLUMNS)
-    select = f"INSERT INTO {TABLE} (rowid, {columns}) SELECT id, {columns} FROM memes"
+    select = (
+        f"INSERT INTO {TABLE} (rowid, {', '.join(COLUMNS)})"
+        f" SELECT m.id, {', '.join('m.' + c for c in _OWN)}, t.descricao, t.tags"
+        f" FROM memes m LEFT JOIN {TRANSLATIONS} t ON t.media_id = m.id"
+    )
     if ids is None:
         conn.execute(select)
         return
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start:start + _CHUNK]
-        conn.execute(f"{select} WHERE id IN ({', '.join('?' * len(chunk))})", chunk)  # noqa: S608
+        conn.execute(f"{select} WHERE m.id IN ({', '.join('?' * len(chunk))})", chunk)  # noqa: S608
 
 
 def _delete(conn: sqlite3.Connection, ids: list[int]) -> None:
     for start in range(0, len(ids), _CHUNK):
         chunk = ids[start:start + _CHUNK]
         conn.execute(f"DELETE FROM {TABLE} WHERE rowid IN ({', '.join('?' * len(chunk))})", chunk)  # noqa: S608
+
+
+def reindex(conn: sqlite3.Connection, ids: list[int]) -> None:
+    """Rewrite the rows of ``ids`` from the catalogue and their translations, in the caller's transaction."""
+    _delete(conn, ids)
+    _insert(conn, ids)
 
 
 def _rebuild(conn: sqlite3.Connection, seq: int | None) -> None:
@@ -104,16 +141,55 @@ def ensure(conn: sqlite3.Connection) -> None:
     catalogue by its change numbers (:func:`follow`), not by triggers.
     """
     names = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
-    if not set(COLUMNS) <= names:
+    if not set(_OWN) <= names:
         return
     for name in _OLD_TRIGGERS:
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
-    if exists(conn):
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {TRANSLATIONS} (media_id INTEGER PRIMARY KEY,"
+        " language TEXT NOT NULL, descricao TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '')"
+    )
+    queue_created = not _has_table(conn, QUEUE)
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {QUEUE} (media_id INTEGER PRIMARY KEY)")
+    for name, (event, body) in _QUEUE_TRIGGERS.items():
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {body} END")
+    if queue_created:
+        enqueue_all(conn)
+    if exists(conn) and _columns(conn) == COLUMNS:
         return
+    conn.execute(f"DROP TABLE IF EXISTS {STATE}")
     conn.execute(f"CREATE TABLE {STATE} (seq INTEGER)")
     seq = conn.execute("SELECT value FROM catalog_state WHERE key = 'seq'").fetchone() if _has_table(
         conn, "catalog_state") else None
     _rebuild(conn, int(seq[0]) if seq else None)
+
+
+def _columns(conn: sqlite3.Connection) -> tuple[str, ...]:
+    return tuple(row[1] for row in conn.execute(f"PRAGMA table_info({TABLE})"))
+
+
+def enqueue_all(conn: sqlite3.Connection) -> int:
+    """Put every item with an annotation in the translation queue (a new language)."""
+    cursor = conn.execute(
+        f"INSERT OR IGNORE INTO {QUEUE} (media_id) SELECT id FROM memes"
+        " WHERE COALESCE(descricao_ia, '') <> '' OR COALESCE(tags, '') <> ''"
+    )
+    return cursor.rowcount
+
+
+def pending(conn: sqlite3.Connection) -> int:
+    """Items waiting for a translation (0 when the catalogue has no queue yet)."""
+    if not _has_table(conn, QUEUE):
+        return 0
+    return int(conn.execute(f"SELECT COUNT(*) FROM {QUEUE}").fetchone()[0])
+
+
+def translated(conn: sqlite3.Connection, language: str) -> int:
+    if not _has_table(conn, TRANSLATIONS):
+        return 0
+    return int(conn.execute(
+        f"SELECT COUNT(*) FROM {TRANSLATIONS} WHERE language = ?", (language,)
+    ).fetchone()[0])
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:

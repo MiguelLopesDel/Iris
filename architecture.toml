@@ -28,6 +28,7 @@ composition = ["server"]
 # Utilities: self-contained helpers that import no module of the project.
 # Anyone may import them; the checker fails if one starts to import Iris.
 util = [
+    "core.annotation_languages", # which translator writes which language
     "core.file_digest",       # hashing a file in chunks
     "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.query_translation", # translating a query, pooled and cached

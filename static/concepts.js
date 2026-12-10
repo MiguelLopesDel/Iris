@@ -15,7 +15,7 @@ import {
   rejectConceptMedia,
   updateConcept,
   mediaUrl,
-} from './api.js?v=66';
+} from './api.js?v=67';
 import { confirmModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 

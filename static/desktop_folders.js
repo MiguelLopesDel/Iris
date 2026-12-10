@@ -4,7 +4,7 @@
 // shortcuts (Imagens, Vídeos...) or by browsing the computer from here.
 // iris-sync does the work on the computer; it checks in every few seconds and
 // picks up what is chosen here (see core/desktop_agents.py).
-import { escapeHtml, fetchInfo } from './api.js?v=66';
+import { escapeHtml, fetchInfo } from './api.js?v=67';
 import { confirmModal, openModal, toast } from './ui.js?v=14';
 const { t, tn } = window.irisI18n;
 
