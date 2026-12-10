@@ -127,6 +127,23 @@ o padrão: cerca de 300 MB; português, espanhol, francês, italiano e romeno) o
 mais lento). Ele é baixado no primeiro uso e liberado da memória depois de
 `IRIS_AI_SERVER_IDLE_MINUTES` sem trabalho.
 
+### Sinônimos nas anotações
+
+Desligado por padrão. Ligado em Configurações › IA e busca (ou
+`IRIS_ANNOTATION_SYNONYMS=on`, com `IRIS_LOAD_MODEL=1`), o servidor guarda o sentido de
+cada anotação num vetor pequeno (384 bytes por item) e compara com ele o que se digita,
+em qualquer idioma: "carinha sorrindo" acha "a smiley face". O modo Anotações do Iris
+passa a usar esses vetores, mesmo com o modelo de busca desligado, e a busca Rápida
+mostra, abaixo do que achou por palavras, os itens de sentido parecido. As buscas
+Completa e Cena não mudam.
+
+O modelo (`paraphrase-multilingual-MiniLM-L12-v2`, versão compacta, 118 MB) roda só no
+processador, é baixado quando a opção é ligada e sai da memória depois de
+`IRIS_SEARCH_MODEL_IDLE_MINUTES` sem uso. A biblioteca é preparada uma vez, em segundo
+plano e com prioridade mínima; até terminar, a busca continua como antes. Depois, só
+anotações novas ou alteradas. Desligar mantém os vetores: ligar de novo retoma de onde
+parou.
+
 ### Uploads do celular sem inferência de IA
 
 Por padrão, o servidor recebe o original, verifica o hash, registra a mídia no

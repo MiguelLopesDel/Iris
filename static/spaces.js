@@ -28,8 +28,8 @@ import {
   removeSpaceMember,
   restoreSpaceItem,
   saveSpaceItem,
-} from './api.js?v=67';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=14';
+} from './api.js?v=68';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=15';
 const { t, tn } = window.irisI18n;
 
 const ROLE_LABELS = { viewer: 'spaces.role_viewer', contributor: 'spaces.role_contributor', manager: 'spaces.role_manager' };

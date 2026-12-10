@@ -185,6 +185,9 @@ SETTINGS: dict[str, Setting] = {
         # Portuguese, Spanish, French, Italian and Romanian; NLLB for about 200
         # languages, several times heavier.
         Setting("annotation_translator", "IRIS_ANNOTATION_TRANSLATOR", "marian", _choice("marian", "nllb")),
+        # Search Iris's annotations by what they mean, not only by their words
+        # (core/phrase_index): a 118 MB model, downloaded when turned on.
+        Setting("annotation_synonyms", "IRIS_ANNOTATION_SYNONYMS", "off", _choice("on", "off")),
     )
 }
 
@@ -400,6 +403,7 @@ class AiSettings:
     search_model: str = "auto"
     search_model_idle_minutes: int = 10
     annotation_translator: str = "marian"
+    annotation_synonyms: str = "off"
 
 
 def ai_settings(path: Path) -> AiSettings:
@@ -416,4 +420,5 @@ def ai_settings(path: Path) -> AiSettings:
         search_model=str(resolved["search_model"].value),
         search_model_idle_minutes=int(resolved["search_model_idle_minutes"].value),
         annotation_translator=str(resolved["annotation_translator"].value),
+        annotation_synonyms=str(resolved["annotation_synonyms"].value),
     )

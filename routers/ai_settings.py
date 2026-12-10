@@ -22,6 +22,7 @@ from core import (
     catalog_changes,
     instance_settings,
     model_migration,
+    phrase_index,
     text_index,
 )
 from core.users_db import (
@@ -186,7 +187,9 @@ def _annotation_state(request: Request, user) -> dict:
     path = request.app.state.users_db_path
     language, source = user_annotation_language(path, user.id)
     translator = instance_settings.ai_settings(path).annotation_translator
+    synonyms = instance_settings.ai_settings(path).annotation_synonyms == "on"
     pending = translated = 0
+    phrases_done = phrases_pending = 0
     try:
         conn = sqlite3.connect(f"file:{user.db_path}?mode=ro", uri=True, timeout=10)
     except sqlite3.OperationalError:
@@ -195,6 +198,8 @@ def _annotation_state(request: Request, user) -> dict:
         try:
             pending = text_index.pending(conn)
             translated = text_index.translated(conn, language)
+            if synonyms:
+                phrases_done, phrases_pending = phrase_index.progress(conn)
         finally:
             conn.close()
     return {
@@ -202,6 +207,7 @@ def _annotation_state(request: Request, user) -> dict:
         "languages": annotation_languages.languages(translator),
         "available": bool(request.app.state.load_model),
         "pending": pending, "translated": translated,
+        "synonyms": {"on": synonyms, "done": phrases_done, "pending": phrases_pending},
     }
 
 

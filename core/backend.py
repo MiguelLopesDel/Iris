@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 from PIL import Image
 
 import core.concepts as concepts
@@ -91,6 +92,9 @@ class LocalBackend(SearchBackend):
 
     def search_words(self, query: str, options: SearchOptions, fields: str = "all") -> list[SearchResult]:
         return self.engine.search_words(query, options, fields)
+
+    def search_phrases(self, query: str, vector: np.ndarray, options: SearchOptions, floor: float) -> list[SearchResult]:
+        return self.engine.search_phrases(query, vector, options, floor)
 
     def search_similar(self, idx: int, options: SearchOptions) -> list[SearchResult]:
         return self.engine.search_similar(idx, options)

@@ -100,6 +100,8 @@ class HealthOut(_Out):
 
 class CapabilitiesOut(_Out):
     semantic_search: bool = False
+    # This library's annotations can be searched by meaning (core/phrase_index).
+    annotation_synonyms: bool = False
     image_search: bool = False
     face_search: bool = False
     host_administration: bool = False

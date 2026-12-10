@@ -8,8 +8,8 @@ import {
   escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
   retryFailedAi, setAnnotationLanguage, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused,
   setWorkerPaused,
-} from './api.js?v=67';
-import { confirmModal, toast } from './ui.js?v=14';
+} from './api.js?v=68';
+import { confirmModal, toast } from './ui.js?v=15';
 const { t, tn } = window.irisI18n;
 
 // ── Navigation ────────────────────────────────────────────────────────────
@@ -127,6 +127,13 @@ function renderAnnotationLanguage(annotations) {
   select.innerHTML = [`<option value="off">${escapeHtml(t('ai.annotation_language_off'))}</option>`,
     ...codes.map((code) => `<option value="${escapeHtml(code)}">${escapeHtml(languageName(code))}</option>`)].join('');
   select.value = kept;
+  const synonyms = document.getElementById('my-ai-synonyms-progress');
+  synonyms.hidden = !annotations.synonyms?.on;
+  if (annotations.synonyms?.on) {
+    synonyms.textContent = annotations.synonyms.pending > 0 || !annotations.synonyms.done
+      ? t('ai.synonyms_preparing', { done: number(annotations.synonyms.done), pending: number(annotations.synonyms.pending) })
+      : t('ai.synonyms_ready');
+  }
   if (kept === 'off') progress.textContent = t('ai.annotation_language_kept');
   else if (!annotations.available) progress.textContent = t('ai.annotation_translation_unavailable');
   else if (annotations.pending > 0) {

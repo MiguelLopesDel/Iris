@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=19"></script>
-  <script src="/static/locales/en.js?v=19"></script>
+  <script src="/static/locales/pt.js?v=20"></script>
+  <script src="/static/locales/en.js?v=20"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=103">
+  <link rel="stylesheet" href="/static/style.css?v=104">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -526,6 +526,7 @@
         </label>
         <p class="system-hint" data-i18n="ai.annotation_language_hint">O Iris anota em inglês o que vê em cada foto. Traduzidas para o seu idioma, essas anotações também são achadas quando você busca escrevendo no seu idioma.</p>
         <p id="my-ai-annotation-progress" class="system-hint"></p>
+        <p id="my-ai-synonyms-progress" class="system-hint" hidden></p>
         <p id="my-ai-pause-note" class="system-hint" hidden></p>
         <p id="my-ai-where" class="system-hint"></p>
         <p id="my-ai-counts" class="system-hint"></p>
@@ -840,6 +841,14 @@
             <small class="instance-source" data-source-for="annotation_translator"></small>
             <small class="system-hint" data-i18n="ai.translator_hint">Traduz, neste servidor e sem pressa, as anotações das fotos para o idioma escolhido por cada conta. O leve escreve português, espanhol, francês, italiano e romeno; o de muitos idiomas, cerca de 200, mas pesa uns 2 GB e é mais lento.</small>
           </label>
+          <label><span data-i18n="ai.synonyms">Entender sinônimos nas anotações</span>
+            <select data-setting="annotation_synonyms">
+              <option value="off" data-i18n="ai.synonyms_off">Desligado</option>
+              <option value="on" data-i18n="ai.synonyms_on">Ligado</option>
+            </select>
+            <small class="instance-source" data-source-for="annotation_synonyms"></small>
+            <small class="system-hint" data-i18n="ai.synonyms_hint">Quem busca “carinha sorrindo” também acha a foto anotada como “rosto feliz”, mesmo sem nenhuma palavra igual. Ao ligar, o Iris baixa um arquivo de uns 120 MB e prepara as fotos aos poucos, sem atrapalhar o resto. As buscas Completa e Cena não mudam.</small>
+          </label>
           <label id="gpu-settings"><span data-i18n="page.use_this_server_s_nvidia">Usar GPU NVIDIA deste servidor</span>
             <select id="instance-gpu" data-setting="gpu">
               <option value="on" data-i18n="page.on_use_it_when_available">Ligada — usar quando disponível</option>
@@ -1139,7 +1148,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=137"></script>
+<script type="module" src="/static/app.js?v=138"></script>
 
 </body>
 </html>

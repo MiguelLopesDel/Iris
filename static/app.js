@@ -22,19 +22,19 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=67';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=68';
-import { openDetail } from './detail.js?v=26';
-import { initCollections } from './collections.js?v=47';
-import { initConcepts } from './concepts.js?v=46';
-import { initDuplicates } from './duplicates.js?v=46';
-import { initSystem, uploadDroppedFiles } from './system.js?v=91';
-import { choosePersonToMark, initPersons } from './persons.js?v=19';
-import { initImportReview } from './import-review.js?v=19';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=17';
-import { initTrash } from './trash.js?v=14';
-import { confirmModal, toast } from './ui.js?v=14';
-import { announceUpdate } from './updates.js?v=13';
+} from './api.js?v=68';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=69';
+import { openDetail } from './detail.js?v=27';
+import { initCollections } from './collections.js?v=48';
+import { initConcepts } from './concepts.js?v=47';
+import { initDuplicates } from './duplicates.js?v=47';
+import { initSystem, uploadDroppedFiles } from './system.js?v=92';
+import { choosePersonToMark, initPersons } from './persons.js?v=20';
+import { initImportReview } from './import-review.js?v=20';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=18';
+import { initTrash } from './trash.js?v=15';
+import { confirmModal, toast } from './ui.js?v=15';
+import { announceUpdate } from './updates.js?v=14';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -540,7 +540,8 @@ function applyCapabilities(capabilities) {
       : t('app.search_placeholder_name');
   }
   var searchMode = document.getElementById('search-mode');
-  if (!semanticSearch && searchMode) searchMode.value = 'quick';
+  var annotationsOnly = capabilities.annotation_synonyms === true && searchMode && searchMode.value === 'description';
+  if (!semanticSearch && searchMode && !annotationsOnly) searchMode.value = 'quick';
 
   var webchatOption = document.querySelector('[data-webchat-option]');
   if (webchatOption) {

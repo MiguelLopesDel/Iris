@@ -319,6 +319,11 @@ export async function searchWords(q, fields = 'all', options = {}, requestOption
   return apiGet('/api/search/words', { q, fields, ...options }, requestOptions);
 }
 
+// Iris's annotations by what they mean; strict keeps only the clearly related ones.
+export async function searchMeaning(q, strict = true, options = {}, requestOptions = {}) {
+  return apiGet('/api/search/meaning', { q, strict, ...options }, requestOptions);
+}
+
 export async function searchFilename(q, options = {}, requestOptions = {}) {
   return apiGet('/api/search/filename', { q, ...options }, requestOptions);
 }
