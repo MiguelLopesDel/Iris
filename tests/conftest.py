@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 # The suite never asks GitHub for releases; tests drive UpdateChecker with a fake fetch.
 os.environ.setdefault("IRIS_UPDATE_CHECK", "0")
 
@@ -122,3 +124,15 @@ def pytest_sessionfinish(session, exitstatus) -> None:
     if changed:
         session.exitstatus = 1
         print(f"\nERRO: os testes alteraram bancos reais em data/: {changed}", flush=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_search_just_ran():
+    """A search another test ran leaves the process's foreground busy for a few
+    seconds (core/polite.FOREGROUND), and background work in the next test would
+    wait for it: each test starts with no search in progress or just ended."""
+    from core import polite
+
+    polite.FOREGROUND._running = 0
+    polite.FOREGROUND._ended = float("-inf")
+    yield
