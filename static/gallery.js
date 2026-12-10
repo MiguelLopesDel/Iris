@@ -2,7 +2,7 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchFilename, searchImage, searchRandom, searchSimilar, searchText } from './api.js?v=65';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=66';
 import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=2';
 import { openDetail } from './detail.js?v=26';
 const { t, tn } = window.irisI18n;
@@ -56,6 +56,7 @@ export function initGallery() {
   };
   observeSentinel();
   initGalleryFilters();
+  initSearchModes();
   if (!window.__irisFiltersBound) {
     window.__irisFiltersBound = true;
     onFiltersChanged(refilter);
@@ -407,18 +408,104 @@ function renderCard(record) {
     </div>
   </div>`;
 }
-function gallerySearchOptions() {
-  const mode = document.getElementById('search-mode')?.value || 'hybrid';
+// ── Search modes ────────────────────────────────────────────────────────
+// What a typed search looks at. Quick, the default, reads words and needs no
+// model; Complete blends the signals; the others keep one of them. The
+// model-free ones work with the search model off.
+const SEARCH_MODES = [
+  { value: 'quick', label: 'search.mode_quick', hint: 'search.mode_quick_hint', model: false },
+  { value: 'hybrid', label: 'search.mode_all', hint: 'search.mode_all_hint', model: true },
+  { value: 'visual', label: 'search.mode_scene', hint: 'search.mode_scene_hint', model: true },
+  { value: 'description', label: 'search.mode_description', hint: 'search.mode_description_hint', model: true },
+  { value: 'written', label: 'search.mode_written', hint: 'search.mode_written_hint', model: false },
+];
+// Fewer results than this from a word search, and the photo search is offered.
+const FEW_WORD_RESULTS = 12;
+const SEARCH_MODE_KEY = 'iris.searchMode';
+
+function currentSearchMode() {
+  return document.getElementById('search-mode')?.value || 'quick';
+}
+
+function renderSearchModes() {
+  const box = document.getElementById('search-modes-options');
+  if (!box) return;
+  const semantic = window.__irisCapabilities?.semantic_search !== false;
+  let mode = currentSearchMode();
+  if (!SEARCH_MODES.some((item) => item.value === mode)) mode = 'quick';
+  if (!semantic && SEARCH_MODES.find((item) => item.value === mode)?.model) mode = 'quick';
+  document.getElementById('search-mode').value = mode;
+  box.innerHTML = SEARCH_MODES.map((item) => {
+    const off = item.model && !semantic;
+    const active = item.value === mode;
+    const tip = off ? `${t(item.hint)} ${t('search.mode_needs_model')}` : t(item.hint);
+    return `<button type="button" class="search-mode${active ? ' active' : ''}" data-search-mode="${item.value}"
+      aria-pressed="${active}" aria-description="${escapeHtml(tip)}" data-tip="${escapeHtml(tip)}"${off ? ' aria-disabled="true"' : ''}>${escapeHtml(t(item.label))}</button>`;
+  }).join('');
+  const current = SEARCH_MODES.find((item) => item.value === mode);
+  document.getElementById('search-modes-hint').textContent = current ? t(current.hint) : '';
+}
+
+function initSearchModes() {
+  const box = document.getElementById('search-modes-options');
+  if (!box || box.dataset.initialized === 'true') return;
+  box.dataset.initialized = 'true';
+  const saved = localStorage.getItem(SEARCH_MODE_KEY);
+  if (saved && SEARCH_MODES.some((item) => item.value === saved)) document.getElementById('search-mode').value = saved;
+  box.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-search-mode]');
+    if (!button || button.getAttribute('aria-disabled') === 'true') return;
+    document.getElementById('search-mode').value = button.dataset.searchMode;
+    localStorage.setItem(SEARCH_MODE_KEY, button.dataset.searchMode);
+    renderSearchModes();
+    const query = document.getElementById('gallery-search')?.value.trim();
+    if (query) runGalleryTextSearch(query);
+  });
+  // "Search also by what the photo shows": this search once, in Complete.
+  document.getElementById('gallery-context-label')?.addEventListener('click', (event) => {
+    if (!event.target.closest('[data-search-photo]')) return;
+    const query = document.getElementById('gallery-search')?.value.trim();
+    if (query) runGalleryTextSearch(query, 'hybrid');
+  });
+  // The pill scrolls sideways on a phone, which would clip a tooltip drawn
+  // inside it: one floating box, placed under the button it explains.
+  const tip = document.createElement('div');
+  tip.className = 'search-mode-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.hidden = true;
+  document.body.appendChild(tip);
+  const show = (event) => {
+    const button = event.target.closest?.('[data-tip]');
+    if (!button) return;
+    tip.textContent = button.dataset.tip;
+    tip.hidden = false;
+    const box = button.getBoundingClientRect();
+    const left = Math.min(Math.max(8, box.left + box.width / 2 - tip.offsetWidth / 2), window.innerWidth - tip.offsetWidth - 8);
+    tip.style.left = `${left}px`;
+    tip.style.top = `${box.bottom + 8}px`;
+  };
+  const hide = () => { tip.hidden = true; };
+  box.addEventListener('pointerover', show);
+  box.addEventListener('focusin', show);
+  box.addEventListener('pointerleave', hide);
+  box.addEventListener('focusout', hide);
+  box.addEventListener('click', hide);
+  window.addEventListener('scroll', hide, { passive: true });
+  renderSearchModes();
+}
+
+function gallerySearchOptions(mode = currentSearchMode()) {
   let balance = 0.5;
   let text_bonus = 2.0;
   let lexical_weight = 0.25;
-  if (mode === 'text') {
+  if (mode === 'description') {
+    // The annotations' meaning only: words written on the image stay out.
     balance = 0.0;
-    text_bonus = 3.0;
-    lexical_weight = 0.4;
+    text_bonus = 0.0;
+    lexical_weight = 0.0;
   } else if (mode === 'visual') {
-    balance = 0.65;
-    text_bonus = 0.5;
+    balance = 1.0;
+    text_bonus = 0.0;
     lexical_weight = 0.0;
   } else if (mode === 'custom') {
     balance = parseFloat(document.getElementById('search-balance').value);
@@ -444,22 +531,29 @@ function gallerySearchOptions() {
   };
 }
 
-async function runGalleryTextSearch(query) {
+async function runGalleryTextSearch(query, modeOverride = '') {
   const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching')}</p>`;
   try {
     const semanticSearch = window.__irisCapabilities?.semantic_search !== false;
-    const mode = document.getElementById('search-mode')?.value || 'hybrid';
-    const data = mode === 'filename' || !semanticSearch
-      ? await searchFilename(query, gallerySearchOptions(), { signal })
-      : await searchText(query, gallerySearchOptions(), { signal });
+    let mode = modeOverride || currentSearchMode();
+    if (!semanticSearch && SEARCH_MODES.find((item) => item.value === mode)?.model) mode = 'quick';
+    const options = gallerySearchOptions(mode);
+    const words = mode === 'quick' || mode === 'written';
+    const data = words
+      ? await searchWords(query, mode === 'written' ? 'written' : 'all', options, { signal })
+      : await searchText(query, options, { signal });
     if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
-    const kind = t(semanticSearch ? 'gallery.search' : 'gallery.filename');
+    const modeLabel = SEARCH_MODES.find((item) => item.value === mode)?.label;
+    const kind = modeLabel ? `${t('gallery.search')} · ${t(modeLabel)}` : t('gallery.search');
     // An English-only model got the query untranslated: say so, results suffer.
     const untranslated = data.untranslated ? ` · <span class="search-untranslated">${escapeHtml(t('gallery.untranslated'))}</span>` : '';
-    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}${untranslated}`);
+    const offerPhoto = mode === 'quick' && semanticSearch && data.total < FEW_WORD_RESULTS
+      ? ` <button type="button" class="btn-link search-photo-offer" data-search-photo>${escapeHtml(t('search.search_photo_too'))}</button>`
+      : '';
+    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}${untranslated}${offerPhoto}`);
     renderGrid(data.results);
   } catch (error) {
     if (run !== searchRun || error?.name === 'AbortError') return;

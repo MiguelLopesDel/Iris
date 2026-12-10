@@ -47,6 +47,10 @@ class SearchBackend(ABC):
     @abstractmethod
     def search_text(self, query: str, options: SearchOptions) -> list[SearchResult]: pass
 
+    def search_words(self, query: str, options: SearchOptions, fields: str = "all") -> list[SearchResult]:
+        """Items whose text holds the query's words; needs no model. ``fields``: all or written."""
+        raise NotImplementedError
+
     @abstractmethod
     def search_image(self, image: Image.Image, options: SearchOptions) -> list[SearchResult]: pass
 

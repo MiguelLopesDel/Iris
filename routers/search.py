@@ -205,6 +205,40 @@ async def search_text(
         }
 
 
+@router.get("/api/search/words", response_model=SearchResponseOut)
+async def search_words(
+    q: str = Query(...),
+    fields: Literal["all", "written"] = Query("all"),
+    top_k: int = Query(50, ge=1, le=500),
+    media_type: str = Query("all"),
+    collection_ids: str = Query(""),
+    concept_ids: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    location: str = Query(""),
+    source: str = Query(""),
+    person_id: int = Query(0),
+    ops: SearchRouteOperations = _OPS,
+):
+    """Search by words in the items' text, with no model: works with the search model off."""
+    backend = ops.get_backend()
+    with trace("api.search.words"):
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id)
+        options = ops.options_from_params(
+            top_k=top_k,
+            media_type=media_type,
+            collection_ids=collection_ids,
+            concept_ids=concept_ids,
+        )
+        options.allowed_db_ids = allowed
+        results = await _run_search(ops, backend.search_words, q.strip(), options, fields)
+        return {
+            "query": q,
+            "total": len(results),
+            "results": await ops.results_to_json(results),
+        }
+
+
 @router.get("/api/search/filename", response_model=SearchResponseOut)
 async def search_filename(
     q: str = Query(...),

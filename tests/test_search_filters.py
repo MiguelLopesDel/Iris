@@ -8,9 +8,11 @@ tests/test_search_engine.py). The period uses the date the gallery shows.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -88,10 +90,15 @@ def _seed(root: Path) -> Path:
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
     import server
     from core.backend import create_backend
 
+    # The server's own pool ends with the first test in this process that shuts
+    # the app down, and a pool cannot be started again.
+    pool = ThreadPoolExecutor(max_workers=1)
+    operations = dataclasses.replace(server.app.state.search_route_operations, search_executor=pool)
+    monkeypatch.setattr(server.app.state, "search_route_operations", operations)
     previous = getattr(server, "_backend", None)
     server._backend = create_backend(
         db_path=str(_seed(tmp_path)), media_root=str(tmp_path / "media"), load_model=False
@@ -102,6 +109,7 @@ def app(tmp_path):
     finally:
         server._backend = previous
         server._invalidate_view_caches()
+        pool.shutdown()
 
 
 def _names(app, query: str) -> set[str]:
@@ -129,6 +137,16 @@ def test_filename_search_takes_the_same_filters(app):
     body = _call(app, "/api/search/filename?q=praia&date_from=2025-01-01").json()
 
     assert [r["arquivo"] for r in body["results"]] == ["praia-2025.jpg"]
+
+
+def test_word_search_takes_the_same_filters_and_needs_no_model(app):
+    body = _call(app, "/api/search/words?q=praia&date_from=2025-01-01").json()
+
+    assert [r["arquivo"] for r in body["results"]] == ["praia-2025.jpg"]
+
+
+def test_word_search_refuses_an_unknown_field_set(app):
+    assert _call(app, "/api/search/words?q=praia&fields=everything").status_code == 422
 
 
 @pytest.mark.parametrize("query", ["date_from=ontem", "source=nope"])

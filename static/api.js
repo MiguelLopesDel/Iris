@@ -309,6 +309,11 @@ export async function searchText(q, options = {}, requestOptions = {}) {
   return apiGet('/api/search', { q, ...options }, requestOptions);
 }
 
+// Words in the items' text (fields: all, or written = OCR and file name); no model.
+export async function searchWords(q, fields = 'all', options = {}, requestOptions = {}) {
+  return apiGet('/api/search/words', { q, fields, ...options }, requestOptions);
+}
+
 export async function searchFilename(q, options = {}, requestOptions = {}) {
   return apiGet('/api/search/filename', { q, ...options }, requestOptions);
 }

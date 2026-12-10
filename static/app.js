@@ -21,8 +21,8 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=65';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=67';
+} from './api.js?v=66';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=68';
 import { openDetail } from './detail.js?v=26';
 import { initCollections } from './collections.js?v=47';
 import { initConcepts } from './concepts.js?v=46';
@@ -522,7 +522,7 @@ function applyCapabilities(capabilities) {
       : t('app.search_placeholder_name');
   }
   var searchMode = document.getElementById('search-mode');
-  if (!semanticSearch && searchMode) searchMode.value = 'filename';
+  if (!semanticSearch && searchMode) searchMode.value = 'quick';
 
   var webchatOption = document.querySelector('[data-webchat-option]');
   if (webchatOption) {

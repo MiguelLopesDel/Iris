@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import core.catalog_changes as catalog_changes
+import core.text_index as text_index
 from core.concepts import create_concept_tables
 from core.faces import create_face_tables
 from core.import_review import ensure_tables as ensure_import_review_tables
@@ -47,6 +48,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     ensure_memes_indexes(conn)
     catalog_changes.ensure(conn)
     catalog_changes.ensure_origins(conn)
+    text_index.ensure(conn)
     heal_library_roots(conn, db_path.parent / "library")
     repair_device_upload_dates_once(conn)
     repair_metadata_capture_dates_once(conn)
