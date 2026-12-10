@@ -298,3 +298,26 @@ def test_a_translation_of_an_annotation_changed_since_the_claim_is_not_kept(conn
 
     assert _queued(conn) == [sea]
     assert conn.execute("SELECT COUNT(*) FROM media_translations").fetchone()[0] == 0
+
+
+def test_the_server_stops_translating_a_library_as_soon_as_a_processing_computer_takes_it(tmp_path: Path):
+    db = tmp_path / "pt.db"
+    conn = init_db(db)
+    # More than one batch.
+    for i in range(translation.BATCH + 5):
+        _add(conn, f"IMG_{i:04d}.jpg", f"Visual: picture {i}")
+    conn.close()
+    handoff = translation.Handoff(hold_s=120)
+
+    class TakenAfterOneBatch(FakeTranslator):
+        def translate(self, texts, language):
+            handoff.asked("alice")
+            return super().translate(texts, language)
+
+    translator = TakenAfterOneBatch()
+    runner = translation.TranslationRunner(
+        libraries=lambda: [translation.Library("alice", lambda: sqlite3.connect(db), "pt")],
+        translator=lambda: translator, handoff=handoff,
+    )
+    assert runner.run_once() == translation.BATCH
+    assert len(translator.calls) == 1

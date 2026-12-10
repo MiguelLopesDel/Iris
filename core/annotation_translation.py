@@ -377,6 +377,9 @@ class TranslationRunner:
         try:
             while not self._stop.is_set():
                 self._calm(self._stop)
+                # A processing computer took this library meanwhile: the rest is its.
+                if self._handoff is not None and self._handoff.held(library.key):
+                    break
                 moved = translate_batch(conn, translator.translate, library.language)
                 if not moved:
                     break
