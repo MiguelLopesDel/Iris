@@ -2230,12 +2230,25 @@ class IrisEngine:
             negative_terms=list(negative_terms),
         )
         ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
-
-        results: list[SearchResult] = []
+        kept: list[tuple[int, float]] = []
         for idx, score in ranked:
             if score < options.threshold:
                 continue
+            kept.append((idx, score))
+            if len(kept) >= options.top_k:
+                break
+        # The text of what is returned, in one batch rather than a read per result.
+        self._prefetch_text(idx for idx, _ in kept)
+
+        results: list[SearchResult] = []
+        for idx, score in kept:
             record = self.records[idx]
+            detail = details.get(idx)
+            if detail is not None:
+                detail.update(
+                    style=record.style, source_work=record.source_work,
+                    context=record.context, humor=record.humor,
+                )
             results.append(
                 SearchResult(
                     score=float(score),
@@ -2250,8 +2263,6 @@ class IrisEngine:
                     score_details=details.get(idx, {}),
                 )
             )
-            if len(results) >= options.top_k:
-                break
         return results
 
     def _validate_dimension(self, query_embedding: np.ndarray) -> None:
@@ -2440,18 +2451,21 @@ class IrisEngine:
         if text_query and self.image_matrix is not None:
             image_scores, desc_scores = self._on_search_scale(image_scores, desc_scores, query_embedding)
 
-        # One statement per batch instead of one per candidate: the loop below
-        # reads text from every candidate it does not reject, and negative terms
-        # read it from all of them.
-        self._prefetch_text(candidate_indices)
         query_text = self._prepare_query_text(text_query, translated_query)
+        # Only the candidates that may hold a word of the query have their text
+        # read: for the others the word score is 0 and the bonus 1, whatever
+        # the text says. Read in batches, one statement each.
+        worded = self._worded_candidates(candidate_indices, query_text, negative_terms)
+        self._prefetch_text(
+            candidate_indices if worded is None else [idx for idx in candidate_indices if idx in worded]
+        )
 
         scores: dict[int, float] = {}
         details: dict[int, dict[str, float | str]] = {}
         text_record = getattr(self.records, "text_record", self.records.__getitem__)
         for local_idx, record_idx in enumerate(candidate_indices):
-            record = text_record(record_idx)
-            if self._matches_negative(record, negative_terms):
+            record = text_record(record_idx) if worded is None or record_idx in worded else None
+            if record is not None and self._matches_negative(record, negative_terms):
                 continue
 
             image_score = float(image_scores[local_idx])
@@ -2464,7 +2478,7 @@ class IrisEngine:
                     (1.0 - options.balance, has_description, desc_score),
                 ]
             )
-            lexical_score = self._lexical_score(record, query_text) if text_query else 0.0
+            lexical_score = self._lexical_score(record, query_text) if text_query and record is not None else 0.0
             if semantic_score is None:
                 # Media accepted while AI indexing is paused still participates
                 # in filename/metadata search, but never receives a fabricated
@@ -2477,7 +2491,8 @@ class IrisEngine:
             if text_query:
                 if semantic_score is not None:
                     score += lexical_score * options.lexical_weight
-                score *= self._text_multiplier(record, query_text, options.text_bonus)
+                if record is not None:
+                    score *= self._text_multiplier(record, query_text, options.text_bonus)
             scores[record_idx] = score
             details[record_idx] = {
                 "image": image_score,
@@ -2487,12 +2502,39 @@ class IrisEngine:
                 "image_available": has_image,
                 "balance": options.balance,
                 "lexical_weight": options.lexical_weight,
-                "style": record.style,
-                "source_work": record.source_work,
-                "context": record.context,
-                "humor": record.humor,
             }
         return scores, details
+
+    def _worded_candidates(
+        self, candidate_indices: list[int], query: _QueryText, negative_terms: list[str]
+    ) -> set[int] | None:
+        """The candidates whose text may hold a word of the query; None to read them all.
+
+        Asked of the word index (core/text_index), which answers from the words
+        alone: the text of every candidate, read from the catalogue, was most
+        of a search's time on a hard disk. All are read when the text is in
+        memory anyway, when an excluded word is to be found inside other words
+        (the index finds words, not parts of them), when a query word is not a
+        word to the index, or when the index cannot answer.
+        """
+        if self._text_store is None or negative_terms:
+            return None
+        if not query.words:
+            return set()
+        if not all(text_index.searchable(word) for word in query.words):
+            return None
+        try:
+            conn = self.db.get_connection()
+            text_index.ensure(conn)
+            text_index.follow(conn, catalog_changes.current, catalog_changes.since)
+            holding = np.fromiter(text_index.matching(conn, query.words), dtype=np.int64)
+        except sqlite3.Error:
+            logger.warning("word index unavailable; reading the text of every candidate", exc_info=True)
+            return None
+        ids = np.fromiter(
+            (self._record_db_id(idx) for idx in candidate_indices), dtype=np.int64, count=len(candidate_indices)
+        )
+        return {candidate_indices[k] for k in np.flatnonzero(np.isin(ids, holding))}
 
     def _prefetch_text(self, record_indices: Iterable[int]) -> None:
         """Warm the text store for a set of records, if there is one."""

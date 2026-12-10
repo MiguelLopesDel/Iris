@@ -9,6 +9,13 @@ Each item's annotation translated into its account's language is indexed with
 it, so a query in either language finds the item; core/annotation_translation
 writes the translations and rewrites their rows (:func:`reindex`).
 
+The other columns the model search's word score reads (objects, style, source
+work, humour, context) are indexed too, for :func:`matching`: the model search
+asks it which of its candidates hold a word of the query and reads the text of
+those only. Reading every candidate's text from the catalogue was most of a
+search's time on a hard disk (thousands of rows, in random places). A search
+by words never looks at those columns.
+
 The index keeps no text of its own (contentless) and follows the catalogue by
 its change numbers (core/catalog_changes), as the search engine does: an
 import, a worker's result or a rename rewrites only the rows it touched, at
@@ -43,13 +50,18 @@ QUEUE = "translation_queue"
 # Indexed columns, in order; the weights below follow it.
 _OWN = ("arquivo", "texto_extraido", "descricao_ia", "tags")
 _TRANSLATED = ("descricao_traduzida", "tags_traduzidas")
-COLUMNS = _OWN + _TRANSLATED
-# Every column, or only what is written: the text on the image and the name.
+# Read by the model search's word score only (search_engine._LEXICAL_WEIGHTS).
+_SCORED = ("objects", "style", "source_work", "humor", "context")
+COLUMNS = _OWN + _TRANSLATED + _SCORED
+# What a search by words looks at: every column but the scored ones, or only
+# what is written (the text on the image and the name).
 ALL = "all"
 WRITTEN = "written"
-_FIELDS = {ALL: COLUMNS, WRITTEN: ("arquivo", "texto_extraido")}
+# Every indexed column, the scored ones included (:func:`matching`).
+EVERY = "every"
+_FIELDS = {ALL: _OWN + _TRANSLATED, WRITTEN: ("arquivo", "texto_extraido"), EVERY: COLUMNS}
 # bm25 weight of each column: a tag is a chosen word, a name says little.
-_WEIGHTS = (0.5, 1.0, 1.0, 1.5, 1.0, 1.5)
+_WEIGHTS = (0.5, 1.0, 1.0, 1.5, 1.0, 1.5) + (0.0,) * len(_SCORED)
 # Up to this many letters a query word matches whole words only.
 _WHOLE_WORD_LENGTH = 3
 _TOKEN = re.compile(r"\w+")
@@ -99,9 +111,12 @@ def _create(conn: sqlite3.Connection) -> None:
 
 
 def _insert(conn: sqlite3.Connection, ids: list[int] | None) -> None:
+    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    # A catalogue from before a scored column existed has nothing in it to match.
+    scored = ", ".join(f"m.{c}" if c in present else "''" for c in _SCORED)
     select = (
         f"INSERT INTO {TABLE} (rowid, {', '.join(COLUMNS)})"
-        f" SELECT m.id, {', '.join('m.' + c for c in _OWN)}, t.descricao, t.tags"
+        f" SELECT m.id, {', '.join('m.' + c for c in _OWN)}, t.descricao, t.tags, {scored}"
         f" FROM memes m LEFT JOIN {TRANSLATIONS} t ON t.media_id = m.id"
     )
     if ids is None:
@@ -261,6 +276,24 @@ def match_expression(words: list[str], fields: str = ALL, excluded: list[str] | 
     for word in excluded or ():
         expression += " NOT " + term(word)
     return expression
+
+
+def searchable(word: str) -> bool:
+    """Whether ``word`` (folded) is one token to the index, so :func:`matching` can look it up."""
+    return bool(_TOKEN.fullmatch(word))
+
+
+def matching(conn: sqlite3.Connection, words: list[str]) -> Iterator[int]:
+    """Ids of the items holding any of ``words`` in any indexed column, in no order.
+
+    Each word as :func:`match_expression` takes it: whole when short, else as
+    the start of a word. Every column counts, the scored ones included.
+    """
+    if not words:
+        return
+    expression = match_expression(words, EVERY)
+    for row in conn.execute(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?", (expression,)):  # noqa: S608
+        yield int(row[0])
 
 
 def search(
