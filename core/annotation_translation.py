@@ -17,6 +17,7 @@ translator.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import sqlite3
@@ -144,73 +145,137 @@ class Translator:
             return [text.strip() for text in out]
 
 
-def translate_batch(
-    conn: sqlite3.Connection, translate: Callable[[list[str], str], list[str]], language: str,
-    limit: int = BATCH,
-) -> int:
-    """Translate up to ``limit`` queued items into ``language``; return how many left the queue.
+@dataclass(frozen=True)
+class Pending:
+    """A queued item: its annotation as read, and what of it is to be translated."""
 
-    An item already in ``language`` with the same annotation (queued by a
-    rename, say) costs nothing; one with nothing to translate keeps no
-    translation. An annotation changed while it was being translated stays
-    queued: its trigger queued it again after this read.
-    """
+    media_id: int
+    descricao: str
+    tags: str
+    # annotation_text(descricao) and tags_text(tags): "" when there is nothing.
+    sentence: str
+    words: str
+
+    @property
+    def fingerprint(self) -> str:
+        """Names the annotation translated: a result for another one is not stored."""
+        return fingerprint(self.descricao, self.tags)
+
+
+def fingerprint(descricao: str | None, tags: str | None) -> str:
+    return hashlib.sha256(f"{descricao or ''}\0{tags or ''}".encode()).hexdigest()[:16]
+
+
+def pending(conn: sqlite3.Connection, limit: int = BATCH) -> list[Pending]:
+    """The first ``limit`` items of the translation queue."""
     rows = conn.execute(
-        "SELECT q.media_id, m.descricao_ia, m.tags, t.language FROM translation_queue q"
-        " LEFT JOIN memes m ON m.id = q.media_id"
-        " LEFT JOIN media_translations t ON t.media_id = q.media_id"
-        " ORDER BY q.media_id LIMIT ?",
+        "SELECT q.media_id, m.descricao_ia, m.tags FROM translation_queue q"
+        " LEFT JOIN memes m ON m.id = q.media_id ORDER BY q.media_id LIMIT ?",
         (limit,),
     ).fetchall()
-    if not rows:
-        return 0
-    work: list[tuple[int, str, str, int | None, int | None]] = []
-    texts: list[str] = []
-    for media_id, descricao, tags, _current in rows:
-        sentence, words = annotation_text(descricao), tags_text(tags)
-        slot_sentence = slot_tags = None
-        if sentence:
-            slot_sentence = len(texts)
-            texts.append(sentence)
-        if words:
-            slot_tags = len(texts)
-            texts.append(words)
-        work.append((int(media_id), descricao or "", tags or "", slot_sentence, slot_tags))
-    out = translate(texts, language) if texts else []
+    return [
+        Pending(int(media_id), descricao or "", tags or "", annotation_text(descricao), tags_text(tags))
+        for media_id, descricao, tags in rows
+    ]
+
+
+def store(conn: sqlite3.Connection, language: str, done: Iterable[tuple[int, str, str, str]]) -> int:
+    """Keep translations into ``language``: (media_id, fingerprint, sentence, tags) each.
+
+    An item whose annotation is no longer the one translated (changed while
+    the translation was made) stays queued: its trigger queued it again. An
+    item with nothing to translate keeps no translation. Returns how many
+    items left the queue.
+    """
     written: list[int] = []
+    left = 0
     with conn:
-        for media_id, descricao, tags, slot_sentence, slot_tags in work:
-            # Read again under the write: an annotation changed meanwhile stays queued.
+        for media_id, translated_from, sentence, words in done:
             current = conn.execute(
                 "SELECT descricao_ia, tags FROM memes WHERE id = ?", (media_id,)
             ).fetchone()
-            if current is not None and ((current[0] or "") != descricao or (current[1] or "") != tags):
+            if current is not None and fingerprint(current[0], current[1]) != translated_from:
                 continue
-            conn.execute("DELETE FROM translation_queue WHERE media_id = ?", (media_id,))
+            left += conn.execute("DELETE FROM translation_queue WHERE media_id = ?", (media_id,)).rowcount
             if current is None:
                 continue
             written.append(media_id)
-            if slot_sentence is None and slot_tags is None:
+            if not sentence and not words:
                 conn.execute("DELETE FROM media_translations WHERE media_id = ?", (media_id,))
                 continue
             conn.execute(
                 "INSERT INTO media_translations (media_id, language, descricao, tags) VALUES (?, ?, ?, ?)"
                 " ON CONFLICT(media_id) DO UPDATE SET language = excluded.language,"
                 " descricao = excluded.descricao, tags = excluded.tags",
-                (media_id, language,
-                 out[slot_sentence] if slot_sentence is not None else "",
-                 out[slot_tags] if slot_tags is not None else ""),
+                (media_id, language, sentence, words),
             )
         # The word search finds the item by its translation from now on.
         if written and text_index.exists(conn):
             text_index.reindex(conn, written)
-    return len(rows)
+    return left
+
+
+def translate_items(
+    items: list[tuple[int, str, str, str]], translate: Callable[[list[str], str], list[str]], language: str
+) -> list[tuple[int, str, str, str]]:
+    """(media_id, fingerprint, sentence, tags) each, the sentence and tags translated, for :func:`store`.
+
+    One call of ``translate`` for the lot; empty texts cost nothing. A
+    processing computer translates what it claimed with this too.
+    """
+    texts = [text for _id, _print, sentence, words in items for text in (sentence, words) if text]
+    out = iter(translate(texts, language) if texts else [])
+    return [
+        (media_id, translated_from, next(out) if sentence else "", next(out) if words else "")
+        for media_id, translated_from, sentence, words in items
+    ]
+
+
+def translate_batch(
+    conn: sqlite3.Connection, translate: Callable[[list[str], str], list[str]], language: str,
+    limit: int = BATCH,
+) -> int:
+    """Translate up to ``limit`` queued items into ``language``; return how many were taken from the queue.
+
+    An item with nothing to translate costs no model. An annotation changed
+    while it was being translated stays queued (:func:`store`).
+    """
+    items = pending(conn, limit)
+    if items:
+        work = [(item.media_id, item.fingerprint, item.sentence, item.words) for item in items]
+        store(conn, language, translate_items(work, translate, language))
+    return len(items)
 
 
 def change_language(conn: sqlite3.Connection) -> int:
     """Queue every annotated item again, for an account that chose another language."""
     with conn:
         return text_index.enqueue_all(conn)
+
+
+class Handoff:
+    """Libraries whose translation a processing computer took, as far as this server knows.
+
+    A worker with a GPU translates a whole library in minutes where the server's
+    CPU takes days. While one keeps asking for a library's translations (each
+    claim, even an empty one, counts), the server leaves that queue to it; once
+    it has not asked for ``hold_s``, the server takes the queue back.
+    """
+
+    def __init__(self, hold_s: float = 120.0, clock: Callable[[], float] = time.monotonic) -> None:
+        self.hold_s = hold_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._asked: dict[Any, float] = {}
+
+    def asked(self, key: Any) -> None:
+        with self._lock:
+            self._asked[key] = self._clock()
+
+    def held(self, key: Any) -> bool:
+        with self._lock:
+            when = self._asked.get(key)
+        return when is not None and self._clock() - when < self.hold_s
 
 
 @dataclass(frozen=True)
@@ -240,6 +305,7 @@ class TranslationRunner:
         idle_unload: Callable[[], float] = lambda: 600.0,
         phrases: Callable[[], Callable[[sqlite3.Connection], int] | None] = lambda: None,
         tidy: Callable[[], Any] = lambda: None,
+        handoff: Handoff | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._libraries = libraries
@@ -252,6 +318,8 @@ class TranslationRunner:
         # models never work at the same time.
         self._phrases = phrases
         self._tidy = tidy
+        # Libraries a processing computer translates: their queue is left to it.
+        self._handoff = handoff
         self._clock = clock
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -279,6 +347,8 @@ class TranslationRunner:
             if self._stop.is_set():
                 break
             translator = self._translator_for(library.language)
+            if translator is not None and self._handoff is not None and self._handoff.held(library.key):
+                translator = None
             phrases = self._phrases()
             if translator is None and phrases is None:
                 continue

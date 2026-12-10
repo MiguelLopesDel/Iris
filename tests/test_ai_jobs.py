@@ -541,3 +541,58 @@ def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
         plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
         # Never a pass over every item: the order, the changed item, or one item by id.
         assert "SCAN m" not in plan and "SCAN memes" not in plan, (statement, plan)
+
+
+# ── Annotation translation ──────────────────────────────────────────────────
+# The server translated a whole library's annotations on its CPU, for days,
+# and every search shared the CPU with it. A worker with a GPU takes the queue.
+
+
+class _FakeTranslation:
+    def translate(self, texts: list[str], language: str) -> list[str]:
+        return [f"[{language}] {text}" for text in texts]
+
+
+def test_a_worker_translates_the_annotation_queue_and_the_server_keeps_it(server, tmp_path, monkeypatch):
+    base, data = server
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE memes SET descricao_ia = 'Tags: sea. Visual: a boat on the sea.', tags = 'boat, sea'")
+        conn.execute("UPDATE memes SET descricao_ia = '', tags = '' WHERE arquivo = 'IMG_0004.jpg'")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    config = iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig)
+    client = iris_sync.Client(config)
+    names: list[str] = []
+    translations = iris_ai_worker.Translations(
+        client, translator=lambda name: names.append(name) or _FakeTranslation(), log=lambda _m: None)
+
+    # Five leave the queue; the one without an annotation keeps no translation.
+    assert translations.run() == 5
+    assert translations.supported and names == ["marian"]
+
+    with sqlite3.connect(db) as conn:
+        queued = conn.execute("SELECT COUNT(*) FROM translation_queue").fetchone()[0]
+        kept = conn.execute("SELECT language, descricao, tags FROM media_translations").fetchall()
+    assert queued == 0
+    assert kept == [("pt", "[pt] a boat on the sea.", "[pt] boat, sea")] * 4
+
+
+def test_a_translation_into_a_language_the_account_no_longer_uses_is_refused(server, tmp_path, monkeypatch):
+    base, data = server
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE memes SET descricao_ia = 'Visual: a boat.'")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client = iris_sync.Client(
+        iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig))
+    status, claimed = client.request("POST", "/api/ai-jobs/translations/claim?limit=2")
+    assert status == 200 and len(claimed["items"]) == 2
+
+    item = claimed["items"][0]
+    status, _ = client.request("POST", "/api/ai-jobs/translations", json_body={
+        "library": claimed["library"], "language": "fr", "translator": claimed["translator"],
+        "items": [{"id": item["id"], "fingerprint": item["fingerprint"], "sentence": "un bateau.", "tags": ""}],
+    })
+    assert status == 409
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM translation_queue").fetchone()[0] == 5

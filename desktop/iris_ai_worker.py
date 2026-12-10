@@ -33,6 +33,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,6 +64,11 @@ PAUSED = {
 
 BATCH = 16
 FLUSH_EVERY = 300  # seconds
+# Annotations translated per claim, and for how long the worker translates
+# before it looks at the photo queue again: photos come first, and a worker
+# that does not come back to its claim soon stops counting as present.
+TRANSLATE_BATCH = 64
+TRANSLATE_BUDGET_S = 20.0
 # After a network error the worker tries again soon, doubling the wait up to the
 # idle interval: a resolver hiccup used to cost a whole interval of idle GPU.
 RETRY_FIRST_SECONDS = 15
@@ -512,6 +518,76 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 # ── Commands ────────────────────────────────────────────────────────────────
 
 
+def _local_translator(name: str):
+    """The server's translation model (core/annotation_translation), on this computer's GPU."""
+    from core import compute_device
+    from core.annotation_translation import Translator
+
+    return Translator(name, compute_device.resolve("auto"))
+
+
+class Translations:
+    """Translates the server's queue of annotations (core/annotation_translation) here.
+
+    The server translates each account's annotations into its language on
+    its CPU, which takes days for a whole library; here, on a GPU, minutes.
+    While this worker keeps asking, the server leaves the queue to it. An
+    older server answers 404: then translation stays with it.
+    """
+
+    def __init__(self, client: Client, *, translator: Callable[[str], Any] = _local_translator,
+                 log=_log, clock: Callable[[], float] = time.monotonic) -> None:
+        self.client = client
+        self._factory = translator
+        self._log = log
+        self._clock = clock
+        self._models: dict[str, Any] = {}
+        self.supported = True
+
+    def _model(self, name: str):
+        if name not in self._models:
+            self.unload()
+            self._models[name] = self._factory(name)
+        return self._models[name]
+
+    def unload(self) -> None:
+        for model in self._models.values():
+            getattr(model, "unload", lambda: None)()
+        self._models.clear()
+
+    def run(self, budget_s: float = TRANSLATE_BUDGET_S) -> int:
+        """Translate claims for up to ``budget_s``; returns how many annotations the server kept."""
+        from core.annotation_translation import translate_items
+
+        if not self.supported:
+            return 0
+        kept = 0
+        until = self._clock() + budget_s
+        while self._clock() < until:
+            status, body = self.client.request("POST", f"/api/ai-jobs/translations/claim?limit={TRANSLATE_BATCH}")
+            if status == 404:
+                self.supported = False
+                return kept
+            items = body.get("items") if status == 200 else None
+            if not items:
+                # Nothing queued: give the GPU memory back to the photo models.
+                self.unload()
+                return kept
+            work = [(item["id"], item["fingerprint"], item.get("sentence", ""), item.get("tags", ""))
+                    for item in items]
+            done = translate_items(work, self._model(body["translator"]).translate, body["language"])
+            status, answer = self.client.request("POST", "/api/ai-jobs/translations", json_body={
+                "library": body["library"], "language": body["language"], "translator": body["translator"],
+                "items": [{"id": media_id, "fingerprint": translated_from, "sentence": sentence, "tags": tags}
+                          for media_id, translated_from, sentence, tags in done],
+            })
+            if status != 200:
+                self._log(f"tradução recusada pelo servidor: {answer.get('detail', status)}")
+                return kept
+            kept += int(answer.get("stored", 0))
+        return kept
+
+
 def worker_version() -> str:
     """The worker runs from a copy of Iris: its version is that copy's (pyproject.toml)."""
     from core.instance_backup import iris_version
@@ -656,17 +732,28 @@ def cmd_run(args) -> None:
     signal.signal(signal.SIGINT, stop)
     failures = 0
     signals = _Signals(client)
+    translations = Translations(client)
+    translating = False
     try:
         while not stopping:
             try:
                 # A dispatching server answers a held claim as soon as work arrives
                 # (ADR 0003): ask again at once. An older one is asked every interval.
-                hold = float(_dispatch.get("long_poll", 0)) if _dispatch else 0.0
+                # With annotations still to translate, the claim is not held: the
+                # photos are looked at, and the translation goes on.
+                hold = float(_dispatch.get("long_poll", 0)) if _dispatch and not translating else 0.0
                 asked = time.monotonic()
                 totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals)
                 if totals["done"] or totals["failed"]:
                     print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
                 failures = 0
+                translating = False
+                if not (totals["done"] or totals["failed"]) and not _paused:
+                    translated = translations.run()
+                    translating = translated > 0
+                    if translated:
+                        print(f"{translated} anotações traduzidas", flush=True)
+                        continue
                 if _dispatch and _dispatch.get("long_poll") and not _paused:
                     # Safety rail: a held claim that came back at once with nothing
                     # must not turn into a busy loop of claims.

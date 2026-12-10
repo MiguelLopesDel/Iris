@@ -262,3 +262,39 @@ def test_the_model_pauses_between_chunks_so_a_search_does_not_share_the_cpu_with
     # 20 sentences in chunks of 8: a pause before the second and the third.
     assert log == [("chunk", 8), "pause", ("chunk", 8), "pause", ("chunk", 4)]
 
+
+def test_a_library_a_processing_computer_translates_is_left_to_it_until_it_stops_asking(tmp_path: Path):
+    db = tmp_path / "pt.db"
+    conn = init_db(db)
+    _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean")
+    conn.close()
+    now = [0.0]
+    handoff = translation.Handoff(hold_s=120, clock=lambda: now[0])
+    translator = FakeTranslator()
+    runner = translation.TranslationRunner(
+        libraries=lambda: [translation.Library("alice", lambda: sqlite3.connect(db), "pt")],
+        translator=lambda: translator, handoff=handoff,
+    )
+
+    handoff.asked("alice")
+    now[0] = 100.0
+    assert runner.run_once() == 0
+    assert translator.calls == []
+
+    # Quiet for two minutes: the server takes the queue back.
+    now[0] = 121.0
+    assert runner.run_once() == 1
+
+
+def test_a_translation_of_an_annotation_changed_since_the_claim_is_not_kept(conn):
+    sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean", "man, ocean")
+    [item] = translation.pending(conn)
+    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
+    conn.commit()
+
+    done = translation.translate_items(
+        [(item.media_id, item.fingerprint, item.sentence, item.words)], FakeTranslator().translate, "pt")
+    assert translation.store(conn, "pt", done) == 0
+
+    assert _queued(conn) == [sea]
+    assert conn.execute("SELECT COUNT(*) FROM media_translations").fetchone()[0] == 0
