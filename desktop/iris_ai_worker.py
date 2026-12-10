@@ -67,8 +67,13 @@ FLUSH_EVERY = 300  # seconds
 # Annotations translated per claim, and for how long the worker translates
 # before it looks at the photo queue again: photos come first, and a worker
 # that does not come back to its claim soon stops counting as present.
-TRANSLATE_BATCH = 64
+TRANSLATE_BATCH = 256
 TRANSLATE_BUDGET_S = 20.0
+# Sentences the model generates at once: the server's eight leave room for a
+# search; here no one waits on the GPU. 32 of like length ran about as fast as
+# 64 with a third of the memory (some 0.7 GB), which leaves room on a small
+# GPU for the photo models, still loaded when the translation starts.
+TRANSLATE_CHUNK = 32
 # After a network error the worker tries again soon, doubling the wait up to the
 # idle interval: a resolver hiccup used to cost a whole interval of idle GPU.
 RETRY_FIRST_SECONDS = 15
@@ -523,7 +528,7 @@ def _local_translator(name: str):
     from core import compute_device
     from core.annotation_translation import Translator
 
-    return Translator(name, compute_device.resolve("auto"))
+    return Translator(name, compute_device.resolve("auto"), chunk=TRANSLATE_CHUNK)
 
 
 class Translations:

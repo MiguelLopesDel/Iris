@@ -244,9 +244,11 @@ class _Tokenizer:
 class _Model:
     def __init__(self, log):
         self.log = log
+        self.seen: list = []
 
     def generate(self, texts, **_options):
         self.log.append(("chunk", len(texts)))
+        self.seen.append([text.split(" ", 1)[1] for text in texts])
         return [text.split(" ", 1)[1].upper() for text in texts]
 
 
@@ -263,6 +265,19 @@ def test_the_model_pauses_between_chunks_so_a_search_does_not_share_the_cpu_with
     assert log == [("chunk", 8), "pause", ("chunk", 8), "pause", ("chunk", 4)]
 
 
+
+def test_sentences_of_like_length_are_generated_together_and_each_comes_back_in_its_place():
+    log: list = []
+    model = translation.Translator(translation.MARIAN, chunk=2)
+    model._model, model._tokenizer = _Model(log), _Tokenizer()
+    texts = ["a very long first sentence here.", "short one.", "a mid sized one.", "tiny."]
+
+    out = model.translate(texts, "pt")
+
+    assert out == ["A VERY LONG FIRST SENTENCE HERE.", "SHORT ONE.", "A MID SIZED ONE.", "TINY."]
+    # The two shortest went in one chunk, the two longest in the other.
+    assert log == [("chunk", 2), ("chunk", 2)]
+    assert model._model.seen == [["tiny.", "short one."], ["a mid sized one.", "a very long first sentence here."]]
 def test_a_library_a_processing_computer_translates_is_left_to_it_until_it_stops_asking(tmp_path: Path):
     db = tmp_path / "pt.db"
     conn = init_db(db)
