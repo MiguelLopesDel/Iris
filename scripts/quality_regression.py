@@ -32,7 +32,13 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core import annotation_translation, catalog_changes, text_index  # noqa: E402
+from core import (  # noqa: E402
+    annotation_translation,
+    catalog_changes,
+    phrase_encoder,
+    phrase_index,
+    text_index,
+)
 from core.duplicates import find_duplicate_groups  # noqa: E402
 from core.embedding_models import DEFAULT_MODEL  # noqa: E402
 from core.search_engine import IrisEngine, SearchOptions  # noqa: E402
@@ -170,6 +176,23 @@ def evaluate(folder: Path, manifest: catalog.Manifest, db: Path, model: str, tra
         apart = sorted(n for n in names - {original} if frozenset((original, n)) not in together)
         if apart:
             misses.append(f"duplicates: {original} not grouped with {apart}")
+
+    # The annotations by meaning, with no search model: what the annotations'
+    # mode is asked, and the searches in the language they are translated into.
+    encoder = phrase_encoder.PhraseEncoder()
+    with sqlite3.connect(db) as conn:
+        phrase_index.ensure(conn, phrase_encoder.NAME)
+        while phrase_index.index_batch(conn, encoder.encode, annotation_translation.annotation_text):
+            pass
+    results = []
+    for query in manifest.queries:
+        if {catalog.ANNOTATIONS, catalog.QUICK_TRANSLATED} & set(query.modes):
+            returned = _names(engine.search_phrases(
+                query.text, encoder.encode([query.text])[0], SearchOptions(top_k=_TOP_K), phrase_index.ABOUT))
+            results.append((query.expected, returned))
+            if not set(query.expected) & set(returned):
+                misses.append(f"meaning: '{query.text}' wanted {query.expected}, got {returned[:3]}")
+    out.update(metrics.ranking("meaning", results))
 
     if translated is not None:
         engine_pt = IrisEngine(db_path=translated, model_name=model, media_root=folder,

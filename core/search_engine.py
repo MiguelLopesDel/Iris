@@ -15,6 +15,7 @@ import numpy as np
 from deep_translator import GoogleTranslator
 from PIL import Image
 
+import core.phrase_index as phrase_index
 import core.text_index as text_index
 from core import (
     catalog_changes,
@@ -2006,6 +2007,47 @@ class IrisEngine:
                     tags=record.tags,
                     embedding=record.embedding,
                     score_details={"kind": "words", "fields": fields, "matched": matched, "relevance": relevance},
+                )
+            )
+            if len(results) >= options.top_k:
+                break
+        return results
+
+    def search_phrases(
+        self, query: str, vector: np.ndarray, options: SearchOptions | None = None, floor: float = phrase_index.CLOSE
+    ) -> list[SearchResult]:
+        """Items whose annotation means about the same as the query, closest first.
+
+        ``vector`` is the query's (core/phrase_encoder), from the caller: the
+        engine needs no model for it. Words the query excludes ("-word") are
+        looked for in the items' text, as in the other searches.
+        """
+        options = options or SearchOptions()
+        if not self.records:
+            return []
+        _positive, negative = parse_query_terms(query)
+        positions = self._id_positions()
+        keep = self._word_filter(options)
+        results: list[SearchResult] = []
+        for db_id, closeness in phrase_index.search(self.db.get_connection(), vector, floor):
+            position = positions.get(db_id)
+            if position is None or not keep(position):
+                continue
+            record = self.records[position]
+            if negative and self._matches_negative(record, negative):
+                continue
+            results.append(
+                SearchResult(
+                    score=closeness,
+                    index=position,
+                    arquivo=record.arquivo,
+                    caminho=record.caminho,
+                    resolved_path=record.resolved_path,
+                    texto_extraido=record.texto_extraido,
+                    descricao_ia=record.descricao_ia,
+                    tags=record.tags,
+                    embedding=record.embedding,
+                    score_details={"kind": "phrases"},
                 )
             )
             if len(results) >= options.top_k:

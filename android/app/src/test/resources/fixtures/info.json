@@ -25,6 +25,7 @@
   "databases": [],
   "capabilities": {
     "semantic_search": true,
+    "annotation_synonyms": false,
     "image_search": true,
     "face_search": true,
     "host_administration": true,

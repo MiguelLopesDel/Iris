@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 import warnings
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
@@ -66,6 +66,8 @@ from core import (
     model_migration,
     pairing,
     perf_probe,
+    phrase_encoder,
+    phrase_index,
     server_identity,
     session_cookie,
     space_catalog,
@@ -945,6 +947,44 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
     )
 
 
+# The small model behind the search by meaning in the annotations, shared by the
+# searches and the background work; loaded when one of them needs it.
+_phrase_encoder = phrase_encoder.PhraseEncoder()
+
+
+def _synonyms_on() -> bool:
+    return _LOAD_MODEL and instance_settings.ai_settings(_USERS_DB).annotation_synonyms == "on"
+
+
+def _query_phrase_encoder(backend: SearchBackend) -> Callable[[str], Any] | None:
+    """What turns a query into a vector, when this library can be searched by meaning."""
+    engine = getattr(backend, "engine", None)
+    if engine is None or not _synonyms_on():
+        return None
+    if not phrase_index.ready(engine.db.get_connection(), phrase_encoder.NAME):
+        return None
+    return lambda query: _phrase_encoder.encode([query])[0]
+
+
+def _annotation_phrases() -> Callable[[sqlite3.Connection], int] | None:
+    """Encodes one batch of a catalogue's annotations; None while the option is off."""
+    if not _synonyms_on():
+        return None
+
+    def batch(conn: sqlite3.Connection) -> int:
+        phrase_index.ensure(conn, phrase_encoder.NAME)
+        return phrase_index.index_batch(conn, _phrase_encoder.encode, annotation_translation.annotation_text)
+
+    return batch
+
+
+def _release_phrase_encoder() -> None:
+    """Give the model's memory back once idle, or as soon as the option is off."""
+    idle = 60.0 * instance_settings.ai_settings(_USERS_DB).search_model_idle_minutes
+    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= idle):
+        _phrase_encoder.unload()
+
+
 def _build_translation() -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
     translators: dict[str, annotation_translation.Translator] = {}
@@ -979,6 +1019,7 @@ def _build_translation() -> annotation_translation.TranslationRunner:
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
         idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        phrases=_annotation_phrases, tidy=_release_phrase_encoder,
     )
 
 
@@ -2258,6 +2299,7 @@ async def get_info(check_missing: int = Query(0)):
             "databases": [] if user else _available_databases(),
             "capabilities": {
                 "semantic_search": _LOAD_MODEL and model_host.policy().mode != "off",
+                "annotation_synonyms": await run_in_threadpool(_query_phrase_encoder, backend) is not None,
                 "image_search": _LOAD_MODEL and model_host.policy().mode != "off",
                 "face_search": _LOAD_MODEL and backend.has_face_tables(),
                 "host_administration": not private_library,
@@ -3448,6 +3490,7 @@ app.state.search_route_operations = SearchRouteOperations(
     filter_ids=_filter_ids,
     search_executor=_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
+    phrase_encoder=_query_phrase_encoder,
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host

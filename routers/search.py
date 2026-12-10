@@ -24,6 +24,7 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
+from core import phrase_index
 from core.api_models import (
     SearchResponseOut,
     SourceSearchResponseOut,
@@ -34,7 +35,13 @@ from core.search_engine import (
     folded_file_names,
     media_type_extensions,
 )
-from core.search_types import IndexRecord, SearchOptions, SearchResult, normalize_text
+from core.search_types import (
+    IndexRecord,
+    SearchOptions,
+    SearchResult,
+    normalize_text,
+    parse_query_terms,
+)
 
 router = APIRouter(tags=["search"])
 logger = logging.getLogger("iris")
@@ -54,6 +61,10 @@ class SearchRouteOperations:
     search_executor: Executor
     # Whether the administrator turned content search off (core/model_host).
     search_model_off: Callable[[], bool] = lambda: False
+    # The query's vector for the search by meaning in the annotations
+    # (core/phrase_encoder), or None when that is off or this library is not
+    # indexed for it yet.
+    phrase_encoder: Callable[[Any], Callable[[str], np.ndarray] | None] = lambda _backend: None
 
 
 def _ops(request: Request) -> SearchRouteOperations:
@@ -232,6 +243,50 @@ async def search_words(
         )
         options.allowed_db_ids = allowed
         results = await _run_search(ops, backend.search_words, q.strip(), options, fields)
+        return {
+            "query": q,
+            "total": len(results),
+            "results": await ops.results_to_json(results),
+        }
+
+
+@router.get("/api/search/meaning", response_model=SearchResponseOut)
+async def search_meaning(
+    q: str = Query(...),
+    strict: bool = Query(True, description="only annotations clearly about the query"),
+    top_k: int = Query(50, ge=1, le=500),
+    media_type: str = Query("all"),
+    collection_ids: str = Query(""),
+    concept_ids: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    location: str = Query(""),
+    source: str = Query(""),
+    person_id: int = Query(0),
+    ops: SearchRouteOperations = _OPS,
+):
+    """Search Iris's annotations by what they mean, in any language; works with the search model off."""
+    backend = ops.get_backend()
+    encode = await run_in_threadpool(ops.phrase_encoder, backend)
+    if encode is None:
+        raise HTTPException(409, "A busca por sinônimos está desligada ou ainda está sendo preparada")
+    with trace("api.search.meaning"):
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id)
+        options = ops.options_from_params(
+            top_k=top_k,
+            media_type=media_type,
+            collection_ids=collection_ids,
+            concept_ids=concept_ids,
+        )
+        options.allowed_db_ids = allowed
+        wanted, _excluded = parse_query_terms(q)
+        results: list[SearchResult] = []
+        if wanted.strip():
+            def search() -> list[SearchResult]:
+                floor = phrase_index.CLOSE if strict else phrase_index.ABOUT
+                return backend.search_phrases(q, encode(wanted.strip()), options, floor)
+
+            results = await _run_search(ops, search)
         return {
             "query": q,
             "total": len(results),

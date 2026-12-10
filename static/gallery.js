@@ -2,9 +2,9 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=67';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=2';
-import { openDetail } from './detail.js?v=26';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=68';
+import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=3';
+import { openDetail } from './detail.js?v=27';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -421,22 +421,33 @@ const SEARCH_MODES = [
 ];
 // Fewer results than this from a word search, and the photo search is offered.
 const FEW_WORD_RESULTS = 12;
+// At most this many photos close in meaning below the ones found by words.
+const MAX_CLOSE_IN_MEANING = 24;
 const SEARCH_MODE_KEY = 'iris.searchMode';
 
 function currentSearchMode() {
   return document.getElementById('search-mode')?.value || 'quick';
 }
 
+// The annotations by meaning (a small model of their own) are ready to search.
+function synonymsReady() {
+  return window.__irisCapabilities?.annotation_synonyms === true;
+}
+
+function modeAvailable(mode) {
+  if (window.__irisCapabilities?.semantic_search !== false) return true;
+  if (mode === 'description' && synonymsReady()) return true;
+  return !SEARCH_MODES.find((item) => item.value === mode)?.model;
+}
+
 function renderSearchModes() {
   const box = document.getElementById('search-modes-options');
   if (!box) return;
-  const semantic = window.__irisCapabilities?.semantic_search !== false;
   let mode = currentSearchMode();
-  if (!SEARCH_MODES.some((item) => item.value === mode)) mode = 'quick';
-  if (!semantic && SEARCH_MODES.find((item) => item.value === mode)?.model) mode = 'quick';
+  if (!SEARCH_MODES.some((item) => item.value === mode) || !modeAvailable(mode)) mode = 'quick';
   document.getElementById('search-mode').value = mode;
   box.innerHTML = SEARCH_MODES.map((item) => {
-    const off = item.model && !semantic;
+    const off = !modeAvailable(item.value);
     const active = item.value === mode;
     const tip = off ? `${t(item.hint)} ${t('search.mode_needs_model')}` : t(item.hint);
     return `<button type="button" class="search-mode${active ? ' active' : ''}" data-search-mode="${item.value}"
@@ -538,12 +549,13 @@ async function runGalleryTextSearch(query, modeOverride = '') {
   try {
     const semanticSearch = window.__irisCapabilities?.semantic_search !== false;
     let mode = modeOverride || currentSearchMode();
-    if (!semanticSearch && SEARCH_MODES.find((item) => item.value === mode)?.model) mode = 'quick';
+    if (!modeAvailable(mode)) mode = 'quick';
     const options = gallerySearchOptions(mode);
     const words = mode === 'quick' || mode === 'written';
-    const data = words
-      ? await searchWords(query, mode === 'written' ? 'written' : 'all', options, { signal })
-      : await searchText(query, options, { signal });
+    let data;
+    if (words) data = await searchWords(query, mode === 'written' ? 'written' : 'all', options, { signal });
+    else if (mode === 'description' && synonymsReady()) data = await searchMeaning(query, false, options, { signal });
+    else data = await searchText(query, options, { signal });
     if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
     const modeLabel = SEARCH_MODES.find((item) => item.value === mode)?.label;
@@ -555,10 +567,32 @@ async function runGalleryTextSearch(query, modeOverride = '') {
       : '';
     setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}${untranslated}${offerPhoto}`);
     renderGrid(data.results);
+    if (mode === 'quick' && synonymsReady()) await addCloseInMeaning(query, options, run, signal);
   } catch (error) {
     if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
+}
+
+// Below the photos found by words, the ones whose annotation means about the
+// same ("smiling face" for "smiley"). Asked after the words are on screen, so
+// they never wait for it; a failure here leaves the word search as it is.
+async function addCloseInMeaning(query, options, run, signal) {
+  let data;
+  try {
+    data = await searchMeaning(query, true, options, { signal });
+  } catch {
+    return;
+  }
+  if (run !== searchRun) return;
+  const shown = new Set(currentRecords.map((record) => record.index));
+  const close = data.results.filter((record) => !shown.has(record.index)).slice(0, MAX_CLOSE_IN_MEANING);
+  if (!close.length) return;
+  const grid = document.getElementById('gallery-grid');
+  if (!currentRecords.length) grid.innerHTML = '';
+  grid.insertAdjacentHTML('beforeend', `<h3 class="grid-also">${escapeHtml(t('search.also_close'))}
+    <small>${escapeHtml(t('search.also_close_hint'))}</small></h3>`);
+  appendRecords(close);
 }
 
 async function runGalleryImageSearch(file) {

@@ -51,6 +51,10 @@ class SearchBackend(ABC):
         """Items whose text holds the query's words; needs no model. ``fields``: all or written."""
         raise NotImplementedError
 
+    def search_phrases(self, query: str, vector: Any, options: SearchOptions, floor: float) -> list[SearchResult]:
+        """Items whose annotation means about the same as the query, given its vector (core/phrase_encoder)."""
+        raise NotImplementedError
+
     @abstractmethod
     def search_image(self, image: Image.Image, options: SearchOptions) -> list[SearchResult]: pass
 

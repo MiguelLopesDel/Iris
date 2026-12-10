@@ -214,7 +214,12 @@ class Library:
 
 
 class TranslationRunner:
-    """Empties the translation queues of the libraries, in the background, politely."""
+    """Empties the annotation queues of the libraries, in the background, politely.
+
+    Two pieces of work per library: the translation into its account's
+    language, and the vectors of the search by meaning (``phrases``), which
+    does not depend on a language.
+    """
 
     def __init__(
         self,
@@ -224,6 +229,8 @@ class TranslationRunner:
         polite: Callable[[], Any] = lambda: None,
         calm: Callable[[threading.Event], Any] = lambda _stop: None,
         idle_unload: Callable[[], float] = lambda: 600.0,
+        phrases: Callable[[], Callable[[sqlite3.Connection], int] | None] = lambda: None,
+        tidy: Callable[[], Any] = lambda: None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._libraries = libraries
@@ -231,6 +238,11 @@ class TranslationRunner:
         self._polite = polite
         self._calm = calm
         self._idle_unload = idle_unload
+        # Encodes one batch of a catalogue's annotations for the search by
+        # meaning, or None when that is off. In this same thread, so the two
+        # models never work at the same time.
+        self._phrases = phrases
+        self._tidy = tidy
         self._clock = clock
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -252,35 +264,61 @@ class TranslationRunner:
         self._wake.set()
 
     def run_once(self) -> int:
-        """One pass over every library; returns how many items left the queues."""
+        """One pass over every library; returns how many items left the translation queues."""
         done = 0
         for library in self._libraries():
             if self._stop.is_set():
                 break
-            if library.language in (OFF, SOURCE_LANGUAGE):
-                continue
-            translator = self._translator()
-            if not translates_into(translator.translator, library.language):
+            translator = self._translator_for(library.language)
+            phrases = self._phrases()
+            if translator is None and phrases is None:
                 continue
             try:
                 conn = library.connect()
             except sqlite3.Error:
-                logger.exception("translation: cannot open library %s", library.key)
+                logger.exception("annotations: cannot open library %s", library.key)
                 continue
             try:
-                while not self._stop.is_set():
-                    self._calm(self._stop)
-                    moved = translate_batch(conn, translator.translate, library.language)
-                    if not moved:
-                        break
-                    done += moved
-                    self._in_use = translator
-                    self._last_work = self._clock()
-            except Exception:
-                logger.exception("translation failed in library %s", library.key)
+                if translator is not None:
+                    done += self._translate(library, conn, translator)
+                if phrases is not None:
+                    self._encode(library, conn, phrases)
             finally:
                 conn.close()
         return done
+
+    def _translator_for(self, language: str) -> Translator | None:
+        if language in (OFF, SOURCE_LANGUAGE):
+            return None
+        translator = self._translator()
+        return translator if translates_into(translator.translator, language) else None
+
+    def _translate(self, library: Library, conn: sqlite3.Connection, translator: Translator) -> int:
+        done = 0
+        try:
+            while not self._stop.is_set():
+                self._calm(self._stop)
+                moved = translate_batch(conn, translator.translate, library.language)
+                if not moved:
+                    break
+                done += moved
+                self._in_use = translator
+                self._last_work = self._clock()
+        except Exception:
+            logger.exception("translation failed in library %s", library.key)
+        return done
+
+    def _encode(
+        self, library: Library, conn: sqlite3.Connection, phrases: Callable[[sqlite3.Connection], int]
+    ) -> None:
+        try:
+            while not self._stop.is_set():
+                self._calm(self._stop)
+                # Looked up again each batch: turned off, it stops here.
+                if self._phrases() is None or not phrases(conn):
+                    break
+        except Exception:
+            logger.exception("annotation phrases failed in library %s", library.key)
 
     def _run(self) -> None:
         self._polite()
@@ -290,5 +328,6 @@ class TranslationRunner:
             if self._in_use is not None and idle >= self._idle_unload():
                 self._in_use.unload()
                 self._in_use = None
+            self._tidy()
             self._wake.wait(IDLE_RECHECK_S)
             self._wake.clear()

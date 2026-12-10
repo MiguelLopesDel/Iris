@@ -368,6 +368,10 @@ com os modelos de verdade e mede:
 - a busca Rápida em português, depois de traduzidas as anotações;
 - o agrupamento de duplicatas.
 
+A busca por sentido nas anotações também se mede só com texto, sem imagem nem GPU, em
+segundos: `python scripts/phrase_quality.py` (legendas e buscas inventadas em
+`tests/quality/phrases.py`).
+
 Os números são comparados com `tests/quality/baselines/<modelo>.json`. Uma métrica
 que cai mais que um caso falha a execução. Melhorou de propósito? Rode com
 `--update-baseline` e versione a linha de base nova no mesmo PR, com o antes e depois

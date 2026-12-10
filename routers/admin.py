@@ -91,6 +91,9 @@ def update_settings(request: Request, payload: dict[str, Any]):
         except fs_clone.StorageConfigError as exc:
             raise HTTPException(422, str(exc)) from exc
     instance_settings.save(request.app.state.users_db_path, values, actor.id)
+    annotations = getattr(request.app.state, "translation", None)
+    if annotations is not None and values.keys() & {"annotation_translator", "annotation_synonyms"}:
+        annotations.wake()
     _apply(request)
     return _state(request)
 

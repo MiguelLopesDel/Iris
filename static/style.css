@@ -1563,6 +1563,20 @@ img[data-lightbox-src] {
   pointer-events: none;
 }
 
+.grid-also {
+  grid-column: 1 / -1;
+  margin: 22px 0 4px;
+  font-size: 15px;
+}
+
+.grid-also small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .search-modes-hint {
   flex-basis: 100%;
   margin: 0;
