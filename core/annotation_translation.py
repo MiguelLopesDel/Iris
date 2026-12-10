@@ -291,6 +291,23 @@ class Handoff:
         return when is not None and self._clock() - when < self.hold_s
 
 
+class WorkerQueue:
+    """The annotation queue as the routes hand it to processing computers (routers/ai_jobs).
+
+    The server builds one around its :class:`Handoff` and keeps it on the app's
+    state, so the routes get the queue injected instead of importing it.
+    """
+
+    def __init__(self, handoff: Handoff | None = None) -> None:
+        self.handoff = handoff if handoff is not None else Handoff()
+
+    def pending(self, conn: sqlite3.Connection, limit: int) -> list[Pending]:
+        return pending(conn, limit)
+
+    def store(self, conn: sqlite3.Connection, language: str, done: list[tuple[int, str, str, str]]) -> int:
+        return store(conn, language, done)
+
+
 @dataclass(frozen=True)
 class Library:
     """One account's catalogue and the language its annotations go into."""

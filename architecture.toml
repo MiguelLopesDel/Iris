@@ -29,10 +29,12 @@ composition = ["server"]
 # Anyone may import them; the checker fails if one starts to import Iris.
 util = [
     "core.annotation_languages", # which translator writes which language
+    "core.compute_device",    # which device a model runs on, from the instance's GPU choice
     "core.file_digest",       # hashing a file in chunks
     "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.phrase_encoder",    # a sentence as a vector of its meaning, in any language
     "core.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
+    "core.polite",            # background work that yields: low priority, waits out pressure and searches
     "core.query_translation", # translating a query, pooled and cached
     "core.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
 ]
@@ -52,7 +54,7 @@ allowed = [
 "core.ai_policy" = ["core.desktop_agents", "core.instance_settings", "core.users_db"]
 "core.auth" = ["core.password_policy"]
 "core.backend" = ["core.concepts", "core.duplicates", "core.faces", "core.search_engine"]
-"core.backend_registry" = ["core.backend", "core.compute_device", "core.indexer_db", "core.model_migration", "core.polite", "core.users_db"]
+"core.backend_registry" = ["core.backend", "core.indexer_db", "core.model_migration", "core.users_db"]
 "core.backup" = ["core.file_ops"]
 "core.backup_scheduler" = ["core.instance_backup", "core.instance_settings", "core.users_db"]
 "core.concepts" = ["core.timestamps"]
@@ -66,7 +68,7 @@ allowed = [
 "core.first_setup" = ["core.indexer_db", "core.users_db"]
 "core.index_rebuild" = ["core.indexer", "core.library_operation_lock"]
 "core.indexed_media_ingest" = ["core.indexer", "core.media_dates", "core.upload_catalog_writer"]
-"core.indexer" = ["core.ai_steps", "core.compute_device", "core.embedding_models", "core.faces", "core.fingerprint_index", "core.import_review", "core.indexer_db", "core.media_dates", "core.media_inventory", "core.media_metadata", "core.media_vectors", "core.search_engine", "core.taxonomy", "core.thumb_hash", "core.vector_sidecar"]
+"core.indexer" = ["core.ai_steps", "core.embedding_models", "core.faces", "core.fingerprint_index", "core.import_review", "core.indexer_db", "core.media_dates", "core.media_inventory", "core.media_metadata", "core.media_vectors", "core.search_engine", "core.taxonomy", "core.thumb_hash", "core.vector_sidecar"]
 "core.indexer_db" = ["core.concepts", "core.faces", "core.import_review", "core.media_dates", "core.media_vectors", "core.nocow", "core.web_enrichment"]
 "core.instance_settings" = ["core.fs_clone", "core.pairing", "core.space_catalog", "core.users_db"]
 "core.library_attach" = ["core.embedding_models", "core.first_setup", "core.instance_lock", "core.users_db"]
@@ -80,7 +82,7 @@ allowed = [
 "core.model_host" = ["core.embedding_models"]
 "core.record_catalog" = ["core.record_text"]
 # model_host: the engine asks it for the tower a search needs; scripts build engines directly, with no server to inject one.
-"core.search_engine" = ["core.catalog_views", "core.compute_device", "core.concepts", "core.db_manager", "core.embedding_models", "core.model_host", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
+"core.search_engine" = ["core.catalog_views", "core.concepts", "core.db_manager", "core.embedding_models", "core.model_host", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
 "core.search_filters" = ["core.smart_albums"]
 "core.shared_spaces" = ["core.users_db"]
 "core.smart_albums" = ["core.search_engine"]
@@ -91,19 +93,20 @@ allowed = [
 "core.sync_processor" = ["core.indexed_media_ingest", "core.library_operation_lock", "core.media_ingest", "core.sqlite_write_registry", "core.upload_processing_store"]
 "core.sync_recovery" = ["core.library_operation_lock", "core.sqlite_write_registry", "core.sync_db", "core.sync_file_ops", "core.upload_finalization", "core.upload_processing_workers", "core.users_db"]
 "core.sync_upload_service" = ["core.file_durability", "core.indexer_db", "core.ingest_policy", "core.sqlite_write_coordinator", "core.sqlite_write_registry", "core.sync_db", "core.sync_durability", "core.sync_file_ops", "core.sync_ingest", "core.sync_processor", "core.sync_upload_metadata", "core.upload_finalization", "core.upload_processing_workers", "core.upload_reservations", "core.users_db"]
-"core.thumbnail_warmer" = ["core.polite"]
 "core.tls" = ["core.server_identity"]
 "core.upload_catalog_writer" = ["core.sync_db", "core.upload_processing_state", "core.upload_source"]
 "core.upload_finalization" = ["core.sync_db", "core.sync_file_ops"]
 "core.upload_processing_state" = ["core.sync_db"]
 "core.upload_processing_store" = ["core.sqlite_write_registry", "core.sync_db", "core.sync_durability", "core.upload_catalog_writer"]
-"core.upload_processing_workers" = ["core.polite", "core.sqlite_write_registry", "core.sync_processor", "core.users_db"]
+"core.upload_processing_workers" = ["core.sqlite_write_registry", "core.sync_processor", "core.users_db"]
 "core.upload_reservations" = ["core.library_quota"]
 "core.users_db" = ["core.embedding_models", "core.nocow"]
 "core.web_enrichment" = ["core.browser_session"]
 "core.web_sessions" = ["core.device_tokens", "core.users_db"]
-"desktop.iris_ai_worker" = ["core.ai_pipeline", "core.instance_backup", "desktop.iris_sync"]
-"routers.admin" = ["core.compute_device", "core.faces", "core.fs_clone", "core.instance_backup", "core.instance_settings", "core.updates"]
+# iris_ai_worker: the worker program builds the server's own annotation translator
+# on its GPU (desktop/iris_ai_worker._local_translator), as it runs core.ai_pipeline.
+"desktop.iris_ai_worker" = ["core.ai_pipeline", "core.annotation_translation", "core.instance_backup", "desktop.iris_sync"]
+"routers.admin" = ["core.faces", "core.fs_clone", "core.instance_backup", "core.instance_settings", "core.updates"]
 "routers.ai_jobs" = ["core.ai_jobs", "core.ai_policy", "core.instance_settings", "core.model_migration", "core.users_db"]
 "routers.ai_settings" = ["core.ai_jobs", "core.ai_steps", "core.faces", "core.instance_settings", "core.model_migration", "core.users_db"]
 "routers.auth" = ["core.auth", "core.desktop_agents", "core.device_tokens", "core.login_throttle", "core.password_policy", "core.users_db", "core.web_sessions"]

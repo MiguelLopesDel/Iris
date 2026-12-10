@@ -1284,6 +1284,7 @@ def _revoke_ai_lease(job_id: str, device_id: str) -> None:
 app.state.ai_dispatch = ai_dispatch.Dispatcher(revoke=_revoke_ai_lease)
 # Libraries whose annotation translation a processing computer took (routers/ai_jobs).
 app.state.translation_handoff = annotation_translation.Handoff()
+app.state.translation_queue = annotation_translation.WorkerQueue(app.state.translation_handoff)
 app.state.ai_fallback = None
 app.state.translation = None
 if app.state.multiuser_enabled:
