@@ -334,6 +334,7 @@ pareados vêm da produção. As miniaturas e os índices são refeitos aos pouco
 | antes do commit | lint e testes rápidos da área mexida (segundos, não a suíte inteira) | quem desenvolve |
 | no PR | suíte completa do servidor, navegador, Android JVM e build, smoke da instalação | CI (GitHub Actions) |
 | antes do push de um PR do app | testes instrumentados no emulador | quem desenvolve, enquanto não estão na CI |
+| PR que mexe em modelo, OCR, legenda, busca ou duplicatas | regressão de qualidade dos modelos no catálogo sintético (`scripts/run_tests.sh quality`) | quem desenvolve, com os modelos na máquina |
 | depois do merge, antes da tag | comportamento real: homologação e app `lab` | quem lança, pela checklist |
 | depois da tag | conferência da produção | quem administra |
 
@@ -353,6 +354,29 @@ antes do push. A suíte do servidor roda em paralelo, um processo por núcleo
 (`pytest -n auto`, na CI, em `./iris check` e em `scripts/dev.py test`); um teste
 novo não pode depender de outro arquivo ter rodado antes. Na CI, o smoke da
 instalação limpa roda ao mesmo tempo que a suíte, não depois dela.
+
+### Regressão de qualidade dos modelos
+
+`scripts/quality_regression.py` desenha um catálogo sintético com gabarito
+(`tests/quality/`): texto sobre imagem, documentos, prints de conversa, formas,
+cenas desenhadas, cópias alteradas e imagens sem assunto. Depois indexa esse catálogo
+com os modelos de verdade e mede:
+
+- o OCR, contra as palavras desenhadas;
+- as legendas, que devem nomear o que foi desenhado;
+- cada modo de busca da galeria (recall@1/5/10 e MRR);
+- a busca Rápida em português, depois de traduzidas as anotações;
+- o agrupamento de duplicatas.
+
+Os números são comparados com `tests/quality/baselines/<modelo>.json`. Uma métrica
+que cai mais que um caso falha a execução. Melhorou de propósito? Rode com
+`--update-baseline` e versione a linha de base nova no mesmo PR, com o antes e depois
+na descrição. A indexação fica guardada em `data/eval/synthetic/`, por modelo e versão
+do catálogo; as execuções seguintes só refazem as buscas. Como carrega os modelos, a
+suíte não roda na CI: lá rodam só os testes do gerador e da aritmética.
+Na GPU (`--device cuda`), use um Python cujo PyTorch tenha CUDA, como o do worker de IA.
+Com o PyTorch só de CPU, o script recusa em vez de cair para a CPU, que é muitas
+vezes mais lenta.
 
 Um build que passa não substitui um teste de comportamento. Quando uma verificação
 não pôde ser feita (sem dispositivo, sem rede), isso é dito no PR.

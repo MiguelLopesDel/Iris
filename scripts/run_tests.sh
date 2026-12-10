@@ -8,6 +8,8 @@
 #   scripts/run_tests.sh model           # testes que carregam CLIP  (IRIS_RUN_MODEL_TESTS=1)
 #   scripts/run_tests.sh integration     # pipeline de dedup E2E     (IRIS_INTEGRATION=1)
 #   scripts/run_tests.sh golden          # gate de qualidade         (IRIS_EVAL_DB/IRIS_EVAL_QUERIES)
+#   scripts/run_tests.sh quality         # regressão dos modelos no catálogo sintético (lento)
+#                                        #   extras vão ao script, ex.: quality --model google/siglip2-base-patch16-224
 #   scripts/run_tests.sh all             # tudo (só liga portões com dados presentes)
 #   scripts/run_tests.sh menu            # escolher interativamente
 #
@@ -49,6 +51,9 @@ run_golden() {
     "${PYTEST[@]}" tests/test_search_quality.py -k Golden "$@"
 }
 
+# The real models on a drawn catalogue, against tests/quality/baselines (scripts/quality_regression.py).
+run_quality() { echo "▶ regressão de qualidade dos modelos (lento)"; python scripts/quality_regression.py "$@"; }
+
 run_all() {
   echo "▶ TUDO — ligando portões cujos dados existem"
   local env_pairs=(IRIS_RUN_MODEL_TESTS=1 IRIS_INTEGRATION=1)
@@ -63,11 +68,11 @@ run_all() {
 
 run_menu() {
   echo "Qual conjunto rodar?"
-  echo "  1) standard   2) db   3) model   4) integration   5) golden   6) all"
+  echo "  1) standard   2) db   3) model   4) integration   5) golden   6) quality   7) all"
   read -rp "Escolha [1]: " n
   case "${n:-1}" in
     1) run_standard ;; 2) run_db ;; 3) run_model ;;
-    4) run_integration ;; 5) run_golden ;; 6) run_all ;;
+    4) run_integration ;; 5) run_golden ;; 6) run_quality ;; 7) run_all ;;
     *) echo "opção inválida"; return 2 ;;
   esac
 }
@@ -79,6 +84,7 @@ case "$target" in
   model)               run_model "$@" ;;
   integration|integ)   run_integration "$@" ;;
   golden)              run_golden "$@" ;;
+  quality)             run_quality "$@" ;;
   all)                 run_all "$@" ;;
   menu)                run_menu ;;
   -h|--help|help)      usage ;;
