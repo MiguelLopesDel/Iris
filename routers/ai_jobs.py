@@ -24,15 +24,25 @@ import contextlib
 import itertools
 import sqlite3
 import time
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
 from core import ai_jobs, ai_policy, instance_settings, model_migration
-from core.users_db import get_user_by_id, list_users
+from core.annotation_languages import translates_into
+from core.users_db import get_user_by_id, list_users, user_annotation_language
+
+if TYPE_CHECKING:
+    from core.annotation_translation import Pending, WorkerQueue
 
 router = APIRouter(prefix="/api/ai-jobs", tags=["ai-jobs"])
+# Annotations handed out per translation claim, and taken back per result.
+MAX_TRANSLATIONS = 256
+# Upload sessions whose item is not in the catalogue yet: it will need AI soon.
+_INCOMING = ("uploading", "finalizing", "pending_processing", "processing")
+_MAX_TRANSLATION_TEXT = 20_000
 _rotation = itertools.count()
 
 
@@ -153,6 +163,24 @@ def _pending(libraries, only: str = "", captions: bool = False, faces: bool = Fa
     return total
 
 
+def _incoming(libraries) -> int:
+    """Uploads on their way into these libraries: work that is coming, though not queued yet.
+
+    A worker keeps its models loaded while some are (desktop/iris_ai_worker.ModelHold).
+    """
+    marks = ", ".join("?" for _ in _INCOMING)
+
+    def count(conn: sqlite3.Connection) -> int:
+        try:
+            return conn.execute(
+                f"SELECT COUNT(*) FROM sync_uploads WHERE state IN ({marks})", _INCOMING  # noqa: S608
+            ).fetchone()[0]
+        except sqlite3.OperationalError:  # a library no device ever synchronized
+            return 0
+
+    return sum(_run(user, count) for user in libraries)
+
+
 def _can(steps: str, step: str) -> bool:
     """Whether the worker said it can run ``step`` on its own (``steps=faces,vectors``).
 
@@ -179,6 +207,7 @@ async def status(request: Request, captions: bool = False, steps: str = ""):
             "pending": _pending(libraries, captions=captions and settings.captions,
                                 faces=_can(steps, ai_jobs.ai_steps.FACES)),
             "without_ai": _pending(libraries, "new"),
+            "incoming": _incoming(libraries),
             "options": _options(request),
         }
         done = total = 0
@@ -252,6 +281,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                     for job in claimed
                 ]
         body = {"jobs": jobs, "pending": _pending(libraries, only, captioning, faces),
+                "incoming": _incoming(libraries),
                 "options": _options(request), "paused": paused, "claim_ahead": True}
         models = {job["model_name"] for job in jobs}
         if len(models) == 1:
@@ -510,3 +540,120 @@ async def flush(request: Request):
     if entry:
         entry["touched"] -= touched
     return {"ok": True, "switched": switched, "libraries": len(libraries)}
+
+
+def _translation_queue(request: Request) -> WorkerQueue:
+    """The annotation queue and whose it is now (server.py builds it): none, no translation here."""
+    queue = getattr(request.app.state, "translation_queue", None)
+    if queue is None:
+        raise HTTPException(404, "Este servidor não entrega traduções")
+    return queue
+
+
+def _translation_target(request: Request, user) -> tuple[str, str] | None:
+    """(language, translator) this library's annotations go into now, or None."""
+    path = _users_db(request)
+    settings = instance_settings.ai_settings(path)
+    # "server": the instance does its AI itself; "off": no AI at all.
+    if settings.mode not in ("worker", "auto"):
+        return None
+    language, _source = user_annotation_language(path, user.id)
+    translator = settings.annotation_translator
+    return (language, translator) if translates_into(translator, language) else None
+
+
+def _queued_translations(queue: WorkerQueue, conn: sqlite3.Connection, limit: int) -> list[Pending]:
+    try:
+        return queue.pending(conn, limit)
+    except sqlite3.OperationalError:  # a catalogue without the translation queue yet
+        return []
+
+
+@router.post("/translations/claim")
+async def claim_translations(request: Request, limit: int = 64):
+    """Annotations to translate into their account's language, one library per answer.
+
+    For a worker with a GPU: it translates a library in minutes where the
+    server's CPU takes days. Asking counts as taking that library's
+    translation, even when nothing is queued: while a worker keeps asking, the
+    server leaves the queue to it (core/annotation_translation.Handoff). An
+    older server answers 404, and the worker leaves translation to it.
+
+    Each item carries the ``fingerprint`` of the annotation read; the result
+    must bring it back, so a translation of an annotation changed meanwhile is
+    not kept. An item with nothing to translate comes too: sent back empty, it
+    leaves the queue.
+    """
+    actor, device_id = _worker(request)
+    _activity(request, device_id)
+    if (dispatcher := _dispatcher(request)) is not None:
+        dispatcher.contact(device_id)
+    limit = max(1, min(limit, MAX_TRANSLATIONS))
+    queue = _translation_queue(request)
+    handoff = queue.handoff
+
+    def build() -> dict:
+        libraries, paused = _active_libraries(request, actor, device_id)
+        for user in libraries:
+            target = _translation_target(request, user)
+            if target is None:
+                continue
+            handoff.asked(user.id)
+            items = _run(user, lambda conn: _queued_translations(queue, conn, limit))
+            if items:
+                language, translator = target
+                return {"library": user.id, "language": language, "translator": translator, "items": [
+                    {"id": item.media_id, "fingerprint": item.fingerprint, "sentence": item.sentence,
+                     "tags": item.words}
+                    for item in items
+                ]}
+        return {"items": [], "paused": paused}
+
+    return await run_in_threadpool(build)
+
+
+def _text(value) -> str:
+    if not isinstance(value, str) or len(value) > _MAX_TRANSLATION_TEXT:
+        raise HTTPException(400, "Tradução inválida")
+    return value
+
+
+@router.post("/translations")
+async def store_translations(request: Request):
+    """Keep a claim's translations: ``{library, language, translator, items: [{id, fingerprint, sentence, tags}]}``.
+
+    Refused (409) when the account's language or the translator changed since
+    the claim: the queue holds those items for the new one.
+    """
+    actor, device_id = _worker(request)
+    _activity(request, device_id)
+    if (dispatcher := _dispatcher(request)) is not None:
+        dispatcher.contact(device_id)
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Tradução inválida") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise HTTPException(400, "Tradução inválida")
+    items = payload["items"][:MAX_TRANSLATIONS]
+    rows: list[tuple[int, str, str, str]] = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), int):
+            raise HTTPException(400, "Tradução inválida")
+        rows.append((item["id"], _text(item.get("fingerprint")), _text(item.get("sentence", "")),
+                     _text(item.get("tags", ""))))
+    queue = _translation_queue(request)
+
+    def keep() -> dict:
+        libraries, _paused = _active_libraries(request, actor, device_id)
+        user = next((user for user in libraries if user.id == payload.get("library")), None)
+        if user is None:
+            raise HTTPException(404, "Biblioteca desconhecida")
+        if _translation_target(request, user) != (payload.get("language"), payload.get("translator")):
+            raise HTTPException(409, "O idioma ou o tradutor mudou: peça de novo")
+        queue.handoff.asked(user.id)
+        language = payload["language"]
+        stored = _run(user, lambda conn: queue.store(conn, language, rows))
+        return {"ok": True, "stored": stored}
+
+    return await run_in_threadpool(keep)

@@ -541,3 +541,129 @@ def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
         plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
         # Never a pass over every item: the order, the changed item, or one item by id.
         assert "SCAN m" not in plan and "SCAN memes" not in plan, (statement, plan)
+
+
+# ── Annotation translation ──────────────────────────────────────────────────
+# The server translated a whole library's annotations on its CPU, for days,
+# and every search shared the CPU with it. A worker with a GPU takes the queue.
+
+
+class _FakeTranslation:
+    def translate(self, texts: list[str], language: str) -> list[str]:
+        return [f"[{language}] {text}" for text in texts]
+
+
+def test_a_worker_translates_the_annotation_queue_and_the_server_keeps_it(server, tmp_path, monkeypatch):
+    base, data = server
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE memes SET descricao_ia = 'Tags: sea. Visual: a boat on the sea.', tags = 'boat, sea'")
+        conn.execute("UPDATE memes SET descricao_ia = '', tags = '' WHERE arquivo = 'IMG_0004.jpg'")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    config = iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig)
+    client = iris_sync.Client(config)
+    names: list[str] = []
+    translations = iris_ai_worker.Translations(
+        client, translator=lambda name: names.append(name) or _FakeTranslation(), log=lambda _m: None)
+
+    # Five leave the queue; the one without an annotation keeps no translation.
+    assert translations.run() == 5
+    assert translations.supported and names == ["marian"]
+
+    with sqlite3.connect(db) as conn:
+        queued = conn.execute("SELECT COUNT(*) FROM translation_queue").fetchone()[0]
+        kept = conn.execute("SELECT language, descricao, tags FROM media_translations").fetchall()
+    assert queued == 0
+    assert kept == [("pt", "[pt] a boat on the sea.", "[pt] boat, sea")] * 4
+
+
+def test_a_translation_into_a_language_the_account_no_longer_uses_is_refused(server, tmp_path, monkeypatch):
+    base, data = server
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE memes SET descricao_ia = 'Visual: a boat.'")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client = iris_sync.Client(
+        iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig))
+    status, claimed = client.request("POST", "/api/ai-jobs/translations/claim?limit=2")
+    assert status == 200 and len(claimed["items"]) == 2
+
+    item = claimed["items"][0]
+    status, _ = client.request("POST", "/api/ai-jobs/translations", json_body={
+        "library": claimed["library"], "language": "fr", "translator": claimed["translator"],
+        "items": [{"id": item["id"], "fingerprint": item["fingerprint"], "sentence": "un bateau.", "tags": ""}],
+    })
+    assert status == 409
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM translation_queue").fetchone()[0] == 5
+
+
+def _hold(now, released, loaded=True, reload_s=30.0):
+    state = {"loaded": loaded}
+
+    def release():
+        released.append(now[0])
+        state["loaded"] = False
+
+    hold = iris_ai_worker.ModelHold(release, lambda: state["loaded"], lambda: reload_s, clock=lambda: now[0])
+    return hold, state
+
+
+def test_the_worker_gives_the_gpu_back_as_soon_as_the_server_says_nothing_is_coming():
+    now, released = [0.0], []
+    hold, _state = _hold(now, released)
+
+    assert not hold.decide(pending=3, incoming=0, paused=False)
+    assert hold.decide(pending=0, incoming=0, paused=False)
+    assert released == [0.0]
+    # Already let go: nothing more to do.
+    assert not hold.decide(pending=0, incoming=0, paused=False)
+
+
+def test_with_uploads_on_their_way_the_models_stay_as_long_as_a_reload_would_take():
+    now, released = [0.0], []
+    hold, _state = _hold(now, released, reload_s=30.0)
+    hold.worked()
+
+    now[0] = 29.0
+    assert not hold.decide(pending=0, incoming=2, paused=False)
+    # An upload abandoned half way does not hold the GPU for good.
+    now[0] = 30.0
+    assert hold.decide(pending=0, incoming=2, paused=False)
+
+
+def test_a_paused_worker_lets_its_models_go_at_once():
+    now, released = [0.0], []
+    hold, _state = _hold(now, released)
+    assert hold.decide(pending=10, incoming=5, paused=True)
+
+
+def test_an_older_server_that_does_not_say_what_is_coming_gets_the_measured_wait():
+    now, released = [0.0], []
+    hold, _state = _hold(now, released, reload_s=30.0)
+    assert not hold.decide(pending=0, incoming=None, paused=False)
+    now[0] = 30.0
+    assert hold.decide(pending=0, incoming=None, paused=False)
+
+
+def test_the_server_tells_a_worker_how_many_uploads_are_on_their_way(server, tmp_path, monkeypatch):
+    base, data = server
+    db = next((data / "users").glob("*/*.db"))
+    with sqlite3.connect(db) as conn:
+        from core import sync_db
+
+        sync_db.ensure_tables(conn)
+        for i, state in enumerate(("uploading", "processing", "completed", "failed")):
+            conn.execute(
+                "INSERT INTO sync_uploads (id, device_id, filename, expected_size, expected_hash, state,"
+                " temp_path, created_at, updated_at) VALUES (?, 'phone', ?, 1, 'x', ?, '', '', '')",
+                (f"u{i}", f"IMG_{i:04d}.jpg", state),
+            )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    client = iris_sync.Client(
+        iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig))
+
+    status, body = client.request("POST", "/api/ai-jobs/claim?limit=1&dispatch=1")
+    assert status == 200 and body["incoming"] == 2
+    status, body = client.request("GET", "/api/ai-jobs/status")
+    assert status == 200 and body["incoming"] == 2

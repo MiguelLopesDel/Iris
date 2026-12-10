@@ -33,6 +33,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,6 +64,16 @@ PAUSED = {
 
 BATCH = 16
 FLUSH_EVERY = 300  # seconds
+# Annotations translated per claim, and for how long the worker translates
+# before it looks at the photo queue again: photos come first, and a worker
+# that does not come back to its claim soon stops counting as present.
+TRANSLATE_BATCH = 256
+TRANSLATE_BUDGET_S = 20.0
+# Sentences the model generates at once: the server's eight leave room for a
+# search; here no one waits on the GPU. 32 of like length ran about as fast as
+# 64 with a third of the memory (some 0.7 GB), which leaves room on a small
+# GPU for the photo models, still loaded when the translation starts.
+TRANSLATE_CHUNK = 32
 # After a network error the worker tries again soon, doubling the wait up to the
 # idle interval: a resolver hiccup used to cost a whole interval of idle GPU.
 RETRY_FIRST_SECONDS = 15
@@ -86,6 +97,9 @@ _dispatch: dict | None = None
 # Whether that last answer said this computer gets no work now (paused): then the
 # worker waits its interval instead of asking again at once.
 _paused = False
+# What that last answer said is ahead: items waiting for AI, and uploads on their
+# way (None from a server that does not say). ModelHold decides from it.
+_outlook: dict = {"pending": 0, "incoming": None}
 
 
 class _Signals:
@@ -291,9 +305,12 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         status, body = client.request("POST", f"/api/ai-jobs/claim?{query}")
         if status != 200:
             raise SyncError(body.get("detail") or f"HTTP {status}")
-        global _paused
+        global _paused, _outlook
         _dispatch = body.get("dispatch") if isinstance(body.get("dispatch"), dict) else None
         _paused = bool(body.get("paused"))
+        incoming = body.get("incoming")
+        _outlook = {"pending": int(body.get("pending", 0)),
+                    "incoming": int(incoming) if isinstance(incoming, int) else None}
         claimed = _Batch(body=body, jobs=body.get("jobs", []), queue=int(body.get("pending", 0)))
         if not claimed.jobs:
             return claimed
@@ -512,6 +529,121 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 # ── Commands ────────────────────────────────────────────────────────────────
 
 
+def _local_translator(name: str):
+    """The server's translation model (core/annotation_translation), on this computer's GPU."""
+    from core import compute_device
+    from core.annotation_translation import Translator
+
+    return Translator(name, compute_device.resolve("auto"), chunk=TRANSLATE_CHUNK)
+
+
+class Translations:
+    """Translates the server's queue of annotations (core/annotation_translation) here.
+
+    The server translates each account's annotations into its language on
+    its CPU, which takes days for a whole library; here, on a GPU, minutes.
+    While this worker keeps asking, the server leaves the queue to it. An
+    older server answers 404: then translation stays with it.
+    """
+
+    def __init__(self, client: Client, *, translator: Callable[[str], Any] = _local_translator,
+                 log=_log, clock: Callable[[], float] = time.monotonic) -> None:
+        self.client = client
+        self._factory = translator
+        self._log = log
+        self._clock = clock
+        self._models: dict[str, Any] = {}
+        self.supported = True
+
+    def _model(self, name: str):
+        if name not in self._models:
+            self.unload()
+            self._models[name] = self._factory(name)
+        return self._models[name]
+
+    def unload(self) -> None:
+        for model in self._models.values():
+            getattr(model, "unload", lambda: None)()
+        self._models.clear()
+
+    @property
+    def loaded(self) -> bool:
+        return any(getattr(model, "loaded", True) for model in self._models.values())
+
+    @property
+    def load_seconds(self) -> float:
+        return max((getattr(model, "load_seconds", 0.0) for model in self._models.values()), default=0.0)
+
+    def run(self, budget_s: float = TRANSLATE_BUDGET_S) -> int:
+        """Translate claims for up to ``budget_s``; returns how many annotations the server kept."""
+        from core.annotation_translation import translate_items
+
+        if not self.supported:
+            return 0
+        kept = 0
+        until = self._clock() + budget_s
+        while self._clock() < until:
+            status, body = self.client.request("POST", f"/api/ai-jobs/translations/claim?limit={TRANSLATE_BATCH}")
+            if status == 404:
+                self.supported = False
+                return kept
+            items = body.get("items") if status == 200 else None
+            if not items:
+                # Nothing queued: give the GPU memory back to the photo models.
+                self.unload()
+                return kept
+            work = [(item["id"], item["fingerprint"], item.get("sentence", ""), item.get("tags", ""))
+                    for item in items]
+            done = translate_items(work, self._model(body["translator"]).translate, body["language"])
+            status, answer = self.client.request("POST", "/api/ai-jobs/translations", json_body={
+                "library": body["library"], "language": body["language"], "translator": body["translator"],
+                "items": [{"id": media_id, "fingerprint": translated_from, "sentence": sentence, "tags": tags}
+                          for media_id, translated_from, sentence, tags in done],
+            })
+            if status != 200:
+                self._log(f"tradução recusada pelo servidor: {answer.get('detail', status)}")
+                return kept
+            kept += int(answer.get("stored", 0))
+        return kept
+
+
+class ModelHold:
+    """When the worker lets its models go and gives the GPU back: from what the server says.
+
+    Each answer to a claim says how many items wait for AI (``pending``) and how
+    many uploads are on their way (``incoming``). With nothing waiting and
+    nothing coming, or the worker paused, the models go at once: no wait chosen
+    in advance. With work in sight that is not handed to this worker yet (an
+    upload under way, items another computer holds), they stay, but only as
+    long as loading them again takes, as measured here: past that, keeping
+    them costs more than a reload would, and an upload abandoned half way
+    cannot hold the GPU for good. An older server does not say ``incoming``;
+    then the same measured wait applies whenever nothing is pending.
+    """
+
+    def __init__(self, release: Callable[[], Any], loaded: Callable[[], bool],
+                 reload_seconds: Callable[[], float], clock: Callable[[], float] = time.monotonic) -> None:
+        self._release = release
+        self._loaded = loaded
+        self._reload_seconds = reload_seconds
+        self._clock = clock
+        self._last = clock()
+
+    def worked(self) -> None:
+        self._last = self._clock()
+
+    def decide(self, *, pending: int, incoming: int | None, paused: bool) -> bool:
+        """Let the models go if the server's outlook says so; whether it did."""
+        if not self._loaded():
+            return False
+        nothing_coming = pending == 0 and incoming == 0
+        waited = self._clock() - self._last
+        if not (paused or nothing_coming or waited >= self._reload_seconds()):
+            return False
+        self._release()
+        return True
+
+
 def worker_version() -> str:
     """The worker runs from a copy of Iris: its version is that copy's (pyproject.toml)."""
     from core.instance_backup import iris_version
@@ -656,17 +788,53 @@ def cmd_run(args) -> None:
     signal.signal(signal.SIGINT, stop)
     failures = 0
     signals = _Signals(client)
+    translations = Translations(client)
+    translating = False
+
+    def release() -> None:
+        translations.unload()
+        _pipeline.unload()  # also hands the freed GPU memory back
+        print("Sem trabalho à vista: modelos descarregados, a placa de vídeo está livre.", flush=True)
+
+    # What a reload costs: the photo models' last load and the translator's, as measured.
+    reload_cost = {"seconds": 0.0}
+
+    def reload_seconds() -> float:
+        reload_cost["seconds"] = max(reload_cost["seconds"], _pipeline.load_seconds + translations.load_seconds)
+        return reload_cost["seconds"]
+
+    models = ModelHold(release, lambda: _pipeline.loaded or translations.loaded, reload_seconds)
+
+    def decide() -> None:
+        # Translation work counts as pending while its queue is not empty.
+        pending = _outlook["pending"] + (1 if translating else 0)
+        models.decide(pending=pending, incoming=_outlook["incoming"], paused=_paused)
     try:
         while not stopping:
             try:
                 # A dispatching server answers a held claim as soon as work arrives
                 # (ADR 0003): ask again at once. An older one is asked every interval.
-                hold = float(_dispatch.get("long_poll", 0)) if _dispatch else 0.0
+                # With annotations still to translate, the claim is not held: the
+                # photos are looked at, and the translation goes on.
+                hold = float(_dispatch.get("long_poll", 0)) if _dispatch and not translating else 0.0
                 asked = time.monotonic()
                 totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals)
                 if totals["done"] or totals["failed"]:
                     print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
                 failures = 0
+                translating = False
+                if totals["done"] or totals["failed"]:
+                    # The photos just done may have queued annotations to translate:
+                    # nothing is decided until a round finds no work at all.
+                    models.worked()
+                else:
+                    translated = translations.run() if not _paused else 0
+                    translating = translated > 0
+                    if translated:
+                        models.worked()
+                        print(f"{translated} anotações traduzidas", flush=True)
+                        continue
+                    decide()
                 if _dispatch and _dispatch.get("long_poll") and not _paused:
                     # Safety rail: a held claim that came back at once with nothing
                     # must not turn into a busy loop of claims.
@@ -685,6 +853,7 @@ def cmd_run(args) -> None:
             wait = retry_delay(failures, args.interval) if failures else args.interval
             deadline = time.monotonic() + wait
             while not stopping and time.monotonic() < deadline:
+                decide()
                 time.sleep(1)
     finally:
         signals.bye()

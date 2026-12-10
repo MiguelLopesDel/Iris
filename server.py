@@ -985,9 +985,10 @@ def _release_phrase_encoder() -> None:
         _phrase_encoder.unload()
 
 
-def _build_translation() -> annotation_translation.TranslationRunner:
+def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
     translators: dict[str, annotation_translation.Translator] = {}
+    gate = PressureGate()
 
     def translator() -> annotation_translation.Translator:
         name = instance_settings.ai_settings(_USERS_DB).annotation_translator
@@ -995,7 +996,9 @@ def _build_translation() -> annotation_translation.TranslationRunner:
             for other in translators.values():
                 other.unload()
             translators.clear()
-            translators[name] = annotation_translation.Translator(name, compute_device.resolve("auto"))
+            translators[name] = annotation_translation.Translator(
+                name, compute_device.resolve("auto"), pause=gate.wait_until_calm
+            )
         return translators[name]
 
     def libraries() -> list[annotation_translation.Library]:
@@ -1014,12 +1017,11 @@ def _build_translation() -> annotation_translation.TranslationRunner:
             out.append(annotation_translation.Library(user.id, connect, language))
         return out
 
-    gate = PressureGate()
     return annotation_translation.TranslationRunner(
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
         idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
-        phrases=_annotation_phrases, tidy=_release_phrase_encoder,
+        phrases=_annotation_phrases, tidy=_release_phrase_encoder, handoff=handoff,
     )
 
 
@@ -1168,7 +1170,7 @@ async def lifespan(app: FastAPI):
         if app.state.load_model:
             app.state.ai_fallback = _build_ai_fallback(app)
             app.state.ai_fallback.start()
-            app.state.translation = _build_translation()
+            app.state.translation = _build_translation(app.state.translation_handoff)
             app.state.translation.start()
     yield
     if perf_probe_task is not None:
@@ -1280,6 +1282,9 @@ def _revoke_ai_lease(job_id: str, device_id: str) -> None:
 # deadlines learned from each one; in the automatic mode, the server processes
 # what no computer can take (core/ai_dispatch.py, core/ai_fallback.py).
 app.state.ai_dispatch = ai_dispatch.Dispatcher(revoke=_revoke_ai_lease)
+# Libraries whose annotation translation a processing computer took (routers/ai_jobs).
+app.state.translation_handoff = annotation_translation.Handoff()
+app.state.translation_queue = annotation_translation.WorkerQueue(app.state.translation_handoff)
 app.state.ai_fallback = None
 app.state.translation = None
 if app.state.multiuser_enabled:

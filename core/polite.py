@@ -13,6 +13,12 @@ person is waiting for keeps its normal priority:
   (``/proc/pressure``) before each piece of work and waits while the disk or
   the CPU is already struggling. It waits at most ``max_wait_s`` so work is
   delayed, never abandoned.
+* :class:`Foreground` counts the work a person is waiting for (a search) as it
+  runs; the gate also waits while there is some, and a few seconds after.
+  The pressure figures are averages over ten seconds: a search of a few
+  seconds hardly moves them, yet a model running beside it in the same process
+  (same CPU threads, same memory bandwidth) made it several times slower. The
+  nice level does not help there either: the models share their thread pool.
 
 Docker sets the ceiling (CPU weight, memory limit); this decides what can wait.
 Everything degrades to a no-op where the kernel does not offer it.
@@ -25,7 +31,8 @@ import os
 import platform
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,6 +105,36 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+class Foreground:
+    """Work a person is waiting for, in progress now or ended less than ``quiet_s`` ago."""
+
+    def __init__(self, quiet_s: float | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+        self.quiet_s = _env_float("IRIS_BACKGROUND_QUIET_S", 5.0) if quiet_s is None else quiet_s
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._running = 0
+        self._ended = float("-inf")
+
+    @contextmanager
+    def active(self) -> Iterator[None]:
+        with self._lock:
+            self._running += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._running -= 1
+                self._ended = self._clock()
+
+    def busy(self) -> bool:
+        with self._lock:
+            return self._running > 0 or self._clock() - self._ended < self.quiet_s
+
+
+#: The process's foreground work: the search routes mark theirs here.
+FOREGROUND = Foreground()
+
+
 class PressureGate:
     """Waits before background work while the machine is busy.
 
@@ -113,6 +150,8 @@ class PressureGate:
         max_cpu: float | None = None,
         max_wait_s: float | None = None,
         poll_s: float = 10.0,
+        foreground_poll_s: float = 0.5,
+        foreground: Foreground | None = FOREGROUND,
         read: Callable[[], Pressure | None] = read_pressure,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -121,6 +160,8 @@ class PressureGate:
         self.max_cpu = _env_float("IRIS_BACKGROUND_MAX_CPU_PRESSURE", 40.0) if max_cpu is None else max_cpu
         self.max_wait_s = _env_float("IRIS_BACKGROUND_MAX_WAIT_S", 900.0) if max_wait_s is None else max_wait_s
         self.poll_s = poll_s
+        self.foreground_poll_s = foreground_poll_s
+        self._foreground = foreground
         self._read = read
         self._sleep = sleep
         self._clock = clock
@@ -131,19 +172,30 @@ class PressureGate:
             return False
         return pressure.io > self.max_io or pressure.cpu > self.max_cpu
 
+    def _searching(self) -> bool:
+        return self._foreground is not None and self._foreground.busy()
+
     def wait_until_calm(self, stopping: threading.Event | None = None) -> float:
-        """Block while the machine is busy, up to ``max_wait_s``; return seconds waited."""
+        """Block while the machine is busy or a person waits for a search, up to ``max_wait_s``.
+
+        Returns the seconds waited. A search is looked at often (it ends in
+        seconds); the pressure figures at ``poll_s``.
+        """
         started = self._clock()
         waited_notice = False
-        while self.busy():
+        while True:
+            searching = self._searching()
+            if not searching and not self.busy():
+                break
             waited = self._clock() - started
             if waited >= self.max_wait_s or (stopping is not None and stopping.is_set()):
                 break
-            if not waited_notice:
+            if not waited_notice and not searching:
                 _logger.info("background work waits: the machine is busy")
                 waited_notice = True
+            pause = self.foreground_poll_s if searching else self.poll_s
             if stopping is not None:
-                stopping.wait(self.poll_s)
+                stopping.wait(pause)
             else:
-                self._sleep(self.poll_s)
+                self._sleep(pause)
         return self._clock() - started

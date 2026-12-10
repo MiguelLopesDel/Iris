@@ -226,3 +226,113 @@ def test_the_account_language_follows_the_interface_until_chosen(tmp_path: Path)
 
     refused = client.put("/api/me/ai/annotation-language", json={"language": "xx"})
     assert refused.status_code == 422
+
+
+class _Tokens(dict):
+    def to(self, _device):
+        return self
+
+
+class _Tokenizer:
+    def __call__(self, chunk, **_options):
+        return _Tokens(texts=list(chunk))
+
+    def batch_decode(self, generated, **_options):
+        return list(generated)
+
+
+class _Model:
+    def __init__(self, log):
+        self.log = log
+        self.seen: list = []
+
+    def generate(self, texts, **_options):
+        self.log.append(("chunk", len(texts)))
+        self.seen.append([text.split(" ", 1)[1] for text in texts])
+        return [text.split(" ", 1)[1].upper() for text in texts]
+
+
+def test_the_model_pauses_between_chunks_so_a_search_does_not_share_the_cpu_with_it():
+    log: list = []
+    model = translation.Translator(translation.MARIAN, pause=lambda: log.append("pause"))
+    model._model, model._tokenizer = _Model(log), _Tokenizer()
+    sentences = [f"sentence {i}." for i in range(20)]
+
+    out = model.translate([" ".join(sentences)], "pt")
+
+    assert out == [" ".join(f"SENTENCE {i}." for i in range(20))]
+    # 20 sentences in chunks of 8: a pause before the second and the third.
+    assert log == [("chunk", 8), "pause", ("chunk", 8), "pause", ("chunk", 4)]
+
+
+
+def test_sentences_of_like_length_are_generated_together_and_each_comes_back_in_its_place():
+    log: list = []
+    model = translation.Translator(translation.MARIAN, chunk=2)
+    model._model, model._tokenizer = _Model(log), _Tokenizer()
+    texts = ["a very long first sentence here.", "short one.", "a mid sized one.", "tiny."]
+
+    out = model.translate(texts, "pt")
+
+    assert out == ["A VERY LONG FIRST SENTENCE HERE.", "SHORT ONE.", "A MID SIZED ONE.", "TINY."]
+    # The two shortest went in one chunk, the two longest in the other.
+    assert log == [("chunk", 2), ("chunk", 2)]
+    assert model._model.seen == [["tiny.", "short one."], ["a mid sized one.", "a very long first sentence here."]]
+def test_a_library_a_processing_computer_translates_is_left_to_it_until_it_stops_asking(tmp_path: Path):
+    db = tmp_path / "pt.db"
+    conn = init_db(db)
+    _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean")
+    conn.close()
+    now = [0.0]
+    handoff = translation.Handoff(hold_s=120, clock=lambda: now[0])
+    translator = FakeTranslator()
+    runner = translation.TranslationRunner(
+        libraries=lambda: [translation.Library("alice", lambda: sqlite3.connect(db), "pt")],
+        translator=lambda: translator, handoff=handoff,
+    )
+
+    handoff.asked("alice")
+    now[0] = 100.0
+    assert runner.run_once() == 0
+    assert translator.calls == []
+
+    # Quiet for two minutes: the server takes the queue back.
+    now[0] = 121.0
+    assert runner.run_once() == 1
+
+
+def test_a_translation_of_an_annotation_changed_since_the_claim_is_not_kept(conn):
+    sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean", "man, ocean")
+    [item] = translation.pending(conn)
+    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
+    conn.commit()
+
+    done = translation.translate_items(
+        [(item.media_id, item.fingerprint, item.sentence, item.words)], FakeTranslator().translate, "pt")
+    assert translation.store(conn, "pt", done) == 0
+
+    assert _queued(conn) == [sea]
+    assert conn.execute("SELECT COUNT(*) FROM media_translations").fetchone()[0] == 0
+
+
+def test_the_server_stops_translating_a_library_as_soon_as_a_processing_computer_takes_it(tmp_path: Path):
+    db = tmp_path / "pt.db"
+    conn = init_db(db)
+    # More than one batch.
+    for i in range(translation.BATCH + 5):
+        _add(conn, f"IMG_{i:04d}.jpg", f"Visual: picture {i}")
+    conn.close()
+    handoff = translation.Handoff(hold_s=120)
+
+    class TakenAfterOneBatch(FakeTranslator):
+        def translate(self, texts, language):
+            handoff.asked("alice")
+            return super().translate(texts, language)
+
+    translator = TakenAfterOneBatch()
+    runner = translation.TranslationRunner(
+        libraries=lambda: [translation.Library("alice", lambda: sqlite3.connect(db), "pt")],
+        translator=lambda: translator, handoff=handoff,
+    )
+    assert runner.run_once() == translation.BATCH
+    assert len(translator.calls) == 1
