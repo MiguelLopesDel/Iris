@@ -56,6 +56,22 @@
       "value": 1.0,
       "n": 31
     },
+    "search.meaning.mrr": {
+      "value": 0.9394,
+      "n": 22
+    },
+    "search.meaning.recall@1": {
+      "value": 0.9091,
+      "n": 22
+    },
+    "search.meaning.recall@10": {
+      "value": 1.0,
+      "n": 22
+    },
+    "search.meaning.recall@5": {
+      "value": 1.0,
+      "n": 22
+    },
     "search.quick.mrr": {
       "value": 0.9375,
       "n": 12
