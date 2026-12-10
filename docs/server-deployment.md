@@ -102,8 +102,10 @@ Com `IRIS_LOAD_MODEL=1`, o modelo de busca não fica mais carregado o tempo todo
 Uma busca por texto carrega só a metade de texto do modelo (no CLIP ViT-L/14, cerca
 de 0,5 GB das quase 2 GB do modelo inteiro); uma busca por imagem, só a metade de
 imagem. Cada metade é liberada depois de alguns minutos sem uso, quando a memória
-fica apertada ou quando o processo começa a ir para a swap: carregar de novo é mais
-rápido que trazer o modelo de volta da swap a cada busca. Antes de carregar, o
+fica apertada ou quando o processo está sendo mandado para a swap naquele momento:
+carregar de novo é mais rápido que trazer o modelo de volta da swap a cada busca. O
+que o processo já tem na swap não conta: com swap comprimida (zram), o sistema guarda
+lá páginas paradas de propósito, mesmo com memória sobrando. Antes de carregar, o
 servidor confere a memória livre; sem espaço, a busca responde com o motivo em vez
 de empurrar a máquina para a swap.
 

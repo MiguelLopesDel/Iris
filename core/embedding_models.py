@@ -257,12 +257,22 @@ class TowerEncoder:
     """
 
     def __init__(self, model_name: str, tower: str, device: str = "cpu"):
-        import transformers
-        from transformers import AutoConfig, AutoProcessor
-
         if tower not in (TEXT, IMAGE):
             raise ValueError(f"unknown tower: {tower}")
         name, kwargs = _checkpoint(model_name)
+        try:
+            # From the local copy first. Otherwise every load asks the Hub
+            # whether each file changed: a second or more on the server,
+            # paid by the search that is waiting for the tower.
+            self._load(model_name, name, tower, device, {**kwargs, "local_files_only": True})
+        except OSError:
+            # Not downloaded yet, or only in part.
+            self._load(model_name, name, tower, device, kwargs)
+
+    def _load(self, model_name: str, name: str, tower: str, device: str, kwargs: dict[str, Any]) -> None:
+        import transformers
+        from transformers import AutoConfig, AutoProcessor
+
         config = AutoConfig.from_pretrained(name, **kwargs)
         family = config.model_type
         self.model_name = model_name

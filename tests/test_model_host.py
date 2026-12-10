@@ -160,3 +160,27 @@ def test_freeing_now_drops_every_tower_and_reports_it(world):
 
     assert sorted(model_host.unload_all()) == ["m: image", "m: text"]
     assert model_host.status() == []
+
+
+def test_swap_the_process_already_has_is_not_short_memory_only_swap_growing_is(monkeypatch):
+    # A machine with compressed swap keeps idle pages there with gigabytes
+    # available: read as "short", that dropped the tower after every search.
+    swap = {"bytes": 2048 * MB}
+    monkeypatch.setattr(model_host, "available_bytes", lambda: 4096 * MB)
+    monkeypatch.setattr(model_host, "memory_stall_percent", lambda: 0.0)
+    monkeypatch.setattr(model_host, "process_swap_bytes", lambda: swap["bytes"])
+    monkeypatch.setattr(model_host, "_swap_seen", model_host.deque())
+    clock = {"now": 100.0}
+    real = model_host.swap_growth_bytes
+    monkeypatch.setattr(model_host, "swap_growth_bytes", lambda: real(clock["now"]))
+
+    assert not model_host.memory_is_short()
+    clock["now"] += 15
+    assert not model_host.memory_is_short()
+
+    swap["bytes"] += 200 * MB  # paged out now
+    clock["now"] += 15
+    assert model_host.memory_is_short()
+
+    clock["now"] += model_host.SWAP_WINDOW_SECONDS + 1  # and then it stopped
+    assert not model_host.memory_is_short()
