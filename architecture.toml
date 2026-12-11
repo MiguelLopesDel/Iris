@@ -31,6 +31,7 @@ util = [
     "core.annotation_languages", # which translator writes which language
     "core.compute_device",    # which device a model runs on, from the instance's GPU choice
     "core.file_digest",       # hashing a file in chunks
+    "core.florence_decoder",  # Florence-2's text written by our own loop, or by generate
     "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.phrase_encoder",    # a sentence as a vector of its meaning, in any language
     "core.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
