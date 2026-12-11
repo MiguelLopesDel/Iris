@@ -23,7 +23,7 @@ import {
 } from './api.js?v=68';
 import { confirmModal } from './ui.js?v=15';
 import { loadDevices } from './devices.js?v=12';
-import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=19';
+import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=20';
 import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=14';
 import { uploadFiles } from './web_upload.js?v=3';
 import { bindSettingsNav, loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=20';

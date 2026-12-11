@@ -166,6 +166,18 @@ function folderRow(agent, folder) {
     </li>`;
 }
 
+// Paused on the computer itself (`iris-sync pause`): only there can it be resumed.
+const pausedHere = (status) => status?.state === 'paused' && !!status.paused_here;
+
+function pausedHereText(status) {
+  if (!status.paused_until) return t('desktop.paused_here');
+  const when = new Date(status.paused_until * 1000)
+    .toLocaleString(window.irisI18n.locale(), { dateStyle: 'short', timeStyle: 'short' });
+  return t('desktop.paused_here_until', { when });
+}
+
+const canSyncNow = (agent) => agent.online && !pausedHere(agent.status);
+
 function heroCard(agent) {
   const s = agent.status || {};
   const stats = s.folders || [];
@@ -177,6 +189,8 @@ function heroCard(agent) {
     hero = pending
       ? { tone: 'off', icon: 'moon', title: tn('desktop.left_to_send', pending, { count: count(pending) }), text: t('desktop.continues_when_on') }
       : { tone: 'off', icon: 'moon', title: t('desktop.status_off'), text: t('desktop.resumes_when_on') };
+  } else if (pausedHere(s)) {
+    hero = { tone: 'off', icon: 'moon', title: t('desktop.paused_here_title'), text: pausedHereText(s) };
   } else if (s.state === 'syncing' && s.total && s.done < s.total) {
     const folder = s.current_folder || '';
     const pct = Math.round((100 * s.done) / s.total);
@@ -258,6 +272,7 @@ const AI_PAUSE_REASONS = {
 function aiSummary(ai) {
   const s = ai.status || {};
   if (!ai.online) return t('desktop.resumes_when_on');
+  if (pausedHere(s)) return pausedHereText(s);
   if (ai.paused) return t('desktop.paused_by_you');
   if (s.state === 'working') return `${tn('desktop.processing', s.done || 0)} · ${t('desktop.queue', { count: s.queue || 0 })}`;
   if (s.state === 'paused') return t(AI_PAUSE_REASONS[s.paused] || 'desktop.paused_on_server');
@@ -312,7 +327,7 @@ function computerHead(computer, back = '') {
       ${back || `<span class="dsk-pc${computer.online ? ' on' : ''}">${icon('pc')}</span>
       <div class="dsk-head-text"><strong>${escapeHtml(computer.name)}</strong>
         <small>${escapeHtml(stateLine(computer))}</small></div>`}
-      ${agent && agent.folders.length && !back ? `<button class="dsk-pill-btn" type="button" data-sync-now ${agent.online ? '' : 'disabled'}
+      ${agent && agent.folders.length && !back ? `<button class="dsk-pill-btn" type="button" data-sync-now ${canSyncNow(agent) ? '' : 'disabled'}
         title="${escapeHtml(t('desktop.check_now_hint'))}">${icon('refresh', true)}${t('desktop.check_now')}</button>` : ''}
     </div>`;
 }
@@ -385,7 +400,7 @@ function folderSheet(computer, folder) {
       </div>
       ${failures.length ? `<div class="dsk-fails"><strong>${escapeHtml(tn('desktop.need_attention', failures.length, { count: count(failures.length) }))}</strong><ul>${reasons}</ul></div>` : ''}
       <div class="dsk-actions">
-        ${failed ? `<button class="btn btn-primary" type="button" data-sync-now ${agent.online ? '' : 'disabled'}>${escapeHtml(tn('desktop.retry', failed, { count: count(failed) }))}</button>` : ''}
+        ${failed ? `<button class="btn btn-primary" type="button" data-sync-now ${canSyncNow(agent) ? '' : 'disabled'}>${escapeHtml(tn('desktop.retry', failed, { count: count(failed) }))}</button>` : ''}
         <button class="btn btn-subtle dsk-danger" type="button" data-stop-folder="${escapeHtml(folder)}">${t('desktop.stop_sending')}</button>
       </div>
     </article>`;

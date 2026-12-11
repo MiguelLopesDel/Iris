@@ -34,6 +34,15 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path: Path, monkeypatch):
+    """Never the config, state or live status of an iris-sync really installed here."""
+    (tmp_path / ".runtime").mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / ".runtime"))
+
+
 @pytest.fixture
 def server(tmp_path: Path):
     home = tmp_path / "server"
@@ -593,6 +602,121 @@ def test_control_check_in_preserves_refresh_token_rotated_mid_request(desktop, m
     assert saved.folders == [str(desktop)]
     assert saved.refresh_token == "token-v2"
     assert client.config.folders == [str(desktop)]
+
+
+# -- controlled from the computer itself (LocalControl) ------------------------------------
+
+
+def _wait(condition, seconds: float = 15.0):
+    deadline = time.monotonic() + seconds
+    while not (found := condition()):
+        assert time.monotonic() < deadline, "did not happen in time"
+        time.sleep(0.02)
+    return found
+
+
+def test_a_pause_stops_a_pass_inside_a_file_and_the_next_one_goes_on_from_there(server, desktop, monkeypatch):
+    base, data = server
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40))
+    large = desktop / "IMG_0002.png"
+    Image.frombytes("RGB", (200, 200), os.urandom(120_000)).save(large)
+    os.utime(large, (time.time() - 3600,) * 2)
+    _photo(desktop / "Viagem" / "IMG_0003.jpg", (40, 40, 200))
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop)]
+    state = iris_sync.State()
+    chunk = 16_000
+    monkeypatch.setattr(iris_sync, "send", lambda client, candidate, upload_id, offset, _size, check, send=iris_sync.send:
+                        send(client, candidate, upload_id, offset, chunk, check))
+    client = iris_sync.Client(config)
+    local = iris_sync.LocalControl("iris-sync")
+    offsets: list[int] = []
+    ask = client.request
+
+    def request(method, path, **kwargs):
+        answer = ask(method, path, **kwargs)
+        if method == "PUT" and len(kwargs["data"]) == chunk:  # a piece of the large one
+            offsets.append(int(path.split("offset=")[1]))
+            if len(offsets) == 3:
+                local.pause()
+        return answer
+
+    monkeypatch.setattr(client, "request", request)
+
+    with pytest.raises(iris_sync.Paused):
+        iris_sync.sync_once(client, config, state, log=lambda _m: None, paused=local.paused)
+
+    assert offsets == [0, chunk, 2 * chunk]  # not one more chunk
+    assert state.failures() == [] and state.last_pass() is None
+    assert state.db.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 1  # the one sent before it
+
+    local.resume()
+    summary = iris_sync.sync_once(client, config, state, log=lambda _m: None, paused=local.paused)
+
+    assert offsets[3] == 3 * chunk and offsets == sorted(set(offsets))  # nothing sent twice
+    assert (summary.sent, summary.already, summary.failed) == (2, 0, 0)
+    assert state.last_pass()[1] == summary.text()
+    _wait_for_library(data, 3)
+
+
+def test_the_service_obeys_pause_resume_and_sync_now(server, desktop, monkeypatch, capsys):
+    """The real `run`, told what to do only through the local files."""
+    import threading
+
+    base, data = server
+    web = _browser(base)
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40))
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop)]
+    config.save()
+    monkeypatch.setattr(iris_sync, "LOCAL_POLL", 0.05)
+    monkeypatch.setattr(iris_sync, "LIVE_GAP", 0.0)
+    monkeypatch.setattr(iris_sync, "CHECK_IN_SECONDS", 0.2)
+    handlers: dict = {}
+    monkeypatch.setattr(iris_sync.signal, "signal", handlers.__setitem__)
+    local = iris_sync.LocalControl("iris-sync")
+    local.pause()  # before it starts: a pause made earlier still holds
+
+    def seen_on_the_web() -> dict:
+        [computer] = web("GET", "/api/sync/desktop/computers")[1]["computers"]
+        return computer
+
+    service = threading.Thread(target=iris_sync.main, args=(["run", "--interval", "3600"],), daemon=True)
+    service.start()
+    try:
+        _wait(lambda: local.status()["state"] == "paused")
+        shown = _wait(lambda: (c := seen_on_the_web())["online"] and c["sync"]["status"].get("paused_here") and c)
+        assert (shown["sync"]["status"]["state"], shown["sync"]["status"]["paused_until"]) == ("paused", 0)
+        assert _library_count(data) == 0
+
+        local.pause(3600)  # given an end: the page learns it
+        _wait(lambda: seen_on_the_web()["sync"]["status"]["paused_until"] > time.time())
+
+        local.resume()
+        _wait_for_library(data, 1)
+        _wait(lambda: local.status()["state"] == "idle" and local.status()["live"].get("last_pass_at"))
+
+        # An hour until the next pass, unless asked.
+        _photo(desktop / "IMG_0002.jpg", (40, 200, 40))
+        iris_sync.main(["sync-now"])
+        _wait_for_library(data, 2)
+
+        # Asked while paused: it waits, and is done on resuming.
+        _wait(lambda: local.status()["state"] == "idle")
+        local.pause()
+        _wait(lambda: local.status()["state"] == "paused")
+        _photo(desktop / "IMG_0003.jpg", (40, 40, 200))
+        iris_sync.main(["sync-now"])
+        time.sleep(0.3)
+        assert _library_count(data) == 2 and local.paused()
+        local.resume()
+        _wait_for_library(data, 3)
+        assert iris_sync.State().failures() == []
+    finally:
+        handlers[iris_sync.signal.SIGTERM]()
+        service.join(timeout=20)
+    assert not service.is_alive()
+    assert local.status()["running"] is False
 
 
 def test_a_command_run_beside_the_service_does_not_sign_the_computer_out(server, desktop, monkeypatch):
