@@ -169,6 +169,11 @@ A connected worker holds its request open, so a new upload reaches it at once;
 an item whose computer goes quiet returns to the queue on a deadline learned
 from that computer's own timings.
 
+**Only use computers you trust.** A processing computer receives the original
+photos, videos and audio: with an administrator account, those of every account
+that allows AI. Whoever controls that computer can copy and keep them, and
+disconnecting it later does not erase what was already copied.
+
 Run it from a checkout of this repository, with the environment that has the
 models' runtime (PyTorch, ideally with CUDA). On a GPU computer, also install
 `onnxruntime-gpu` in that environment: face detection runs on ONNX Runtime, and

@@ -658,7 +658,15 @@ def _client() -> Client:
     return Client(config, kind="ai-worker", version=worker_version())
 
 
+TRUST_NOTICE = (
+    "Este computador vai receber as fotos, os vídeos e os áudios originais da conta que entrar; com\n"
+    "uma conta de administrador, os de todas as contas que permitem a IA. Entre só num computador\n"
+    "em que você confia: quem o controla pode copiar e guardar esses arquivos."
+)
+
+
 def cmd_login(args) -> None:
+    print(TRUST_NOTICE, flush=True)
     username = args.username or input("Usuário: ")
     password = getpass.getpass("Senha: ")
     name = args.device_name or f"{socket.gethostname()} (IA)"
