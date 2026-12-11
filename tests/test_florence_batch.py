@@ -128,8 +128,11 @@ class _Memory:
 
 
 class _Reader:
-    def readtext(self, _image, detail=0, paragraph=True):
-        return ["PLACA DE TESTE"]
+    def read(self, _picture):
+        return "PLACA DE TESTE"
+
+    def release(self):
+        pass
 
 
 class _Encoder:
@@ -480,7 +483,9 @@ def test_only_files_with_text_are_read_by_florence(tmp_path, monkeypatch):
     answers = iter(["", "PLACA", "", "PLACA", "PLACA"])
     model = _Model()
     models = _models(model, BatchSizer(_Memory(model, free=10**9, per_image=100)), fast=True)
-    models.reader = SimpleNamespace(readtext=lambda *_a, **_kw: [next(answers)])
+    models.reader = SimpleNamespace(
+        read=lambda _picture: next(answers), release=lambda: None
+    )
     stored = _index(tmp_path, "db", files, models)
 
     read = [name for name, row in sorted(stored.items()) if "TEXT" in row[0]]
@@ -502,3 +507,19 @@ def test_an_item_that_cannot_be_finished_fails_alone(tmp_path, monkeypatch):
 
     assert "IMG_0002.png" not in stored  # its red value is 70
     assert sorted(stored) == sorted(path.name for path in files if path.name != "IMG_0002.png")
+
+
+def test_the_text_reader_hands_its_memory_back_before_florence_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(indexer, "translate_text", lambda text: text)
+    model = _Model()
+    models = _models(model)
+    events = []
+    models.reader = SimpleNamespace(
+        read=lambda _picture: events.append("read") or "PLACA",
+        release=lambda: events.append(f"release, florence calls: {len(model.calls)}"),
+    )
+    files = _media(tmp_path / "media")
+    _index(tmp_path, "db", files, models)
+
+    assert events == ["read"] * len(files) + ["release, florence calls: 0"]
+    assert model.calls

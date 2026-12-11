@@ -33,7 +33,7 @@ services:
       - huggingface_cache:/home/iris/.cache/huggingface
       - whisper_cache:/home/iris/.cache/whisper
       - insightface_models:/home/iris/.insightface
-      - easyocr_models:/home/iris/.EasyOCR
+      - rapidocr_models:/home/iris/.rapidocr
     environment:
       PYTHONPATH: /app
       # The host's time zone, which server.sh writes to .env. A camera's EXIF
@@ -88,4 +88,4 @@ volumes:
   huggingface_cache:
   whisper_cache:
   insightface_models:
-  easyocr_models:
+  rapidocr_models:

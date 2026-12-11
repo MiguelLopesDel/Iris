@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-HEAVY = ("torch", "transformers", "sentence_transformers", "whisper", "easyocr", "cv2")
+HEAVY = ("torch", "transformers", "sentence_transformers", "whisper", "rapidocr", "onnxruntime", "cv2")
 
 
 def test_model_free_server_starts_without_ml_libraries(tmp_path):

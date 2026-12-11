@@ -45,10 +45,10 @@ COPY --chown=iris:iris . .
 # started with another --user can still download models into them.
 RUN mkdir -p data media \
         /home/iris/.cache/huggingface /home/iris/.cache/whisper \
-        /home/iris/.insightface /home/iris/.EasyOCR \
+        /home/iris/.insightface /home/iris/.rapidocr \
     && chown -R iris:iris data media /home/iris \
     && chmod 1777 /home/iris /home/iris/.cache /home/iris/.cache/huggingface \
-        /home/iris/.cache/whisper /home/iris/.insightface /home/iris/.EasyOCR
+        /home/iris/.cache/whisper /home/iris/.insightface /home/iris/.rapidocr
 
 # 8501: HTTP for browsers. 8443: HTTPS for devices, when IRIS_TLS is self or custom.
 EXPOSE 8501 8443

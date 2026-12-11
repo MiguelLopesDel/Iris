@@ -109,9 +109,9 @@ def test_a_claim_ahead_skips_what_this_device_already_holds(tmp_path):
 
 
 def test_a_gpu_computer_whose_faces_would_run_on_the_cpu_is_told():
-    assert "onnxruntime-gpu" in iris_ai_worker.faces_on_cpu_warning("cuda", ["CPUExecutionProvider"])
-    assert iris_ai_worker.faces_on_cpu_warning("cuda", ["CUDAExecutionProvider", "CPUExecutionProvider"]) == ""
-    assert iris_ai_worker.faces_on_cpu_warning("cpu", ["CPUExecutionProvider"]) == ""
+    assert "onnxruntime-gpu" in iris_ai_worker.onnx_on_cpu_warning("cuda", ["CPUExecutionProvider"])
+    assert iris_ai_worker.onnx_on_cpu_warning("cuda", ["CUDAExecutionProvider", "CPUExecutionProvider"]) == ""
+    assert iris_ai_worker.onnx_on_cpu_warning("cpu", ["CPUExecutionProvider"]) == ""
 
 
 def test_threads_that_find_the_token_expired_together_refresh_it_once(monkeypatch):

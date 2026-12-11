@@ -260,7 +260,7 @@
       <div class="feature-card">
         <div class="icon">&#x1F4DD;</div>
         <h3 data-i18n="feat_ocr">OCR</h3>
-        <p data-i18n="feat_ocr_desc">EasyOCR extracts text from images — memes, screenshots, documents — and makes it searchable.</p>
+        <p data-i18n="feat_ocr_desc">RapidOCR extracts text from images — memes, screenshots, documents — and makes it searchable.</p>
       </div>
       <div class="feature-card">
         <div class="icon">&#x1F916;</div>
@@ -452,7 +452,7 @@ Installation code: K7QM-4XPA</pre>
     <p class="section-sub" data-i18n="arch_sub">Fully local stack — no cloud APIs, no telemetry.</p>
     <div class="arch">
       <div><span class="layer" data-i18n="arch_pipeline">Indexing pipeline</span> <span class="note">(core/indexer.py)</span></div>
-      <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">EasyOCR</span> <span class="note" data-i18n="arch_easyocr">— text extraction from images</span></div>
+      <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">RapidOCR</span> <span class="note" data-i18n="arch_rapidocr">— text extraction from images</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">Florence-2-large</span> <span class="note" data-i18n="arch_florence">— scene description &amp; captions</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">OpenAI Whisper</span> <span class="note" data-i18n="arch_whisper">— speech transcription (audio/video)</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">CLIP ViT-L/14</span> <span class="note" data-i18n="arch_clip">— 768-dim visual &amp; text embeddings (images + multi-frame video)</span></div>
@@ -563,7 +563,7 @@ const T = {
     feat_audio_search: "Semantic audio search",
     feat_audio_search_desc: 'Search audio files by describing the sound in text — "male voice speaking", "electronic music". CLAP embeddings bridge text and audio semantics.',
     feat_ocr: "OCR",
-    feat_ocr_desc: "EasyOCR extracts text from images — memes, screenshots, documents — and makes it searchable.",
+    feat_ocr_desc: "RapidOCR extracts text from images — memes, screenshots, documents — and makes it searchable.",
     feat_captions: "AI captions",
     feat_captions_desc: "Florence-2-large describes scene content, objects, and context to enrich search signals.",
     feat_whisper: "Speech transcription",
@@ -620,7 +620,7 @@ const T = {
     arch_title: "Architecture",
     arch_sub: "Fully local stack — no cloud APIs, no telemetry.",
     arch_pipeline: "Indexing pipeline",
-    arch_easyocr: "— text extraction from images",
+    arch_rapidocr: "— text extraction from images",
     arch_florence: "— scene description & captions",
     arch_whisper: "— speech transcription (audio/video)",
     arch_clip: "— 768-dim visual & text embeddings (images + multi-frame video)",
@@ -687,7 +687,7 @@ const T = {
     feat_audio_search: "Busca semântica por áudio",
     feat_audio_search_desc: 'Pesquise arquivos de áudio descrevendo o som em texto — "voz masculina falando", "música eletrônica". Embeddings CLAP conectam texto e semântica de áudio.',
     feat_ocr: "OCR",
-    feat_ocr_desc: "EasyOCR extrai texto de imagens — memes, screenshots, documentos — e os torna pesquisáveis.",
+    feat_ocr_desc: "RapidOCR extrai texto de imagens — memes, screenshots, documentos — e os torna pesquisáveis.",
     feat_captions: "Legendas por IA",
     feat_captions_desc: "Florence-2-large descreve conteúdo de cena, objetos e contexto para enriquecer os sinais de busca.",
     feat_whisper: "Transcrição de fala",
@@ -744,7 +744,7 @@ const T = {
     arch_title: "Arquitetura",
     arch_sub: "Stack totalmente local — sem APIs cloud, sem telemetria.",
     arch_pipeline: "Pipeline de indexação",
-    arch_easyocr: "— extração de texto de imagens",
+    arch_rapidocr: "— extração de texto de imagens",
     arch_florence: "— descrição de cena e legendas",
     arch_whisper: "— transcrição de fala (áudio/vídeo)",
     arch_clip: "— embeddings visuais e de texto 768-dim (imagens + vídeo multi-frame)",
