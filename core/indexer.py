@@ -1867,7 +1867,7 @@ def _cap_image_size(img: Image.Image) -> None:
 
 def extract_text(path: Path, image: Image.Image, audio_text: str, models: LoadedModels) -> str:
     text = read_text(path, image, audio_text, models)
-    florence_text = florence_ocr(image, models) if text and models.florence_ocr else None
+    florence_text = florence_ocr(image, models) if florence_reads_too(text, models) else None
     return join_text(text, audio_text, florence_text)
 
 
@@ -1905,9 +1905,7 @@ def add_florence_texts(
     """
     images = [item["face_image"] for item in items]
     seen: _Seen = {}  # the tasks below are about the same images
-    with_text = [
-        i for i, item in enumerate(items) if item["read_text"] and models.florence_ocr
-    ]
+    with_text = [i for i, item in enumerate(items) if florence_reads_too(item["read_text"], models)]
     florence_texts = dict(zip(
         with_text, florence_ocr_images([images[i] for i in with_text], models, seen), strict=True
     ))
@@ -1944,6 +1942,21 @@ def florence_ocr_images(
         return [text.strip() for text in _ask_florence(chunk, _OCR, models, seen, special=False)]
 
     return _florence_in_batches(images, _OCR, models, read)
+
+
+# Words the text reader may find before Florence-2 is not asked to read as well. On pages of
+# known text with more words than this, every word Florence-2 added was wrong (202 of them),
+# and writing them out took over a quarter of the indexing time.
+FLORENCE_OCR_MAX_WORDS = 60
+
+
+def florence_reads_too(text: str | None, models: LoadedModels) -> bool:
+    """Whether Florence-2 also reads an image in which the text reader found ``text``.
+
+    It helps with the few words of a sign or a meme. An image without text has nothing to
+    read, and a page full of it is what the text reader does best.
+    """
+    return bool(text) and models.florence_ocr and len(text.split()) <= FLORENCE_OCR_MAX_WORDS
 
 
 def merge_ocr(text: str, florence_text: str) -> str:

@@ -523,3 +523,27 @@ def test_the_text_reader_hands_its_memory_back_before_florence_runs(tmp_path, mo
 
     assert events == ["read"] * len(files) + ["release, florence calls: 0"]
     assert model.calls
+
+
+def test_a_page_the_text_reader_read_is_not_read_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(indexer, "translate_text", lambda text: text)
+    limit = indexer.FLORENCE_OCR_MAX_WORDS
+    files = _media(tmp_path / "media")[:3]
+    answers = iter([" ".join(["palavra"] * words) for words in (limit, limit + 1, 1)])
+    model = _Model()
+    models = _models(model, BatchSizer(_Memory(model, free=10**9, per_image=100)), fast=True)
+    models.reader = SimpleNamespace(read=lambda _picture: next(answers), release=lambda: None)
+    stored = _index(tmp_path, "db", files, models)
+
+    assert ["TEXT" in stored[path.name][0] for path in files] == [True, False, True]
+    assert all(row[1] for row in stored.values())  # every one is still described
+
+
+def test_one_image_alone_follows_the_same_limit():
+    models = _models(_Model())
+    words = ["palavra"] * indexer.FLORENCE_OCR_MAX_WORDS
+    assert indexer.florence_reads_too(" ".join(words), models)
+    assert not indexer.florence_reads_too(" ".join([*words, "mais"]), models)
+    assert not indexer.florence_reads_too("", models)
+    assert not indexer.florence_reads_too(None, models)
+    assert not indexer.florence_reads_too("PLACA", _models(_Model(), ocr=False))
