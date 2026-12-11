@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import urllib.error
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
@@ -14,6 +17,18 @@ import iris_sync  # noqa: E402
 
 from core import ai_jobs  # noqa: E402
 from core.indexer_db import init_db  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    """Never the config, state or live status of a worker really installed here."""
+    (tmp_path / "runtime").mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    # What the last server said is module state: each test starts with none.
+    monkeypatch.setattr(iris_ai_worker, "_dispatch", None)
+    monkeypatch.setattr(iris_ai_worker, "_paused", False)
 
 
 class FakeServer:
@@ -523,3 +538,201 @@ def test_the_page_warns_before_the_steps_that_add_a_computer():
     adding = page.index('data-i18n="page.add_a_processing_computer"')
     steps = page.index('id="ai-worker-login"')
     assert adding < page.index('data-i18n="page.worker_trust_warning"') < steps
+
+
+# -- paused on this computer (iris_sync.LocalControl) -------------------------------------
+
+
+class DispatchingServer(FakeServer):
+    """A server that dispatches (ADR 0003): claims held open, heartbeats, goodbyes."""
+
+    def __init__(self, items: int):
+        super().__init__(items, understands_ahead=True)
+        self.said_bye: list[list[str]] = []
+        self.check_ins: list[dict] = []
+        self.calls: list[str] = []
+        self.holding, self.work_arrives = threading.Event(), threading.Event()
+
+    def request(self, method, path, json_body=None):
+        self.calls.append(path)
+        if path == "/api/ai-jobs/bye":
+            with self.lock:
+                self.said_bye.append(json_body["ids"])
+                self.leased.difference_update(json_body["ids"])
+            return 200, {"ok": True}
+        if path == "/api/ai-jobs/heartbeat":
+            return 200, {"mine": json_body["ids"], "interval": 5.0}
+        if path == "/api/sync/desktop/check-in":
+            self.check_ins.append(json_body["status"])
+            return 200, {}
+        if path.startswith("/api/ai-jobs/translations"):
+            return 404, {}
+        if "&wait=" in path and not self.pending:
+            self.holding.set()
+            assert self.work_arrives.wait(10)
+        status, body = super().request(method, path, json_body)
+        if path.startswith("/api/ai-jobs/claim"):
+            body["dispatch"] = {"ack": True, "heartbeat": 5.0, "long_poll": 25.0}
+            body["incoming"] = 1
+        return status, body
+
+    def claims(self) -> int:
+        return sum(event.startswith("claim") for event in self.events)
+
+    def close(self) -> None:
+        pass
+
+
+def _wait(condition, seconds: float = 10.0):
+    deadline = time.monotonic() + seconds
+    while not (found := condition()):
+        assert time.monotonic() < deadline, "did not happen in time"
+        time.sleep(0.01)
+    return found
+
+
+def test_a_pause_finishes_the_batch_on_the_gpu_and_gives_back_the_one_claimed_ahead():
+    server = DispatchingServer(6)
+    paused = threading.Event()
+    processed: list[str] = []
+    order: list[str] = []
+
+    def process(files, _model, _workdir):
+        server.claimed_ahead.wait(timeout=5)
+        _wait(lambda: server.calls.count("/api/ai-jobs/ack") == 4)  # the next batch is here, whole
+        paused.set()
+        processed.extend(f.stem for f in files)
+        return {f.name: {"model_name": "m"} for f in files}
+
+    totals = iris_ai_worker.work_once(server, batch=2, process=process, log=lambda _m: None,
+                                      paused=paused.is_set, on_pause=lambda: order.append("gpu freed"))
+
+    assert totals == {"done": 2, "failed": 0}
+    assert processed == server.done == ["1.0", "1.1"]  # its results arrived
+    assert server.claims() == 2  # the one it ran and the one already under way: none after
+    assert [sorted(ids) for ids in server.said_bye] == [["1.2", "1.3"]]
+    assert server.leased == set()  # another computer can take them now
+    assert order == ["gpu freed"]
+
+
+def test_a_claim_held_open_when_the_pause_comes_gives_its_work_back(monkeypatch):
+    monkeypatch.setattr(iris_sync, "LOCAL_POLL", 0.02)
+    server = DispatchingServer(0)
+    paused, freed = threading.Event(), threading.Event()
+    downloads: list[str] = []
+    monkeypatch.setattr(server, "download", lambda path, _target: downloads.append(path))
+
+    def someone_pauses_then_a_photo_arrives():
+        server.holding.wait(5)
+        paused.set()
+        assert freed.wait(5), "the GPU waited for the held claim"
+        server.pending.append("1.9")
+        server.work_arrives.set()
+
+    person = threading.Thread(target=someone_pauses_then_a_photo_arrives)
+    person.start()
+    totals = iris_ai_worker.work_once(server, wait=25, log=lambda _m: None, paused=paused.is_set,
+                                      process=lambda *_a: pytest.fail("processed while paused"), on_pause=freed.set)
+    person.join()
+
+    assert totals == {"done": 0, "failed": 0}
+    assert downloads == [] and server.said_bye == [["1.9"]] and server.leased == set()
+
+
+def test_a_pause_with_an_older_server_loses_nothing():
+    """It knows no goodbye: the items stay leased, and are offered again on resuming."""
+    server = FakeServer(5, understands_ahead=True)
+    paused = threading.Event()
+    processed: list[str] = []
+    run = _pipeline(server, processed)
+
+    def process(*args):
+        result = run(*args)
+        paused.set()
+        return result
+
+    iris_ai_worker.work_once(server, batch=2, process=process, log=lambda _m: None, paused=paused.is_set)
+    assert len(server.done) == 2
+
+    iris_ai_worker.work_once(server, batch=2, process=run, log=lambda _m: None)
+    assert sorted(processed) == sorted(server.done) == [f"1.{n}" for n in range(5)]
+
+
+def test_a_paused_worker_does_not_translate():
+    class Server:
+        def request(self, _method, path, json_body=None):
+            assert path.startswith("/api/ai-jobs/translations/claim")
+            paused.set()  # comes while the claim is being answered
+            return 200, {"items": [{"id": 1, "fingerprint": "f", "sentence": "a cat"}], "translator": "t",
+                         "library": 1, "language": "pt"}
+
+    paused = threading.Event()
+    translations = iris_ai_worker.Translations(
+        Server(), translator=lambda _n: pytest.fail("loaded a model"), paused=paused.is_set)
+    assert translations.run() == 0
+    assert translations.run() == 0  # and does not even ask
+
+
+def test_the_worker_service_rests_while_paused_and_works_again_when_resumed(monkeypatch):
+    """The real `run`, with the models and the server faked."""
+    class Models:
+        loaded, load_seconds, unloads = False, 0.0, 0
+
+        def unload(self):
+            self.loaded, self.unloads = False, self.unloads + 1
+
+    server, models = DispatchingServer(0), Models()
+    processed: list[str] = []
+
+    def run_models(files, _model, _workdir, **_kw):
+        models.loaded = True
+        processed.extend(f.stem for f in files)
+        return {f.name: {"model_name": "m"} for f in files}
+
+    monkeypatch.setattr(iris_sync, "LOCAL_POLL", 0.02)
+    monkeypatch.setattr(iris_sync, "LIVE_GAP", 0.0)
+    monkeypatch.setattr(iris_ai_worker, "_client", lambda: server)
+    monkeypatch.setattr(iris_ai_worker, "_pipeline", models)
+    monkeypatch.setattr(iris_ai_worker.ModelHold, "decide", lambda *_a, **_k: False)  # only a pause frees them here
+    work = iris_ai_worker.work_once
+    monkeypatch.setattr(iris_ai_worker, "work_once", lambda *a, **kw: work(*a, process=run_models, **kw))
+    handlers: dict = {}
+    monkeypatch.setattr(iris_ai_worker.signal, "signal", handlers.__setitem__)
+    local = iris_sync.LocalControl("iris-ai-worker")
+    local.pause()
+    server.pending.append("1.0")
+
+    service = threading.Thread(target=iris_ai_worker.main, args=(["run", "--interval", "600"],), daemon=True)
+    service.start()
+    try:
+        # Paused before it started: on, checking in, and asking for nothing.
+        _wait(lambda: any(status.get("paused_here") for status in server.check_ins))
+        told = server.check_ins[-1]
+        assert (told["state"], told["paused"], told["paused_until"]) == ("paused", "computer", 0)
+        time.sleep(0.1)
+        assert server.claims() == 0 and processed == []
+        assert local.status()["state"] == "paused"
+
+        local.resume()
+        _wait(lambda: server.done == ["1.0"])
+        assert server.holding.wait(5)  # idle again, its next claim held open, the models still loaded
+        assert models.loaded and models.unloads == 0
+
+        local.pause(3600)
+        _wait(lambda: not models.loaded)  # though the claim is still held
+        _wait(lambda: server.check_ins[-1]["paused_until"] > time.time())
+        server.pending.append("1.1")
+        server.work_arrives.set()
+        _wait(lambda: ["1.1"] in server.said_bye)
+        claims = server.claims()
+        time.sleep(0.1)
+        assert server.claims() == claims and processed == ["1.0"]
+
+        local.resume()
+        _wait(lambda: server.done == ["1.0", "1.1"])
+    finally:
+        server.work_arrives.set()
+        handlers[iris_ai_worker.signal.SIGTERM]()
+        service.join(timeout=10)
+    assert not service.is_alive()
+    assert local.status()["running"] is False

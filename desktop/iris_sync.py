@@ -16,9 +16,12 @@ Computadores): it checks in with the server every few seconds. Commands:
   iris-sync login https://iris.example     sign in (asks user and password)
   iris-sync add ~/Imagens                  choose a folder to keep in sync
   iris-sync remove ~/Imagens               stop syncing a folder
-  iris-sync status                         server, folders and last results
+  iris-sync status [--json]                what it is doing, folders, last results
   iris-sync once                           one pass over the folders
   iris-sync run [--interval 300]           pass after pass, as a service does
+  iris-sync pause [--for 1h30m]            stop sending, for a while or until resumed
+  iris-sync resume                         go on sending
+  iris-sync sync-now                       have the running `run` look at the folders now
   iris-sync install-service [--enable]     start `run` with the session
                                            (systemd --user; a logon task on Windows)
   iris-sync logout                         forget this device's session
@@ -26,6 +29,7 @@ Computadores): it checks in with the server every few seconds. Commands:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import getpass
 import hashlib
@@ -44,6 +48,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -138,11 +143,69 @@ def config_dir(app: str = "iris-sync") -> Path:
     return Path(base) / app
 
 
-def state_dir() -> Path:
+def state_dir(app: str = "iris-sync") -> Path:
     base = os.environ.get("XDG_STATE_HOME") or (
         os.environ.get("LOCALAPPDATA") if WINDOWS else None
     ) or str(Path.home() / ".local" / "state")
-    return Path(base) / "iris-sync"
+    return Path(base) / app
+
+
+def _write_private(path: Path, data: dict) -> None:
+    """Write JSON atomically and readable by this user only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+        for attempt in range(10):
+            try:
+                os.replace(temporary, path)
+                return
+            except PermissionError:
+                # Windows refuses while another program has the file open to read it.
+                if not WINDOWS or attempt == 9:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+@contextlib.contextmanager
+def _one_process(path: Path, timeout: float = 130.0):
+    """Hold ``path`` so that only one process at a time runs the block.
+
+    The system lets it go if the process dies. Past ``timeout`` (longer than a
+    request to the server may take), or where files cannot be locked, the block
+    runs anyway.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        deadline = time.monotonic() + timeout
+        while not _try_lock(fd) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)  # also unlocks it
+
+
+def _try_lock(fd: int) -> bool:
+    try:
+        if WINDOWS:
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 # ── Configuration (server, device session, folders) ─────────────────────────
@@ -179,17 +242,7 @@ class Config:
     def save(self) -> None:
         """Write atomically and readable by this user only: it holds a token."""
         with _CONFIG_LOCK:
-            directory = config_dir(self.APP)
-            directory.mkdir(parents=True, exist_ok=True)
-            temporary = directory / f"config.{os.getpid()}.{threading.get_ident()}.tmp"
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(self.__dict__, handle, indent=2)
-                os.replace(temporary, directory / "config.json")
-            except BaseException:
-                temporary.unlink(missing_ok=True)
-                raise
+            _write_private(config_dir(self.APP) / "config.json", self.__dict__)
 
 
 # ── HTTP client with device tokens ──────────────────────────────────────────
@@ -257,6 +310,8 @@ class Client:
         # The AI worker talks to the server from several threads; the refresh
         # token rotates, so only one of them may trade it at a time.
         self._refresh_lock = threading.Lock()
+        # What the config file held when this client last read or wrote it.
+        self._saved_token = config.refresh_token
         # One kept-alive connection per thread. A new connection for every
         # request meant a DNS lookup (A and AAAA) and a TLS handshake each time:
         # the AI worker's thousands an hour made the network's resolver rate-limit
@@ -379,7 +434,19 @@ class Client:
             self.refresh()
 
     def refresh(self) -> None:
-        """Trade the refresh token for a new access token; it rotates, so save it."""
+        """Trade the refresh token for a new access token; it rotates, so save it.
+
+        `status` or `once` may run beside the service with the same session. The
+        token is read, traded and saved by one process at a time: presenting one
+        that another process already traded would sign this computer out.
+        """
+        with _one_process(config_dir(self.config.APP) / "refresh.lock"):
+            saved = type(self.config).load()
+            if saved.device_id == self.config.device_id and saved.refresh_token not in ("", self._saved_token):
+                self.config.refresh_token = saved.refresh_token
+            self._trade_refresh_token()
+
+    def _trade_refresh_token(self) -> None:
         # A rotating refresh token must not be re-sent silently if a server drops
         # a connection mid-flight: drop any idle socket before sending and disable
         # automatic stale-socket retries for this call.
@@ -407,6 +474,7 @@ class Client:
         with _CONFIG_LOCK:
             self.config.refresh_token = tokens["refresh_token"]
             self.config.save()
+            self._saved_token = self.config.refresh_token
         self.access_token = tokens["access_token"]
 
     def request(self, method: str, path: str, *, json_body=None, data: bytes | None = None,
@@ -588,6 +656,247 @@ def _sign_in(server: str, route: str, fields: dict, config_class: type[Config], 
     return config
 
 
+# ── Controlled from this computer: pause, "sync now" and a live status ──────
+
+# How often a running program looks at what the person asked here.
+LOCAL_POLL = 1.0
+# The live status is rewritten when it changes (at most this often; on a real
+# disk, less) and at least every LIVE_EVERY; older than LIVE_FRESH, the program
+# that wrote it is gone.
+LIVE_GAP, LIVE_GAP_ON_DISK = 1.0, 5.0
+LIVE_EVERY = 10.0
+LIVE_FRESH = 30.0
+# A pause "until" past this (the year 2920) is a damaged file, not a wish.
+_FAR_FUTURE = 3e10
+
+PROGRAMS = {"iris-sync": "Iris Sync", "iris-ai-worker": "IA neste computador"}
+
+
+class Paused(Exception):
+    """The person paused in the middle of a pass: it stops here, and nothing failed."""
+
+
+def _process_alive(pid) -> bool:
+    """Whether the process exists. On Windows only the status's age tells: os.kill(pid, 0)
+    there is not a question, it interrupts the process."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if WINDOWS:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        pass  # someone else's process: it exists
+    return True
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+class LocalControl:
+    """What the person asks of a program on this computer, and what it is doing.
+
+    Two small files, so the commands and the window need neither the server nor
+    the program running. ``control.json`` (state directory, survives a reboot)
+    holds the wishes; only the person's side writes it. ``status.json`` is the
+    running program's, in the runtime directory (memory) when there is one.
+    """
+
+    def __init__(self, app: str, *, clock: Callable[[], float] = time.time):
+        self.app = app
+        self._clock = clock
+        self._wishes: dict = {}
+        self._stopping = threading.Event()
+        self._writer: threading.Thread | None = None
+
+    # -- the person's wishes ---------------------------------------------------
+
+    @property
+    def wishes_path(self) -> Path:
+        return state_dir(self.app) / "control.json"
+
+    def wishes(self) -> dict:
+        try:
+            data = json.loads(self.wishes_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            data = {}
+        except OSError:
+            # Windows, while it is being replaced: what was read last still holds.
+            return self._wishes
+        self._wishes = data if isinstance(data, dict) else {}
+        return self._wishes
+
+    def _wish(self, **changes) -> None:
+        try:
+            _write_private(self.wishes_path, {**self.wishes(), **changes})
+        except OSError as exc:
+            raise SyncError(f"Não foi possível guardar o pedido em {self.wishes_path}: {exc}") from exc
+
+    def pause(self, seconds: float | None = None) -> None:
+        """Pause for ``seconds``, or until :meth:`resume`."""
+        self._wish(paused=True, until=None if seconds is None else self._clock() + seconds)
+
+    def resume(self) -> None:
+        self._wish(paused=False, until=None)
+
+    def request_sync(self) -> None:
+        self._wish(sync_now=self._clock())
+
+    def pause_state(self) -> tuple[bool, float | None]:
+        """(paused now, until when; None: until resumed)."""
+        wishes = self.wishes()
+        until = wishes.get("until")
+        if wishes.get("paused") is not True:
+            return False, None
+        if until is None:
+            return True, None
+        if _is_number(until) and self._clock() < until < _FAR_FUTURE:
+            return True, float(until)
+        return False, None
+
+    def paused(self) -> bool:
+        return self.pause_state()[0]
+
+    def sync_requested(self):
+        """Changes each time "sync now" is asked for; the program remembers the last one it served."""
+        return self.wishes().get("sync_now")
+
+    # -- what the program is doing ---------------------------------------------
+
+    @property
+    def live_path(self) -> Path:
+        runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if runtime and Path(runtime).is_dir():
+            return Path(runtime) / self.app / "status.json"
+        return state_dir(self.app) / "status.json"
+
+    def start(self, snapshot: Callable[[], dict]) -> None:
+        """Keep the live status written from ``snapshot()`` until :meth:`stop`."""
+        self._stopping.clear()
+        self._writer = threading.Thread(target=self._keep_written, args=(snapshot,),
+                                        name="iris-local-status", daemon=True)
+        self._writer.start()
+
+    def _keep_written(self, snapshot: Callable[[], dict]) -> None:
+        path = self.live_path
+        gap = LIVE_GAP_ON_DISK if path.parent == state_dir(self.app) else LIVE_GAP
+        last, written = None, float("-inf")
+        while True:
+            data, since = snapshot(), time.monotonic() - written
+            if since >= LIVE_EVERY or (data != last and since >= gap):
+                with contextlib.suppress(OSError):  # the next round tries again
+                    _write_private(path, {**data, "pid": os.getpid(), "time": self._clock()})
+                    last, written = data, time.monotonic()
+            if self._stopping.wait(LOCAL_POLL):
+                return
+
+    def stop(self) -> None:
+        """The program ends: no status left behind saying it runs."""
+        self._stopping.set()
+        if self._writer is not None:
+            self._writer.join(timeout=5)
+            self._writer = None
+        with contextlib.suppress(OSError):
+            self.live_path.unlink(missing_ok=True)
+
+    def status(self) -> dict:
+        """What `status --json` says of any of the programs; never fails, never asks the server."""
+        try:
+            data = json.loads(self.live_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        pid, at = data.pop("pid", None), data.pop("time", None)
+        at = at if _is_number(at) else None
+        running = at is not None and abs(self._clock() - at) <= LIVE_FRESH and _process_alive(pid)
+        paused, until = self.pause_state()
+        return {
+            "program": self.app,
+            "running": running,
+            "pid": pid if running else None,
+            "updated_at": at,
+            "paused": paused,
+            "paused_until": until,
+            "state": str(data.get("state") or "idle") if running else "stopped",
+            "error": str(data.get("error") or ""),
+            # The program's own counters, as it reports them to the Iris page.
+            "live": data if running else {},
+        }
+
+
+def paused_fields(until: float | None) -> dict:
+    """How a pause made here is told to the Iris page, next to the program's other fields.
+
+    ``paused`` is the word an older page already shows as "paused by you".
+    """
+    return {"state": "paused", "paused": "computer", "paused_here": True, "paused_until": int(until or 0)}
+
+
+NOT_PAUSED = {"paused": "", "paused_here": False, "paused_until": 0}
+
+
+def until_text(until: float | None) -> str:
+    if until is None:
+        return "até você retomar"
+    at = dt.datetime.fromtimestamp(until)
+    return at.strftime("até %H:%M" if at.date() == dt.date.today() else "até %d/%m às %H:%M")
+
+
+def duration(text: str) -> int:
+    """Seconds in "30m", "1h" or "2h30m"."""
+    match = re.fullmatch(r"(?:(\d{1,4})h)?(?:(\d{1,5})m)?", text.strip().lower())
+    seconds = int(match[1] or 0) * 3600 + int(match[2] or 0) * 60 if match else 0
+    if not seconds:
+        raise argparse.ArgumentTypeError(f"duração inválida: {text!r} (use 30m, 1h ou 2h30m)")
+    return seconds
+
+
+def cmd_pause(args) -> None:
+    local = LocalControl(args.app)
+    local.pause(args.seconds)
+    print(f"{PROGRAMS[args.app]}: em pausa {until_text(local.pause_state()[1])}.")
+    if not local.status()["running"]:
+        print("Não está rodando agora; a pausa fica guardada e vale quando ele iniciar.")
+
+
+def cmd_resume(args) -> None:
+    local = LocalControl(args.app)
+    was = local.paused()
+    local.resume()
+    print(f"{PROGRAMS[args.app]}: {'retomado' if was else 'não estava em pausa neste computador'}.")
+    if not local.status()["running"]:
+        print("Não está rodando agora: volta a trabalhar quando ele iniciar.")
+
+
+def add_local_commands(commands, app: str, pausing: str) -> None:
+    """The `pause` and `resume` commands, the same in every program."""
+    note = ("Vale mesmo sem o servidor e depois de reiniciar o computador. É independente da pausa"
+            " feita na página do Iris: retomar uma não retoma a outra.")
+    p = commands.add_parser("pause", help="pausar neste computador", description=f"{pausing} {note}")
+    p.add_argument("--for", dest="seconds", type=duration, metavar="DURAÇÃO",
+                   help="retoma sozinho depois de 30m, 1h, 2h30m… (sem isto: até `resume`)")
+    p.set_defaults(func=cmd_pause, app=app)
+    p = commands.add_parser("resume", help="retomar depois de `pause`", description=note)
+    p.set_defaults(func=cmd_resume, app=app)
+
+
+def print_local_status(status: dict, doing: str) -> None:
+    """The first lines of `status`; ``doing`` describes a running program's work."""
+    running = f"rodando (processo {status['pid']})" if status["running"] else "não está rodando"
+    print(f"{PROGRAMS[status['program']]}: {running}")
+    if status["paused"]:
+        finishing = "" if status["state"] in ("paused", "stopped") else " (terminando o que estava fazendo)"
+        print(f"Em pausa {until_text(status['paused_until'])}{finishing}")
+    elif status["running"]:
+        print(f"Agora: {doing}")
+    if status["error"]:
+        print(f"Último erro: {status['error']}")
+
+
 # ── Local record of what was sent ───────────────────────────────────────────
 
 
@@ -720,10 +1029,12 @@ def _answer_failure(code: int) -> str:
 
 
 def scan(folders: list[str], state: State, now: float | None = None,
-         stats: dict[str, FolderStats] | None = None) -> tuple[list[Candidate], int]:
+         stats: dict[str, FolderStats] | None = None,
+         check: Callable[[], None] = lambda: None) -> tuple[list[Candidate], int]:
     """New or changed media under the folders; and how many are still settling.
 
     ``stats``, when given, gets each folder's counts as the pass starts.
+    ``check`` runs at each directory and stops the scan by raising.
     """
     now = time.time() if now is None else now
     found: list[Candidate] = []
@@ -732,6 +1043,7 @@ def scan(folders: list[str], state: State, now: float | None = None,
         root = Path(folder)
         counts = stats.setdefault(folder, FolderStats(folder)) if stats is not None else None
         for directory, dirnames, filenames in os.walk(root):
+            check()
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             for name in sorted(filenames):
                 path = Path(directory) / name
@@ -756,10 +1068,11 @@ def scan(folders: list[str], state: State, now: float | None = None,
     return found, settling
 
 
-def sha256_of(path: Path) -> str:
+def sha256_of(path: Path, check: Callable[[], None] = lambda: None) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
+            check()
             digest.update(block)
     return digest.hexdigest()
 
@@ -792,11 +1105,17 @@ def _reservation(candidate: Candidate) -> dict:
     }
 
 
-def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chunk_size: int) -> str:
-    """Send the rest of a reserved file and complete it; returns the final state."""
+def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chunk_size: int,
+         check: Callable[[], None] = lambda: None) -> str:
+    """Send the rest of a reserved file and complete it; returns the final state.
+
+    ``check`` runs before each chunk and stops the transfer by raising; the
+    server keeps what arrived, and the next pass goes on from there.
+    """
     conflicts = 0
     with candidate.path.open("rb") as handle:
         while offset < candidate.size:
+            check()
             handle.seek(offset)
             chunk = handle.read(max(1, chunk_size))
             if not chunk:
@@ -836,19 +1155,27 @@ def send(client: Client, candidate: Candidate, upload_id: str, offset: int, chun
 
 
 def sync_once(client: Client, config: Config, state: State, *, log=print, progress=None,
-              report_status=None) -> Summary:
+              report_status=None, paused: Callable[[], bool] = lambda: False) -> Summary:
     """One pass. ``progress(done, total, current_path)`` follows it, for the web.
 
     ``report_status(fields)``, when given, receives what the web's folder view
     shows as it changes: ``folders`` (each folder's FolderStats), the folder
     being sent (``current_folder``) and ``eta_seconds``.
+
+    Once ``paused()`` says so the pass stops with :class:`Paused`, between
+    files or between chunks of a large one. Files not reached are neither sent
+    nor failed, and the pass is not recorded: the next one finds them again.
     """
+    def check() -> None:
+        if paused():
+            raise Paused
+
     summary = Summary()
     folders = [f for f in config.folders if Path(f).is_dir()]
     for missing in set(config.folders) - set(folders):
         log(f"Pasta não encontrada (fica para a próxima): {missing}")
     stats = {folder: FolderStats(folder, missing=folder not in folders) for folder in config.folders}
-    candidates, summary.waiting = scan(folders, state, stats=stats)
+    candidates, summary.waiting = scan(folders, state, stats=stats, check=check)
     if candidates:
         log(f"{len(candidates)} arquivo(s) novo(s) ou alterado(s) para conferir")
     total = len(candidates)
@@ -910,8 +1237,9 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
         while queue and len(batch) < RESERVE_BATCH:
             candidate = queue.pop(0)
             if not candidate.sha256:
+                check()
                 try:
-                    candidate.sha256 = sha256_of(candidate.path)
+                    candidate.sha256 = sha256_of(candidate.path, check)
                 except OSError as exc:
                     fail(candidate, f"Não foi possível ler o arquivo: {exc}", _read_failure(exc))
                     continue
@@ -939,7 +1267,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
                 started = time.monotonic()
                 try:
                     send(client, candidate, answer["upload_id"], int(answer.get("offset", 0)),
-                         int(answer.get("chunk_size") or 8 << 20))
+                         int(answer.get("chunk_size") or 8 << 20), check)
                     sent_bytes += candidate.size
                     sending_seconds += time.monotonic() - started
                     done(candidate, sent=True)
@@ -1190,7 +1518,7 @@ class Status:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._data: dict = {"state": "idle", "done": 0, "total": 0, "current": ""}
+        self._data: dict = {"state": "idle", "done": 0, "total": 0, "current": "", **NOT_PAUSED}
 
     def update(self, **fields) -> None:
         with self._lock:
@@ -1485,22 +1813,57 @@ def cmd_remove(args) -> None:
     print(f"Não sincroniza mais: {folder} (o que já foi enviado continua no Iris)")
 
 
+def _doing(live: dict) -> str:
+    if live.get("state") == "syncing" and live.get("total"):
+        return f"{live.get('done', 0)} de {live['total']} conferidos · {live.get('current') or 'preparando'}"
+    return "esperando a próxima passada"
+
+
 def cmd_status(args) -> None:
     config = Config.load()
     state = State()
+    status = LocalControl(Config.APP).status()
+    last = state.last_pass()
+    if args.json:
+        print(json.dumps({
+            **status,
+            "server": config.server,
+            "signed_in": bool(config.server and config.device_id and config.refresh_token),
+            "folders": [{"path": f, "missing": not Path(f).is_dir()} for f in config.folders],
+            "last_pass": {"at": last[0], "summary": last[1]} if last else None,
+            "failures": [{"path": path, "error": error, "code": code}
+                         for path, error, code in state.failures(20)],
+        }))
+        return
+    print_local_status(status, _doing(status["live"]))
     print(f"Servidor: {config.server or '(nenhum; use iris-sync login)'}")
     print("Pastas:" if config.folders else "Pastas: nenhuma (use iris-sync add PASTA)")
     for folder in config.folders:
         print(f"  {folder}{'' if Path(folder).is_dir() else '  (não encontrada)'}")
-    last = state.last_pass()
     print(f"Última passada: {last[0]} · {last[1]}" if last else "Última passada: nenhuma ainda")
     for path, error, _code in state.failures(20):
         print(f"  falha: {path}: {error}")
 
 
+def cmd_sync_now(args) -> None:
+    local = LocalControl(Config.APP)
+    local.request_sync()
+    status = local.status()
+    if status["paused"]:
+        print(f"O Iris Sync está em pausa {until_text(status['paused_until'])}: confere as pastas ao retomar"
+              " (iris-sync resume).")
+    elif not status["running"]:
+        print("O Iris Sync não está rodando: ele confere as pastas assim que iniciar."
+              " Para uma passada agora: iris-sync once")
+    else:
+        print("O Iris Sync confere as pastas agora.")
+
+
 def cmd_once(args) -> None:
     config = Config.load()
     _require_login(config)
+    if LocalControl(Config.APP).paused():
+        print("O Iris Sync continua em pausa; só esta passada, pedida agora, é feita.")
     with Client(config) as client:
         summary = sync_once(client, config, State())
     print(f"Pronto: {summary.text()}.")
@@ -1522,6 +1885,20 @@ def cmd_run(args) -> None:
     status.update(version=VERSION)
     control = Control(config, status, wake, log=lambda m: print(m, flush=True), client=client)
     threading.Thread(target=control.loop, name="iris-sync-control", daemon=True).start()
+    local = LocalControl(Config.APP)
+    local.start(status.snapshot)
+
+    def stay_paused() -> None:
+        """Nothing is sent until resumed; the check-ins go on, so the page shows it on and paused."""
+        print(f"{_now()} Em pausa {until_text(local.pause_state()[1])}.", flush=True)
+        while not stopping:
+            paused, until = local.pause_state()
+            if not paused:
+                print(f"{_now()} Retomado.", flush=True)
+                break
+            status.update(**paused_fields(until), current="", current_folder="", eta_seconds=None)
+            time.sleep(LOCAL_POLL)
+        status.update(state="idle", **NOT_PAUSED)
 
     def progress(done: int, total: int, current: str) -> None:
         status.update(state="syncing", done=done, total=total, current=current)
@@ -1529,6 +1906,9 @@ def cmd_run(args) -> None:
     next_update_check = 0.0
     try:
         while not stopping:
+            if local.paused():
+                stay_paused()
+                continue
             if time.monotonic() >= next_update_check:
                 next_update_check = time.monotonic() + UPDATE_EVERY
                 try:
@@ -1540,11 +1920,14 @@ def cmd_run(args) -> None:
             # `add` and the web's choices take effect without a restart.
             config.folders = Config.load().folders
             wake.clear()
+            served, interrupted = local.sync_requested(), False
             try:
-                summary = sync_once(client, config, state, progress=progress,
+                summary = sync_once(client, config, state, progress=progress, paused=local.paused,
                                     report_status=lambda fields: status.update(**fields))
                 print(f"{_now()} {summary.text()}", flush=True)
                 status.update(last_pass_at=_now(), last_summary=summary.text(), error="")
+            except Paused:
+                interrupted = True
             except TooOld as exc:
                 # Nothing works until updated: say so where the person looks (the Iris page
                 # cannot hear from it), and try to update again in an hour.
@@ -1555,11 +1938,14 @@ def cmd_run(args) -> None:
                 print(f"{_now()} {exc}", file=sys.stderr, flush=True)
                 status.update(error=str(exc))
             status.update(state="idle", current="", failures=failure_report(config.folders, state))
-            deadline = time.monotonic() + args.interval
-            while not stopping and time.monotonic() < deadline and not wake.is_set():
-                wake.wait(1)
+            # A pass cut short by a pause starts over as soon as it is resumed.
+            deadline = time.monotonic() + (0 if interrupted else args.interval)
+            while (not stopping and time.monotonic() < deadline and not wake.is_set()
+                   and not local.paused() and local.sync_requested() == served):
+                wake.wait(LOCAL_POLL)
     finally:
         control.stopping.set()
+        local.stop()
         client.close()
 
 
@@ -1643,8 +2029,16 @@ def main(argv: list[str] | None = None) -> int:
         p = commands.add_parser(name, help=text)
         p.add_argument("folder")
         p.set_defaults(func=func)
-    commands.add_parser("status", help="servidor, pastas e últimos resultados").set_defaults(func=cmd_status)
-    commands.add_parser("once", help="uma passada pelas pastas").set_defaults(func=cmd_once)
+    p = commands.add_parser("status", help="o que está fazendo, pastas e últimos resultados")
+    p.add_argument("--json", action="store_true", help="um objeto JSON")
+    p.set_defaults(func=cmd_status)
+    commands.add_parser("once", help="uma passada pelas pastas (mesmo em pausa)").set_defaults(func=cmd_once)
+    add_local_commands(commands, Config.APP, "Para de enviar em segundos, mesmo no meio de um arquivo grande;"
+                                             " ao retomar, continua de onde parou.")
+    sync_now = "Acorda o Iris Sync que está rodando. Em pausa, o pedido espera a retomada: " \
+               "para uma passada sem retomar, use `once`."
+    commands.add_parser("sync-now", help="conferir as pastas agora, sem esperar o intervalo",
+                        description=sync_now).set_defaults(func=cmd_sync_now)
     p = commands.add_parser("run", help="passadas contínuas (como serviço)")
     p.add_argument("--interval", type=int, default=300, help="segundos entre passadas")
     p.set_defaults(func=cmd_run)

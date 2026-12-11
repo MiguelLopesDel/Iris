@@ -11,9 +11,11 @@ Needs this repository and its Python environment with the models' runtime
 (PyTorch, preferably with CUDA); run it with that environment's python:
 
   python desktop/iris_ai_worker.py login https://iris.example
-  python desktop/iris_ai_worker.py status       # how many items wait
+  python desktop/iris_ai_worker.py status       # what it is doing, how many items wait
   python desktop/iris_ai_worker.py once         # work until the queue is empty
   python desktop/iris_ai_worker.py run          # keep checking for new uploads
+  python desktop/iris_ai_worker.py pause [--for 2h]   # give the GPU back, for a game say
+  python desktop/iris_ai_worker.py resume
   python desktop/iris_ai_worker.py install-service [--enable]
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ import argparse
 import contextlib
 import getpass
 import hashlib
+import json
 import os
 import signal
 import socket
@@ -31,6 +34,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -184,11 +188,16 @@ class _Signals:
         self.stop = threading.Event()
 
     def bye(self) -> None:
-        """Stopping: what is still held goes back to the queue at once."""
-        if not self.active:
-            return
+        """Stopping or pausing: what is still held goes back to the queue at once.
+
+        An unreachable or older server gets the items back by itself (silence,
+        or the lease running out): no heartbeat may keep them here.
+        """
         with self.lock:
             ids = list(self.held)
+            self.held.clear()
+        if not self.active:
+            return
         with contextlib.suppress(Exception):
             self._post("/api/ai-jobs/bye", {"ids": ids})
 
@@ -256,6 +265,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
               process_vectors_only: Callable[..., dict[str, dict]] = process_vectors,
               progress: Callable[..., None] | None = None,
               wait: float = 0.0, signals: _Signals | None = None,
+              paused: Callable[[], bool] = lambda: False, on_pause: Callable[[], None] = lambda: None,
               ) -> dict[str, int]:
     """Claim and process batches until the queue is empty or ``limit`` items were handled.
 
@@ -275,7 +285,36 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
     wait for them. While a batch is processed, the next one is claimed and
     downloaded, and the previous one's results are sent: on a home server those
     round trips took as long as a fifth of each batch, with the GPU idle.
+
+    Once ``paused()`` says so (the person paused this computer), the batch on
+    the models is finished and sent, nothing more is claimed, what was claimed
+    ahead is given back, and the run ends. ``on_pause`` is called once on the
+    calling thread as soon as the models are still, before waiting for the
+    network: that is when the GPU can be let go.
     """
+    halted, told = threading.Event(), False
+
+    def halt() -> bool:
+        # Remembered: a run that began to wind down ends, even if resumed meanwhile.
+        if paused():
+            halted.set()
+        return halted.is_set()
+
+    def rest_if_paused() -> bool:
+        nonlocal told
+        if not halt():
+            return False
+        if not told:
+            told = True
+            on_pause()
+        return True
+
+    def result_of(future: Future) -> Any:
+        """What another thread got from the server (a claim may be held open for long)."""
+        while not wait_for([future], timeout=iris_sync.LOCAL_POLL).done:
+            rest_if_paused()
+        return future.result()
+
     totals = {"done": 0, "failed": 0}
     lock = threading.Lock()
     own_signals = signals is None
@@ -297,6 +336,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 
     def fetch(size: int, ahead: bool = False, hold: float = 0.0) -> _Batch:
         global _dispatch
+        if halt():
+            return _Batch(body={}, jobs=[], queue=0)
         started = time.monotonic()
         # Asking for captions also brings items that have AI but no caption.
         query = (f"limit={size}" + (f"&only={only}" if only else "") + ("&captions=1" if CAPTIONS else "")
@@ -320,6 +361,10 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
         claimed.scratch = tempfile.TemporaryDirectory(prefix="iris-ai-")
         claimed.media.mkdir()
         for job in claimed.jobs:
+            if halt():  # also a claim held open when the pause came: its items go back
+                claimed.cleanup()
+                claimed.jobs = []
+                return claimed
             # Named by id: unique, and maps a result back to its job.
             target = claimed.media / f"{job['id']}{Path(job['filename']).suffix.lower()}"
             try:
@@ -448,25 +493,25 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             # The sending thread runs in order, so a flush queued before them is done too.
             nonlocal sending
             if sending is not None:
-                sending.result()
+                result_of(sending)
                 sending = None
 
         def flush_in_background() -> None:
             nonlocal flushing
             if flushing is not None:
-                flushing.result()  # the previous one, minutes ago: surfaces its error
+                result_of(flushing)  # the previous one, minutes ago: surfaces its error
             flushing = sender.submit(client.request, "POST", "/api/ai-jobs/flush")
 
         claimed = 0
         upcoming: Future | None = None
         # The first claim also takes back what an earlier run left leased here. With
         # a dispatching server it is held open until work arrives (ADR 0003).
-        current = fetch(batch if limit is None else min(batch, limit), hold=wait)
+        current = result_of(fetcher.submit(fetch, batch if limit is None else min(batch, limit), hold=wait))
         # An older server would hand a batch claimed ahead the very items still
         # in flight: with one, each batch is sent before the next is claimed.
         ahead = bool(current.body.get("claim_ahead"))
         try:
-            while current.jobs:
+            while current.jobs and not rest_if_paused():
                 claimed += len(current.jobs)
                 room = None if limit is None else limit - claimed
                 more = room is None or room > 0
@@ -479,6 +524,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                 results, partial = run_models(current)
                 ai_seconds = time.monotonic() - started
                 current.cleanup()
+                rest_if_paused()
                 settle()
                 sending = sender.submit(send, current, results, partial, CAPTIONS, ai_seconds)
                 dirty = True
@@ -493,7 +539,7 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
                     continue
                 pending_upcoming = upcoming
                 upcoming = None
-                current = pending_upcoming.result()
+                current = result_of(pending_upcoming)
                 if not current.jobs and sending is not None:
                     # Claimed while the last batch was in flight: what it gave
                     # back (a failure to retry) is only free once it is sent.
@@ -502,13 +548,15 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
             _apply_server_options(current.body.get("options") or {})
             if not current.jobs and current.body.get("paused"):
                 log(PAUSED.get(current.body["paused"], "Processamento pausado no servidor."))
-            if progress is not None:
+            if progress is not None and not halted.is_set():
                 progress(state="paused" if current.body.get("paused") else "idle",
                          done=totals["done"], failed=totals["failed"],
                          queue=int(current.body.get("pending", 0)), paused=current.body.get("paused") or "")
             settle()
             if flushing is not None:
-                flushing.result()
+                result_of(flushing)
+            if halted.is_set():
+                signals.bye()
         finally:
             if own_signals:
                 signals.close()
@@ -547,8 +595,10 @@ class Translations:
     """
 
     def __init__(self, client: Client, *, translator: Callable[[str], Any] = _local_translator,
-                 log=_log, clock: Callable[[], float] = time.monotonic) -> None:
+                 log=_log, clock: Callable[[], float] = time.monotonic,
+                 paused: Callable[[], bool] = lambda: False) -> None:
         self.client = client
+        self._paused = paused
         self._factory = translator
         self._log = log
         self._clock = clock
@@ -575,14 +625,18 @@ class Translations:
         return max((getattr(model, "load_seconds", 0.0) for model in self._models.values()), default=0.0)
 
     def run(self, budget_s: float = TRANSLATE_BUDGET_S) -> int:
-        """Translate claims for up to ``budget_s``; returns how many annotations the server kept."""
+        """Translate claims for up to ``budget_s``; returns how many annotations the server kept.
+
+        A pause stops it between claims. One just claimed is dropped: the server
+        keeps every annotation queued until its translation arrives.
+        """
         from core.annotation_translation import translate_items
 
         if not self.supported:
             return 0
         kept = 0
         until = self._clock() + budget_s
-        while self._clock() < until:
+        while self._clock() < until and not self._paused():
             status, body = self.client.request("POST", f"/api/ai-jobs/translations/claim?limit={TRANSLATE_BATCH}")
             if status == 404:
                 self.supported = False
@@ -591,6 +645,8 @@ class Translations:
             if not items:
                 # Nothing queued: give the GPU memory back to the photo models.
                 self.unload()
+                return kept
+            if self._paused():
                 return kept
             work = [(item["id"], item["fingerprint"], item.get("sentence", ""), item.get("tags", ""))
                     for item in items]
@@ -675,12 +731,44 @@ def cmd_login(args) -> None:
     print(f"Conectado a {config.server} como “{name}”.")
 
 
+def _doing(live: dict) -> str:
+    counts = f"{live.get('done', 0)} feitos, {live.get('failed', 0)} com falha, {live.get('queue', 0)} na fila"
+    state = live.get("state")
+    if state == "working":
+        return f"processando · {counts}"
+    if state == "paused" and live.get("paused_here"):
+        return "retomando"
+    if state == "paused":
+        return PAUSED.get(str(live.get("paused")), "Processamento pausado no servidor.")
+    if state == "error":
+        return "sem conseguir falar com o servidor; tenta de novo sozinho"
+    return "começando" if state == "starting" else "esperando fotos novas"
+
+
 def cmd_status(args) -> None:
-    with _client() as client:
-        status, body = client.request("GET", "/api/ai-jobs/status" + ("?captions=1" if CAPTIONS else ""))
-    if status != 200:
-        raise SyncError(body.get("detail") or f"HTTP {status}")
-    print(f"Modelo: {body['model_name']}")
+    local = iris_sync.LocalControl(WorkerConfig.APP).status()
+    if args.json:
+        # Read every few seconds by a window: it never waits for the server.
+        # What the server says of the queue comes from the running program.
+        config = WorkerConfig.load()
+        print(json.dumps({
+            **local, "server": config.server,
+            "signed_in": bool(config.server and config.device_id and config.refresh_token),
+        }))
+        return
+    iris_sync.print_local_status(local, _doing(local["live"]))
+    sys.stdout.flush()  # the server may take long to answer
+    try:
+        with _client() as client:
+            status, body = client.request("GET", "/api/ai-jobs/status" + ("?captions=1" if CAPTIONS else ""))
+        if status != 200:
+            raise SyncError(body.get("detail") or f"HTTP {status}")
+    except SyncError as exc:
+        print(f"Servidor: {exc}")
+        return
+    # A worker that serves several accounts has no single model.
+    if body.get("model_name"):
+        print(f"Modelo: {body['model_name']}")
     print(f"Sem IA nenhuma: {body.get('without_ai', body['pending'])}")
     print(f"Na fila (total): {body['pending']}")
     if body.get("migration"):
@@ -717,6 +805,8 @@ def _apply_options(args) -> None:
 def cmd_once(args) -> None:
     _apply_options(args)
     only = {"novas": "new", "processadas": "processed"}.get(args.only, "")
+    if iris_sync.LocalControl(WorkerConfig.APP).paused():
+        print("O processamento contínuo segue em pausa; só esta execução, pedida agora, é feita.")
     with _client() as client:
         totals = work_once(client, batch=args.batch, limit=args.limit, only=only)
     print(f"Pronto: {totals['done']} processados, {totals['failed']} com falha.")
@@ -725,8 +815,9 @@ def cmd_once(args) -> None:
 class CheckIn:
     """Tells the Iris page, every few seconds, what this worker is doing (see iris_sync.Control).
 
-    It shares the computer's card with iris-sync there; pausing and the hours
-    are decided on the server, so nothing comes back to apply here.
+    It shares the computer's card with iris-sync there. The page's own pause
+    and hours are decided on the server, so nothing comes back to apply here;
+    a pause made on this computer is only told.
     """
 
     EVERY = 15
@@ -737,7 +828,8 @@ class CheckIn:
         # on its own, and the server revokes a device that reuses one.
         self.client = client
         self.status = iris_sync.Status()
-        self.status.update(state="starting", done=0, failed=0, queue=0, paused="", version=worker_version())
+        self.status.update(state="starting", done=0, failed=0, queue=0, version=worker_version(), error="",
+                           **iris_sync.NOT_PAUSED)
         self.stopping = threading.Event()
         self._wake = threading.Event()
 
@@ -796,13 +888,16 @@ def cmd_run(args) -> None:
     signal.signal(signal.SIGINT, stop)
     failures = 0
     signals = _Signals(client)
-    translations = Translations(client)
+    local = iris_sync.LocalControl(WorkerConfig.APP)
+    local.start(checkin.status.snapshot)
+    translations = Translations(client, paused=local.paused)
     translating = False
 
     def release() -> None:
         translations.unload()
         _pipeline.unload()  # also hands the freed GPU memory back
-        print("Sem trabalho à vista: modelos descarregados, a placa de vídeo está livre.", flush=True)
+        why = "Em pausa" if local.paused() else "Sem trabalho à vista"
+        print(f"{why}: modelos descarregados, a placa de vídeo está livre.", flush=True)
 
     # What a reload costs: the photo models' last load and the translator's, as measured.
     reload_cost = {"seconds": 0.0}
@@ -817,8 +912,35 @@ def cmd_run(args) -> None:
         # Translation work counts as pending while its queue is not empty.
         pending = _outlook["pending"] + (1 if translating else 0)
         models.decide(pending=pending, incoming=_outlook["incoming"], paused=_paused)
+
+    def rest() -> None:
+        """Paused on this computer: free the GPU, and say so to the page and to `status`."""
+        # A batch of faces alone loads a detector the pipeline does not count as its own.
+        faces = sys.modules.get("core.faces")
+        if _pipeline.loaded or translations.loaded or getattr(faces, "_detector", None) is not None:
+            release()
+        told, fields = checkin.status.snapshot(), iris_sync.paused_fields(local.pause_state()[1])
+        if any(told.get(key) != value for key, value in fields.items()):
+            checkin.update(**fields)
+
+    def stay_paused() -> None:
+        """No claim, no held poll, no model until resumed; only the check-ins go on."""
+        print(f"Em pausa {iris_sync.until_text(local.pause_state()[1])}.", flush=True)
+        rest()
+        signals.bye()  # the server stops counting on this computer now
+        while not stopping and local.paused():
+            rest()  # the pause may have been given another end
+            time.sleep(iris_sync.LOCAL_POLL)
+        if not stopping:
+            print("Retomado.", flush=True)
+
     try:
         while not stopping:
+            if local.paused():
+                stay_paused()
+                continue
+            if checkin.status.snapshot()["paused_here"]:
+                checkin.update(state="idle", **iris_sync.NOT_PAUSED)
             try:
                 # A dispatching server answers a held claim as soon as work arrives
                 # (ADR 0003): ask again at once. An older one is asked every interval.
@@ -826,11 +948,15 @@ def cmd_run(args) -> None:
                 # photos are looked at, and the translation goes on.
                 hold = float(_dispatch.get("long_poll", 0)) if _dispatch and not translating else 0.0
                 asked = time.monotonic()
-                totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals)
+                totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals,
+                                   paused=local.paused, on_pause=rest)
                 if totals["done"] or totals["failed"]:
                     print(f"{totals['done']} processados, {totals['failed']} com falha", flush=True)
                 failures = 0
+                checkin.update(error="")
                 translating = False
+                if local.paused():
+                    continue
                 if totals["done"] or totals["failed"]:
                     # The photos just done may have queued annotations to translate:
                     # nothing is decided until a round finds no work at all.
@@ -860,10 +986,11 @@ def cmd_run(args) -> None:
             # work_once returns once the queue is empty: wait the interval for more.
             wait = retry_delay(failures, args.interval) if failures else args.interval
             deadline = time.monotonic() + wait
-            while not stopping and time.monotonic() < deadline:
+            while not stopping and time.monotonic() < deadline and not local.paused():
                 decide()
-                time.sleep(1)
+                time.sleep(iris_sync.LOCAL_POLL)
     finally:
+        local.stop()
         signals.bye()
         signals.close()
         checkin.stopping.set()
@@ -919,8 +1046,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--username")
     p.add_argument("--device-name")
     p.set_defaults(func=cmd_login)
-    commands.add_parser("status", help="quantos itens esperam IA").set_defaults(func=cmd_status)
-    p = commands.add_parser("once", help="processar até a fila esvaziar (ou --limit itens)")
+    p = commands.add_parser("status", help="o que está fazendo e quantos itens esperam IA")
+    p.add_argument("--json", action="store_true",
+                   help="um objeto JSON, só com o que este computador sabe (não consulta o servidor)")
+    p.set_defaults(func=cmd_status)
+    iris_sync.add_local_commands(commands, WorkerConfig.APP,
+                                 "Termina o lote que está na placa de vídeo, devolve o resto e libera a placa.")
+    p = commands.add_parser("once", help="processar até a fila esvaziar (ou --limit itens), mesmo em pausa")
     p.add_argument("--batch", type=int, default=BATCH)
     p.add_argument("--limit", type=int, help="parar depois de tantos itens (para um teste)")
     p.add_argument("--only", choices=["novas", "processadas", "todas"], default="todas",

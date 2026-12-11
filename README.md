@@ -144,6 +144,21 @@ python3 desktop/iris_sync.py status
 The computer shows up in **Sistema → Dispositivos**, where "Sair" ends its
 session. Its refresh token is kept in `~/.config/iris-sync/config.json`
 (mode 600); what it has sent is recorded in `~/.local/state/iris-sync/`.
+
+It is also controlled from the computer itself, without the web page and even
+with the server unreachable:
+
+```bash
+python3 desktop/iris_sync.py pause --for 1h30m   # or just `pause`: until resumed
+python3 desktop/iris_sync.py resume
+python3 desktop/iris_sync.py sync-now            # look at the folders now, not at the next interval
+python3 desktop/iris_sync.py status --json       # what it is doing, for other programs to read
+```
+
+A pause takes effect within seconds, also in the middle of a large file, which
+continues from the same point afterwards. It survives a restart of the computer;
+the web page shows it.
+
 A server whose certificate comes from its own authority (an Iris local CA) is
 trusted at `login` only after you confirm its identity code, the one Iris shows
 under **Sistema → Conectar um celular**; nothing is sent before that.
@@ -185,7 +200,15 @@ python desktop/iris_ai_worker.py login https://<server>.<tailnet>.ts.net
 python desktop/iris_ai_worker.py status                # items waiting for AI
 python desktop/iris_ai_worker.py once                  # work until none is left
 python desktop/iris_ai_worker.py install-service --enable   # keep picking up new uploads
+python desktop/iris_ai_worker.py pause --for 2h        # give the GPU back (a game, say)
+python desktop/iris_ai_worker.py resume
 ```
+
+`pause` works without the server: the batch on the GPU is finished and sent, what
+was claimed ahead goes back to the queue for other computers, and the models are
+unloaded. It is independent of the pause on the settings page: resuming one does
+not resume the other. `once` still runs while paused, since it is asked for
+explicitly, and `status --json` tells other programs what the worker is doing.
 
 If no processing computer is on, nothing breaks: items wait. An item the
 pipeline cannot read is retried a few times, then left alone.
