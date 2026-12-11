@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import iris_sync  # noqa: E402
 from iris_sync import Client, SyncError  # noqa: E402
 
-from core.ai_pipeline import Pipeline, faces_on_cpu_warning, read_results  # noqa: E402,F401
+from core.ai_pipeline import Pipeline, onnx_on_cpu_warning, read_results  # noqa: E402,F401
 
 
 class WorkerConfig(iris_sync.Config):
@@ -81,7 +81,7 @@ RETRY_FIRST_SECONDS = 15
 VERBOSE = False
 
 
-# Florence-2 also reads the text of images that have some (merged with EasyOCR).
+# Florence-2 also reads the text of images that have some (merged with RapidOCR's).
 FLORENCE_OCR = True
 # Florence-2 describes each image: the caption search reads. Loaded for OCR
 # anyway, so a caption costs one more pass of a model already in memory.
@@ -918,14 +918,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--only", choices=["novas", "processadas", "todas"], default="todas",
                    help="durante uma troca de modelo: novas = só fotos sem IA; "
                         "processadas = só as que já têm (dá para comparar lado a lado)")
-    p.add_argument("--no-florence-ocr", action="store_true", help="só EasyOCR (mais rápido)")
+    p.add_argument("--no-florence-ocr", action="store_true", help="só RapidOCR (mais rápido)")
     p.add_argument("--no-captions", action="store_true",
                    help="não descrever as imagens (mais rápido; a busca perde a legenda)")
     p.add_argument("--verbose", action="store_true", help="mostrar o log completo do indexador")
     p.set_defaults(func=cmd_once)
     p = commands.add_parser("run", help="processar continuamente (como serviço)")
     p.add_argument("--batch", type=int, default=BATCH)
-    p.add_argument("--no-florence-ocr", action="store_true", help="só EasyOCR (mais rápido)")
+    p.add_argument("--no-florence-ocr", action="store_true", help="só RapidOCR (mais rápido)")
     p.add_argument("--no-captions", action="store_true",
                    help="não descrever as imagens (mais rápido; a busca perde a legenda)")
     p.add_argument("--verbose", action="store_true", help="mostrar o log completo do indexador")

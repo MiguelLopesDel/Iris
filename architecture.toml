@@ -38,6 +38,7 @@ util = [
     "core.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
     "core.polite",            # background work that yields: low priority, waits out pressure and searches
     "core.query_translation", # translating a query, pooled and cached
+    "core.text_reader",       # the text printed in a picture (RapidOCR on ONNX Runtime)
     "core.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
 ]
 

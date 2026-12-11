@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
-import easyocr
 import faiss
 import numpy as np
 import torch
@@ -58,6 +57,7 @@ from core.taxonomy import (
     merge_taxonomy_into_profile,
     values_for_field,
 )
+from core.text_reader import TextReader
 from core.thumb_hash import encode_thumb_hash
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
@@ -130,13 +130,13 @@ class IndexerConfig:
     clap_model: str = "none"
     force_reimport_video_audio: bool = False
     extract_faces: bool = True
-    # Also read text with Florence-2 and keep what EasyOCR missed (see extract_text).
+    # Also read text with Florence-2 and keep what the text reader missed (see extract_text).
     florence_ocr: bool = False
 
 
 @dataclass
 class LoadedModels:
-    reader: easyocr.Reader
+    reader: TextReader
     florence_model: Florence2ForConditionalGeneration | None
     florence_processor: AutoProcessor | None
     clip_model: EmbeddingEncoder
@@ -282,8 +282,11 @@ def load_models(config: IndexerConfig) -> LoadedModels:
     print(f"Carregando modelos no dispositivo: {config.device}")
     dtype = torch.float16 if config.device == "cuda" else torch.float32
 
-    print("  -> EasyOCR")
-    reader = easyocr.Reader(["pt", "en"], gpu=(config.device == "cuda"))
+    print("  -> RapidOCR")
+    # The instance's thread limit is set on torch (server.py); ONNX Runtime has its own.
+    reader = TextReader(
+        config.device, threads=None if config.device == "cuda" else torch.get_num_threads()
+    )
 
     florence_model = None
     florence_processor = None
@@ -1082,7 +1085,7 @@ def process_images(
                             indexed_path = destination.resolve()
                             storage_path = indexed_path.relative_to(library_root).as_posix()
                         image, audio_text = load_media_preview(indexed_path, models, config)
-                        # EasyOCR now; Florence-2 reads and describes the
+                        # The text reader now; Florence-2 reads and describes the
                         # batch's images below (add_florence_texts).
                         read = read_text(indexed_path, image, audio_text, models)
                         stat = path.stat()
@@ -1175,6 +1178,7 @@ def process_images(
                         if config.device == "cuda":
                             torch.cuda.empty_cache()
 
+                models.reader.release()  # its GPU memory is room for Florence-2's batches
                 for _failed, _exc in add_florence_texts(batch_metadata, models, config):
                     print(f"\nErro ao processar {Path(_failed['pending_path']).name}: {_exc}")
                     _failed_entries.append(_failed["pending_path"])
@@ -1863,24 +1867,24 @@ def _cap_image_size(img: Image.Image) -> None:
 
 def extract_text(path: Path, image: Image.Image, audio_text: str, models: LoadedModels) -> str:
     text = read_text(path, image, audio_text, models)
-    florence_text = florence_ocr(image, models) if text and models.florence_ocr else None
+    florence_text = florence_ocr(image, models) if florence_reads_too(text, models) else None
     return join_text(text, audio_text, florence_text)
 
 
 def read_text(path: Path, image: Image.Image, audio_text: str, models: LoadedModels) -> str | None:
-    """EasyOCR's reading of the image, or None for a file whose text is its audio alone."""
+    """The text reader's view of the image, or None for a file whose text is its audio alone."""
     suffix = path.suffix.lower()
     if suffix in _AUDIO_ONLY_EXTS:
         return None
     if suffix == ".ogg" and audio_text.startswith("[Audio"):
         return None
     # Sempre usa o numpy array da imagem já carregada (RGB, frame único).
-    # Isso evita que EasyOCR tente abrir SVG/GIF animado/imagens de 2 canais via PIL.
-    return " ".join(models.reader.readtext(np.array(image), detail=0, paragraph=True)).strip()
+    # Isso evita que o leitor tente abrir SVG/GIF animado/imagens de 2 canais.
+    return models.reader.read(np.array(image))
 
 
 def join_text(text: str | None, audio_text: str, florence_text: str | None) -> str:
-    """The text of a file: EasyOCR's (plus Florence-2's, when it read too) and the audio's."""
+    """The text of a file: the text reader's (plus Florence-2's, when it read too) and the audio's."""
     if text is None:
         return audio_text.strip()
     if text and florence_text is not None:
@@ -1893,7 +1897,7 @@ def add_florence_texts(
 ) -> list[tuple[dict[str, object], Exception]]:
     """Finish the text of a batch's items, Florence-2 reading and describing them together.
 
-    Each item holds its picture ("face_image"), EasyOCR's reading
+    Each item holds its picture ("face_image"), the text reader's reading
     ("read_text", see read_text) and the audio's ("audio_text"); this adds
     what extract_text, ocr_for_search, describe_image and build_visual_profile
     gave one file at a time: "ocr", "ocr_en", "visual", "tags",
@@ -1901,9 +1905,7 @@ def add_florence_texts(
     """
     images = [item["face_image"] for item in items]
     seen: _Seen = {}  # the tasks below are about the same images
-    with_text = [
-        i for i, item in enumerate(items) if item["read_text"] and models.florence_ocr
-    ]
+    with_text = [i for i, item in enumerate(items) if florence_reads_too(item["read_text"], models)]
     florence_texts = dict(zip(
         with_text, florence_ocr_images([images[i] for i in with_text], models, seen), strict=True
     ))
@@ -1942,21 +1944,36 @@ def florence_ocr_images(
     return _florence_in_batches(images, _OCR, models, read)
 
 
-def merge_ocr(easyocr_text: str, florence_text: str) -> str:
-    """Keep EasyOCR's reading and add Florence-2's when it found other words.
+# Words the text reader may find before Florence-2 is not asked to read as well. On pages of
+# known text with more words than this, every word Florence-2 added was wrong (202 of them),
+# and writing them out took over a quarter of the indexing time.
+FLORENCE_OCR_MAX_WORDS = 60
 
-    Measured on a sample of images with text in them, each engine
-    misreads what the other gets right: EasyOCR garbles stylised meme lettering
-    and reads "o" as "0"; Florence-2 reads lettering well but sometimes drops
-    accents and stops early on long text. Search only needs the words to be
-    present, so both readings are kept when they differ.
+
+def florence_reads_too(text: str | None, models: LoadedModels) -> bool:
+    """Whether Florence-2 also reads an image in which the text reader found ``text``.
+
+    It helps with the few words of a sign or a meme. An image without text has nothing to
+    read, and a page full of it is what the text reader does best.
+    """
+    return bool(text) and models.florence_ocr and len(text.split()) <= FLORENCE_OCR_MAX_WORDS
+
+
+def merge_ocr(text: str, florence_text: str) -> str:
+    """Keep the text reader's reading and add Florence-2's when it found other words.
+
+    Each misses what the other gets. On 300 photos with text in them RapidOCR
+    found 53% of the words, Florence-2 61% and the two together 67%; on documents
+    and screenshots RapidOCR reads nearly everything, where Florence-2 stops early
+    or makes words up. Search only needs the words to be present, so both
+    readings are kept when they differ.
     """
     florence_text = " ".join(florence_text.split())
     if not florence_text:
-        return easyocr_text
-    known = set(normalize_text(easyocr_text).split())
+        return text
+    known = set(normalize_text(text).split())
     new = [w for w in normalize_text(florence_text).split() if w not in known and len(w) > 1]
-    return f"{easyocr_text}\n{florence_text}" if new else easyocr_text
+    return f"{text}\n{florence_text}" if new else text
 
 
 def ocr_for_search(text: str, model_name: str) -> str:

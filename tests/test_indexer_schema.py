@@ -5,7 +5,7 @@ The schema tests are fast (no models) and guard the two fixed bugs:
   of truth) so a fresh DB is never missing columns the INSERT writes;
 - the legacy UNIQUE(arquivo) rebuild must preserve data and reach the same schema.
 
-``test_dedup_pipeline_*`` runs the real indexer (CLIP/EasyOCR on GPU) and is skipped
+``test_dedup_pipeline_*`` runs the real indexer (CLIP/RapidOCR on GPU) and is skipped
 unless IRIS_INTEGRATION=1, since it loads several GB of models.
 """
 
@@ -200,7 +200,7 @@ def test_heal_leaves_valid_root_untouched(tmp_path):
 
 @pytest.mark.skipif(
     os.environ.get("IRIS_INTEGRATION") != "1",
-    reason="carrega modelos (CLIP/EasyOCR); rode com IRIS_INTEGRATION=1",
+    reason="carrega modelos (CLIP/RapidOCR); rode com IRIS_INTEGRATION=1",
 )
 def test_dedup_pipeline_quarantines_duplicates(tmp_path):
     from PIL import Image, ImageDraw
@@ -272,7 +272,7 @@ def test_dedup_pipeline_quarantines_duplicates(tmp_path):
 
 @pytest.mark.skipif(
     os.environ.get("IRIS_INTEGRATION") != "1",
-    reason="carrega modelos (CLIP/EasyOCR); rode com IRIS_INTEGRATION=1",
+    reason="carrega modelos (CLIP/RapidOCR); rode com IRIS_INTEGRATION=1",
 )
 def test_an_indexed_photo_is_dated_by_when_it_was_taken(tmp_path, monkeypatch):
     import time

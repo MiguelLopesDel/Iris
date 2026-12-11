@@ -128,8 +128,11 @@ class _Memory:
 
 
 class _Reader:
-    def readtext(self, _image, detail=0, paragraph=True):
-        return ["PLACA DE TESTE"]
+    def read(self, _picture):
+        return "PLACA DE TESTE"
+
+    def release(self):
+        pass
 
 
 class _Encoder:
@@ -480,7 +483,9 @@ def test_only_files_with_text_are_read_by_florence(tmp_path, monkeypatch):
     answers = iter(["", "PLACA", "", "PLACA", "PLACA"])
     model = _Model()
     models = _models(model, BatchSizer(_Memory(model, free=10**9, per_image=100)), fast=True)
-    models.reader = SimpleNamespace(readtext=lambda *_a, **_kw: [next(answers)])
+    models.reader = SimpleNamespace(
+        read=lambda _picture: next(answers), release=lambda: None
+    )
     stored = _index(tmp_path, "db", files, models)
 
     read = [name for name, row in sorted(stored.items()) if "TEXT" in row[0]]
@@ -502,3 +507,43 @@ def test_an_item_that_cannot_be_finished_fails_alone(tmp_path, monkeypatch):
 
     assert "IMG_0002.png" not in stored  # its red value is 70
     assert sorted(stored) == sorted(path.name for path in files if path.name != "IMG_0002.png")
+
+
+def test_the_text_reader_hands_its_memory_back_before_florence_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(indexer, "translate_text", lambda text: text)
+    model = _Model()
+    models = _models(model)
+    events = []
+    models.reader = SimpleNamespace(
+        read=lambda _picture: events.append("read") or "PLACA",
+        release=lambda: events.append(f"release, florence calls: {len(model.calls)}"),
+    )
+    files = _media(tmp_path / "media")
+    _index(tmp_path, "db", files, models)
+
+    assert events == ["read"] * len(files) + ["release, florence calls: 0"]
+    assert model.calls
+
+
+def test_a_page_the_text_reader_read_is_not_read_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(indexer, "translate_text", lambda text: text)
+    limit = indexer.FLORENCE_OCR_MAX_WORDS
+    files = _media(tmp_path / "media")[:3]
+    answers = iter([" ".join(["palavra"] * words) for words in (limit, limit + 1, 1)])
+    model = _Model()
+    models = _models(model, BatchSizer(_Memory(model, free=10**9, per_image=100)), fast=True)
+    models.reader = SimpleNamespace(read=lambda _picture: next(answers), release=lambda: None)
+    stored = _index(tmp_path, "db", files, models)
+
+    assert ["TEXT" in stored[path.name][0] for path in files] == [True, False, True]
+    assert all(row[1] for row in stored.values())  # every one is still described
+
+
+def test_one_image_alone_follows_the_same_limit():
+    models = _models(_Model())
+    words = ["palavra"] * indexer.FLORENCE_OCR_MAX_WORDS
+    assert indexer.florence_reads_too(" ".join(words), models)
+    assert not indexer.florence_reads_too(" ".join([*words, "mais"]), models)
+    assert not indexer.florence_reads_too("", models)
+    assert not indexer.florence_reads_too(None, models)
+    assert not indexer.florence_reads_too("PLACA", _models(_Model(), ocr=False))

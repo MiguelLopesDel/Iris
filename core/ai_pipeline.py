@@ -47,13 +47,14 @@ def quiet(verbose: bool = False):
         yield
 
 
-def faces_on_cpu_warning(device: str, providers: list[str]) -> str:
-    """The warning for a GPU computer whose face detector would run on the CPU, or ""."""
+def onnx_on_cpu_warning(device: str, providers: list[str]) -> str:
+    """The warning for a GPU computer whose text and face models would run on the CPU, or ""."""
     if device != "cuda" or "CUDAExecutionProvider" in providers:
         return ""
-    return ("Aviso: a GPU está em uso, mas a detecção de rostos vai rodar no processador, "
+    return ("Aviso: a GPU está em uso, mas a leitura de texto e a detecção de rostos vão "
+            "rodar no processador, "
             "porque o onnxruntime deste ambiente não tem CUDA. Instale o onnxruntime-gpu "
-            "neste ambiente (pip install onnxruntime-gpu) para ela usar a GPU.")
+            "neste ambiente (pip install onnxruntime-gpu) para elas usarem a GPU.")
 
 
 class _NoModels:
@@ -69,7 +70,7 @@ class Pipeline:
     """One set of loaded models and the options they run with.
 
     ``florence_ocr``: Florence-2 also reads the text of images that have some
-    (merged with EasyOCR). ``captions``: Florence-2 describes each image, the
+    (merged with RapidOCR's). ``captions``: Florence-2 describes each image, the
     caption search reads; loaded for OCR anyway, so a caption costs one more
     pass of a model already in memory.
     """
@@ -81,7 +82,7 @@ class Pipeline:
         self._models: dict[tuple, object] = {}
         # Seconds the last model load took: what letting the models go costs later.
         self.load_seconds = 0.0
-        self._faces_checked = False
+        self._onnx_checked = False
 
     @property
     def loaded(self) -> bool:
@@ -111,16 +112,16 @@ class Pipeline:
             # Hand freed heap pages back to the system, or the process keeps them.
             ctypes.CDLL("libc.so.6").malloc_trim(0)
 
-    def _check_faces_device(self, device: str) -> None:
-        if self._faces_checked:
+    def _check_onnx_device(self, device: str) -> None:
+        if self._onnx_checked:
             return
-        self._faces_checked = True
+        self._onnx_checked = True
         try:
             import onnxruntime
             providers = list(onnxruntime.get_available_providers())
-        except Exception:  # no face runtime at all: the indexer says so itself
+        except Exception:  # no such runtime at all: the indexer says so itself
             return
-        if warning := faces_on_cpu_warning(device, providers):
+        if warning := onnx_on_cpu_warning(device, providers):
             print(warning, file=sys.stderr, flush=True)
 
     def process_batch(self, files: list[Path], model_name: str, workdir: Path, *,
@@ -160,8 +161,7 @@ class Pipeline:
             florence_ocr=self.florence_ocr,
         )
         key = (model_name, config.device, self.florence_ocr, self.captions)
-        if faces:
-            self._check_faces_device(config.device)
+        self._check_onnx_device(config.device)
         with quiet(self.verbose):
             if key not in self._models:
                 self._models.clear()  # a different model: free the GPU before loading it

@@ -139,7 +139,7 @@ harden_files() {
     done
     # The model caches are named volumes, filled so far by the previous user.
     docker compose run --rm --no-deps --user 0:0 --entrypoint chown iris -R "$uid:$gid" \
-        /home/iris/.cache/huggingface /home/iris/.cache/whisper /home/iris/.insightface /home/iris/.EasyOCR
+        /home/iris/.cache/huggingface /home/iris/.cache/whisper /home/iris/.insightface /home/iris/.rapidocr
     echo "Data, media and backups belong to $user ($uid:$gid), mode 700; .env is 600."
 }
 

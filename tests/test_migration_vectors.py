@@ -53,8 +53,11 @@ class _Encoder:
 
 
 class _Reader:
-    def readtext(self, _image, detail=0, paragraph=True):
-        return ["PLACA DE TESTE"]
+    def read(self, _picture):
+        return "PLACA DE TESTE"
+
+    def release(self):
+        pass
 
 
 def _picture(path: Path, seed: int) -> None:
