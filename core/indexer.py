@@ -11,7 +11,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -35,6 +35,8 @@ from core.embedding_models import (
     max_text_tokens,
     resolve_embedding_model,
 )
+from core.florence_decoder import FlorenceGenerator
+from core.gpu_batch import BatchSizer, CudaMemory, is_out_of_memory
 from core.indexer_db import (
     ensure_unique_destination,
     find_or_create_collection,
@@ -150,6 +152,15 @@ class LoadedModels:
     # Set when the search model is not the one the taxonomy was calibrated on
     # (CLIP): images are then also encoded with this one, for taxonomy only.
     taxonomy_encoder: EmbeddingEncoder | None = None
+    # How many images go into one Florence-2 call (core/gpu_batch): one at a
+    # time unless load_models put the model on a GPU.
+    florence_batches: BatchSizer = field(default_factory=lambda: BatchSizer(None))
+    # What writes Florence-2's text (core/florence_decoder), one per loaded model.
+    florence_generator: FlorenceGenerator | None = None
+
+    def __post_init__(self) -> None:
+        if self.florence_model is not None and self.florence_generator is None:
+            self.florence_generator = FlorenceGenerator(self.florence_model)
 
 
 def parse_arguments() -> IndexerConfig:
@@ -346,6 +357,10 @@ def load_models(config: IndexerConfig) -> LoadedModels:
         florence_captions=captions,
         florence_ocr=config.florence_ocr and florence_model is not None,
         taxonomy_encoder=taxonomy_encoder,
+        # On the CPU one image per call stays the path it always ran.
+        florence_batches=BatchSizer(
+            CudaMemory() if florence_model is not None and config.device == "cuda" else None
+        ),
     )
 
 
@@ -1067,16 +1082,9 @@ def process_images(
                             indexed_path = destination.resolve()
                             storage_path = indexed_path.relative_to(library_root).as_posix()
                         image, audio_text = load_media_preview(indexed_path, models, config)
-                        extracted_text = extract_text(indexed_path, image, audio_text, models)
-                        ocr_en = ocr_for_search(extracted_text, config.model_name)
-                        visual, tags = describe_image(image, models, config)
-                        visual_profile = build_visual_profile(
-                            image=image,
-                            ocr=extracted_text,
-                            ocr_en=ocr_en,
-                            visual=visual,
-                            tags=tags,
-                        )
+                        # EasyOCR now; Florence-2 reads and describes the
+                        # batch's images below (add_florence_texts).
+                        read = read_text(indexed_path, image, audio_text, models)
                         stat = path.stat()
                         # Videos: pre-compute multi-frame embedding instead of batching
                         # the single midpoint frame. Audio files use the placeholder image
@@ -1134,11 +1142,9 @@ def process_images(
                                 "relative_path": relative_from_source,
                                 "storage_path": storage_path,
                                 "library_id": library_id if config.copy_to_library else None,
-                                "ocr": extracted_text,
-                                "ocr_en": ocr_en,
-                                "visual": visual,
-                                "tags": tags,
-                                "visual_profile": visual_profile,
+                                "pending_path": str(path),
+                                "read_text": read,
+                                "audio_text": audio_text,
                                 "content_hash": content_hash,
                                 "file_size": stat.st_size,
                                 "file_mtime": stat.st_mtime,
@@ -1168,6 +1174,16 @@ def process_images(
                     finally:
                         if config.device == "cuda":
                             torch.cuda.empty_cache()
+
+                for _failed, _exc in add_florence_texts(batch_metadata, models, config):
+                    print(f"\nErro ao processar {Path(_failed['pending_path']).name}: {_exc}")
+                    _failed_entries.append(_failed["pending_path"])
+                    _at = next(i for i, item in enumerate(batch_metadata) if item is _failed)
+                    del batch_metadata[_at], batch_images[_at]
+                if config.device == "cuda":
+                    # What the Florence-2 calls cached goes back before the face
+                    # detector (onnxruntime, outside torch's cache) needs memory.
+                    torch.cuda.empty_cache()
 
                 if not batch_images:
                     # Whole batch was duplicates and/or already-indexed: nothing to encode,
@@ -1846,32 +1862,84 @@ def _cap_image_size(img: Image.Image) -> None:
 
 
 def extract_text(path: Path, image: Image.Image, audio_text: str, models: LoadedModels) -> str:
+    text = read_text(path, image, audio_text, models)
+    florence_text = florence_ocr(image, models) if text and models.florence_ocr else None
+    return join_text(text, audio_text, florence_text)
+
+
+def read_text(path: Path, image: Image.Image, audio_text: str, models: LoadedModels) -> str | None:
+    """EasyOCR's reading of the image, or None for a file whose text is its audio alone."""
     suffix = path.suffix.lower()
     if suffix in _AUDIO_ONLY_EXTS:
-        return audio_text.strip()
+        return None
     if suffix == ".ogg" and audio_text.startswith("[Audio"):
-        return audio_text.strip()
+        return None
     # Sempre usa o numpy array da imagem já carregada (RGB, frame único).
     # Isso evita que EasyOCR tente abrir SVG/GIF animado/imagens de 2 canais via PIL.
-    text = " ".join(models.reader.readtext(np.array(image), detail=0, paragraph=True)).strip()
-    if text and models.florence_ocr:
-        text = merge_ocr(text, florence_ocr(image, models))
+    return " ".join(models.reader.readtext(np.array(image), detail=0, paragraph=True)).strip()
+
+
+def join_text(text: str | None, audio_text: str, florence_text: str | None) -> str:
+    """The text of a file: EasyOCR's (plus Florence-2's, when it read too) and the audio's."""
+    if text is None:
+        return audio_text.strip()
+    if text and florence_text is not None:
+        text = merge_ocr(text, florence_text)
     return (text + audio_text).strip()
+
+
+def add_florence_texts(
+    items: list[dict[str, object]], models: LoadedModels, config: IndexerConfig
+) -> list[tuple[dict[str, object], Exception]]:
+    """Finish the text of a batch's items, Florence-2 reading and describing them together.
+
+    Each item holds its picture ("face_image"), EasyOCR's reading
+    ("read_text", see read_text) and the audio's ("audio_text"); this adds
+    what extract_text, ocr_for_search, describe_image and build_visual_profile
+    gave one file at a time: "ocr", "ocr_en", "visual", "tags",
+    "visual_profile". The items it could not finish come back with their error.
+    """
+    images = [item["face_image"] for item in items]
+    seen: _Seen = {}  # the tasks below are about the same images
+    with_text = [
+        i for i, item in enumerate(items) if item["read_text"] and models.florence_ocr
+    ]
+    florence_texts = dict(zip(
+        with_text, florence_ocr_images([images[i] for i in with_text], models, seen), strict=True
+    ))
+    described = describe_images(images, models, config, seen)
+    failed: list[tuple[dict[str, object], Exception]] = []
+    for i, item in enumerate(items):
+        try:
+            ocr = join_text(item["read_text"], str(item["audio_text"]), florence_texts.get(i))
+            ocr_en = ocr_for_search(ocr, config.model_name)
+            visual, tags = described[i]
+            item.update(
+                ocr=ocr, ocr_en=ocr_en, visual=visual, tags=tags,
+                visual_profile=build_visual_profile(
+                    image=images[i], ocr=ocr, ocr_en=ocr_en, visual=visual, tags=tags
+                ),
+            )
+        except Exception as exc:
+            failed.append((item, exc))
+    return failed
 
 
 def florence_ocr(image: Image.Image, models: LoadedModels) -> str:
     """Florence-2's reading of the text in an image, or "" if it fails."""
-    try:
-        inputs = models.florence_processor(text="<OCR>", images=image, return_tensors="pt").to(
-            models.florence_model.device, models.florence_model.dtype
-        )
-        ids = models.florence_model.generate(
-            input_ids=inputs["input_ids"], pixel_values=inputs["pixel_values"],
-            max_new_tokens=512, num_beams=3,
-        )
-        return models.florence_processor.batch_decode(ids, skip_special_tokens=True)[0].strip()
-    except Exception:
-        return ""
+    return florence_ocr_images([image], models)[0]
+
+
+def florence_ocr_images(
+    images: list[Image.Image], models: LoadedModels, seen: _Seen | None = None
+) -> list[str]:
+    """Florence-2's reading of the text in each image, or "" for one it fails on."""
+    seen = {} if seen is None else seen
+
+    def read(chunk: list[Image.Image]) -> list[str]:
+        return [text.strip() for text in _ask_florence(chunk, _OCR, models, seen, special=False)]
+
+    return _florence_in_batches(images, _OCR, models, read)
 
 
 def merge_ocr(easyocr_text: str, florence_text: str) -> str:
@@ -2018,15 +2086,24 @@ def infer_objects(content: str, tags: str, visual: str) -> str:
 def describe_image(
     image: Image.Image, models: LoadedModels, config: IndexerConfig
 ) -> tuple[str, str]:
-    if not models.florence_model or not models.florence_processor or not models.florence_captions:
-        return "N/A", "N/A"
+    return describe_images([image], models, config)[0]
 
-    visual = run_florence_task(
-        image,
-        "<MORE_DETAILED_CAPTION>",
-        models=models,
-        config=config,
-    )
+
+def describe_images(
+    images: list[Image.Image], models: LoadedModels, config: IndexerConfig,
+    seen: _Seen | None = None,
+) -> list[tuple[str, str]]:
+    """Caption and tags of each image, as many per call as the GPU holds."""
+    seen = {} if seen is None else seen
+    if not models.florence_model or not models.florence_processor or not models.florence_captions:
+        return [("N/A", "N/A")] * len(images)
+
+    def describe(task: str) -> list[str]:
+        return _florence_in_batches(
+            images, task, models, lambda chunk: _run_florence_task(chunk, task, models, seen)
+        )
+
+    visual = describe(_CAPTION)
     # <OD> devolve rótulos de objeto — que é o que uma tag deveria ser. O que
     # havia aqui era "<VQA>...", e <VQA> não existe nos pesos liberados do
     # Florence-2-large: o modelo ecoava o próprio prompt e o pós-processamento
@@ -2034,8 +2111,8 @@ def describe_image(
     # ("reaction, comic, photo, art") que aquele prompt tentava obter já é
     # resolvida pela taxonomia zero-shot em core/taxonomy.py, então pedi-la
     # aqui era, além de quebrado, redundante.
-    tags = run_florence_task(image, "<OD>", models=models, config=config)
-    return visual, tags
+    tags = describe(_OBJECTS)
+    return list(zip(visual, tags, strict=True))
 
 
 # CLIP accepts 77 text tokens, including its two marker tokens.
@@ -2118,38 +2195,95 @@ def _readable_florence_output(parsed: object) -> str:
     return ""
 
 
-def run_florence_task(
-    image: Image.Image,
-    prompt: str,
-    models: LoadedModels,
-    config: IndexerConfig,
-    task: str | None = None,
-) -> str:
-    task_name = task or prompt
-    try:
-        inputs = models.florence_processor(text=prompt, images=image, return_tensors="pt").to(
-            config.device, models.dtype
-        )
-        generated_ids = models.florence_model.generate(
-            **inputs,
-            max_new_tokens=512,
-            num_beams=3,
-            do_sample=False,
-        )
-        generated_text = models.florence_processor.batch_decode(
-            generated_ids, skip_special_tokens=False
-        )[0]
+_CAPTION, _OBJECTS, _OCR = "<MORE_DETAILED_CAPTION>", "<OD>", "<OCR>"
+
+# What Florence-2's vision tower made of each image, by id(image): every task on an image
+# starts from it. Lives no longer than the list of images it is about.
+_Seen = dict[int, torch.Tensor]
+
+
+def _florence_in_batches(
+    images: list[Image.Image], task: str, models: LoadedModels,
+    ask: Callable[[list[Image.Image]], list[str]],
+) -> list[str]:
+    """``ask`` about every image, several per call; "" for an image it fails on.
+
+    core/gpu_batch sizes the calls, each task measured on its own. Every task
+    gains from a batch while core/florence_decoder writes the text. With
+    transformers' generate only captions do: the other outputs are short or
+    very uneven, and it runs a batch until its longest one ends.
+    """
+    def call(chunk: list[Image.Image]) -> list[str]:
+        gains = task == _CAPTION or models.florence_generator.why_library is None
+        if len(chunk) > 1 and gains:
+            try:
+                return ask(chunk)
+            except Exception as exc:
+                if is_out_of_memory(exc):
+                    raise  # BatchSizer runs them again in halves
+                # One bad image must not cost the others their text.
+                print(
+                    f"  ! Florence falhou em {task} com {len(chunk)} imagens juntas, "
+                    f"uma a uma: {exc}"
+                )
+        results: list[str] = []
+        for image in chunk:
+            try:
+                results += ask([image])
+            except Exception as exc:
+                print(f"  ! Florence falhou em {task}: {exc}")
+                results.append("")
+        return results
+
+    return models.florence_batches.run(task, images, call)
+
+
+def _ask_florence(
+    images: list[Image.Image], task: str, models: LoadedModels, seen: _Seen, *, special: bool
+) -> list[str]:
+    """What Florence-2 writes about each image, in one call (errors are raised).
+
+    ``special`` keeps the special tokens the post-processing needs, except the
+    <pad> that fills a shorter output up to the longest: it knows <s> and
+    </s>, not <pad>, which would reach the text.
+    """
+    processor = models.florence_processor
+    inputs = processor(text=[task] * len(images), images=images, return_tensors="pt").to(
+        models.florence_model.device, models.florence_model.dtype
+    )
+    pixels = inputs["pixel_values"]
+    new = [i for i, image in enumerate(images) if id(image) not in seen]
+    if new:
+        looked = models.florence_generator.look(pixels[new])
+        if looked is not None:
+            seen.update((id(images[i]), one) for i, one in zip(new, looked, strict=True))
+    known = all(id(image) in seen for image in images)
+    ids = models.florence_generator.generate(
+        inputs["input_ids"], pixels, attention_mask=inputs.get("attention_mask"),
+        max_new_tokens=512, num_beams=3,
+        features=torch.stack([seen[id(image)] for image in images]) if known else None,
+    )
+    texts = processor.batch_decode(ids, skip_special_tokens=not special)
+    pad = getattr(getattr(processor, "tokenizer", None), "pad_token", None) or "<pad>"
+    return [text.replace(pad, "") for text in texts] if special else texts
+
+
+def _run_florence_task(
+    images: list[Image.Image], task: str, models: LoadedModels, seen: _Seen
+) -> list[str]:
+    """A describing task on several images in one call, post-processed (errors are raised)."""
+    results = []
+    texts = _ask_florence(images, task, models, seen, special=True)
+    for image, text in zip(images, texts, strict=True):
         parsed = models.florence_processor.post_process_generation(
-            generated_text, task=task_name, image_size=(image.width, image.height)
+            text, task=task, image_size=(image.width, image.height)
         )
-        # Nunca devolver generated_text: ele foi decodificado com
-        # skip_special_tokens=False, então o fallback gravava tokens especiais e
-        # o eco do prompt no banco como se fossem conteúdo. Um texto vazio é
-        # honesto; um texto sujo contamina busca e exibição em silêncio.
-        return _readable_florence_output(parsed.get(task_name))
-    except Exception as exc:
-        print(f"  ! Florence falhou em {task_name}: {exc}")
-        return ""
+        # Nunca devolver text: ele foi decodificado com os tokens especiais,
+        # então o fallback gravava esses tokens e o eco do prompt no banco como
+        # se fossem conteúdo. Um texto vazio é honesto; um texto sujo contamina
+        # busca e exibição em silêncio.
+        results.append(_readable_florence_output(parsed.get(task)))
+    return results
 
 
 def create_faiss_indices(db_path: Path, model_name: str | None = None) -> None:

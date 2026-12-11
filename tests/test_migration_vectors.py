@@ -86,7 +86,10 @@ def _media(folder: Path) -> list[Path]:
 
 
 def test_vectors_alone_equal_the_whole_pipeline(tmp_path, monkeypatch):
-    monkeypatch.setattr(indexer, "describe_image", lambda *_a: ("a green shape on a plain background", "shape, background"))
+    monkeypatch.setattr(
+        indexer, "describe_images",
+        lambda images, *_a: [("a green shape on a plain background", "shape, background")] * len(images),
+    )
     monkeypatch.setattr(indexer, "translate_text", lambda text: f"in english {text}")
     files = _media(tmp_path / "media")
     encoder = _Encoder()
