@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -155,6 +156,7 @@ def test_a_session_ended_on_the_server_stops_with_a_clear_message(server, deskto
     config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
     config.folders = [str(desktop)]
     config.refresh_token = "revoked"  # as after "Sair" in Sistema → Dispositivos
+    config.save()
 
     with pytest.raises(iris_sync.SyncError, match="iris-sync login"):
         iris_sync.sync_once(iris_sync.Client(config), config, iris_sync.State(), log=lambda _m: None)
@@ -591,3 +593,58 @@ def test_control_check_in_preserves_refresh_token_rotated_mid_request(desktop, m
     assert saved.folders == [str(desktop)]
     assert saved.refresh_token == "token-v2"
     assert client.config.folders == [str(desktop)]
+
+
+def test_a_command_run_beside_the_service_does_not_sign_the_computer_out(server, desktop, monkeypatch):
+    """`status` and `once` trade the same rotating token: the service must go on with the
+    new one, since the server signs out a device that presents a replaced one later."""
+    base, _data = server
+    service = iris_sync.Client(iris_sync.login(base, "ana", PASSWORD, "Computador de teste"))
+    service.refresh()
+    iris_sync.Client(iris_sync.Config.load()).refresh()  # another process, meanwhile
+    traded = iris_sync.Config.load().refresh_token
+    presented: list[bytes] = []
+    send = service._open
+    monkeypatch.setattr(service, "_open", lambda *args, **kw: presented.append(args[2]) or send(*args, **kw))
+
+    service.refresh()
+
+    assert traded.encode() in presented[0]
+
+
+def test_a_service_that_started_offline_uses_the_token_another_command_traded(server, desktop):
+    base, _data = server
+    iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    service = iris_sync.Client(iris_sync.Config.load())  # no request got through yet
+    iris_sync.Client(iris_sync.Config.load()).refresh()
+    traded = iris_sync.Config.load().refresh_token
+    presented: list[bytes] = []
+    send = service._open
+    service._open = lambda *args, **kw: presented.append(args[2]) or send(*args, **kw)
+
+    service.refresh()
+
+    assert traded.encode() in presented[0]
+
+
+def test_two_processes_refreshing_at_once_leave_a_token_the_server_accepts(server, desktop):
+    """The one that answers last must not save its token over a newer one."""
+    base, _data = server
+    iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    slow, quick = (iris_sync.Client(iris_sync.Config.load()) for _ in range(2))
+    other = threading.Thread(target=quick.refresh)
+    send = slow._open
+
+    def answered_late(*args, **kw):
+        response = send(*args, **kw)  # traded on the server, not saved here yet
+        other.start()
+        other.join(timeout=2)  # time enough to trade and save, were it not made to wait
+        return response
+
+    slow._open = answered_late
+    slow.refresh()
+    other.join(timeout=20)
+
+    assert not other.is_alive()
+    iris_sync.Client(iris_sync.Config.load()).refresh()
+    quick.refresh()

@@ -26,6 +26,7 @@ Computadores): it checks in with the server every few seconds. Commands:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import getpass
 import hashlib
@@ -145,6 +146,42 @@ def state_dir() -> Path:
     return Path(base) / "iris-sync"
 
 
+@contextlib.contextmanager
+def _one_process(path: Path, timeout: float = 130.0):
+    """Hold ``path`` so that only one process at a time runs the block.
+
+    The system lets it go if the process dies. Past ``timeout`` (longer than a
+    request to the server may take), or where files cannot be locked, the block
+    runs anyway.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        yield
+        return
+    try:
+        deadline = time.monotonic() + timeout
+        while not _try_lock(fd) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)  # also unlocks it
+
+
+def _try_lock(fd: int) -> bool:
+    try:
+        if WINDOWS:
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 # ── Configuration (server, device session, folders) ─────────────────────────
 
 
@@ -257,6 +294,8 @@ class Client:
         # The AI worker talks to the server from several threads; the refresh
         # token rotates, so only one of them may trade it at a time.
         self._refresh_lock = threading.Lock()
+        # What the config file held when this client last read or wrote it.
+        self._saved_token = config.refresh_token
         # One kept-alive connection per thread. A new connection for every
         # request meant a DNS lookup (A and AAAA) and a TLS handshake each time:
         # the AI worker's thousands an hour made the network's resolver rate-limit
@@ -379,7 +418,19 @@ class Client:
             self.refresh()
 
     def refresh(self) -> None:
-        """Trade the refresh token for a new access token; it rotates, so save it."""
+        """Trade the refresh token for a new access token; it rotates, so save it.
+
+        `status` or `once` may run beside the service with the same session. The
+        token is read, traded and saved by one process at a time: presenting one
+        that another process already traded would sign this computer out.
+        """
+        with _one_process(config_dir(self.config.APP) / "refresh.lock"):
+            saved = type(self.config).load()
+            if saved.device_id == self.config.device_id and saved.refresh_token not in ("", self._saved_token):
+                self.config.refresh_token = saved.refresh_token
+            self._trade_refresh_token()
+
+    def _trade_refresh_token(self) -> None:
         # A rotating refresh token must not be re-sent silently if a server drops
         # a connection mid-flight: drop any idle socket before sending and disable
         # automatic stale-socket retries for this call.
@@ -407,6 +458,7 @@ class Client:
         with _CONFIG_LOCK:
             self.config.refresh_token = tokens["refresh_token"]
             self.config.save()
+            self._saved_token = self.config.refresh_token
         self.access_token = tokens["access_token"]
 
     def request(self, method: str, path: str, *, json_body=None, data: bytes | None = None,
