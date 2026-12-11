@@ -515,6 +515,31 @@ def test_a_batch_of_vectors_only_frees_the_other_models():
     assert seen == [True]
 
 
+def test_signing_in_says_what_the_computer_will_receive_before_asking_the_password(monkeypatch, capsys):
+    said_before = []
+
+    def password(_prompt):
+        said_before.append(capsys.readouterr().out)
+        return "synthetic password 1"
+
+    monkeypatch.setattr(iris_ai_worker.getpass, "getpass", password)
+    monkeypatch.setattr(
+        iris_ai_worker.iris_sync, "login",
+        lambda server, *_a, **_k: iris_ai_worker.WorkerConfig(server=server),
+    )
+    assert iris_ai_worker.main(["login", "https://iris.example", "--username", "alice"]) == 0
+
+    assert iris_ai_worker.TRUST_NOTICE in said_before[0]
+    assert "todas as contas" in said_before[0] and "confia" in said_before[0]
+
+
+def test_the_page_warns_before_the_steps_that_add_a_computer():
+    page = (Path(__file__).resolve().parents[1] / "templates" / "index.html").read_text(encoding="utf-8")
+    adding = page.index('data-i18n="page.add_a_processing_computer"')
+    steps = page.index('id="ai-worker-login"')
+    assert adding < page.index('data-i18n="page.worker_trust_warning"') < steps
+
+
 # -- paused on this computer (iris_sync.LocalControl) -------------------------------------
 
 

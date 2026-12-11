@@ -1219,6 +1219,7 @@
   "page.off_processor_only": "Off — processor only",
   "page.processing_computers": "Processing computers",
   "page.add_a_processing_computer": "Add a processing computer",
+  "page.worker_trust_warning": "Add only computers you trust. To analyse them, they receive the original photos, videos and audio of every account that allows AI. Whoever controls the computer can copy, keep and expose those files, and disconnecting it later does not erase what was already copied.",
   "page.on_the_computer_with_a_2": "On the computer with a GPU, have a copy of this project and a Python environment with PyTorch.",
   "page.sign_in_with_an_administrator": "Sign in with an administrator account and check the identity code",
   "page.leave_it_running_as_a": "Leave it running as a service:",

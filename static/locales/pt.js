@@ -1219,6 +1219,7 @@
   "page.off_processor_only": "Desligada — só o processador",
   "page.processing_computers": "Computadores de processamento",
   "page.add_a_processing_computer": "Adicionar um computador de processamento",
+  "page.worker_trust_warning": "Adicione só computadores em que você confia. Para analisar, eles recebem as fotos, os vídeos e os áudios originais de todas as contas que permitem a IA. Quem controla o computador pode copiar, guardar e expor esses arquivos, e desconectá-lo depois não apaga o que já foi copiado.",
   "page.on_the_computer_with_a_2": "No computador com GPU, tenha uma cópia deste projeto e o ambiente Python com PyTorch.",
   "page.sign_in_with_an_administrator": "Entre com uma conta de administrador e confira o código de identidade",
   "page.leave_it_running_as_a": "Deixe rodando como serviço:",
