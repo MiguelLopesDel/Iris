@@ -376,7 +376,11 @@ def test_whole_library_reads_use_the_small_indexes(library):
         (smart_albums.IMPORTED_PATHS_SQL, "idx_memes_source_path"),
     ):
         plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
-        assert f"USING COVERING INDEX {index}" in plan
+        if index == "idx_memes_loaded" and sqlite3.sqlite_version_info < (3, 47, 0):
+            # No expression from an index without the table: scan the table alone.
+            assert plan == "SCAN memes", plan
+        else:
+            assert f"USING COVERING INDEX {index}" in plan
 
 
 def test_the_sidebar_does_not_read_a_column_of_every_item(library, monkeypatch):

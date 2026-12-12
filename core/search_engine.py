@@ -88,6 +88,11 @@ _FIRST_STAGE_POOL = 600
 # 0.26 and fell out of the results. A description counts when it has a real
 # caption after "Visual:" or the item has extracted text.
 _INFORMATIVE_DESCRIPTION = vector_sidecar.INFORMATIVE_DESCRIPTION
+# idx_memes_loaded holds the informative flag as an expression. SQLite reads an
+# expression from an index without the table only since 3.47; before that,
+# using the index means reading the index and every row, so the whole-library
+# read scans the table, as it did before the index existed.
+_LOADED_FROM = "memes" if sqlite3.sqlite_version_info >= (3, 47, 0) else "memes NOT INDEXED"
 
 # A smaller checkpoint for machines with few CPU cores and shared video memory.
 # The index and query encoder must always use the same checkpoint.
@@ -867,7 +872,7 @@ class IrisEngine:
         mtime = "file_mtime" if "file_mtime" in columns else "NULL"
         return (
             f"SELECT id, {column('arquivo', "''")}, {column('file_size', '-1')}, {mtime},"
-            f" {column('library_id', '-1')}, {informative}, changed_seq FROM memes"
+            f" {column('library_id', '-1')}, {informative}, changed_seq FROM {_LOADED_FROM}"
         )
 
     def _load_followed(self, conn, columns: set[str]) -> RecordCatalog | list[IndexRecord]:
