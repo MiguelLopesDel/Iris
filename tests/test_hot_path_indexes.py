@@ -413,7 +413,7 @@ def test_a_page_looks_for_audio_fingerprints_in_their_index_not_in_every_row(lib
     conn = fresh.engine.db.get_connection()
     queries: list[str] = []
     conn.set_trace_callback(queries.append)
-    fresh.prefetch_records(range(10))
+    fresh.prefetch_records(range(10), text=False)
     conn.set_trace_callback(None)
 
     prints = [q for q in queries if "audio_fingerprint" in q and "FROM media" in q]

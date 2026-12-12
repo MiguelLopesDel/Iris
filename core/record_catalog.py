@@ -794,12 +794,17 @@ class RecordCatalog(Sequence[IndexRecord]):
         for index in range(len(self)):
             yield self.record_at(index)
 
-    def prefetch_rows(self, positions: Sequence[int]) -> None:
-        """Read the rows of these items together (paths, hashes and text)."""
+    def prefetch_rows(self, positions: Sequence[int], *, text: bool = True) -> None:
+        """Read the rows of these items together (paths, hashes and, unless ``text`` is False, text).
+
+        The short columns come from a small index; the text lives in the table's
+        rows, scattered over the file for items that are not neighbours by id.
+        A response that does not show the text (a grid) leaves it unread.
+        """
         store = getattr(self, "cold_store", None)
         if store is not None:
             store.prefetch(positions)
-        if self._text_store is not None:
+        if text and self._text_store is not None:
             self._text_store.prefetch_page(int(self.columns.db_id[p]) for p in positions)
 
     def record_at(self, index: int) -> IndexRecord:
@@ -936,19 +941,20 @@ _FILE_LOOKUPS = ThreadPoolExecutor(8, thread_name_prefix="iris-page-files")
 _PAGE_LIMIT = 2000
 
 
-def prefetch_page(records: Sequence[IndexRecord], positions: Iterable[int]) -> None:
+def prefetch_page(records: Sequence[IndexRecord], positions: Iterable[int], *, text: bool = True) -> None:
     """Read from disk, together, what showing these items will ask for one by one.
 
     Their rows come in one query and their files are looked for in parallel:
     the path, and the date and size the thumbnail's address is made of. It only
     warms what is read again right after, so anything else is left to the caller.
+    ``text=False`` is for a page that shows no text: its text is not read.
     """
     if not isinstance(records, RecordCatalog):
         return
     wanted = [int(p) for p in positions if p is not None and 0 <= int(p) < len(records)][:_PAGE_LIMIT]
     if len(wanted) < 2:
         return
-    records.prefetch_rows(wanted)
+    records.prefetch_rows(wanted, text=text)
     paths = records.columns.resolved_path
 
     def look(part: list[int]) -> None:

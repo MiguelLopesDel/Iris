@@ -31,8 +31,11 @@ class SearchBackend(ABC):
     @abstractmethod
     def get_record(self, idx: int) -> IndexRecord | None: pass
 
-    def prefetch_records(self, indices: Sequence[int]) -> None:  # noqa: B027 - optional
-        """These records are about to be asked for: read what they need from disk together."""
+    def prefetch_records(self, indices: Sequence[int], *, text: bool = True) -> None:  # noqa: B027 - optional
+        """These records are about to be asked for: read what they need from disk together.
+
+        ``text=False``: they are shown without their text (a grid), so it need not be read.
+        """
 
     @abstractmethod
     def get_all_records(self) -> Sequence[IndexRecord]: pass

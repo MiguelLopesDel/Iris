@@ -51,6 +51,15 @@ class CollectionRefOut(_Out):
     name: str | None = None
 
 
+# The ``light`` opt-in of the list endpoints (records, album members, searches,
+# a person's media): only what a grid shows. Off by default, so clients that read
+# the text from a list (installed apps) keep getting it.
+LIGHT_HELP = (
+    "Only what a grid shows: the text fields come back null and persons empty, and"
+    " the items' rows are not read. The text comes with GET /api/records/{index}."
+)
+
+
 class RecordOut(_Out):
     index: int
     db_id: int | None = None

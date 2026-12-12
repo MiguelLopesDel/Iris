@@ -54,8 +54,8 @@ class LocalBackend(SearchBackend):
             return self.engine.records[idx]
         return None
 
-    def prefetch_records(self, indices: Sequence[int]) -> None:
-        self.engine.prefetch_records(indices)
+    def prefetch_records(self, indices: Sequence[int], *, text: bool = True) -> None:
+        self.engine.prefetch_records(indices, text=text)
 
     def get_all_records(self) -> Sequence[IndexRecord]:
         return self.engine.records
