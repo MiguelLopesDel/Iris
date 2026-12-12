@@ -19,6 +19,7 @@ from core.media_vectors import copy_out_of_media, pending_split
 from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
 from core.search_types import (
+    AUDIO_FINGERPRINT_INDEX,
     COLD_INDEX,
     COLD_INDEX_COLUMNS,
     INFORMATIVE_DESCRIPTION,
@@ -392,7 +393,7 @@ def ensure_media_indexes(conn: sqlite3.Connection) -> None:
         )
     if "audio_fingerprint" in present:
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_media_audio_fingerprint ON media(id)"
+            f"CREATE INDEX IF NOT EXISTS {AUDIO_FINGERPRINT_INDEX} ON media(id)"
             " WHERE COALESCE(audio_fingerprint, '') != ''"
         )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_model_name ON media(model_name)")

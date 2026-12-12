@@ -28,7 +28,7 @@ from typing import Any, overload
 import numpy as np
 
 from core.record_text import TEXT_COLUMNS, TextStore
-from core.search_types import COLD_INDEX, COLD_INDEX_COLUMNS, IndexRecord
+from core.search_types import AUDIO_FINGERPRINT_INDEX, COLD_INDEX, COLD_INDEX_COLUMNS, IndexRecord
 
 _UNRESOLVED = object()
 # What LazyPaths holds for a path not looked for yet.
@@ -598,10 +598,15 @@ class ColdStore:
                 rows = conn.execute(f"{select} {where}", db_ids).fetchall()
             found = {int(row[0]): dict(zip(short, row[1:], strict=True)) for row in rows}
         for name in rest:  # only audio_fingerprint: rare, and found by a partial index
-            for db_id, value in conn.execute(
-                f"SELECT id, {name} FROM media WHERE id IN ({marks}) AND COALESCE({name}, '') != ''",  # noqa: S608
-                db_ids,
-            ):
+            # Named: without it SQLite looks each id up in the table, which reads
+            # every item's row (its text included) to find the few that have one.
+            select = f"SELECT id, {name} FROM media"
+            where = f"WHERE id IN ({marks}) AND COALESCE({name}, '') != ''"
+            try:
+                rows = conn.execute(f"{select} INDEXED BY {AUDIO_FINGERPRINT_INDEX} {where}", db_ids).fetchall()
+            except sqlite3.OperationalError:
+                rows = conn.execute(f"{select} {where}", db_ids).fetchall()
+            for db_id, value in rows:
                 found.setdefault(int(db_id), {})[name] = value
         return found
 
