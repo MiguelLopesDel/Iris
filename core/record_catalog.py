@@ -417,7 +417,15 @@ class AlignedVectors:
         order = np.argsort(rows, kind="stable")
         scores = np.empty(len(rows), dtype=np.float32)
         sorted_rows = rows[order]
-        scores[order] = (self._take(sorted_rows) @ query) / self.base_norms[sorted_rows]
+        first, last = int(sorted_rows[0]), int(sorted_rows[-1])
+        if 2 * len(sorted_rows) >= last - first + 1:
+            # Most of a run of the file (a direct scan): scored where the rows
+            # are mapped, and the ones asked for picked out. Gathered, they were
+            # a private copy as large as the vectors scored, held for each search.
+            span = (self.base[first : last + 1] @ query) / self.base_norms[first : last + 1]
+            scores[order] = span[sorted_rows - first]
+        else:
+            scores[order] = (self._take(sorted_rows) @ query) / self.base_norms[sorted_rows]
         return scores
 
     def _extra_scores(self, positions: np.ndarray, query: np.ndarray) -> np.ndarray:

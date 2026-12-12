@@ -288,3 +288,32 @@ def test_a_start_with_current_sidecars_reads_no_vector_from_sqlite(tmp_path, mon
     reads = [sql for sql in seen if "media_vectors" in sql and sql.lstrip().upper().startswith("SELECT")]
     assert reads and all("audio_embedding IS NOT NULL" in sql for sql in reads)
     assert list(engine._image_present()) == [True] * 6
+
+
+def test_reopening_reads_no_vector_to_learn_a_width_the_files_hold(tmp_path, monkeypatch):
+    """A column with no vector at all is written that way in its sidecar: reopening must trust it.
+
+    Asking the whole column for its width is a scan of every vector (a few KB
+    each, stored in the table's own pages): on a cold hard disk it was most of
+    the time an open took.
+    """
+    from core import vector_sidecar
+
+    db = _catalogue(tmp_path)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE media_vectors SET desc_embedding = NULL")
+    first = _engine(tmp_path, db)
+    assert first.desc_matrix is None or not first._desc_present.any()
+
+    asked: list[object] = []
+    original = vector_sidecar.dominant_width
+
+    def counting(conn, column, ids=None):
+        asked.append(None if ids is None else len(ids))
+        return original(conn, column) if ids is None else original(conn, column, ids)
+
+    monkeypatch.setattr(vector_sidecar, "dominant_width", counting)
+    again = _engine(tmp_path, db)
+    assert None not in asked, asked
+    np.testing.assert_array_equal(np.asarray(again.image_matrix), np.asarray(first.image_matrix))
+    assert again.desc_matrix is None or not again._desc_present.any()

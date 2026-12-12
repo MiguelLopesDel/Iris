@@ -1028,7 +1028,15 @@ class IrisEngine:
             if width <= 1 and prior is not None:
                 width = prior.width
             if width <= 1:
-                width = vector_sidecar.dominant_width(conn, column)
+                # The files hold every trusted row, and a file written when its
+                # column had no vector says that none of those rows has one: only
+                # the rows read below can bring a width, so only they are looked
+                # at. Taken from the whole column, it read every vector at each open.
+                width = (
+                    vector_sidecar.dominant_width(conn, column, ids[to_read])
+                    if mapped is not None
+                    else vector_sidecar.dominant_width(conn, column)
+                )
             widths[column] = width
         read = self._read_vectors(conn, ids[to_read], widths)
         for column in vector_sidecar.COLUMNS:
