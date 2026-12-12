@@ -42,7 +42,7 @@ import mmap
 import os
 import sqlite3
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -199,13 +199,31 @@ def _headers(db_path: Path) -> dict[str, np.void] | None:
     return headers  # type: ignore[return-value]
 
 
-def dominant_width(conn: sqlite3.Connection, column: str) -> int:
+def dominant_width(conn: sqlite3.Connection, column: str, ids: Sequence[int] | None = None) -> int:
     """The vector width most rows of a column have, or 0 when none has one.
 
     One malformed or foreign row (a different model, a truncated write) must
     not decide the width: taken from the first row, it made every other
     vector "the wrong size" and switched off search for the whole library.
+
+    With ``ids``, only those rows count. The whole column is a scan of every
+    vector: a vector of a few KB is stored in the table's own pages, so
+    ``LENGTH`` alone reads them all.
     """
+    if ids is not None:
+        itemsize = np.dtype(np.float32).itemsize
+        sizes: dict[int, int] = {}
+        wanted = [int(i) for i in ids]
+        for start in range(0, len(wanted), 500):
+            chunk = wanted[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            for size, count in conn.execute(
+                f"SELECT LENGTH({column}), COUNT(*) FROM media_vectors "  # noqa: S608
+                f"WHERE media_id IN ({marks}) AND {column} IS NOT NULL GROUP BY 1",
+                chunk,
+            ):
+                sizes[int(size)] = sizes.get(int(size), 0) + int(count)
+        return _dominant(sizes, itemsize)
     row = conn.execute(
         f"SELECT LENGTH({column}) AS size FROM media_vectors "  # noqa: S608
         f"WHERE {column} IS NOT NULL AND LENGTH({column}) > 0 "
