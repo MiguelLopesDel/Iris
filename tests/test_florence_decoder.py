@@ -102,6 +102,24 @@ def test_full_precision_writes_the_same_tokens(dtype, beams, seed):
     assert alone == expected
 
 
+@pytest.mark.parametrize(("seed", "images"), [
+    pytest.param(seed, images, marks=pytest.mark.xfail(
+        strict=True,
+        reason="the loop ends one image on another finished beam than generate (#291)",
+    )) if (seed, images) == (5, 8) else (seed, images)
+    for seed in range(4, 12) for images in (2, 8)
+])
+def test_full_precision_writes_the_same_tokens_whichever_images_end_first(seed, images):
+    """Beams that swap rows, and images that end first, in the middle or last of a batch.
+
+    In double precision, so rounding is not what could tell the two apart.
+    """
+    model = tiny_model(seed, torch.float64)
+    ids, pixels = tiny_inputs(model, images=images, seed=seed)
+    expected = texts(library(model, ids, pixels, 3, 150))
+    assert texts(FlorenceDecoder(model).generate(ids, pixels, 150, 3)) == expected
+
+
 @pytest.mark.parametrize("dtype", FULL, ids=str)
 def test_what_the_vision_tower_saw_serves_every_task(dtype, monkeypatch):
     model = tiny_model(2, dtype)

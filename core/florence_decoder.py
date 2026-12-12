@@ -10,6 +10,9 @@ longest. In full precision it writes the tokens ``generate`` writes.
 What is left of a step is mostly reading memory, so nothing is read twice: the beams of an
 image share one copy of what the encoder made of it (``generate`` keeps one per beam), and
 several tasks on the same image can share what the vision tower made of it (``look``).
+Nothing is copied that did not change either: when beams swap, only the rows that now
+continue another beam have their cache copied, and what the next step needs goes to the GPU
+in one transfer that does not wait for it.
 
 It reads the insides of transformers' Florence-2 and BART classes, which an update of the
 library may change. :class:`FlorenceGenerator` is the way to use it: the first text of some
@@ -158,8 +161,10 @@ class FlorenceDecoder:
         Every image of ``encoder`` has the same number of rows, its beams, one after another.
         """
         rows, images = tokens.shape[0], encoder.shape[1]
-        place = torch.tensor([position + self.positions.offset], device=tokens.device)
-        x = self.norm(self.embed(tokens) + F.embedding(place, self.positions.weight))
+        # The position's row of the table, read in place: the same values as looking it up,
+        # without sending the position to the GPU and waiting for it at every token.
+        place = position + self.positions.offset
+        x = self.norm(self.embed(tokens) + self.positions.weight[place : place + 1])
         for i, layer in enumerate(self.layers):
             joined = F.linear(x, *self._joined[i]).view(rows, 1, 3, self.heads, self.head_size)
             q, k, v = joined.permute(2, 0, 3, 1, 4).unbind(0)
@@ -219,6 +224,9 @@ class FlorenceDecoder:
         rules, beams, images = self.rules, num_beams, len(pixel_values)
         encoder = self._encoder_keys(self._encode(input_ids, pixel_values, features))
         device = encoder.device
+        # Page-locked host memory is a CUDA feature: only there are the per-step copies pinned
+        # and non-blocking; on the CPU they are plain tensors and plain copies.
+        pinned = device.type == "cuda"
         room = _FIRST_CACHE
         cache = self._new_cache(images * beams, encoder, room)
         written = torch.full((images * beams, max_new_tokens + 1), rules.start, device=device)
@@ -247,8 +255,14 @@ class FlorenceDecoder:
                     row = first * beams + beam
                     if token == rules.eos:
                         if rank < beams:
-                            text = torch.cat([written[row, :length], tokens.new_tensor([token])])
-                            finished[image].append((total / length**rules.length_penalty, text))
+                            # A view of ``written``, not a copy: it is right only because the
+                            # columns it covers are never written again (each step writes the
+                            # next column, and a reorder makes a new tensor). A change that
+                            # writes those columns in place again must copy here instead, or
+                            # finished texts change silently. The end token is added at the end.
+                            finished[image].append(
+                                (total / length**rules.length_penalty, written[row, :length])
+                            )
                     elif len(kept) < beams:
                         kept.append((row, token, total))
                 if len(finished[image]) < beams:
@@ -258,20 +272,40 @@ class FlorenceDecoder:
                     sums += [k[2] for k in kept]
             if not still:
                 break
-            if rows != list(range(len(written))):
-                order = torch.tensor(rows, device=device)
+            # Everything the GPU needs for the next step goes in one copy that does not wait:
+            # rows, the tokens chosen, the rows to move, the images kept; and the sums.
+            moved = [i for i, row in enumerate(rows) if row != i]
+            places = [live.index(image) for image in still] if len(still) < len(live) else []
+            sent = torch.tensor(rows + chosen + moved + places, pin_memory=pinned).to(
+                device, non_blocking=pinned
+            )
+            totals = torch.tensor(sums, dtype=torch.float64, pin_memory=pinned).to(
+                device, non_blocking=pinned
+            ).float()
+            count = len(rows)
+            order, tokens = sent[:count], sent[count : 2 * count, None]
+            target = sent[2 * count : 2 * count + len(moved)]
+            if moved:
                 written = written[order]
-                if len(still) < len(live):
-                    places = torch.tensor([live.index(image) for image in still], device=device)
-                    encoder = encoder.index_select(1, places)
-                    cache = cache.index_select(1, order)
+                if places:
+                    encoder = encoder.index_select(1, sent[2 * count + len(moved) :])
+                    kept = torch.empty(
+                        (cache.shape[0], len(rows), *cache.shape[2:]),
+                        dtype=cache.dtype, device=device,
+                    )
+                    kept[:, :, :, :length] = cache[:, order, :, :length]
+                    cache = kept
                 else:
-                    cache[:, :, :, :length] = cache[:, :, :, :length].index_select(1, order)
+                    # Only the rows that now continue another beam are copied; a beam that
+                    # kept its row keeps its cache where it is.
+                    cache[:, target, :, :length] = cache[:, order[target], :, :length]
+            elif places:  # the images that left were the last ones
+                encoder = encoder.index_select(1, sent[2 * count :])
+                written, cache = written[:count], cache[:, :count]
             live = still
-            tokens = torch.tensor(chosen, device=device)[:, None]
             written[:, length : length + 1] = tokens
-            totals = torch.tensor(sums, device=device)
-        texts = [max(found, key=lambda one: one[0])[1] for found in finished]
+        end = written.new_tensor([rules.eos])
+        texts = [torch.cat([max(found, key=lambda one: one[0])[1], end]) for found in finished]
         return torch.nn.utils.rnn.pad_sequence(texts, batch_first=True, padding_value=rules.pad)
 
     @torch.inference_mode()
