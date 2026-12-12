@@ -286,11 +286,16 @@ export async function fetchOnThisDay(date, perYear = 12) {
   return apiGet('/api/records/on-this-day', { date, per_year: perYear });
 }
 
+// Lists and searches ask for what a grid shows only (``light``): the items'
+// text is not read for them, and the viewer asks for it item by item
+// (/api/records/{index}).
+const GRID = { light: 1 };
+
 /** A page of the library; ``filters`` takes the endpoint's own parameters
  * (media_type, album, date_from, date_to, location, source, person_id,
  * collection_ids, concept_ids). */
 export async function fetchRecords(page = 1, perPage = 24, sortBy = 'importacao', sortAsc = 0, filters = {}) {
-  return apiGet('/api/records', { page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc, ...filters });
+  return apiGet('/api/records', { page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc, ...filters, ...GRID });
 }
 
 /** What the filter panel offers: the library's years, places and sources. */
@@ -311,55 +316,55 @@ export async function fetchLibraryVersion() {
 // ── Search ────────────────────────────────────────────────────────────────
 
 export async function searchText(q, options = {}, requestOptions = {}) {
-  return apiGet('/api/search', { q, ...options }, requestOptions);
+  return apiGet('/api/search', { q, ...options, ...GRID }, requestOptions);
 }
 
 // Words in the items' text (fields: all, or written = OCR and file name); no model.
 export async function searchWords(q, fields = 'all', options = {}, requestOptions = {}) {
-  return apiGet('/api/search/words', { q, fields, ...options }, requestOptions);
+  return apiGet('/api/search/words', { q, fields, ...options, ...GRID }, requestOptions);
 }
 
 // Iris's annotations by what they mean; strict keeps only the clearly related ones.
 export async function searchMeaning(q, strict = true, options = {}, requestOptions = {}) {
-  return apiGet('/api/search/meaning', { q, strict, ...options }, requestOptions);
+  return apiGet('/api/search/meaning', { q, strict, ...options, ...GRID }, requestOptions);
 }
 
 export async function searchFilename(q, options = {}, requestOptions = {}) {
-  return apiGet('/api/search/filename', { q, ...options }, requestOptions);
+  return apiGet('/api/search/filename', { q, ...options, ...GRID }, requestOptions);
 }
 
 export async function searchImage(file, options = {}, requestOptions = {}) {
   const fd = new FormData();
   fd.append('file', file);
-  for (const [k, v] of Object.entries(options)) {
+  for (const [k, v] of Object.entries({ ...options, ...GRID })) {
     if (v !== '' && v !== undefined && v !== null) fd.append(k, v);
   }
   return apiFilePost('/api/search/image', fd, requestOptions);
 }
 
 export async function searchSimilar(idx, options = {}, requestOptions = {}) {
-  return apiGet(`/api/search/similar/${idx}`, options, requestOptions);
+  return apiGet(`/api/search/similar/${idx}`, { ...options, ...GRID }, requestOptions);
 }
 
 export async function searchFace(file, options = {}, requestOptions = {}) {
   const fd = new FormData();
   fd.append('file', file);
-  for (const [k, v] of Object.entries(options)) {
+  for (const [k, v] of Object.entries({ ...options, ...GRID })) {
     if (v !== '' && v !== undefined && v !== null) fd.append(k, v);
   }
   return apiFilePost('/api/search/face', fd, requestOptions);
 }
 
 export async function searchFaceByRecord(idx, options = {}, requestOptions = {}) {
-  return apiGet(`/api/search/face/by-record/${idx}`, options, requestOptions);
+  return apiGet(`/api/search/face/by-record/${idx}`, { ...options, ...GRID }, requestOptions);
 }
 
 export async function searchFaceByFace(faceId, options = {}, requestOptions = {}) {
-  return apiGet(`/api/search/face/by-face/${faceId}`, options, requestOptions);
+  return apiGet(`/api/search/face/by-face/${faceId}`, { ...options, ...GRID }, requestOptions);
 }
 
 export async function searchRandom(n = 20, requestOptions = {}) {
-  return apiGet('/api/search/random', { n }, requestOptions);
+  return apiGet('/api/search/random', { n, ...GRID }, requestOptions);
 }
 
 // ── Collections ───────────────────────────────────────────────────────────
@@ -381,7 +386,7 @@ export async function deleteCollection(id) {
 }
 
 export async function getCollectionMembers(id) {
-  return apiGet(`/api/collections/${id}/members`);
+  return apiGet(`/api/collections/${id}/members`, GRID);
 }
 
 export async function addCollectionMembers(id, dbIds) {
@@ -454,7 +459,7 @@ export async function listPersons(includeSingle = false) {
 }
 
 export async function getPersonMedia(id, requestOptions = {}) {
-  return apiGet(`/api/persons/${id}/media`, {}, requestOptions);
+  return apiGet(`/api/persons/${id}/media`, GRID, requestOptions);
 }
 
 export async function renamePerson(id, name) {
