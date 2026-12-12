@@ -4,7 +4,7 @@ The web-enrichment AI used to return full-sentence "names" (e.g. "Personificaç�
 da bandeira... (São Paulo Countryhumans)") and junk tags (Florence-2 artifacts
 like ``VQA>...<loc_0>``), which got stored verbatim as concepts/tags. This script
 shortens concept names to a canonical form (merging duplicates) and strips junk
-tags from memes.
+tags from media.
 
 Dry-run by default; pass --apply to write.
 
@@ -66,9 +66,9 @@ def apply_concepts(conn: sqlite3.Connection, renames: list[tuple], merges: list[
 
 
 def plan_tags(conn: sqlite3.Connection) -> list[tuple]:
-    """Plan tag cleanup. Returns [(meme_id, old, new)] for memes whose tags change."""
+    """Plan tag cleanup. Returns [(meme_id, old, new)] for media whose tags change."""
     changes: list[tuple] = []
-    for mid, tags in conn.execute("SELECT id, tags FROM memes WHERE tags != ''"):
+    for mid, tags in conn.execute("SELECT id, tags FROM media WHERE tags != ''"):
         new = clean_tag_string(tags or "", max_tags=40)
         if new != (tags or "").strip():
             changes.append((mid, tags or "", new))
@@ -77,7 +77,7 @@ def plan_tags(conn: sqlite3.Connection) -> list[tuple]:
 
 def apply_tags(conn: sqlite3.Connection, changes: list[tuple]) -> None:
     for mid, _old, new in changes:
-        conn.execute("UPDATE memes SET tags = ? WHERE id = ?", (new, mid))
+        conn.execute("UPDATE media SET tags = ? WHERE id = ?", (new, mid))
 
 
 def _preview(title: str, rows: list[tuple], fmt, limit: int = 25) -> None:

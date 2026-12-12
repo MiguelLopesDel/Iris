@@ -183,12 +183,12 @@ def _context(connection, rows):
     from core.indexer import _build_dedup_context
 
     connection.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT,"
         " perceptual_hash TEXT)"
     )
     vectors_table(connection)
     insert_media_many(connection,
-        "INSERT INTO memes (id, content_hash, perceptual_hash, embedding)"
+        "INSERT INTO media (id, content_hash, perceptual_hash, embedding)"
         " VALUES (?, ?, ?, NULL)",
         rows,
     )
@@ -264,13 +264,13 @@ def test_the_clip_gate_does_not_hold_three_copies_while_it_builds(conn):
         rows.append((item_id, f"h{item_id}", None, vector.tobytes()))
 
     conn.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT,"
         " perceptual_hash TEXT)"
     )
     vectors_table(conn)
     insert_media_many(
         conn,
-        "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
+        "INSERT INTO media (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
         rows,
     )
     conn.commit()
@@ -287,13 +287,13 @@ def test_an_embedding_of_another_width_is_skipped_rather_than_crashing(conn):
     import core.indexer as indexer
 
     conn.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT,"
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT,"
         " perceptual_hash TEXT)"
     )
     vectors_table(conn)
     insert_media_many(
         conn,
-        "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
+        "INSERT INTO media (id, content_hash, perceptual_hash, embedding) VALUES (?, ?, ?, ?)",
         [
             (1, "a", None, np.ones(64, dtype=np.float32).tobytes()),
             (2, "b", None, np.ones(32, dtype=np.float32).tobytes()),

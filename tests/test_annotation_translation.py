@@ -40,7 +40,7 @@ def conn(tmp_path: Path):
 
 def _add(conn: sqlite3.Connection, name: str, descricao: str = "", tags: str = "") -> int:
     cursor = conn.execute(
-        "INSERT INTO memes (arquivo, descricao_ia, tags) VALUES (?, ?, ?)", (name, descricao, tags)
+        "INSERT INTO media (arquivo, descricao_ia, tags) VALUES (?, ?, ?)", (name, descricao, tags)
     )
     conn.commit()
     return int(cursor.lastrowid)
@@ -93,12 +93,12 @@ def test_a_changed_annotation_is_translated_again_and_a_rename_is_not(conn):
     sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean")
     translation.translate_batch(conn, FakeTranslator().translate, "pt")
 
-    conn.execute("UPDATE memes SET arquivo = 'IMG_0009.jpg' WHERE id = ?", (sea,))
+    conn.execute("UPDATE media SET arquivo = 'IMG_0009.jpg' WHERE id = ?", (sea,))
     conn.commit()
     assert _queued(conn) == []
     assert _found(conn, "homem") == [sea]  # the renamed row keeps its translation
 
-    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
+    conn.execute("UPDATE media SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
     conn.commit()
     assert _queued(conn) == [sea]
     translation.translate_batch(conn, FakeTranslator().translate, "pt")
@@ -110,7 +110,7 @@ def test_an_annotation_changed_during_the_translation_stays_queued(conn):
     sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean")
 
     def translate_while_the_worker_writes(texts: list[str], language: str) -> list[str]:
-        conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
+        conn.execute("UPDATE media SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
         conn.commit()
         return FakeTranslator().translate(texts, language)
 
@@ -124,7 +124,7 @@ def test_a_deleted_item_takes_its_translation_along(conn):
     sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean")
     translation.translate_batch(conn, FakeTranslator().translate, "pt")
 
-    conn.execute("DELETE FROM memes WHERE id = ?", (sea,))
+    conn.execute("DELETE FROM media WHERE id = ?", (sea,))
     conn.commit()
 
     assert conn.execute("SELECT COUNT(*) FROM media_translations").fetchone()[0] == 0
@@ -304,7 +304,7 @@ def test_a_library_a_processing_computer_translates_is_left_to_it_until_it_stops
 def test_a_translation_of_an_annotation_changed_since_the_claim_is_not_kept(conn):
     sea = _add(conn, "IMG_0001.jpg", "Visual: a man looking at the ocean", "man, ocean")
     [item] = translation.pending(conn)
-    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
+    conn.execute("UPDATE media SET descricao_ia = 'Visual: a dog' WHERE id = ?", (sea,))
     conn.commit()
 
     done = translation.translate_items(

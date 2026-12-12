@@ -192,7 +192,7 @@ def _ingest_one(
             separators=(",", ":"),
         )
         cursor = connection.execute(
-            """INSERT INTO memes (
+            """INSERT INTO media (
                    arquivo, caminho, relative_path, storage_path, library_id,
                    imported_at, file_size, file_mtime, content_hash,
                    model_name, embedding_dim, schema_version,

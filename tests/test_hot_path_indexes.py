@@ -213,9 +213,9 @@ def test_coverage_separates_never_examined_from_no_hash_possible(tmp_path, monke
     import sqlite3
 
     connection = sqlite3.connect(":memory:")
-    connection.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, perceptual_hash TEXT)")
+    connection.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, perceptual_hash TEXT)")
     connection.executemany(
-        "INSERT INTO memes (perceptual_hash) VALUES (?)",
+        "INSERT INTO media (perceptual_hash) VALUES (?)",
         [("ff00ff00ff00ff00",), ("ff00ff00ff00ff01",), ("",), (None,), (None,), (None,)],
     )
     engine = type("Engine", (), {"db": type("Db", (), {"get_connection": staticmethod(lambda: connection)})()})()
@@ -299,7 +299,7 @@ def library(tmp_path, monkeypatch):
             path.write_bytes(b"bytes")
             files.append(path)
             conn.execute(
-                f"INSERT INTO memes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+                f"INSERT INTO media ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
             )
     backend = create_backend(db_path=str(db), media_root=str(media), load_model=False)
     monkeypatch.setattr(server, "_get_backend", lambda: backend)
@@ -337,7 +337,7 @@ def test_an_item_stored_elsewhere_does_not_open_the_file_its_old_path_names(libr
     old.parent.mkdir()
     old.write_bytes(b"another file")
     with sqlite3.connect(library.db) as conn:
-        conn.execute("UPDATE memes SET caminho = ? WHERE arquivo = 'IMG_0000.jpg'", (str(old),))
+        conn.execute("UPDATE media SET caminho = ? WHERE arquivo = 'IMG_0000.jpg'", (str(old),))
     library.engine.catch_up()
 
     with pytest.raises(HTTPException):
@@ -347,7 +347,7 @@ def test_an_item_stored_elsewhere_does_not_open_the_file_its_old_path_names(libr
 def test_a_path_stored_in_an_unusual_spelling_still_opens(library):
     path = library.files[2]
     with sqlite3.connect(library.db) as conn:
-        conn.execute("UPDATE memes SET caminho = ? WHERE arquivo = ?", (f"{path.parent}/./{path.name}", path.name))
+        conn.execute("UPDATE media SET caminho = ? WHERE arquivo = ?", (f"{path.parent}/./{path.name}", path.name))
     library.engine.catch_up()
 
     assert Path(_serve(str(path).lstrip("/")).path) == path
@@ -364,21 +364,21 @@ def test_a_page_of_records_is_read_in_one_query_and_unchanged(library):
     [(r.texto_extraido, r.visual_json) for r in page]
 
     assert [r.resolved_path for r in page] == expected
-    assert len([q for q in queries if "FROM memes" in q]) <= 4  # paths, audio prints, text, details
+    assert len([q for q in queries if "FROM media" in q]) <= 4  # paths, audio prints, text, details
 
 
 def test_whole_library_reads_use_the_small_indexes(library):
     """From the table, they read every item's text too: seconds on a hard disk."""
     conn = library.engine.db.get_connection()
-    columns = library.engine.db.table_columns("memes")
+    columns = library.engine.db.table_columns("media")
     for query, index in (
-        (f"{library.engine._row_sql(columns)} ORDER BY id", "idx_memes_loaded"),
-        (smart_albums.IMPORTED_PATHS_SQL, "idx_memes_source_path"),
+        (f"{library.engine._row_sql(columns)} ORDER BY id", "idx_media_loaded"),
+        (smart_albums.IMPORTED_PATHS_SQL, "idx_media_source_path"),
     ):
         plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
-        if index == "idx_memes_loaded" and sqlite3.sqlite_version_info < (3, 47, 0):
+        if index == "idx_media_loaded" and sqlite3.sqlite_version_info < (3, 47, 0):
             # No expression from an index without the table: scan the table alone.
-            assert plan == "SCAN memes", plan
+            assert plan == "SCAN media", plan
         else:
             assert f"USING COVERING INDEX {index}" in plan
 
@@ -400,16 +400,16 @@ def test_a_page_reads_paths_and_hashes_from_the_small_index(library):
     fresh.prefetch_records(range(10))
     conn.set_trace_callback(None)
 
-    cold = [q for q in queries if "caminho" in q and "FROM memes" in q]
+    cold = [q for q in queries if "caminho" in q and "FROM media" in q]
     assert cold
     for query in cold:
         plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
-        assert "COVERING INDEX idx_memes_cold" in plan
+        assert "COVERING INDEX idx_media_cold" in plan
 
 
 def test_an_audio_fingerprint_is_still_read_with_its_item(library):
     with sqlite3.connect(library.db) as conn:
-        conn.execute("UPDATE memes SET audio_fingerprint = 'AQAAfingerprint' WHERE arquivo = 'IMG_0004.jpg'")
+        conn.execute("UPDATE media SET audio_fingerprint = 'AQAAfingerprint' WHERE arquivo = 'IMG_0004.jpg'")
     fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
     fresh.prefetch_records(range(40))
 
@@ -421,7 +421,7 @@ def test_an_audio_fingerprint_is_still_read_with_its_item(library):
 
 def test_a_catalogue_without_the_small_index_still_reads_its_items(library):
     with sqlite3.connect(library.db) as conn:
-        conn.execute("DROP INDEX idx_memes_cold")
+        conn.execute("DROP INDEX idx_media_cold")
     fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
 
     assert [fresh.get_record(i).caminho for i in range(3)] == [
@@ -450,7 +450,7 @@ def test_a_word_search_reads_its_results_together(library):
     with sqlite3.connect(library.db) as conn:
         for rank, db_id in enumerate(order):
             text = " ".join(["praia"] * (rank % 7 + 1) + ["sol"] * (rank * 3 % 11))
-            conn.execute("UPDATE memes SET texto_extraido = ? WHERE id = ?", (text, db_id))
+            conn.execute("UPDATE media SET texto_extraido = ? WHERE id = ?", (text, db_id))
     fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
     fresh.engine.search_words("aquecer")  # builds the word index once
     conn = fresh.engine.db.get_connection()
@@ -462,7 +462,7 @@ def test_a_word_search_reads_its_results_together(library):
     conn.set_trace_callback(None)
     assert len(found) == 30
     assert all(r.caminho for r in found)
-    reads = [q for q in queries if "caminho" in q and "FROM memes" in q]
+    reads = [q for q in queries if "caminho" in q and "FROM media" in q]
     assert len(reads) <= 2  # one batch (and its read-ahead), not one per result
 
 
@@ -476,13 +476,13 @@ def test_random_results_read_their_items_together(library):
 
     conn.set_trace_callback(None)
     assert len(found) == 20
-    assert len([q for q in queries if "caminho" in q and "FROM memes" in q]) == 1
+    assert len([q for q in queries if "caminho" in q and "FROM media" in q]) == 1
 
 
 def test_a_word_search_does_not_wait_behind_searches_by_content(library):
     """The model's queue holds two searches: a search by words waited behind other people's."""
     with sqlite3.connect(library.db) as conn:
-        conn.execute("UPDATE memes SET texto_extraido = 'praia'")
+        conn.execute("UPDATE media SET texto_extraido = 'praia'")
     library.engine.catch_up()
     busy, gate = ThreadPoolExecutor(1), threading.Event()
     busy.submit(gate.wait)  # every content search slot taken

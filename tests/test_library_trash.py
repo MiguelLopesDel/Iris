@@ -32,7 +32,7 @@ def library(tmp_path: Path) -> tuple[Path, dict[str, Path]]:
         path.write_bytes(f"photo {n}".encode())
         files[name] = path
         insert_media(connection,
-            "INSERT INTO memes (id, arquivo, caminho, embedding, content_hash, descricao_ia)"
+            "INSERT INTO media (id, arquivo, caminho, embedding, content_hash, descricao_ia)"
             " VALUES (?, ?, ?, ?, ?, ?)",
             (n, name, str(path), bytes([n]) * 16, f"hash-{n}", f"descrição {n}"),
         )
@@ -58,7 +58,7 @@ def test_trash_removes_everything_and_restore_brings_it_all_back(library) -> Non
     moved = library_trash.move_to_trash(db, {1: files["praia.jpg"]}, now=T0)
     assert moved == [1]
 
-    assert _count(db, "SELECT COUNT(*) FROM memes WHERE id = 1") == 0
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 0
     assert _count(db, "SELECT COUNT(*) FROM media_collections") == 0  # cascaded
     assert _count(db, "SELECT COUNT(*) FROM faces") == 0
     assert not files["praia.jpg"].exists()
@@ -76,7 +76,7 @@ def test_trash_removes_everything_and_restore_brings_it_all_back(library) -> Non
     assert files["praia.jpg"].read_bytes() == b"photo 1"
     with sqlite3.connect(db) as connection:
         row = connection.execute(
-            "SELECT arquivo, embedding, descricao_ia FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = 1"
+            "SELECT arquivo, embedding, descricao_ia FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = 1"
         ).fetchone()
         assert row == ("praia.jpg", b"\x01" * 16, "descrição 1")  # same id, same bytes
         assert connection.execute("SELECT collection_id FROM media_collections").fetchall() == [(1,)]
@@ -104,7 +104,7 @@ def test_restore_refuses_to_overwrite_a_new_file_in_the_same_place(library) -> N
         library_trash.restore(db, [2])
     assert files["bolo.jpg"].read_bytes() == b"a different photo"
     assert library_trash.trashed_file(db, 2).read_bytes() == b"photo 2"
-    assert _count(db, "SELECT COUNT(*) FROM memes WHERE id = 2") == 0
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 2") == 0
 
 
 def test_an_item_whose_file_was_already_gone_can_still_be_trashed(library) -> None:
@@ -115,7 +115,7 @@ def test_an_item_whose_file_was_already_gone_can_still_be_trashed(library) -> No
     with pytest.raises(TrashItemNotFound):
         library_trash.trashed_file(db, 3)
     assert library_trash.restore(db, [3])[0] == [(3, "hash-3")]
-    assert _count(db, "SELECT COUNT(*) FROM memes WHERE id = 3") == 1
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 3") == 1
 
 
 def test_a_failed_move_leaves_the_catalogue_untouched(library, monkeypatch) -> None:
@@ -127,7 +127,7 @@ def test_a_failed_move_leaves_the_catalogue_untouched(library, monkeypatch) -> N
     monkeypatch.setattr(library_trash, "_move", broken_move)
     with pytest.raises(OSError):
         library_trash.move_to_trash(db, {1: files["praia.jpg"]}, now=T0)
-    assert _count(db, "SELECT COUNT(*) FROM memes WHERE id = 1") == 1
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 1
     assert _count(db, "SELECT COUNT(*) FROM media_collections") == 1
     assert library_trash.list_trash(db, days=30) == []
     assert files["praia.jpg"].exists()

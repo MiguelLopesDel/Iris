@@ -22,7 +22,7 @@ DIM = 8
 
 @pytest.fixture
 def engine(tmp_path: Path) -> IrisEngine:
-    db_path = tmp_path / "memes.db"
+    db_path = tmp_path / "media.db"
     conn = init_db(db_path)
     rng = np.random.default_rng(3)
     # The query word in each column the word score reads, and in none.
@@ -44,7 +44,7 @@ def engine(tmp_path: Path) -> IrisEngine:
         vector = rng.normal(0, 1, DIM).astype(np.float32)
         insert_media(
             conn,
-            "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags, objects, style,"
+            "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, tags, objects, style,"
             " source_work, humor, context, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (f"IMG_{i:04d}.jpg", f"IMG_{i:04d}.jpg", values["texto_extraido"], values["descricao_ia"],
              values["tags"], values["objects"], values["style"], values["source_work"], values["humor"],

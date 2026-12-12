@@ -279,7 +279,7 @@ def parse_query_terms(query: str) -> tuple[str, list[str]]:
 
 # The short columns a page of items reads, held by this index of the catalogue
 # (core/indexer_db, core/record_catalog.ColdStore).
-COLD_INDEX = "idx_memes_cold"
+COLD_INDEX = "idx_media_cold"
 COLD_INDEX_COLUMNS = (
     "caminho", "relative_path", "storage_path", "source_path",
     "content_hash", "perceptual_hash", "thumb_hash",

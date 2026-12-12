@@ -73,7 +73,7 @@ def server(tmp_path: Path):
 
 def _catalog(account: Path) -> dict[str, str]:
     with sqlite3.connect(account / "iris.db") as conn:
-        return {row[0]: row[1] for row in conn.execute("SELECT content_hash, arquivo FROM memes")}
+        return {row[0]: row[1] for row in conn.execute("SELECT content_hash, arquivo FROM media")}
 
 
 def test_a_folder_goes_up_resumes_after_a_failure_and_skips_what_is_known(server, tmp_path: Path) -> None:

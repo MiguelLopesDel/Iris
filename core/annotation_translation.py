@@ -183,7 +183,7 @@ def pending(conn: sqlite3.Connection, limit: int = BATCH) -> list[Pending]:
     """The first ``limit`` items of the translation queue."""
     rows = conn.execute(
         "SELECT q.media_id, m.descricao_ia, m.tags FROM translation_queue q"
-        " LEFT JOIN memes m ON m.id = q.media_id ORDER BY q.media_id LIMIT ?",
+        " LEFT JOIN media m ON m.id = q.media_id ORDER BY q.media_id LIMIT ?",
         (limit,),
     ).fetchall()
     return [
@@ -205,7 +205,7 @@ def store(conn: sqlite3.Connection, language: str, done: Iterable[tuple[int, str
     with conn:
         for media_id, translated_from, sentence, words in done:
             current = conn.execute(
-                "SELECT descricao_ia, tags FROM memes WHERE id = ?", (media_id,)
+                "SELECT descricao_ia, tags FROM media WHERE id = ?", (media_id,)
             ).fetchone()
             if current is not None and fingerprint(current[0], current[1]) != translated_from:
                 continue

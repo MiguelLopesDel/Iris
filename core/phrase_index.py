@@ -6,7 +6,7 @@ no word of the query does. Only the annotation: the words written on the image
 and the tags are the word search's (core/text_index).
 
 Vectors are stored as int8, 384 bytes an item, in a table of their own:
-written beside ``memes`` and ``media_vectors``, they would mark the item as
+written beside ``media`` and ``media_vectors``, they would mark the item as
 changed and make every reader of the catalogue follow it. A search reads the
 table in chunks and compares with all of it: exact, with nothing kept in
 memory (measured: 0.1 s for 50 000 items, 0.3 s for 200 000).
@@ -42,15 +42,15 @@ ABOUT = 0.30
 
 _TRIGGERS = {
     f"{QUEUE}_insert": (
-        "AFTER INSERT ON memes WHEN COALESCE(new.descricao_ia, '') <> ''",
+        "AFTER INSERT ON media WHEN COALESCE(new.descricao_ia, '') <> ''",
         f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
     ),
     f"{QUEUE}_annotation": (
-        "AFTER UPDATE OF descricao_ia ON memes WHEN old.descricao_ia IS NOT new.descricao_ia",
+        "AFTER UPDATE OF descricao_ia ON media WHEN old.descricao_ia IS NOT new.descricao_ia",
         f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
     ),
     f"{QUEUE}_delete": (
-        "AFTER DELETE ON memes",
+        "AFTER DELETE ON media",
         f"DELETE FROM {TABLE} WHERE media_id = old.id; DELETE FROM {QUEUE} WHERE media_id = old.id;",
     ),
 }
@@ -95,7 +95,7 @@ def ensure(conn: sqlite3.Connection, model: str) -> None:
         for name, (event, body) in _TRIGGERS.items():
             conn.execute(f"CREATE TRIGGER {name} {event} BEGIN {body} END")
         conn.execute(
-            f"INSERT INTO {QUEUE} (media_id) SELECT id FROM memes WHERE COALESCE(descricao_ia, '') <> ''"  # noqa: S608
+            f"INSERT INTO {QUEUE} (media_id) SELECT id FROM media WHERE COALESCE(descricao_ia, '') <> ''"  # noqa: S608
         )
 
 
@@ -135,7 +135,7 @@ def index_batch(
     whose annotation says nothing (or no longer does) keeps no vector.
     """
     rows = conn.execute(
-        f"SELECT q.media_id, m.descricao_ia FROM {QUEUE} q LEFT JOIN memes m ON m.id = q.media_id"  # noqa: S608
+        f"SELECT q.media_id, m.descricao_ia FROM {QUEUE} q LEFT JOIN media m ON m.id = q.media_id"  # noqa: S608
         " ORDER BY q.media_id LIMIT ?", (limit,),
     ).fetchall()
     if not rows:
@@ -148,7 +148,7 @@ def index_batch(
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         for media_id, annotation, sentence in sentences:
-            current = conn.execute("SELECT descricao_ia FROM memes WHERE id = ?", (media_id,)).fetchone()
+            current = conn.execute("SELECT descricao_ia FROM media WHERE id = ?", (media_id,)).fetchone()
             if current is not None and current[0] != annotation:
                 continue
             conn.execute(f"DELETE FROM {QUEUE} WHERE media_id = ?", (media_id,))  # noqa: S608

@@ -54,12 +54,12 @@ def _subset(source: Path, limit: int, destination: Path) -> int:
     conn = sqlite3.connect(destination)
     try:
         conn.execute(
-            "DELETE FROM memes WHERE id NOT IN (SELECT id FROM memes ORDER BY id LIMIT ?)",
+            "DELETE FROM media WHERE id NOT IN (SELECT id FROM media ORDER BY id LIMIT ?)",
             (limit,),
         )
         conn.commit()
         conn.execute("VACUUM")
-        return int(conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0])
+        return int(conn.execute("SELECT COUNT(*) FROM media").fetchone()[0])
     finally:
         conn.close()
 

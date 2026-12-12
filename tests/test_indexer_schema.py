@@ -1,7 +1,7 @@
 """Schema regression tests + an opt-in end-to-end dedup pipeline test.
 
 The schema tests are fast (no models) and guard the two fixed bugs:
-- create/rebuild/migrate must agree on the canonical `memes` columns (single source
+- create/rebuild/migrate must agree on the canonical `media` columns (single source
   of truth) so a fresh DB is never missing columns the INSERT writes;
 - the legacy UNIQUE(arquivo) rebuild must preserve data and reach the same schema.
 
@@ -18,9 +18,9 @@ from pathlib import Path
 import pytest
 
 from core import import_review
-from core.indexer_db import _MEMES_COLUMNS, heal_library_roots, init_db
+from core.indexer_db import _MEDIA_COLUMNS, heal_library_roots, init_db
 
-CANONICAL = {name for name, _ in _MEMES_COLUMNS} | {"id"}
+CANONICAL = {name for name, _ in _MEDIA_COLUMNS} | {"id"}
 # Columns the indexer's INSERT writes — all must exist on a fresh DB.
 INSERT_COLUMNS = {
     "arquivo", "caminho", "relative_path", "storage_path", "source_path", "library_id",
@@ -33,11 +33,11 @@ INSERT_COLUMNS = {
 
 
 def _columns(conn: sqlite3.Connection) -> set[str]:
-    return {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    return {row[1] for row in conn.execute("PRAGMA table_info(media)")}
 
 
-def _memes_sql(conn: sqlite3.Connection) -> str:
-    return conn.execute("SELECT sql FROM sqlite_master WHERE name='memes'").fetchone()[0]
+def _media_sql(conn: sqlite3.Connection) -> str:
+    return conn.execute("SELECT sql FROM sqlite_master WHERE name='media'").fetchone()[0]
 
 
 def test_fresh_db_matches_canonical_schema(tmp_path):
@@ -45,7 +45,7 @@ def test_fresh_db_matches_canonical_schema(tmp_path):
     cols = _columns(conn)
     assert cols == CANONICAL  # no missing, no extra
     assert INSERT_COLUMNS <= cols  # every INSERT target exists
-    assert "UNIQUE" not in _memes_sql(conn)  # arquivo is not unique
+    assert "UNIQUE" not in _media_sql(conn)  # arquivo is not unique
 
 
 def _media_collections_cols(conn: sqlite3.Connection) -> set[str]:
@@ -58,7 +58,7 @@ def test_fresh_db_allows_adding_to_collection(tmp_path):
     conn = init_db(tmp_path / "fresh.db")
     assert "added_at" in _media_collections_cols(conn)
     conn.execute("INSERT INTO collections (name, description, created_at) VALUES ('c', '', 'now')")
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('a.png')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('a.png')")
     conn.execute(
         "INSERT INTO media_collections (meme_id, collection_id, added_at) VALUES (1, 1, 'now')"
     )  # must not raise
@@ -82,19 +82,19 @@ def test_legacy_unique_db_migrates_and_preserves_data(tmp_path):
     db = tmp_path / "legacy.db"
     legacy = sqlite3.connect(db)
     legacy.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "CREATE TABLE media (id INTEGER PRIMARY KEY AUTOINCREMENT, "
         "arquivo TEXT UNIQUE, caminho TEXT, content_hash TEXT)"
     )
     legacy.execute(
-        "INSERT INTO memes (arquivo, caminho, content_hash) VALUES ('a.png', '/a.png', 'HASH')"
+        "INSERT INTO media (arquivo, caminho, content_hash) VALUES ('a.png', '/a.png', 'HASH')"
     )
     legacy.commit()
     legacy.close()
 
     conn = init_db(db)
     assert CANONICAL <= _columns(conn)  # gained every canonical column
-    assert "UNIQUE" not in _memes_sql(conn)  # legacy constraint dropped
-    row = conn.execute("SELECT arquivo, content_hash FROM memes").fetchone()
+    assert "UNIQUE" not in _media_sql(conn)  # legacy constraint dropped
+    row = conn.execute("SELECT arquivo, content_hash FROM media").fetchone()
     assert tuple(row) == ("a.png", "HASH")  # data survived the rebuild
 
 
@@ -104,7 +104,7 @@ def test_create_and_rebuild_share_one_definition(tmp_path):
 
     db = tmp_path / "b.db"
     legacy = sqlite3.connect(db)
-    legacy.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE)")
+    legacy.execute("CREATE TABLE media (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE)")
     legacy.commit()
     legacy.close()
     rebuilt = _columns(init_db(db))
@@ -125,12 +125,12 @@ def test_file_ext_matches_splitext_and_follows_renames(tmp_path):
     init_db(db)
     names = ["IMG_0001.JPG", "clip.final.MP4", "song.mp3", "noext", "archive.", "a.b.c.Webp"]
     with sqlite3.connect(db) as conn:
-        conn.executemany("INSERT INTO memes (arquivo) VALUES (?)", [(n,) for n in names])
-        got = dict(conn.execute("SELECT arquivo, file_ext FROM memes"))
+        conn.executemany("INSERT INTO media (arquivo) VALUES (?)", [(n,) for n in names])
+        got = dict(conn.execute("SELECT arquivo, file_ext FROM media"))
         assert got == {n: os.path.splitext(n)[1].lower() for n in names}
-        conn.execute("UPDATE memes SET arquivo = 'IMG_0001.png' WHERE arquivo = 'IMG_0001.JPG'")
+        conn.execute("UPDATE media SET arquivo = 'IMG_0001.png' WHERE arquivo = 'IMG_0001.JPG'")
         assert conn.execute(
-            "SELECT file_ext FROM memes WHERE arquivo = 'IMG_0001.png'"
+            "SELECT file_ext FROM media WHERE arquivo = 'IMG_0001.png'"
         ).fetchone() == (".png",)
 
 
@@ -138,22 +138,22 @@ def test_file_ext_is_added_to_an_older_db_once(tmp_path):
     db = tmp_path / "old.db"
     init_db(db)
     with sqlite3.connect(db) as conn:
-        conn.execute("DROP INDEX idx_memes_ext_id")
-        conn.execute("ALTER TABLE memes DROP COLUMN file_ext")
-        conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0001.gif')")
+        conn.execute("DROP INDEX idx_media_ext_id")
+        conn.execute("ALTER TABLE media DROP COLUMN file_ext")
+        conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0001.gif')")
     init_db(db)
     init_db(db)
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT file_ext FROM memes").fetchone() == (".gif",)
+        assert conn.execute("SELECT file_ext FROM media").fetchone() == (".gif",)
 
 
 @pytest.mark.parametrize(
     ("order", "index"),
     [
-        ("file_mtime DESC, id DESC", "idx_memes_mtime_id"),
-        ("file_size, id", "idx_memes_size_id"),
-        ("arquivo COLLATE NOCASE, id", "idx_memes_name_id"),
-        ("file_ext DESC, id DESC", "idx_memes_ext_id"),
+        ("file_mtime DESC, id DESC", "idx_media_mtime_id"),
+        ("file_size, id", "idx_media_size_id"),
+        ("arquivo COLLATE NOCASE, id", "idx_media_name_id"),
+        ("file_ext DESC, id DESC", "idx_media_ext_id"),
     ],
 )
 def test_gallery_orders_read_a_page_from_an_index(tmp_path, order, index):
@@ -161,7 +161,7 @@ def test_gallery_orders_read_a_page_from_an_index(tmp_path, order, index):
     init_db(db)
     with sqlite3.connect(db) as conn:
         plan = " ".join(
-            row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN SELECT id FROM memes ORDER BY {order} LIMIT 50")
+            row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN SELECT id FROM media ORDER BY {order} LIMIT 50")
         )
     assert index in plan and "TEMP B-TREE" not in plan
 
@@ -250,7 +250,7 @@ def test_dedup_pipeline_quarantines_duplicates(tmp_path):
 
     conn = sqlite3.connect(db)
     counts = import_review.counts_by_detection(conn)
-    arquivos = {row[0] for row in conn.execute("SELECT arquivo FROM memes")}
+    arquivos = {row[0] for row in conn.execute("SELECT arquivo FROM media")}
     conn.close()
 
     assert counts.get("exact_hash", 0) == 1   # alpha_copy quarantined
@@ -301,23 +301,23 @@ def test_an_indexed_photo_is_dated_by_when_it_was_taken(tmp_path, monkeypatch):
         library_root=tmp_path / "lib", copy_to_library=True,
     ))
 
-    stored = sqlite3.connect(db).execute("SELECT file_mtime FROM memes").fetchone()[0]
+    stored = sqlite3.connect(db).execute("SELECT file_mtime FROM media").fetchone()[0]
     assert stored == datetime(2021, 6, 15, 10, 30, tzinfo=UTC).timestamp()
 
 
-def _catalogue_with_vectors_in_memes(db: Path) -> None:
+def _catalogue_with_vectors_in_media(db: Path) -> None:
     """A catalogue as Iris wrote them before ``media_vectors``."""
     old = sqlite3.connect(db)
     old.executescript(
         """
-        CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT, caminho TEXT,
+        CREATE TABLE media (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT, caminho TEXT,
             content_hash TEXT, embedding BLOB, desc_embedding BLOB, audio_embedding BLOB);
-        CREATE INDEX idx_memes_content_hash ON memes(content_hash);
-        CREATE TRIGGER memes_vectors_insert AFTER INSERT ON memes
+        CREATE INDEX idx_media_content_hash ON media(content_hash);
+        CREATE TRIGGER media_vectors_insert AFTER INSERT ON media
             WHEN NEW.embedding IS NOT NULL BEGIN SELECT 1; END;
         CREATE TABLE media_collections (meme_id INTEGER NOT NULL, collection_id INTEGER NOT NULL,
             added_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (meme_id, collection_id),
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE);
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE);
         """
     )
     rows = [
@@ -327,44 +327,44 @@ def _catalogue_with_vectors_in_memes(db: Path) -> None:
         ("IMG_0004.jpg", b"\5" * 8, b"\6" * 8, None),
     ]
     old.executemany(
-        "INSERT INTO memes (arquivo, caminho, content_hash, embedding, desc_embedding, audio_embedding)"
+        "INSERT INTO media (arquivo, caminho, content_hash, embedding, desc_embedding, audio_embedding)"
         " VALUES (?, '/' || ?, 'h-' || ?, ?, ?, ?)",
         [(name, name, name, *vectors) for name, *vectors in rows],
     )
     # The newest item was deleted: its id must not be handed out again.
-    old.execute("DELETE FROM memes WHERE id = 4")
+    old.execute("DELETE FROM media WHERE id = 4")
     old.execute("INSERT INTO media_collections (meme_id, collection_id) VALUES (1, 7)")
     old.commit()
     old.close()
 
 
-def test_an_older_catalogue_moves_its_vectors_out_of_memes(tmp_path):
+def test_an_older_catalogue_moves_its_vectors_out_of_media(tmp_path):
     from core.indexer_db import needs_rebuild
 
     db = tmp_path / "old.db"
-    _catalogue_with_vectors_in_memes(db)
+    _catalogue_with_vectors_in_media(db)
     assert needs_rebuild(db)
 
     conn = init_db(db)
     assert not needs_rebuild(db)
     assert _columns(conn) == CANONICAL
-    assert [tuple(r) for r in conn.execute("SELECT id, arquivo, content_hash FROM memes ORDER BY id")] == [
+    assert [tuple(r) for r in conn.execute("SELECT id, arquivo, content_hash FROM media ORDER BY id")] == [
         (1, "IMG_0001.jpg", "h-IMG_0001.jpg"), (2, "IMG_0002.jpg", "h-IMG_0002.jpg"), (3, "song.mp3", "h-song.mp3"),
     ]
     # Only items with some vector get a row; each keeps its own vectors.
     assert [tuple(r) for r in conn.execute("SELECT * FROM media_vectors ORDER BY media_id")] == [
         (1, b"\1" * 8, b"\2" * 8, None), (3, b"\3" * 8, None, b"\4" * 8),
     ]
-    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memes'").fetchone()[0] == 4
+    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'media'").fetchone()[0] == 4
     assert [tuple(r) for r in conn.execute("SELECT meme_id, collection_id FROM media_collections")] == [(1, 7)]
-    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'memes'")}
-    assert "idx_memes_content_hash" in names and "memes_vectors_insert" not in names
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'media'")}
+    assert "idx_media_content_hash" in names and "media_vectors_insert" not in names
     assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 
     # A new item gets a new id, and deleting an item takes its vectors along.
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0005.jpg')")
-    assert conn.execute("SELECT max(id) FROM memes").fetchone()[0] == 5
-    conn.execute("DELETE FROM memes WHERE id = 1")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0005.jpg')")
+    assert conn.execute("SELECT max(id) FROM media").fetchone()[0] == 5
+    conn.execute("DELETE FROM media WHERE id = 1")
     assert [r[0] for r in conn.execute("SELECT media_id FROM media_vectors")] == [3]
     conn.commit()
     conn.close()
@@ -380,7 +380,7 @@ def test_an_upgraded_catalogue_stamps_each_change_on_its_item(tmp_path):
     from core import catalog_changes
 
     db = tmp_path / "old.db"
-    _catalogue_with_vectors_in_memes(db)
+    _catalogue_with_vectors_in_media(db)
     conn = init_db(db)
     start = catalog_changes.current(conn)
     assert start is not None

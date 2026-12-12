@@ -4,7 +4,7 @@ The Android "Álbuns" tab pins them above the user's own albums, as a phone
 gallery does (Câmera, Prints, Vídeos, WhatsApp...). Where a file came from is
 the phone folder it was backed up from (``media_origins`` → ``device_sources``)
 or, for files imported from a computer, the path it was read from
-(``memes.source_path``), which for a copied phone backup still holds
+(``media.source_path``), which for a copied phone backup still holds
 ``DCIM/Camera`` or ``WhatsApp``.
 """
 
@@ -29,8 +29,8 @@ _BY_EXTENSION = {
     "audio": AUDIO_EXTENSIONS,
     "gifs": frozenset({".gif"}),
 }
-# Spelt as the index idx_memes_source_path is, so only that index is read.
-IMPORTED_PATHS_SQL = "SELECT id, source_path FROM memes WHERE COALESCE(source_path, '') != ''"
+# Spelt as the index idx_media_source_path is, so only that index is read.
+IMPORTED_PATHS_SQL = "SELECT id, source_path FROM media WHERE COALESCE(source_path, '') != ''"
 _BY_SOURCE = ("camera", "screenshots", "whatsapp", "downloads")
 
 
@@ -178,10 +178,10 @@ def _origin_paths(
             + (f" WHERE mo.media_id {where}" if where else ""),
             params,
         ).fetchall()
-    if _has_column(conn, "memes", "source_path"):
+    if _has_column(conn, "media", "source_path"):
         if where:
             paths += conn.execute(
-                f"SELECT id, source_path FROM memes WHERE id {where}"  # noqa: S608
+                f"SELECT id, source_path FROM media WHERE id {where}"  # noqa: S608
                 " AND COALESCE(source_path, '') != ''",
                 params,
             ).fetchall()

@@ -31,7 +31,7 @@ def _catalogue(tmp_path: Path, rows: int = 6) -> Path:
             # Every other description is made from no text, so it must not count.
             text = f"Visual: a red bicycle number {index}" if index % 2 else ""
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, embedding, desc_embedding, descricao_ia,"
+                "INSERT INTO media (arquivo, caminho, embedding, desc_embedding, descricao_ia,"
                 " file_size, file_mtime, library_id, audio_embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"IMG_{index:04}.jpg",
@@ -208,8 +208,8 @@ def test_rows_still_without_vectors_leave_the_sidecars_in_use(tmp_path):
     db = _catalogue(tmp_path, rows=3)
     _engine(tmp_path, db)
     with sqlite3.connect(db) as conn:
-        insert_media(conn, "INSERT INTO memes (arquivo, embedding) VALUES ('IMG_0100.jpg', NULL)")
-        vectors = [np.frombuffer(row[0], dtype=np.float32) for row in conn.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE embedding IS NOT NULL ORDER BY id")]
+        insert_media(conn, "INSERT INTO media (arquivo, embedding) VALUES ('IMG_0100.jpg', NULL)")
+        vectors = [np.frombuffer(row[0], dtype=np.float32) for row in conn.execute("SELECT embedding FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE embedding IS NOT NULL ORDER BY id")]
 
     engine = _engine(tmp_path, db)
     assert len(engine.records) == 4
@@ -224,7 +224,7 @@ def test_paths_and_hashes_are_read_by_id_with_the_values_the_rows_hold(tmp_path)
     db = _catalogue(tmp_path, rows=3)
     with sqlite3.connect(db) as conn:
         conn.execute(
-            "UPDATE memes SET content_hash = 'h2', perceptual_hash = 'p2', thumb_hash = 't2',"
+            "UPDATE media SET content_hash = 'h2', perceptual_hash = 'p2', thumb_hash = 't2',"
             " relative_path = 'IMG_0001.jpg', storage_path = 'lib/IMG_0001.jpg' WHERE id = 2"
         )
     engine = _engine(tmp_path, db)
@@ -249,7 +249,7 @@ def test_a_loop_over_the_catalogue_reads_its_paths_in_blocks(tmp_path):
 
     db = _catalogue(tmp_path, rows=1)
     with sqlite3.connect(db) as conn:
-        conn.executemany("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", [(f"{n}.jpg", f"{n}.jpg") for n in range(1199)])
+        conn.executemany("INSERT INTO media (arquivo, caminho) VALUES (?, ?)", [(f"{n}.jpg", f"{n}.jpg") for n in range(1199)])
     engine = _engine(tmp_path, db)
     seen = _statements(engine)
     names = [record.caminho for record in engine.records]

@@ -19,7 +19,7 @@ NOW = 1_800_000_000.0
 
 
 def _catalogue(tmp_path: Path, items: int = 600) -> Path:
-    """A catalogue whose memes and faces pages were written interleaved, as months of uploads do."""
+    """A catalogue whose media and faces pages were written interleaved, as months of uploads do."""
     db = tmp_path / "iris.db"
     init_db(db).close()
     with sqlite3.connect(db) as conn:
@@ -27,7 +27,7 @@ def _catalogue(tmp_path: Path, items: int = 600) -> Path:
         conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body BLOB)")
         for start in range(0, items, 2):
             insert_media_many(conn,
-                "INSERT INTO memes (arquivo, caminho, embedding, texto_extraido) VALUES (?, ?, ?, ?)",
+                "INSERT INTO media (arquivo, caminho, embedding, texto_extraido) VALUES (?, ?, ?, ?)",
                 [(f"IMG_{i:04d}.jpg", f"/media/IMG_{i:04d}.jpg", b"\0" * 16, f"word{i % 7} " * 200)
                  for i in range(start, start + 2)],
             )
@@ -48,22 +48,22 @@ def _out_of_order(db: Path, table: str) -> float:
 
 def _rows(db: Path) -> tuple[list, list, int]:
     with sqlite3.connect(db) as conn:
-        memes = conn.execute("SELECT id, changed_seq, arquivo, texto_extraido FROM memes ORDER BY id").fetchall()
+        media = conn.execute("SELECT id, changed_seq, arquivo, texto_extraido FROM media ORDER BY id").fetchall()
         notes = conn.execute("SELECT id, body FROM notes ORDER BY id").fetchall()
         seq = conn.execute("SELECT value FROM catalog_state WHERE key = 'seq'").fetchone()[0]
-    return memes, notes, seq
+    return media, notes, seq
 
 
 def test_a_scattered_catalogue_is_rewritten_in_order_and_keeps_every_row(tmp_path: Path) -> None:
     db = _catalogue(tmp_path)
     before = _rows(db)
-    assert _out_of_order(db, "memes") > 0.5
+    assert _out_of_order(db, "media") > 0.5
 
     outcome = catalog_layout.rewrite(db, now=NOW)
 
     assert outcome.rewritten, outcome.reason
     assert _rows(db) == before
-    assert _out_of_order(db, "memes") < 0.05
+    assert _out_of_order(db, "media") < 0.05
     assert outcome.bytes_after < outcome.bytes_before  # the deleted notes' pages are gone
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -77,7 +77,7 @@ def test_a_rewrite_waits_for_the_interval_and_for_a_change(tmp_path: Path) -> No
     assert catalog_layout.rewrite(db, now=NOW + 100 * DAY).reason == "not due"
     with sqlite3.connect(db) as conn:
         insert_media_many(conn,
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             [("IMG_9999.jpg", "/media/IMG_9999.jpg", b"\0" * 16)],
         )
     assert catalog_layout.rewrite(db, now=NOW + 6 * DAY, every_days=7).reason == "not due"
@@ -127,7 +127,7 @@ def test_readers_keep_reading_while_the_catalogue_is_rewritten(tmp_path: Path) -
             with sqlite3.connect(db) as conn:
                 while not stop.is_set():
                     got = conn.execute(
-                        "SELECT id, changed_seq, arquivo, texto_extraido FROM memes ORDER BY id"
+                        "SELECT id, changed_seq, arquivo, texto_extraido FROM media ORDER BY id"
                     ).fetchall()
                     assert got == expected
         except BaseException as exc:  # reported below

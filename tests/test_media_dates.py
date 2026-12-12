@@ -44,7 +44,7 @@ def _as_from_before_the_fix(conn):
 
 def _insert(conn, library_id, name, file_mtime, captured_at):
     insert_media(conn,
-        "INSERT INTO memes (arquivo, caminho, library_id, imported_at, file_mtime, metadata_json, embedding) "
+        "INSERT INTO media (arquivo, caminho, library_id, imported_at, file_mtime, metadata_json, embedding) "
         "VALUES (?, ?, ?, ?, ?, ?, NULL)",
         (name, f"/media/{name}", library_id, UPLOADED.isoformat(), file_mtime,
          json.dumps({"kind": "image", "captured_at": captured_at})),
@@ -73,7 +73,7 @@ def test_opening_a_library_repairs_device_uploads_dated_by_arrival(tmp_path: Pat
     for _ in range(2):  # idempotent
         init_db(db).close()
 
-    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM memes").fetchall())
+    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM media").fetchall())
     assert dates["dated-by-arrival.jpg"] == SEPT_29
     assert dates["already-right.jpg"] == SEPT_29
     assert dates["no-capture-time.jpg"] == arrival
@@ -98,7 +98,7 @@ def test_the_gallery_backend_repairs_a_library_before_loading_it(tmp_path: Path)
 
     BackendRegistry(data / "users.db", load_model=False).get(user.id)
 
-    stored = sqlite3.connect(user.db_path).execute("SELECT file_mtime FROM memes").fetchone()[0]
+    stored = sqlite3.connect(user.db_path).execute("SELECT file_mtime FROM media").fetchone()[0]
     assert stored == SEPT_29
 
 
@@ -121,7 +121,7 @@ def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
     )
     for name, path, library, digest in rows:
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, library_id, imported_at, file_mtime, content_hash, embedding) "
+            "INSERT INTO media (arquivo, caminho, library_id, imported_at, file_mtime, content_hash, embedding) "
             "VALUES (?, ?, ?, ?, ?, ?, NULL)",
             (name, path, library, UPLOADED.isoformat(), arrival, digest),
         )
@@ -135,7 +135,7 @@ def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
     # The phone later presented the computer's photo: answered "duplicate",
     # with its own capture date and an origin recorded against the import.
     conn.execute(upload, ("u2", "host-import.jpg", "b" * 64, "duplicate", ""))
-    host = conn.execute("SELECT id FROM memes WHERE arquivo = 'host-import.jpg'").fetchone()[0]
+    host = conn.execute("SELECT id FROM media WHERE arquivo = 'host-import.jpg'").fetchone()[0]
     conn.execute(
         "INSERT INTO media_origins (media_id, device_id, source_id, created_at) VALUES (?, 'phone', 'camera', 'x')",
         (host,),
@@ -147,7 +147,7 @@ def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
     for _ in range(2):  # idempotent
         init_db(db).close()
 
-    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM memes").fetchall())
+    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM media").fetchall())
     assert dates["from-phone.jpg"] == SEPT_29
     assert dates["host-import.jpg"] == arrival
 
@@ -184,7 +184,7 @@ def test_a_new_library_needs_no_repair_later(tmp_path: Path):
 
     init_db(db).close()
 
-    stored = sqlite3.connect(db).execute("SELECT file_mtime FROM memes").fetchone()[0]
+    stored = sqlite3.connect(db).execute("SELECT file_mtime FROM media").fetchone()[0]
     assert stored == arrival
 
 
@@ -250,7 +250,7 @@ def test_opening_a_library_dates_copied_files_by_when_they_were_taken(tmp_path: 
     for _ in range(2):  # idempotent
         init_db(db).close()
 
-    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM memes").fetchall())
+    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM media").fetchall())
     assert dates["copied.jpg"] == SEPT_29
     assert dates["no-capture-time.jpg"] == copy_day
     assert dates["already-dated.jpg"] == near
@@ -300,7 +300,7 @@ def test_camera_times_read_as_utc_are_re_read_in_local_time(tmp_path: Path, sao_
     for _ in range(2):  # idempotent
         init_db(db).close()
 
-    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM memes").fetchall())
+    dates = dict(sqlite3.connect(db).execute("SELECT arquivo, file_mtime FROM media").fetchall())
     assert dates["camera.jpg"] == SEPT_29
     assert dates["clip.mp4"] == as_utc
     assert dates["phone.jpg"] == as_utc

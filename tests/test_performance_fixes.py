@@ -176,9 +176,9 @@ def test_hot_path_sql_indexes_are_used_by_query_planner(tmp_path: Path) -> None:
 
     p6 = _plan_text(
         conn,
-        "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''",
+        "SELECT DISTINCT model_name FROM media WHERE model_name IS NOT NULL AND model_name != ''",
     )
-    assert "idx_memes_model_name" in p6
+    assert "idx_media_model_name" in p6
     conn.close()
 
 
@@ -189,8 +189,8 @@ def test_list_concepts_has_no_cartesian_join_and_counts_accurately(tmp_path: Pat
     cid = concepts.create_concept(conn, "Dog", search_terms="cachorro, doggo")
     for i in range(3):
         concepts.add_reference(conn, cid, b"\x00" * 16, None, label=f"r{i}")
-    m1 = int(conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('a.jpg', 'a.jpg')").lastrowid)
-    m2 = int(conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('b.jpg', 'b.jpg')").lastrowid)
+    m1 = int(conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('a.jpg', 'a.jpg')").lastrowid)
+    m2 = int(conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('b.jpg', 'b.jpg')").lastrowid)
     concepts.set_media_confirmed(conn, cid, [m1, m2], confirmed=1)
 
     listed = concepts.list_concepts(conn)
@@ -234,8 +234,8 @@ def test_list_persons_route_queries_backend_only_once(tmp_path: Path) -> None:
 def test_faces_list_persons_cte_matches_counts(tmp_path: Path) -> None:
     conn = init_db(tmp_path / "iris.db")
     faces.create_face_tables(conn)
-    m1 = int(conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('a.jpg', 'a.jpg')").lastrowid)
-    m2 = int(conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('b.jpg', 'b.jpg')").lastrowid)
+    m1 = int(conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('a.jpg', 'a.jpg')").lastrowid)
+    m2 = int(conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('b.jpg', 'b.jpg')").lastrowid)
     p1 = faces.create_person(conn, name="Alice")
     p2 = faces.create_person(conn, name="")
     conn.execute(

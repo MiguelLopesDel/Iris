@@ -590,7 +590,7 @@ class ColdStore:
         rest = [name for name in self._present if name not in COLD_INDEX_COLUMNS]
         found: dict[int, dict[str, Any]] = {}
         if short:
-            select = f"SELECT id, {', '.join(short)} FROM memes"
+            select = f"SELECT id, {', '.join(short)} FROM media"
             where = f"WHERE id IN ({marks})"
             try:
                 rows = conn.execute(f"{select} INDEXED BY {COLD_INDEX} {where}", db_ids).fetchall()
@@ -599,7 +599,7 @@ class ColdStore:
             found = {int(row[0]): dict(zip(short, row[1:], strict=True)) for row in rows}
         for name in rest:  # only audio_fingerprint: rare, and found by a partial index
             for db_id, value in conn.execute(
-                f"SELECT id, {name} FROM memes WHERE id IN ({marks}) AND COALESCE({name}, '') != ''",  # noqa: S608
+                f"SELECT id, {name} FROM media WHERE id IN ({marks}) AND COALESCE({name}, '') != ''",  # noqa: S608
                 db_ids,
             ):
                 found.setdefault(int(db_id), {})[name] = value

@@ -53,7 +53,7 @@ def _seed(root: Path) -> Path:
             else:
                 path.write_bytes(b"not-real-media")
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido,"
+                "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido,"
                 " descricao_ia, tags, file_mtime, embedding, desc_embedding)"
                 " VALUES (?, ?, ?, '', '', '', ?, ?, ?)",
                 (name, str(path), name, 1_780_000_000.0 - offset, embedding.tobytes(), embedding.tobytes()),

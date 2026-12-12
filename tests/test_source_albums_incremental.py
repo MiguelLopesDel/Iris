@@ -39,7 +39,7 @@ def _connect(tmp_path: Path) -> sqlite3.Connection:
 def _add(conn: sqlite3.Connection, number: int, source_path: str = "", source: int | None = None) -> int:
     media_id = insert_media(
         conn,
-        "INSERT INTO memes (arquivo, caminho, source_path, texto_extraido, descricao_ia, tags)"
+        "INSERT INTO media (arquivo, caminho, source_path, texto_extraido, descricao_ia, tags)"
         " VALUES (?, ?, ?, '', '', '')",
         (f"IMG_{number:04d}.jpg", f"/media/IMG_{number:04d}.jpg", source_path),
     )
@@ -105,9 +105,9 @@ def test_kept_albums_match_a_full_read_after_any_change(tmp_path):
         if action == 0:
             ids.append(_add(conn, 100 + step, rng.choice(PATHS), rng.choice([None, 0, 1, 2, 3])))
         elif action == 1 and ids:
-            conn.execute("DELETE FROM memes WHERE id = ?", (ids.pop(rng.randrange(len(ids))),))
+            conn.execute("DELETE FROM media WHERE id = ?", (ids.pop(rng.randrange(len(ids))),))
         elif action == 2 and ids:
-            conn.execute("UPDATE memes SET source_path = ? WHERE id = ?", (rng.choice(PATHS), rng.choice(ids)))
+            conn.execute("UPDATE media SET source_path = ? WHERE id = ?", (rng.choice(PATHS), rng.choice(ids)))
         elif action == 3 and ids:
             conn.execute(
                 "INSERT OR IGNORE INTO media_origins (media_id, device_id, source_id, created_at)"

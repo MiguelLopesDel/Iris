@@ -10,7 +10,7 @@ def test_catalogue_profile_agrees_with_the_per_column_queries():
     from tests.catalog import insert_media_many, vectors_table
 
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT)")
     vectors_table(conn)
     wide = np.ones(8, dtype=np.float32).tobytes()
     narrow = np.ones(4, dtype=np.float32).tobytes()
@@ -19,7 +19,7 @@ def test_catalogue_profile_agrees_with_the_per_column_queries():
         (None, None), (b"abc", wide), (b"", None),
     ]
     insert_media_many(
-        conn, "INSERT INTO memes (arquivo, embedding, desc_embedding) VALUES ('x', ?, ?)", rows
+        conn, "INSERT INTO media (arquivo, embedding, desc_embedding) VALUES ('x', ?, ?)", rows
     )
 
     profile = vector_sidecar.catalogue_profile(conn)
@@ -27,7 +27,7 @@ def test_catalogue_profile_agrees_with_the_per_column_queries():
     def count(where):
         return conn.execute(f"SELECT COUNT(*) FROM media_vectors WHERE {where}").fetchone()[0]
 
-    assert profile.records == conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+    assert profile.records == conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
     assert profile.embedded == count("embedding IS NOT NULL")
     assert profile.described == count("desc_embedding IS NOT NULL")
     assert profile.image_width == vector_sidecar.dominant_width(conn, "embedding") == 8

@@ -1,6 +1,6 @@
 """Favourites: the photos a person marked with a heart.
 
-Kept in a table of their own rather than as a column of ``memes``: the
+Kept in a table of their own rather than as a column of ``media``: the
 catalogue the search engine holds is immutable between rebuilds, and a heart
 must not cost a rebuild of the whole library. The table lives in each
 library's own database, so backups and accounts carry it along.
@@ -18,7 +18,7 @@ from pathlib import Path
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS favorites (
-    meme_id INTEGER PRIMARY KEY REFERENCES memes(id) ON DELETE CASCADE,
+    meme_id INTEGER PRIMARY KEY REFERENCES media(id) ON DELETE CASCADE,
     added_at TEXT NOT NULL
 )
 """
@@ -57,7 +57,7 @@ def favorite_ids(conn: sqlite3.Connection, db_path: Path | str) -> frozenset[int
     ids = frozenset(
         int(row[0])
         for row in conn.execute(
-            "SELECT f.meme_id FROM favorites f JOIN memes m ON m.id = f.meme_id"
+            "SELECT f.meme_id FROM favorites f JOIN media m ON m.id = f.meme_id"
         )
     )
     with _lock:

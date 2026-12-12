@@ -899,7 +899,7 @@ class TestWithDatabase:
 
 class TestFreshDatabaseBoot:
     """Regression for the boot bug where launching the server on a fresh DB left
-    it without a `memes` table, crashing the engine on the *next* start.
+    it without a `media` table, crashing the engine on the *next* start.
 
     Fast and model-free: exercises the real backend-open path (_reload_backend ->
     init_db) plus the HTTP stack, with no CLIP/network involved.
@@ -937,7 +937,7 @@ class TestFreshDatabaseBoot:
                 "SELECT name FROM sqlite_master WHERE type='table'"
             )
         }
-        assert "memes" in tables
+        assert "media" in tables
         assert "collections" in tables
         assert "concepts" in tables
         assert "faces" in tables

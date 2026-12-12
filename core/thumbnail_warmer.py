@@ -54,7 +54,7 @@ class StoredOriginals:
         self.page = page
 
     def newest_first(self) -> Iterator[str | None]:
-        select = "SELECT id, file_mtime, caminho, relative_path, storage_path, library_id FROM memes"
+        select = "SELECT id, file_mtime, caminho, relative_path, storage_path, library_id FROM media"
         # A row-value bound walks the (file_mtime, id) index from where the last
         # page stopped; the same bound written with OR made SQLite sort the
         # whole table for every page (seconds each on a large library).

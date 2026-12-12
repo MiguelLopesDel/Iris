@@ -145,7 +145,7 @@ def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path
     ]
     for name, mtime, storage_path, library_id in rows:
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, storage_path, library_id) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, storage_path, library_id) VALUES (?, ?, ?, ?, ?)",
             (name, f"/photos/{name}", mtime, storage_path, library_id),
         )
     conn.commit()

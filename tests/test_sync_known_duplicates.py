@@ -101,7 +101,7 @@ with TestClient(server.app) as phone, TestClient(server.app) as browser:
     # Content with a hash but no recorded size: nothing can be ruled out by size.
     import sqlite3
     with sqlite3.connect(data / "users" / "1" / "iris.db") as conn:
-        conn.execute("UPDATE memes SET file_size = 0")
+        conn.execute("UPDATE media SET file_size = 0")
     assert phone.post("/api/sync/known-sizes", json={"sizes": [len(body)]}).json() == {"known": [], "complete": False}
     with TestClient(server.app) as stranger:
         assert stranger.post("/api/sync/known-sizes", json={"sizes": [1]}).status_code == 401

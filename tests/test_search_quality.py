@@ -58,7 +58,7 @@ def build_quality_engine(tmp: Path, specs: list[dict]) -> IrisEngine:
     )
     conn.execute(
         """
-        CREATE TABLE memes (
+        CREATE TABLE media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT UNIQUE, caminho TEXT, relative_path TEXT, storage_path TEXT,
             library_id INTEGER, texto_extraido TEXT, descricao_ia TEXT, tags TEXT
@@ -73,7 +73,7 @@ def build_quality_engine(tmp: Path, specs: list[dict]) -> IrisEngine:
         desc = spec.get("desc", spec["image"]).astype(np.float32)
         insert_media(conn,
             """
-            INSERT INTO memes (
+            INSERT INTO media (
                 arquivo, caminho, relative_path, storage_path, library_id,
                 texto_extraido, descricao_ia, tags, embedding, desc_embedding
             ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)

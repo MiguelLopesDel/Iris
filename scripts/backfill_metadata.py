@@ -43,7 +43,7 @@ def run_backfill(
     only_empty: bool = True,
     limit: int = 0,
 ) -> dict[str, int]:
-    """Fill ``metadata_json`` for memes whose file resolves on disk.
+    """Fill ``metadata_json`` for media whose file resolves on disk.
 
     ``resolve_path`` maps a meme id to its on-disk path (or None). Returns counters.
     Only rows where extraction yields at least one field are touched, so files with no
@@ -51,13 +51,13 @@ def run_backfill(
     """
     # The column only appears after the app migrates the schema. Add it on --apply;
     # in dry-run, treat its absence as "every row is empty" without touching the DB.
-    has_col = "metadata_json" in {r[1] for r in conn.execute("PRAGMA table_info(memes)")}
+    has_col = "metadata_json" in {r[1] for r in conn.execute("PRAGMA table_info(media)")}
     if not has_col and apply:
-        conn.execute("ALTER TABLE memes ADD COLUMN metadata_json TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE media ADD COLUMN metadata_json TEXT DEFAULT ''")
         has_col = True
 
     where = "WHERE metadata_json IS NULL OR metadata_json = ''" if (has_col and only_empty) else ""
-    rows = conn.execute(f"SELECT id FROM memes {where} ORDER BY id").fetchall()
+    rows = conn.execute(f"SELECT id FROM media {where} ORDER BY id").fetchall()
 
     stats = {"scanned": 0, "found": 0, "updated": 0, "missing": 0, "no_metadata": 0}
     updates: list[tuple[str, int]] = []
@@ -77,7 +77,7 @@ def run_backfill(
         updates.append((json.dumps(meta, ensure_ascii=False), meme_id))
 
     if apply and updates:
-        conn.executemany("UPDATE memes SET metadata_json = ? WHERE id = ?", updates)
+        conn.executemany("UPDATE media SET metadata_json = ? WHERE id = ?", updates)
         conn.commit()
         stats["updated"] = len(updates)
     return stats

@@ -15,16 +15,16 @@ from core.indexer_db import init_db
 def test_lookups_see_the_catalogue_and_the_rows_the_import_writes(tmp_path):
     conn = init_db(tmp_path / "iris.db")
     conn.execute(
-        "INSERT INTO memes (arquivo, caminho, relative_path, content_hash) VALUES (?, ?, ?, ?)",
+        "INSERT INTO media (arquivo, caminho, relative_path, content_hash) VALUES (?, ?, ?, ?)",
         ("IMG_0001.jpg", "/library/a/IMG_0001.jpg", "a/IMG_0001.jpg", "abc"),
     )
     processed = _processed_lookup(conn)
-    hashes = _IndexedLookup(conn, "SELECT 1 FROM memes WHERE content_hash = ? LIMIT 1")
+    hashes = _IndexedLookup(conn, "SELECT 1 FROM media WHERE content_hash = ? LIMIT 1")
 
     assert "a/IMG_0001.jpg" in processed and "b/IMG_0001.jpg" not in processed
     assert "abc" in hashes and "def" not in hashes and "" not in hashes
 
-    conn.execute("DELETE FROM memes WHERE content_hash = 'abc'")  # same connection, not committed
+    conn.execute("DELETE FROM media WHERE content_hash = 'abc'")  # same connection, not committed
     assert "abc" not in hashes
     conn.close()
 
@@ -38,7 +38,7 @@ def test_the_path_lookup_uses_an_index(tmp_path):
     conn = init_db(tmp_path / "iris.db")
     plan = " ".join(
         str(row[-1]) for row in conn.execute(
-            "EXPLAIN QUERY PLAN SELECT 1 FROM memes WHERE relative_path = ? LIMIT 1", ("x",)
+            "EXPLAIN QUERY PLAN SELECT 1 FROM media WHERE relative_path = ? LIMIT 1", ("x",)
         )
     )
     assert "USING" in plan and "INDEX" in plan, plan
@@ -56,7 +56,7 @@ def test_the_duplicate_gates_read_nothing_of_the_library_when_indexes_exist(tmp_
     vectors = rng.normal(size=(30, 16)).astype(np.float32)
     for index, vector in enumerate(vectors):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, content_hash) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, content_hash) VALUES (?, ?, ?)",
             (f"IMG_{index:04}.jpg", f"/library/IMG_{index:04}.jpg", f"hash{index}"),
         )
         media_vectors.store(conn, index + 1, {"embedding": vector.tobytes()})
@@ -69,7 +69,7 @@ def test_the_duplicate_gates_read_nothing_of_the_library_when_indexes_exist(tmp_
     conn.set_trace_callback(None)
 
     assert isinstance(context.clip_index, indexer._MappedClip)
-    assert not [sql for sql in seen if "v.embedding" in sql or "SELECT content_hash FROM memes" in sql]
+    assert not [sql for sql in seen if "v.embedding" in sql or "SELECT content_hash FROM media" in sql]
     assert context.hash_to_meme.get("hash7") == 8 and context.hash_to_meme.get("nope") is None
 
     near = vectors[12] + rng.normal(scale=0.001, size=16).astype(np.float32)

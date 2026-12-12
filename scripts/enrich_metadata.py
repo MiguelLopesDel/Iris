@@ -22,7 +22,7 @@ from core.taxonomy import (  # noqa: E402
 
 
 def ensure_columns(conn: sqlite3.Connection) -> None:
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     additions = {
         "visual_json": "TEXT",
         "objects": "TEXT",
@@ -34,7 +34,7 @@ def ensure_columns(conn: sqlite3.Connection) -> None:
     }
     for column, column_type in additions.items():
         if column not in columns:
-            conn.execute(f"ALTER TABLE memes ADD COLUMN {column} {column_type}")
+            conn.execute(f"ALTER TABLE media ADD COLUMN {column} {column_type}")
 
 
 def main() -> None:
@@ -76,7 +76,7 @@ def main() -> None:
         """
         SELECT id, arquivo, texto_extraido, descricao_ia, tags, visual_json,
                style, source_work, humor, context, v.embedding AS embedding
-        FROM memes JOIN media_vectors v ON v.media_id = memes.id
+        FROM media JOIN media_vectors v ON v.media_id = media.id
         WHERE v.embedding IS NOT NULL
         ORDER BY id
         """
@@ -124,7 +124,7 @@ def main() -> None:
         if not args.dry_run:
             conn.execute(
                 """
-                UPDATE memes
+                UPDATE media
                 SET visual_json = ?, style = ?, source_work = ?, humor = ?,
                     context = ?, tags = ?
                 WHERE id = ?

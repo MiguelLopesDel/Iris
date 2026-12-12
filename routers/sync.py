@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from core import desktop_agents
+from core import catalog_table, desktop_agents
 from core.sync_db import changes_after, folder_covers
 from core.sync_upload_service import SyncUploadError, SyncUploadService
 from core.users_db import get_device, list_devices, revoke_device
@@ -204,7 +204,7 @@ async def known(request: Request):
         with closing(_connection(request)) as conn:
             placeholders = ",".join("?" * len(wanted))
             rows = conn.execute(
-                f"SELECT DISTINCT content_hash FROM memes WHERE content_hash IN ({placeholders})", wanted
+                f"SELECT DISTINCT content_hash FROM media WHERE content_hash IN ({placeholders})", wanted
             ).fetchall()
             return sorted(row[0] for row in rows)
 
@@ -223,15 +223,15 @@ def held_sizes(conn: sqlite3.Connection, wanted: set[int]) -> dict:
     """
     hashed = "content_hash IS NOT NULL AND content_hash != ''"
     unsized = conn.execute(
-        f"SELECT 1 FROM memes WHERE file_size IS NULL AND {hashed} "  # noqa: S608
-        f"UNION ALL SELECT 1 FROM memes WHERE file_size <= 0 AND {hashed} LIMIT 1"
+        f"SELECT 1 FROM media WHERE file_size IS NULL AND {hashed} "  # noqa: S608
+        f"UNION ALL SELECT 1 FROM media WHERE file_size <= 0 AND {hashed} LIMIT 1"
     ).fetchone()
     held: set[int] = set()
     if wanted:
         held = {
             int(row[0]) for row in conn.execute(
                 "SELECT j.value FROM json_each(?) j WHERE EXISTS ("
-                f"SELECT 1 FROM memes m WHERE m.file_size = j.value AND {hashed})",  # noqa: S608
+                f"SELECT 1 FROM media m WHERE m.file_size = j.value AND {hashed})",  # noqa: S608
                 (json.dumps(sorted(wanted)),),
             )
         }
@@ -415,7 +415,7 @@ def _add_folder_covers(request: Request, user, agents: list[dict]) -> None:
     if thumbnails is None or not agents or not getattr(user, "db_path", None):
         return
     try:
-        with closing(sqlite3.connect(f"{Path(user.db_path).as_uri()}?mode=ro", uri=True)) as conn:
+        with closing(catalog_table.connect_read_only(user.db_path)) as conn:
             ids = {a["device_id"]: folder_covers(conn, a["device_id"], a["folders"]) for a in agents}
     except sqlite3.Error:
         return

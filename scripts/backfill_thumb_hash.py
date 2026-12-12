@@ -149,7 +149,7 @@ def backfill_one(db_path: Path, *, limit: int | None, redo: bool) -> None:
                 skipped += 1
                 continue
             conn.execute(
-                "UPDATE memes SET thumb_hash = ? WHERE id = ?", (encoded, record.db_id)
+                "UPDATE media SET thumb_hash = ? WHERE id = ?", (encoded, record.db_id)
             )
             done += 1
             if position % _COMMIT_EVERY == 0:

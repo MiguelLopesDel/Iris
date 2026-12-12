@@ -98,26 +98,26 @@ class IndexFollowsTheCatalogueTests(unittest.TestCase):
 
     def test_writes_reach_the_index(self) -> None:
         cursor = self.conn.execute(
-            "INSERT INTO memes (arquivo, caminho, texto_extraido) VALUES ('a.jpg', 'a.jpg', 'gato bravo')"
+            "INSERT INTO media (arquivo, caminho, texto_extraido) VALUES ('a.jpg', 'a.jpg', 'gato bravo')"
         )
         item = cursor.lastrowid
         self.assertEqual(self._ids("gato"), [item])
 
-        self.conn.execute("UPDATE memes SET texto_extraido = 'cachorro' WHERE id = ?", (item,))
+        self.conn.execute("UPDATE media SET texto_extraido = 'cachorro' WHERE id = ?", (item,))
         self.assertEqual(self._ids("gato"), [])
         self.assertEqual(self._ids("cachorro"), [item])
 
-        self.conn.execute("UPDATE memes SET descricao_ia = 'a dog' WHERE id = ?", (item,))
+        self.conn.execute("UPDATE media SET descricao_ia = 'a dog' WHERE id = ?", (item,))
         self.assertEqual(self._ids("dog"), [item])
 
-        self.conn.execute("DELETE FROM memes WHERE id = ?", (item,))
+        self.conn.execute("DELETE FROM media WHERE id = ?", (item,))
         self.assertEqual(self._ids("cachorro"), [])
 
     def test_only_the_changed_items_are_read_again(self) -> None:
         for name in ("d.jpg", "e.jpg", "f.jpg"):
-            self.conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (name, name))
+            self.conn.execute("INSERT INTO media (arquivo, caminho) VALUES (?, ?)", (name, name))
         self._ids("x")
-        self.conn.execute("UPDATE memes SET tags = 'lua' WHERE arquivo = 'e.jpg'")
+        self.conn.execute("UPDATE media SET tags = 'lua' WHERE arquivo = 'e.jpg'")
         self.conn.commit()
 
         self.assertEqual(text_index.follow(self.conn, catalog_changes.current, catalog_changes.since), 1)
@@ -126,7 +126,7 @@ class IndexFollowsTheCatalogueTests(unittest.TestCase):
 
     def test_a_catalogue_from_before_the_index_gets_it_filled(self) -> None:
         self.conn.execute(
-            "INSERT INTO memes (arquivo, caminho, texto_extraido) VALUES ('b.jpg', 'b.jpg', 'boleto vencido')"
+            "INSERT INTO media (arquivo, caminho, texto_extraido) VALUES ('b.jpg', 'b.jpg', 'boleto vencido')"
         )
         self.conn.execute(f"DROP TABLE {text_index.TABLE}")
         self.conn.execute(f"DROP TABLE {text_index.STATE}")
@@ -145,7 +145,7 @@ class IndexFollowsTheCatalogueTests(unittest.TestCase):
             " content='memes', content_rowid='id')"
         )
         self.conn.execute(
-            f"CREATE TRIGGER {text_index.TABLE}_delete AFTER DELETE ON memes BEGIN"
+            f"CREATE TRIGGER {text_index.TABLE}_delete AFTER DELETE ON media BEGIN"
             f" INSERT INTO {text_index.TABLE} ({text_index.TABLE}, rowid, arquivo, texto_extraido, descricao_ia, tags)"
             " VALUES ('delete', old.id, old.arquivo, old.texto_extraido, old.descricao_ia, old.tags); END"
         )
@@ -153,22 +153,22 @@ class IndexFollowsTheCatalogueTests(unittest.TestCase):
         self.conn.close()
         self.conn = init_db(self.db)
         item = self.conn.execute(
-            "INSERT INTO memes (arquivo, caminho, texto_extraido) VALUES ('g.jpg', 'g.jpg', 'nuvem')"
+            "INSERT INTO media (arquivo, caminho, texto_extraido) VALUES ('g.jpg', 'g.jpg', 'nuvem')"
         ).lastrowid
         self.conn.commit()
-        self.conn.execute("SELECT 1 FROM memes").fetchall()  # this connection's schema, cached
+        self.conn.execute("SELECT 1 FROM media").fetchall()  # this connection's schema, cached
         other = sqlite3.connect(self.db)
         other.execute("CREATE TABLE unrelated (x)")
         other.commit()
         other.close()
 
-        self.conn.execute("DELETE FROM memes WHERE id = ?", (item,))
+        self.conn.execute("DELETE FROM media WHERE id = ?", (item,))
 
         self.assertEqual(self._ids("nuvem"), [])
 
     def test_ensure_twice_changes_nothing(self) -> None:
         self.conn.execute(
-            "INSERT INTO memes (arquivo, caminho, texto_extraido) VALUES ('c.jpg', 'c.jpg', 'sol')"
+            "INSERT INTO media (arquivo, caminho, texto_extraido) VALUES ('c.jpg', 'c.jpg', 'sol')"
         )
         text_index.ensure(self.conn)
         text_index.ensure(self.conn)
@@ -178,7 +178,7 @@ class IndexFollowsTheCatalogueTests(unittest.TestCase):
 class MatchExpressionTests(unittest.TestCase):
     def test_quotes_are_escaped(self) -> None:
         conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, texto_extraido TEXT,"
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, texto_extraido TEXT,"
                      " descricao_ia TEXT, tags TEXT)")
         text_index.ensure(conn)
         # A stray quote or FTS5 operator in a word must not break the query.

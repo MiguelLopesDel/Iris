@@ -41,7 +41,7 @@ def _catalogue(tmp_path: Path, seed: int = 0) -> Path:
     for index in range(ITEMS):
         informative = index % 9 != 0
         conn.execute(
-            "INSERT INTO memes (arquivo, descricao_ia) VALUES (?, ?)",
+            "INSERT INTO media (arquivo, descricao_ia) VALUES (?, ?)",
             (f"IMG_{index:05}.jpg", "Visual: a red bicycle" if informative else ""),
         )
         vectors = {"desc_embedding": texts[index].tobytes()}
@@ -152,12 +152,12 @@ def test_the_summary_follows_changes_in_place(tmp_path, scan_through_the_summary
     changed = _clustered(rng, 40)
     for offset, item_id in enumerate(range(200, 240)):  # vectors replaced
         media_vectors.store(conn, item_id, {"embedding": changed[offset].tobytes()})
-    conn.execute("DELETE FROM memes WHERE id BETWEEN 300 AND 320")
-    conn.execute("UPDATE memes SET descricao_ia = '' WHERE id BETWEEN 400 AND 420")  # no longer counted
-    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a green kite' WHERE id = 1")  # counted again
+    conn.execute("DELETE FROM media WHERE id BETWEEN 300 AND 320")
+    conn.execute("UPDATE media SET descricao_ia = '' WHERE id BETWEEN 400 AND 420")  # no longer counted
+    conn.execute("UPDATE media SET descricao_ia = 'Visual: a green kite' WHERE id = 1")  # counted again
     for index, vector in enumerate(_clustered(rng, 30)):
         item_id = conn.execute(
-            "INSERT INTO memes (arquivo, descricao_ia) VALUES (?, 'Visual: a blue door')", (f"new_{index}.jpg",)
+            "INSERT INTO media (arquivo, descricao_ia) VALUES (?, 'Visual: a blue door')", (f"new_{index}.jpg",)
         ).lastrowid
         media_vectors.store(conn, item_id, {"embedding": vector.tobytes(), "desc_embedding": vector.tobytes()})
     conn.commit()
@@ -249,7 +249,7 @@ def test_every_row_sits_in_its_nearest_region_after_a_build_and_after_changes(tm
     rng = np.random.default_rng(7)
     for item_id in range(50, 80):
         media_vectors.store(conn, item_id, {"embedding": _clustered(rng, 1)[0].tobytes()})
-    conn.execute("DELETE FROM memes WHERE id BETWEEN 90 AND 95")
+    conn.execute("DELETE FROM media WHERE id BETWEEN 90 AND 95")
     conn.commit()
     conn.close()
     assert engine.catch_up()

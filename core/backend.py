@@ -67,7 +67,7 @@ class LocalBackend(SearchBackend):
         conn = self.engine.db.get_connection()
         try:
             row = conn.execute(
-                "SELECT metadata_json FROM memes WHERE id = ?", (db_id,)
+                "SELECT metadata_json FROM media WHERE id = ?", (db_id,)
             ).fetchone()
         except Exception:
             return ""  # pre-migration DBs may lack the column
@@ -81,7 +81,7 @@ class LocalBackend(SearchBackend):
         """
         conn = self.engine.db.get_connection()
         cursor = conn.execute(
-            "UPDATE memes SET metadata_json = ? WHERE id = ? AND COALESCE(metadata_json, '') = ?",
+            "UPDATE media SET metadata_json = ? WHERE id = ? AND COALESCE(metadata_json, '') = ?",
             (metadata_json, db_id, expected),
         )
         conn.commit()

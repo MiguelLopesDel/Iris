@@ -385,7 +385,7 @@ for caminho, relative, storage, library_id in (
     ("/old/lost.jpg", None, "lost.jpg", 1),
 ):
     conn.execute(
-        "INSERT INTO memes (arquivo, caminho, relative_path, storage_path, library_id) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO media (arquivo, caminho, relative_path, storage_path, library_id) VALUES (?, ?, ?, ?, ?)",
         (Path(caminho).name, caminho, relative, storage, library_id),
     )
 conn.commit()
@@ -393,7 +393,7 @@ conn.close()
 # A commit still only in the write-ahead log must travel with the catalog.
 wal = sqlite3.connect(data / "iris_v1.db")
 wal.execute("PRAGMA wal_autocheckpoint=0")
-wal.execute("UPDATE memes SET tags = 'only in the WAL' WHERE storage_path = 'foto.jpg'")
+wal.execute("UPDATE media SET tags = 'only in the WAL' WHERE storage_path = 'foto.jpg'")
 wal.commit()
 (data / "iris_v1.desc_embedding.vec").write_bytes(b"vectors")
 (data / "iris_v1.desc_embedding.sq8").write_bytes(b"summary")
@@ -403,7 +403,7 @@ def opened_files(db, media_root):
     from core.search_engine import IrisEngine
     engine = IrisEngine(db_path=db, media_root=media_root, load_model=False)
     rows = sqlite3.connect(db).execute(
-        "SELECT caminho, relative_path, storage_path, library_id FROM memes ORDER BY id"
+        "SELECT caminho, relative_path, storage_path, library_id FROM media ORDER BY id"
     ).fetchall()
     out = []
     for caminho, relative, storage, library_id in rows:
@@ -437,7 +437,7 @@ assert (user_root / "iris.desc_embedding.vec").read_bytes() == b"vectors"
 assert (user_root / "iris.desc_embedding.sq8").read_bytes() == b"summary"
 assert roots(db) == [str(user_media / "library" / "default")]
 with sqlite3.connect(db) as c:
-    assert c.execute("SELECT tags FROM memes WHERE storage_path = 'foto.jpg'").fetchone()[0] == "only in the WAL"
+    assert c.execute("SELECT tags FROM media WHERE storage_path = 'foto.jpg'").fetchone()[0] == "only in the WAL"
 assert opened_files(db, user_media) == EXPECTED
 print("ok")
 """)

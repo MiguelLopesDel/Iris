@@ -43,7 +43,7 @@ def compare(conn: sqlite3.Connection, target: str, new_query: np.ndarray,
     """Top items of the processed subset under the new and the current model."""
     rows = conn.execute(
         """SELECT n.meme_id, n.embedding, v.embedding, COALESCE(m.texto_extraido, '')
-           FROM embedding_next n JOIN memes m ON m.id = n.meme_id
+           FROM embedding_next n JOIN media m ON m.id = n.meme_id
            LEFT JOIN media_vectors v ON v.media_id = n.meme_id
            WHERE n.model_name = ?""",
         (target,),

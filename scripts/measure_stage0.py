@@ -90,7 +90,7 @@ def measure(items: int, rounds: int) -> dict:
             with sqlite3.connect(user.db_path) as connection:
                 for name, path, vector in rows:
                     cursor = connection.execute(
-                        "INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (name, path)
+                        "INSERT INTO media (arquivo, caminho) VALUES (?, ?)", (name, path)
                     )
                     media_vectors.store(connection, cursor.lastrowid, {"embedding": vector})
 

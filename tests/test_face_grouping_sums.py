@@ -32,7 +32,7 @@ def conn(tmp_path):
 def _face(conn, emb: np.ndarray) -> int:
     media_id = insert_media(
         conn,
-        "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version) VALUES (?,?,?,?,?)",
+        "INSERT INTO media (arquivo, caminho, embedding, model_name, schema_version) VALUES (?,?,?,?,?)",
         ("IMG_0001.jpg", "/IMG_0001.jpg", _unit([1, 0, 0, 0]).tobytes(), "m", 4),
     )
     cur = conn.execute(

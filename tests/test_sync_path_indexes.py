@@ -47,7 +47,7 @@ def test_the_indexes_reach_an_existing_library(tmp_path: Path):
     user = _user(tmp_path)
     SyncUploadService.open_connection(user).close()
     with sqlite3.connect(user.db_path) as conn:
-        for name in ("idx_memes_caminho", "idx_memes_storage_path", "idx_sync_uploads_final_path"):
+        for name in ("idx_media_caminho", "idx_media_storage_path", "idx_sync_uploads_final_path"):
             conn.execute(f"DROP INDEX {name}")
     service_module._prepared_databases.clear()
 
@@ -55,4 +55,4 @@ def test_the_indexes_reach_an_existing_library(tmp_path: Path):
 
     with sqlite3.connect(user.db_path) as conn:
         names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
-    assert {"idx_memes_caminho", "idx_memes_storage_path", "idx_sync_uploads_final_path"} <= names
+    assert {"idx_media_caminho", "idx_media_storage_path", "idx_sync_uploads_final_path"} <= names

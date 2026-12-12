@@ -1,4 +1,4 @@
-"""Documents are told apart from memes by look, and their kind by their text."""
+"""Documents are told apart from media by look, and their kind by their text."""
 from __future__ import annotations
 
 import numpy as np

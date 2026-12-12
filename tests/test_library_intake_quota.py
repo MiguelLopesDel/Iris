@@ -21,7 +21,7 @@ def alice(tmp_path: Path):
     init_db(user.db_path).close()
     with sqlite3.connect(user.db_path) as conn:
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_size, content_hash) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_size, content_hash) VALUES (?, ?, ?, ?)",
             ("IMG_0001.jpg", str(user.media_root / "IMG_0001.jpg"), 100, "a" * 64),
         )
     return user

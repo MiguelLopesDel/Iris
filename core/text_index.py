@@ -43,7 +43,7 @@ TABLE = "media_text"
 # The change number the index has caught up to (core/catalog_changes).
 STATE = "media_text_state"
 # Annotations translated into the account's language (core/annotation_translation),
-# kept apart from ``memes`` so that writing one does not mark the item as changed.
+# kept apart from ``media`` so that writing one does not mark the item as changed.
 TRANSLATIONS = "media_translations"
 # Items whose annotation is to be translated (again): filled by triggers (plain
 # writes, no FTS5), so the translator reads a short list, not the library.
@@ -76,21 +76,21 @@ _MAX_FOLLOWED = 50_000
 _CHUNK = 500
 # Triggers of an earlier version. An FTS5 write inside a trigger breaks the
 # other triggers of the same statement once another connection changed the
-# schema (SQLite before 3.50: "no such table: memes" on a delete).
+# schema (SQLite before 3.50: "no such table: media" on a delete).
 _OLD_TRIGGERS = ("media_text_insert", "media_text_delete", "media_text_update")
 _QUEUE_TRIGGERS = {
     f"{QUEUE}_insert": (
-        "AFTER INSERT ON memes",
+        "AFTER INSERT ON media",
         f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
     ),
     # A new or changed annotation is translated (again).
     f"{QUEUE}_annotation": (
-        "AFTER UPDATE OF descricao_ia, tags ON memes"
+        "AFTER UPDATE OF descricao_ia, tags ON media"
         " WHEN old.descricao_ia IS NOT new.descricao_ia OR old.tags IS NOT new.tags",
         f"INSERT OR IGNORE INTO {QUEUE} (media_id) VALUES (new.id);",
     ),
     f"{QUEUE}_delete": (
-        "AFTER DELETE ON memes",
+        "AFTER DELETE ON media",
         f"DELETE FROM {TRANSLATIONS} WHERE media_id = old.id; DELETE FROM {QUEUE} WHERE media_id = old.id;",
     ),
 }
@@ -103,7 +103,7 @@ def exists(conn: sqlite3.Connection) -> bool:
 
 
 def _create(conn: sqlite3.Connection) -> None:
-    # Contentless: the text stays in memes only, and rows go by id. Before
+    # Contentless: the text stays in media only, and rows go by id. Before
     # SQLite 3.43 a contentless table could not delete by id: it keeps a copy.
     contentless = sqlite3.sqlite_version_info >= (3, 43, 0)
     content = " content='', contentless_delete=1," if contentless else ""
@@ -114,13 +114,13 @@ def _create(conn: sqlite3.Connection) -> None:
 
 
 def _insert(conn: sqlite3.Connection, ids: list[int] | None) -> None:
-    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    present = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     # A catalogue from before a scored column existed has nothing in it to match.
     scored = ", ".join(f"m.{c}" if c in present else "''" for c in _SCORED)
     select = (
         f"INSERT INTO {TABLE} (rowid, {', '.join(COLUMNS)})"
         f" SELECT m.id, {', '.join('m.' + c for c in _OWN)}, t.descricao, t.tags, {scored}"
-        f" FROM memes m LEFT JOIN {TRANSLATIONS} t ON t.media_id = m.id"
+        f" FROM media m LEFT JOIN {TRANSLATIONS} t ON t.media_id = m.id"
     )
     if ids is None:
         conn.execute(select)
@@ -177,10 +177,10 @@ def _rebuild(conn: sqlite3.Connection, seq: int | None) -> None:
 def ensure(conn: sqlite3.Connection) -> None:
     """Create the index and fill it, once; drop an earlier version's triggers. Idempotent.
 
-    Needs ``memes`` with the indexed columns. The index then follows the
+    Needs ``media`` with the indexed columns. The index then follows the
     catalogue by its change numbers (:func:`follow`), not by triggers.
     """
-    names = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    names = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     if not set(_OWN) <= names:
         return
     for name in _OLD_TRIGGERS:
@@ -211,7 +211,7 @@ def _columns(conn: sqlite3.Connection) -> tuple[str, ...]:
 def enqueue_all(conn: sqlite3.Connection) -> int:
     """Put every item with an annotation in the translation queue (a new language)."""
     cursor = conn.execute(
-        f"INSERT OR IGNORE INTO {QUEUE} (media_id) SELECT id FROM memes"
+        f"INSERT OR IGNORE INTO {QUEUE} (media_id) SELECT id FROM media"
         " WHERE COALESCE(descricao_ia, '') <> '' OR COALESCE(tags, '') <> ''"
     )
     return cursor.rowcount

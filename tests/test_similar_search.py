@@ -28,7 +28,7 @@ def _catalogue(db: Path, malformed: bytes | None = None, at: int = 0) -> None:
         rows.insert(at, ("BAD.jpg", malformed))
     conn = init_db(db)
     insert_media_many(conn,
-        "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
+        "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
         [(name, f"/media/{name}", blob) for name, blob in rows],
     )
     conn.commit()

@@ -115,7 +115,7 @@ def server(tmp_path: Path):
             "            path = user.media_root / f'{name}_{i}.jpg'\n"
             "            Image.new('RGB', (16, 16), (i * 90, 80, 160 if admin else 20)).save(path)\n"
             "            digest = hashlib.sha256(path.read_bytes()).hexdigest()\n"
-            "            conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, content_hash)'\n"
+            "            conn.execute('INSERT INTO media (arquivo, caminho, file_mtime, content_hash)'\n"
             "                         ' VALUES (?, ?, ?, ?)', (path.name, str(path), 1.7e9 + i, digest))\n"
         )],
         cwd=home, env=env, check=True, timeout=60,
@@ -227,7 +227,7 @@ def test_forgetting_erases_what_ai_derived_and_keeps_the_photos(server, tmp_path
     assert (status, body["forgotten"]) == (200, 2)
     db = sorted((data / "users").glob("*/*.db"))[0]
     with sqlite3.connect(db) as conn:
-        assert conn.execute("SELECT COUNT(*), SUM(texto_extraido != '') FROM memes").fetchone() == (2, 0)
+        assert conn.execute("SELECT COUNT(*), SUM(texto_extraido != '') FROM media").fetchone() == (2, 0)
     assert _processed(data, 0) == 0
 
 
@@ -239,7 +239,7 @@ def test_the_counts_on_the_ai_screens_come_from_the_kept_counters(tmp_path, monk
     db = tmp_path / "iris.db"
     conn = init_db(db)
     for index in range(3):
-        conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"IMG_{index:04}.jpg",))
+        conn.execute("INSERT INTO media (arquivo) VALUES (?)", (f"IMG_{index:04}.jpg",))
     media_vectors.store(conn, 1, {"embedding": np.ones(4, dtype=np.float32).tobytes()})
     conn.commit()
     conn.close()
@@ -256,7 +256,7 @@ def test_the_counts_on_the_ai_screens_come_from_the_kept_counters(tmp_path, monk
     counts = ai_settings._library_counts(SimpleNamespace(db_path=db, model_name="clip-ViT-L-14"))
     assert (counts["items"], counts["without_ai"]) == (3, 2)
     # Counting them would read every item and the vector row behind it.
-    assert not [s for s in statements if "media_vectors" in s or "FROM memes" in s]
+    assert not [s for s in statements if "media_vectors" in s or "FROM media" in s]
 
 
 def test_the_administrator_chooses_and_frees_the_search_model_memory(server, tmp_path, monkeypatch):

@@ -46,7 +46,7 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
                embedding_dim INTEGER NOT NULL,
                embedding BLOB NOT NULL,
                desc_embedding BLOB,
-               FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+               FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
            )"""
     )
     conn.execute(
@@ -98,12 +98,12 @@ def progress(conn: sqlite3.Connection, target: str) -> tuple[int, int]:
     done = conn.execute(
         "SELECT COUNT(*) FROM embedding_next WHERE model_name = ?", (target,)
     ).fetchone()[0]
-    total = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
     return done, total
 
 
 # Items of the library that do not have the target's vectors yet.
-_LEFT_BEHIND = "SELECT id FROM memes WHERE id NOT IN (SELECT meme_id FROM embedding_next WHERE model_name = ?)"
+_LEFT_BEHIND = "SELECT id FROM media WHERE id NOT IN (SELECT meme_id FROM embedding_next WHERE model_name = ?)"
 
 
 def complete_if_ready(conn: sqlite3.Connection, target: str, *, force: bool = False) -> bool:
@@ -126,7 +126,7 @@ def complete_if_ready(conn: sqlite3.Connection, target: str, *, force: bool = Fa
                 (target,),
             )
             conn.execute(
-                f"UPDATE memes SET embedding_dim = 0, model_name = '' WHERE id IN ({_LEFT_BEHIND})",
+                f"UPDATE media SET embedding_dim = 0, model_name = '' WHERE id IN ({_LEFT_BEHIND})",
                 (target,),
             )
             if conn.execute(
@@ -145,8 +145,8 @@ def complete_if_ready(conn: sqlite3.Connection, target: str, *, force: bool = Fa
             (target,),
         )
         conn.execute(
-            """UPDATE memes SET
-                   embedding_dim = (SELECT n.embedding_dim FROM embedding_next n WHERE n.meme_id = memes.id),
+            """UPDATE media SET
+                   embedding_dim = (SELECT n.embedding_dim FROM embedding_next n WHERE n.meme_id = media.id),
                    model_name = ?
                WHERE id IN (SELECT meme_id FROM embedding_next WHERE model_name = ?)""",
             (target, target),

@@ -1,10 +1,11 @@
-"""Database schema — init, migrations, collections, libraries, memes table."""
+"""Database schema — init, migrations, collections, libraries, media table."""
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
 import core.catalog_changes as catalog_changes
+import core.catalog_table as catalog_table
 import core.text_index as text_index
 from core.concepts import create_concept_tables
 from core.faces import create_face_tables
@@ -14,7 +15,7 @@ from core.media_dates import (
     repair_metadata_capture_dates_once,
     repair_naive_capture_local_time_once,
 )
-from core.media_vectors import copy_out_of_memes, pending_split
+from core.media_vectors import copy_out_of_media, pending_split
 from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
 from core.search_types import (
@@ -35,7 +36,10 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA cache_size=-65536")
     conn.execute("PRAGMA temp_store=MEMORY")
-    create_memes_table(conn)
+    # Before anything creates the table under its new name, which would leave
+    # the items behind in the old one and the library empty.
+    catalog_table.rename_legacy(conn)
+    create_media_table(conn)
     create_collections_table(conn)
     create_media_collections_table(conn)
     create_media_libraries_table(conn)
@@ -48,9 +52,9 @@ def init_db(db_path: Path) -> sqlite3.Connection:
     # legacy UNIQUE, moves the vectors out and drops any extra columns), THEN add
     # missing columns, THEN index. Doing migrate before rebuild would let the
     # rebuild strip freshly-added columns, leaving a brand-new DB without them.
-    rebuild_memes_if_outdated(conn)
+    rebuild_media_if_outdated(conn)
     migrate_schema(conn)
-    ensure_memes_indexes(conn)
+    ensure_media_indexes(conn)
     catalog_changes.ensure(conn)
     catalog_changes.ensure_origins(conn)
     text_index.ensure(conn)
@@ -124,7 +128,7 @@ def create_media_collections_table(conn: sqlite3.Connection) -> None:
             collection_id INTEGER NOT NULL,
             added_at TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (meme_id, collection_id),
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE,
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE,
             FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
         )
         """
@@ -162,12 +166,12 @@ def create_media_libraries_table(conn: sqlite3.Connection) -> None:
     )
 
 
-# ── Canonical `memes` schema (single source of truth) ──────────────────────────
-# create_memes_table, the legacy rebuild, and migrate_schema all derive the column
+# ── Canonical `media` schema (single source of truth) ──────────────────────────
+# create_media_table, the legacy rebuild, and migrate_schema all derive the column
 # set from this list, so they can never drift apart. Order mirrors production DBs.
 # `arquivo` is intentionally NOT UNIQUE (same filename may live in different folders
 # / libraries) — the legacy rebuild exists only to drop that old constraint.
-_MEMES_COLUMNS: list[tuple[str, str]] = [
+_MEDIA_COLUMNS: list[tuple[str, str]] = [
     ("arquivo", "TEXT"),
     ("caminho", "TEXT"),
     ("relative_path", "TEXT"),
@@ -202,7 +206,7 @@ _MEMES_COLUMNS: list[tuple[str, str]] = [
     # The number of the item's last change (see core/catalog_changes).
     ("changed_seq", "INTEGER NOT NULL DEFAULT 0"),
 ]
-_MEMES_FK = "FOREIGN KEY (library_id) REFERENCES media_libraries(id) ON DELETE SET NULL"
+_MEDIA_FK = "FOREIGN KEY (library_id) REFERENCES media_libraries(id) ON DELETE SET NULL"
 
 
 # The lower-cased extension with its dot, as os.path.splitext gives it, computed
@@ -215,46 +219,49 @@ FILE_EXT_SQL = (
 )
 
 
-def _memes_create_sql(table: str) -> str:
-    cols = ",\n            ".join(f"{name} {decl}" for name, decl in _MEMES_COLUMNS)
+def _media_create_sql(table: str) -> str:
+    cols = ",\n            ".join(f"{name} {decl}" for name, decl in _MEDIA_COLUMNS)
     return (
         f"CREATE TABLE IF NOT EXISTS {table} (\n"
         f"            id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
         f"            {cols},\n"
         f"            file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL,\n"
-        f"            {_MEMES_FK}\n"
+        f"            {_MEDIA_FK}\n"
         f"        )"
     )
 
 
-def create_memes_table(conn: sqlite3.Connection) -> None:
-    conn.execute(_memes_create_sql("memes"))
+def create_media_table(conn: sqlite3.Connection) -> None:
+    conn.execute(_media_create_sql("media"))
 
 
 def _legacy_unique(conn: sqlite3.Connection) -> bool:
-    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='memes'").fetchone()
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='media'").fetchone()
     return bool(row and row[0] and "UNIQUE" in row[0])
 
 
 def needs_rebuild(db_path: Path) -> bool:
-    """Whether opening this catalogue will rewrite its ``memes`` table.
+    """Whether opening this catalogue will rename or rewrite its item table.
 
-    Read-only, so the server can take a backup first: the rewrite moves the
-    vectors out, after which an older Iris no longer reads the catalogue.
+    Read-only, so the server can take a backup first: after the rename (the
+    table was ``memes``) or the rewrite (which moves the vectors out) an older
+    Iris no longer reads the catalogue.
     """
     if not Path(db_path).is_file():
         return False
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memes'").fetchone():
+        if catalog_table.has_legacy_name(conn):
+            return True
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media'").fetchone():
             return False
         return _legacy_unique(conn) or pending_split(conn)
     finally:
         conn.close()
 
 
-def rebuild_memes_if_outdated(conn: sqlite3.Connection) -> None:
-    """Rewrite an older ``memes`` into the canonical schema, in one transaction.
+def rebuild_media_if_outdated(conn: sqlite3.Connection) -> None:
+    """Rewrite an older ``media`` into the canonical schema, in one transaction.
 
     Two things call for it: the legacy UNIQUE(arquivo) constraint, and the
     vectors, which older catalogues kept in the row (see core/media_vectors).
@@ -276,41 +283,41 @@ def rebuild_memes_if_outdated(conn: sqlite3.Connection) -> None:
         if not (_legacy_unique(conn) or pending_split(conn)):
             conn.rollback()
             return
-        copy_out_of_memes(conn)
+        copy_out_of_media(conn)
         kept = [
             sql for name, sql in conn.execute(
-                "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'memes'"
+                "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'media'"
                 " AND type IN ('index', 'trigger') AND sql IS NOT NULL"
             )
             # The vector-version triggers watched the columns that are leaving.
-            if not name.startswith("memes_vectors_")
+            if not name.startswith("media_vectors_")
         ]
-        sequence = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'memes'").fetchone()
-        conn.execute("DROP TABLE IF EXISTS memes_new")
-        conn.execute(_memes_create_sql("memes_new"))
-        old_columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
-        new_columns = [row[1] for row in conn.execute("PRAGMA table_info(memes_new)")]
+        sequence = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'media'").fetchone()
+        conn.execute("DROP TABLE IF EXISTS media_new")
+        conn.execute(_media_create_sql("media_new"))
+        old_columns = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
+        new_columns = [row[1] for row in conn.execute("PRAGMA table_info(media_new)")]
         common = [c for c in new_columns if c in old_columns and c != "id"]
         # rowid is the id where the table declares one, and the only stable
         # identity of a row where a very old table does not.
         conn.execute(
-            f"INSERT INTO memes_new (id, {', '.join(common)})"  # noqa: S608
-            f" SELECT rowid, {', '.join(common)} FROM memes"
+            f"INSERT INTO media_new (id, {', '.join(common)})"  # noqa: S608
+            f" SELECT rowid, {', '.join(common)} FROM media"
         )
-        conn.execute("DROP TABLE memes")
-        conn.execute("ALTER TABLE memes_new RENAME TO memes")
+        conn.execute("DROP TABLE media")
+        conn.execute("ALTER TABLE media_new RENAME TO media")
         if sequence is not None:
             # Ids are never handed out twice, deleted ones included: trash
             # entries and sidecars refer to items by id.
             conn.execute(
-                "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'memes'", (sequence[0],)
+                "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'media'", (sequence[0],)
             )
         for sql in kept:
             try:
                 conn.execute(sql)
             except sqlite3.OperationalError:
                 # On a column the canonical schema no longer has; the indexes
-                # that matter are created again by ensure_memes_indexes.
+                # that matter are created again by ensure_media_indexes.
                 pass
         conn.commit()
     except BaseException:
@@ -320,14 +327,14 @@ def rebuild_memes_if_outdated(conn: sqlite3.Connection) -> None:
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
     # Add any canonical column missing from an older DB (idempotent).
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
-    for name, decl in _MEMES_COLUMNS:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
+    for name, decl in _MEDIA_COLUMNS:
         if name not in existing:
-            conn.execute(f"ALTER TABLE memes ADD COLUMN {name} {decl}")
+            conn.execute(f"ALTER TABLE media ADD COLUMN {name} {decl}")
     # Generated columns only show up in table_xinfo.
-    if "file_ext" not in {row[1] for row in conn.execute("PRAGMA table_xinfo(memes)")}:
+    if "file_ext" not in {row[1] for row in conn.execute("PRAGMA table_xinfo(media)")}:
         conn.execute(
-            f"ALTER TABLE memes ADD COLUMN file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL"
+            f"ALTER TABLE media ADD COLUMN file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL"
         )
 
     conn.execute(
@@ -337,62 +344,62 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS collections (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
     )
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS media_collections (meme_id INTEGER NOT NULL, collection_id INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (meme_id, collection_id), FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE, FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE)"
+        "CREATE TABLE IF NOT EXISTS media_collections (meme_id INTEGER NOT NULL, collection_id INTEGER NOT NULL, added_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (meme_id, collection_id), FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE, FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE)"
     )
     create_concept_tables(conn)
     create_face_tables(conn)
     create_web_enrichment_tables(conn)
 
 
-def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_content_hash ON memes(content_hash)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_library_id ON memes(library_id)")
+def ensure_media_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_content_hash ON media(content_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_library_id ON media(library_id)")
     # Before an upload claims a library file name, sync checks that no catalog
     # row points to it, by absolute or relative path. The usual answer is "none",
     # which without these indexes meant reading the whole table for every photo.
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_caminho ON memes(caminho)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_caminho ON media(caminho)")
     # An import asks per file whether its path is already in the catalogue.
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_relative_path ON memes(relative_path)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_storage_path ON memes(storage_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_relative_path ON media(relative_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_storage_path ON media(storage_path)")
     # The gallery reads one page at a time in SQL: each order it offers pairs
     # its column with the id, so a page is a range scan, ties included.
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_mtime_id ON memes(file_mtime, id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_size_id ON memes(file_size, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_mtime_id ON media(file_mtime, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_size_id ON media(file_size, id)")
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
+        "CREATE INDEX IF NOT EXISTS idx_media_name_id ON media(arquivo COLLATE NOCASE, id)"
     )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_ext_id ON media(file_ext, id)")
     # Opening a library and working out its source albums read a few short
     # columns of every item. From the table that is all its text too: over a
     # hundred megabytes for tens of thousands of items, seconds on a hard disk.
     # These hold just those columns (IrisEngine._row_sql, core/smart_albums).
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_memes_loaded ON memes("
+        "CREATE INDEX IF NOT EXISTS idx_media_loaded ON media("
         f"id, changed_seq, arquivo, file_size, file_mtime, library_id, ({INFORMATIVE_DESCRIPTION}))"
     )
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_memes_source_path ON memes(source_path)"
+        "CREATE INDEX IF NOT EXISTS idx_media_source_path ON media(source_path)"
         " WHERE COALESCE(source_path, '') != ''"
     )
     # A page of items reads their paths and hashes: short, but from the table
     # each comes with its row's text, about ten times as much, page by page on
     # a hard disk. The audio fingerprint can be long and only audio has one, so
     # it is read from the table, for those items alone (record_catalog.ColdStore).
-    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    present = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     if set(COLD_INDEX_COLUMNS) <= present:
         conn.execute(
-            f"CREATE INDEX IF NOT EXISTS {COLD_INDEX} ON memes(id, {', '.join(COLD_INDEX_COLUMNS)})"
+            f"CREATE INDEX IF NOT EXISTS {COLD_INDEX} ON media(id, {', '.join(COLD_INDEX_COLUMNS)})"
         )
     if "audio_fingerprint" in present:
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_memes_audio_fingerprint ON memes(id)"
+            "CREATE INDEX IF NOT EXISTS idx_media_audio_fingerprint ON media(id)"
             " WHERE COALESCE(audio_fingerprint, '') != ''"
         )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_model_name ON memes(model_name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_model_name ON media(model_name)")
     # The search filter's places: listing them and narrowing to one read this
     # index instead of parsing every item's metadata (core/search_filters).
-    if "metadata_json" in {row[1] for row in conn.execute("PRAGMA table_info(memes)")}:
-        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_memes_location ON memes({LOCATION_LABEL_SQL})")
+    if "metadata_json" in {row[1] for row in conn.execute("PRAGMA table_info(media)")}:
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_media_location ON media({LOCATION_LABEL_SQL})")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
     # Listing albums counts each one's items and finds its newest: from this

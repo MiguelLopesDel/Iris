@@ -546,7 +546,7 @@ def _kind_labels(records, positions: np.ndarray, engine, prompts) -> list[str | 
         # One range read for a run of the catalogue (kept in id order), rather
         # than a statement per 500 ids.
         rows = conn.execute(
-            "SELECT id, texto_extraido FROM memes WHERE id BETWEEN ? AND ?"
+            "SELECT id, texto_extraido FROM media WHERE id BETWEEN ? AND ?"
             " AND COALESCE(texto_extraido, '') != ''",
             (low, high),
         )
@@ -557,7 +557,7 @@ def _kind_labels(records, positions: np.ndarray, engine, prompts) -> list[str | 
             chunk = wanted[start : start + 500]
             marks = ",".join("?" * len(chunk))
             for i, text in conn.execute(
-                f"SELECT id, texto_extraido FROM memes WHERE id IN ({marks})"  # noqa: S608
+                f"SELECT id, texto_extraido FROM media WHERE id IN ({marks})"  # noqa: S608
                 " AND COALESCE(texto_extraido, '') != ''",
                 chunk,
             ):
@@ -938,7 +938,7 @@ async def rename_record(request: Request, idx: int, name: str = Form(...)):
             # Reuse the engine connection; closing it would invalidate the backend.
             connection = operations.backend_connection()
             row = connection.execute(
-                "SELECT arquivo, caminho, relative_path, storage_path FROM memes WHERE id = ?",
+                "SELECT arquivo, caminho, relative_path, storage_path FROM media WHERE id = ?",
                 (record.db_id,),
             ).fetchone()
             if row is None:
@@ -948,7 +948,7 @@ async def rename_record(request: Request, idx: int, name: str = Form(...)):
                 return str(PurePosixPath(value).with_name(target.name)) if value else value
 
             connection.execute(
-                "UPDATE memes SET arquivo = ?, caminho = ?, relative_path = ?, "
+                "UPDATE media SET arquivo = ?, caminho = ?, relative_path = ?, "
                 "storage_path = ? WHERE id = ?",
                 (
                     target.name,

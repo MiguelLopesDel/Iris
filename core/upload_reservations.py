@@ -58,7 +58,7 @@ class UploadReservationStore:
     @staticmethod
     def catalogued_media_id(connection: sqlite3.Connection, content_hash: str) -> int | None:
         row = connection.execute(
-            "SELECT id FROM memes WHERE content_hash = ? LIMIT 1", (content_hash,)
+            "SELECT id FROM media WHERE content_hash = ? LIMIT 1", (content_hash,)
         ).fetchone()
         return int(row[0]) if row is not None else None
 

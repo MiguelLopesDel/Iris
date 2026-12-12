@@ -29,6 +29,7 @@ composition = ["server"]
 # Anyone may import them; the checker fails if one starts to import Iris.
 util = [
     "core.annotation_languages", # which translator writes which language
+    "core.catalog_table",     # the item table's name, and the rename of an older catalogue
     "core.compute_device",    # which device a model runs on, from the instance's GPU choice
     "core.file_digest",       # hashing a file in chunks
     "core.florence_decoder",  # Florence-2's text written by our own loop, or by generate

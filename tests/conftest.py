@@ -68,7 +68,7 @@ def make_enrichment_conn(*, check_same_thread: bool = True) -> sqlite3.Connectio
     conn.row_factory = sqlite3.Row
     conn.execute(
         """
-        CREATE TABLE memes (
+        CREATE TABLE media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT,
             caminho TEXT,
@@ -83,7 +83,7 @@ def make_enrichment_conn(*, check_same_thread: bool = True) -> sqlite3.Connectio
     create_concept_tables(conn)
     create_web_enrichment_tables(conn)
     conn.execute(
-        "INSERT INTO memes (id, arquivo, caminho) VALUES (1, 'x.jpg', '/x.jpg')"
+        "INSERT INTO media (id, arquivo, caminho) VALUES (1, 'x.jpg', '/x.jpg')"
     )
     conn.commit()
     return conn

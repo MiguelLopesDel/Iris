@@ -42,11 +42,11 @@ class _Contador:
 def catalogo():
     conn = sqlite3.connect(":memory:")
     conn.execute(
-        f"CREATE TABLE memes (id INTEGER PRIMARY KEY, {', '.join(f'{c} TEXT' for c in COLUNAS)})"
+        f"CREATE TABLE media (id INTEGER PRIMARY KEY, {', '.join(f'{c} TEXT' for c in COLUNAS)})"
     )
     for item in range(1, 1001):
         conn.execute(
-            f"INSERT INTO memes (id, {', '.join(COLUNAS)}) VALUES ({', '.join('?' * (len(COLUNAS) + 1))})",
+            f"INSERT INTO media (id, {', '.join(COLUNAS)}) VALUES ({', '.join('?' * (len(COLUNAS) + 1))})",
             (
                 item,
                 f"OCR do item {item}",
@@ -152,7 +152,7 @@ def test_texto_passado_a_mao_vence_o_acervo(catalogo):
 
 def test_um_acervo_sem_as_colunas_responde_vazio_em_vez_de_estourar():
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT)")
     store = TextStore(_Contador(conn), ["arquivo"])
 
     assert store.fetch(1) == ("",) * len(SCORING_COLUMNS)

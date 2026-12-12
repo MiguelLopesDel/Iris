@@ -402,7 +402,7 @@ def _fingerprint_coverage(backend: SearchBackend) -> dict[str, Any]:
             counts = _fingerprint_coverage_cache.get(_backend_base_key(backend), records, conn).counts
         else:
             counts = dict(
-                conn.execute(f"SELECT {_PHASH_STATE_SQL}, COUNT(*) FROM memes GROUP BY 1").fetchall()  # noqa: S608
+                conn.execute(f"SELECT {_PHASH_STATE_SQL}, COUNT(*) FROM media GROUP BY 1").fetchall()  # noqa: S608
             )
         # Read inside the guard on purpose: a backend that answers something
         # unexpected must degrade to "no coverage reported", never take down the
@@ -442,13 +442,13 @@ def _phash_labels(records, positions: np.ndarray, conn) -> list[str | None]:
     low, high = (min(known), max(known)) if known else (0, -1)
     if known and high - low < 2 * len(known):
         # A run of the catalogue (kept in id order) is one range read.
-        query = f"SELECT id, {_PHASH_STATE_SQL} FROM memes WHERE id BETWEEN ? AND ?"  # noqa: S608
+        query = f"SELECT id, {_PHASH_STATE_SQL} FROM media WHERE id BETWEEN ? AND ?"  # noqa: S608
         state = {int(i): label for i, label in conn.execute(query, (low, high))}
     else:
         for start in range(0, len(ids), 500):
             chunk = [int(i) for i in ids[start : start + 500] if i]
             marks = ",".join("?" * len(chunk))
-            query = f"SELECT id, {_PHASH_STATE_SQL} FROM memes WHERE id IN ({marks})"  # noqa: S608
+            query = f"SELECT id, {_PHASH_STATE_SQL} FROM media WHERE id IN ({marks})"  # noqa: S608
             state.update((int(i), label) for i, label in conn.execute(query, chunk))
     return [state.get(int(i)) if i else None for i in ids]
 
@@ -781,15 +781,16 @@ def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
         _active_config.update(config)
     try:
         with _backend_lock:
-            # Ensure the full core schema (memes/collections/concepts/…) exists
+            # Ensure the full core schema (media/collections/concepts/…) exists
             # before opening the backend. Without this, launching the server on a
-            # fresh DB (before any indexing) leaves it without a `memes` table,
+            # fresh DB (before any indexing) leaves it without a `media` table,
             # which crashes the engine on the next start. init_db is idempotent.
             db_path = Path(_active_config["db_path"])
             if needs_rebuild(db_path):
-                # Moving the vectors out of `memes` leaves a catalogue an older
-                # Iris cannot read: keep the way back, when backups are on.
-                maybe_auto_snapshot("before-vector-split")
+                # Renaming the item table or moving its vectors out leaves a
+                # catalogue an older Iris cannot read: keep the way back, when
+                # backups are on.
+                maybe_auto_snapshot("before-catalog-migration")
             init_db(db_path).close()
             backend = create_backend(
                 db_path=str(_active_config["db_path"]),
@@ -2152,7 +2153,7 @@ def _run_import_job(
 def _resume_unfinished_imports() -> None:
     """Re-launch an import left running/queued by a previous (crashed) process.
 
-    Relies on the indexer's skip-sets (already-imported memes + queued review rows)
+    Relies on the indexer's skip-sets (already-imported media + queued review rows)
     so it picks up where it stopped without re-importing. Only folder sources that
     still exist can resume; upload temp dirs are gone after a restart.
     """

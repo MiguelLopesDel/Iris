@@ -75,7 +75,7 @@ def collect_missing_ids(db_path: Path, media_root: Path) -> list[int]:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
         select_cols = ["id", "arquivo", "caminho"]
         if "relative_path" in columns:
             select_cols.append("relative_path")
@@ -96,7 +96,7 @@ def collect_missing_ids(db_path: Path, media_root: Path) -> list[int]:
                     libraries[int(row[0])] = Path(str(row[1])).resolve()
                 except Exception:
                     continue
-        rows = conn.execute(f"SELECT {', '.join(select_cols)} FROM memes ORDER BY id").fetchall()
+        rows = conn.execute(f"SELECT {', '.join(select_cols)} FROM media ORDER BY id").fetchall()
     finally:
         conn.close()
 
@@ -124,7 +124,7 @@ def delete_ids(db_path: Path, ids: list[int]) -> None:
         # Save content hashes before removing records so the indexer can skip re-imports.
         placeholders = ",".join("?" * len(ids))
         rows = conn.execute(
-            f"SELECT content_hash FROM memes WHERE id IN ({placeholders}) AND content_hash IS NOT NULL",
+            f"SELECT content_hash FROM media WHERE id IN ({placeholders}) AND content_hash IS NOT NULL",
             ids,
         ).fetchall()
         if rows:
@@ -134,7 +134,7 @@ def delete_ids(db_path: Path, ids: list[int]) -> None:
             except Exception:
                 pass
 
-        conn.executemany("DELETE FROM memes WHERE id = ?", [(id_value,) for id_value in ids])
+        conn.executemany("DELETE FROM media WHERE id = ?", [(id_value,) for id_value in ids])
         conn.commit()
     finally:
         conn.close()

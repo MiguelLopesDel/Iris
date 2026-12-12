@@ -116,7 +116,7 @@ def _gravar(conn: sqlite3.Connection, lote: list[tuple]) -> int:
     """
     with conn:
         conn.executemany(
-            "UPDATE memes SET tags = ?, descricao_ia = ? WHERE id = ?",
+            "UPDATE media SET tags = ?, descricao_ia = ? WHERE id = ?",
             [(tags, desc, media_id) for tags, desc, _, media_id in lote],
         )
         media_vectors.store_many(
@@ -133,9 +133,9 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        total = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+        total = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
         afetados = conn.execute(
-            f"SELECT COUNT(*) FROM memes WHERE {_CONTAMINADO}"
+            f"SELECT COUNT(*) FROM media WHERE {_CONTAMINADO}"
         ).fetchone()[0]
         print(f"{db_path}: {total} registros · {afetados} contaminados")
         if afetados == 0:
@@ -145,7 +145,7 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
         if dry_run:
             print("\n  amostra do que seria reescrito:\n")
             for row in conn.execute(
-                f"SELECT tags, descricao_ia FROM memes WHERE {_CONTAMINADO} LIMIT 3"
+                f"SELECT tags, descricao_ia FROM media WHERE {_CONTAMINADO} LIMIT 3"
             ):
                 _, legenda = _separar_descricao(row["descricao_ia"])
                 print(f"    antes:  {(row['descricao_ia'] or '')[:100]}")
@@ -168,8 +168,8 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
         )
 
         pendentes = conn.execute(
-            f"SELECT id, tags, descricao_ia, texto_extraido, v.embedding AS embedding FROM memes "
-            f"LEFT JOIN media_vectors v ON v.media_id = memes.id WHERE {_CONTAMINADO}" + (f" LIMIT {limit}" if limit else "")
+            f"SELECT id, tags, descricao_ia, texto_extraido, v.embedding AS embedding FROM media "
+            f"LEFT JOIN media_vectors v ON v.media_id = media.id WHERE {_CONTAMINADO}" + (f" LIMIT {limit}" if limit else "")
         ).fetchall()
 
         gravados = 0

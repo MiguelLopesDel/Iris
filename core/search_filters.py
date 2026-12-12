@@ -82,7 +82,7 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
 def _location_ids(conn: sqlite3.Connection, label: str) -> set[int]:
     return {
         int(row[0])
-        for row in conn.execute(f"SELECT id FROM memes WHERE {LOCATION_LABEL_SQL} = ?", (label,))  # noqa: S608
+        for row in conn.execute(f"SELECT id FROM media WHERE {LOCATION_LABEL_SQL} = ?", (label,))  # noqa: S608
     }
 
 
@@ -97,7 +97,7 @@ def _date_ids(conn: sqlite3.Connection, start: float, end: float) -> set[int]:
         params.append(end)
     return {
         int(row[0])
-        for row in conn.execute(f"SELECT id FROM memes WHERE {' AND '.join(clauses)}", params)  # noqa: S608
+        for row in conn.execute(f"SELECT id FROM media WHERE {' AND '.join(clauses)}", params)  # noqa: S608
     }
 
 
@@ -145,7 +145,7 @@ def facets(conn: sqlite3.Connection, records, days: np.ndarray | None = None) ->
     locations = Counter({
         str(label): int(count)
         for label, count in conn.execute(
-            f"SELECT {LOCATION_LABEL_SQL} AS label, COUNT(*) FROM memes"  # noqa: S608
+            f"SELECT {LOCATION_LABEL_SQL} AS label, COUNT(*) FROM media"  # noqa: S608
             f" WHERE {LOCATION_LABEL_SQL} > '' GROUP BY label"
         )
     })

@@ -32,7 +32,7 @@ for name in ("alice", "bob"):
             image = user.media_root / f"{name}-{n}.jpg"
             Image.new("RGB", (32, 24), (n * 90, 40, 160)).save(image)
             conn.execute(
-                "INSERT INTO memes (arquivo, caminho, content_hash) VALUES (?, ?, ?)",
+                "INSERT INTO media (arquivo, caminho, content_hash) VALUES (?, ?, ?)",
                 (image.name, str(image), f"{name}-hash-{n}"),
             )
             conn.execute(
@@ -113,7 +113,7 @@ init_db(user.db_path).close()
 photo = user.media_root / "old.jpg"
 photo.write_bytes(b"old photo")
 with sqlite3.connect(user.db_path) as conn:
-    conn.execute("INSERT INTO memes (id, arquivo, caminho) VALUES (1, 'old.jpg', ?)", (str(photo),))
+    conn.execute("INSERT INTO media (id, arquivo, caminho) VALUES (1, 'old.jpg', ?)", (str(photo),))
     conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (1, ?)", (b"\0" * 16,))
 long_ago = datetime.now(timezone.utc) - timedelta(days=40)
 library_trash.move_to_trash(user.db_path, {1: photo}, now=long_ago)

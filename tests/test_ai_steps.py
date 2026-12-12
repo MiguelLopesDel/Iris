@@ -29,7 +29,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i, name in enumerate(["a.jpg", "b.jpg", "c.jpg", "song.mp3", "clip.mp4"]):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
             (name, f"/media/{name}", 1.7e9 + i, f"{i:064x}"),
         )
     conn.commit()
@@ -37,14 +37,14 @@ def library(tmp_path: Path) -> sqlite3.Connection:
 
 
 def _id(conn, name: str) -> int:
-    return conn.execute("SELECT id FROM memes WHERE arquivo = ?", (name,)).fetchone()[0]
+    return conn.execute("SELECT id FROM media WHERE arquivo = ?", (name,)).fetchone()[0]
 
 
 def _give_ai(conn, *names: str) -> None:
     """Items processed before steps were recorded: vectors and text, no faces."""
     for name in names:
         conn.execute(
-            "UPDATE memes SET embedding_dim = 768, model_name = ?, "
+            "UPDATE media SET embedding_dim = 768, model_name = ?, "
             "descricao_ia = 'Tags: x. Visual: uma foto de verdade' WHERE arquivo = ?",
             (MODEL, name),
         )
@@ -55,7 +55,7 @@ def _give_ai(conn, *names: str) -> None:
 def _faces_pending(conn) -> set[str]:
     ai_jobs.ensure_table(conn)
     return {row[0] for row in conn.execute(
-        f"SELECT m.arquivo FROM memes m WHERE {ai_steps.faces_pending_sql()}")}
+        f"SELECT m.arquivo FROM media m WHERE {ai_steps.faces_pending_sql()}")}
 
 
 def _claim(conn, device="pc", limit=10, **kwargs):
@@ -198,7 +198,7 @@ def test_a_detection_failure_reported_by_the_worker_is_recorded(library):
 def test_a_caption_rerun_leaves_faces_already_looked_for_alone(library):
     _give_ai(library, "a.jpg")
     _named_face(library, "a.jpg", "Ana", 7)
-    library.execute("UPDATE memes SET descricao_ia = '' WHERE arquivo = 'a.jpg'")
+    library.execute("UPDATE media SET descricao_ia = '' WHERE arquivo = 'a.jpg'")
     library.commit()
     item = _id(library, "a.jpg")
     job = next(j for j in ai_jobs.claim(library, "pc", 10, captions=True) if j.media_id == item)
@@ -223,7 +223,7 @@ def test_faces_found_alone_join_the_item_and_keep_named_people(library):
 
     ai_jobs.store_faces_result(library, item, "pc", {
         "steps": ["faces"], "faces_done": True, "faces": [same_as_ana, someone_new],
-        "sha256": library.execute("SELECT content_hash FROM memes WHERE id = ?", (item,)).fetchone()[0],
+        "sha256": library.execute("SELECT content_hash FROM media WHERE id = ?", (item,)).fetchone()[0],
     })
 
     faces = library.execute(
@@ -291,7 +291,7 @@ def test_erasing_a_worker_removes_the_faces_it_found_alone(library):
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (item,)).fetchone()[0] == 0
     assert "b.jpg" in _faces_pending(library)
     # Its other AI data was not that worker's: it stays.
-    assert library.execute("SELECT embedding IS NOT NULL FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (item,)).fetchone()[0] == 1
+    assert library.execute("SELECT embedding IS NOT NULL FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (item,)).fetchone()[0] == 1
 
 
 # ── The indexer records what face detection did ─────────────────────────────
@@ -312,7 +312,7 @@ def test_the_indexer_records_detection_and_its_failures(library, monkeypatch):
     indexer._extract_faces_safe(library, _id(library, "b.jpg"), item, "cpu")
 
     steps = {row[0]: (row[1], row[2]) for row in library.execute(
-        "SELECT m.arquivo, s.status, s.error FROM ai_steps s JOIN memes m ON m.id = s.meme_id")}
+        "SELECT m.arquivo, s.status, s.error FROM ai_steps s JOIN media m ON m.id = s.meme_id")}
     assert steps["a.jpg"] == ("done", "")
     assert steps["b.jpg"] == ("failed", "RuntimeError: modelo de rostos não carregou")
 
@@ -324,7 +324,7 @@ def test_a_worker_finds_the_faces_an_item_never_had(server, tmp_path, monkeypatc
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
         # Imported with a description and vectors, never looked at for faces.
-        conn.execute("UPDATE memes SET embedding_dim = 768, model_name = ?, "
+        conn.execute("UPDATE media SET embedding_dim = 768, model_name = ?, "
                      "descricao_ia = 'Tags: x. Visual: uma selfie'", (MODEL,))
         set_vectors_where(conn, "1", embedding=base64.b64decode(_vec(1)))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
