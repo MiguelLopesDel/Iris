@@ -68,7 +68,7 @@ def _store_concept_reference(
 
 
 @router.get("/api/concepts", response_model=ConceptsOut)
-async def list_concepts(ops: ConceptRouteOperations = _OPS):
+def list_concepts(ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.list"):
         if not backend.has_concept_tables():
@@ -77,7 +77,7 @@ async def list_concepts(ops: ConceptRouteOperations = _OPS):
 
 
 @router.get("/api/concepts/{concept_id}/matches", response_model=ConceptMatchesOut)
-async def find_concept_matches(
+def find_concept_matches(
     concept_id: int,
     top_k: int = Query(80),
     min_score: float = Query(0.65),
@@ -101,7 +101,7 @@ async def find_concept_matches(
 
 
 @router.get("/api/concepts/{concept_id}/references", response_model=ConceptReferencesOut)
-async def get_concept_references(concept_id: int, ops: ConceptRouteOperations = _OPS):
+def get_concept_references(concept_id: int, ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.references"):
         return {
@@ -113,7 +113,7 @@ async def get_concept_references(concept_id: int, ops: ConceptRouteOperations = 
 
 
 @router.get("/api/concepts/{concept_id}/associations", response_model=ConceptAssociationsOut)
-async def get_concept_associations(
+def get_concept_associations(
     concept_id: int,
     page: int = Query(1, ge=1),
     per_page: int = Query(30, ge=1, le=100),

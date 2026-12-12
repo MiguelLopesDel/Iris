@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 
 import core.catalog_changes as catalog_changes
+from core.search_types import INFORMATIVE_DESCRIPTION
 
 logger = logging.getLogger(__name__)
 
@@ -81,16 +82,6 @@ _DEAD_SHARE = 0.25
 _CHANGE_SHARE = 0.25
 
 _MADV_RANDOM = 1
-
-# Whether an item's description says something: the description vector of an
-# item without one is not searched, and not counted in its statistics.
-INFORMATIVE_DESCRIPTION = (
-    "(instr(coalesce(descricao_ia, ''), 'Visual:') > 0"
-    " AND length(trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7))) > 3"
-    " AND trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7)) NOT LIKE 'N/A%')"
-    " OR length(trim(coalesce(texto_extraido, ''))) >= 10"
-)
-
 
 def _advise_random(array: np.ndarray) -> None:
     """Tell the kernel not to read ahead. Silently skipped where unsupported.

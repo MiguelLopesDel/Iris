@@ -14,18 +14,21 @@ The engine itself can read the scalar columns directly on hot paths.
 
 from __future__ import annotations
 
+import contextlib
 import mmap
 import os
+import sqlite3
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, overload
 
 import numpy as np
 
 from core.record_text import TEXT_COLUMNS, TextStore
-from core.search_types import IndexRecord
+from core.search_types import COLD_INDEX, COLD_INDEX_COLUMNS, IndexRecord
 
 _UNRESOLVED = object()
 # What LazyPaths holds for a path not looked for yet.
@@ -559,19 +562,49 @@ class ColdStore:
         with self._lock:
             return self._cache.get(db_id, self._empty)
 
-    def _read(self, db_ids: list[int]) -> None:
-        rows: list[Any] = []
-        if self._present:
-            marks = ",".join("?" * len(db_ids))
-            sql = f"SELECT id, {', '.join(self._present)} FROM memes WHERE id IN ({marks})"  # noqa: S608
+    def prefetch(self, indices: Iterable[int]) -> None:
+        """Read these items together, so asking for each one finds it here."""
+        ids = [int(self._ids[index]) for index in indices]
+        with self._lock:
+            missing = [db_id for db_id in dict.fromkeys(ids) if db_id not in self._cache]
+        for start in range(0, len(missing), _READ_AHEAD):
+            self._read(missing[start : start + _READ_AHEAD])
+
+    def _rows(self, db_ids: list[int]) -> dict[int, dict[str, Any]]:
+        """Each item's cold columns by name: from the small index, the long ones from the table.
+
+        Asked by id, SQLite goes to the table, whose rows carry all their text;
+        so the index is named. A catalogue without it is read from the table.
+        """
+        conn = self._db.get_connection()
+        marks = ",".join("?" * len(db_ids))
+        short = [name for name in self._present if name in COLD_INDEX_COLUMNS]
+        rest = [name for name in self._present if name not in COLD_INDEX_COLUMNS]
+        found: dict[int, dict[str, Any]] = {}
+        if short:
+            select = f"SELECT id, {', '.join(short)} FROM memes"
+            where = f"WHERE id IN ({marks})"
             try:
-                rows = self._db.get_connection().execute(sql, db_ids).fetchall()
-            except Exception:
-                rows = []  # an unreadable row shows as empty rather than failing the page
+                rows = conn.execute(f"{select} INDEXED BY {COLD_INDEX} {where}", db_ids).fetchall()
+            except sqlite3.OperationalError:
+                rows = conn.execute(f"{select} {where}", db_ids).fetchall()
+            found = {int(row[0]): dict(zip(short, row[1:], strict=True)) for row in rows}
+        for name in rest:  # only audio_fingerprint: rare, and found by a partial index
+            for db_id, value in conn.execute(
+                f"SELECT id, {name} FROM memes WHERE id IN ({marks}) AND COALESCE({name}, '') != ''",  # noqa: S608
+                db_ids,
+            ):
+                found.setdefault(int(db_id), {})[name] = value
+        return found
+
+    def _read(self, db_ids: list[int]) -> None:
         found: dict[int, tuple[Any, ...]] = {}
-        for row in rows:
-            by_name = dict(zip(self._present, row[1:], strict=True))
-            found[int(row[0])] = tuple(
+        try:
+            read = self._rows(db_ids)
+        except Exception:
+            read = {}  # an unreadable row shows as empty rather than failing the page
+        for db_id, by_name in read.items():
+            found[db_id] = tuple(
                 (by_name.get(name) or "") if name in COLD_AS_TEXT else by_name.get(name)
                 for name in COLD_COLUMNS
             )
@@ -748,6 +781,14 @@ class RecordCatalog(Sequence[IndexRecord]):
         for index in range(len(self)):
             yield self.record_at(index)
 
+    def prefetch_rows(self, positions: Sequence[int]) -> None:
+        """Read the rows of these items together (paths, hashes and text)."""
+        store = getattr(self, "cold_store", None)
+        if store is not None:
+            store.prefetch(positions)
+        if self._text_store is not None:
+            self._text_store.prefetch_page(int(self.columns.db_id[p]) for p in positions)
+
     def record_at(self, index: int) -> IndexRecord:
         """Materialise one compatibility object from the compact columns."""
         if index < 0:
@@ -875,6 +916,39 @@ def _optional_float(value: np.floating[Any]) -> float | None:
     return None if np.isnan(number) else number
 
 
+# Threads that look for a page's files. A hard disk answers several lookups
+# asked together in little more than the time of one; asked in turn, each waits
+# for the last.
+_FILE_LOOKUPS = ThreadPoolExecutor(8, thread_name_prefix="iris-page-files")
+_PAGE_LIMIT = 2000
+
+
+def prefetch_page(records: Sequence[IndexRecord], positions: Iterable[int]) -> None:
+    """Read from disk, together, what showing these items will ask for one by one.
+
+    Their rows come in one query and their files are looked for in parallel:
+    the path, and the date and size the thumbnail's address is made of. It only
+    warms what is read again right after, so anything else is left to the caller.
+    """
+    if not isinstance(records, RecordCatalog):
+        return
+    wanted = [int(p) for p in positions if p is not None and 0 <= int(p) < len(records)][:_PAGE_LIMIT]
+    if len(wanted) < 2:
+        return
+    records.prefetch_rows(wanted)
+    paths = records.columns.resolved_path
+
+    def look(part: list[int]) -> None:
+        for position in part:
+            path = paths[position]
+            if path:
+                with contextlib.suppress(OSError):
+                    os.stat(path)
+
+    workers = 8
+    list(_FILE_LOOKUPS.map(look, [wanted[start::workers] for start in range(min(workers, len(wanted)))]))
+
+
 def records_by_ids(records: Sequence[IndexRecord], db_ids: Iterable[int]) -> dict[int, IndexRecord]:
     """The records with these database ids, read from one catalogue state; missing ones left out.
 
@@ -883,6 +957,7 @@ def records_by_ids(records: Sequence[IndexRecord], db_ids: Iterable[int]) -> dic
     wanted = [int(db_id) for db_id in db_ids if db_id is not None]
     if isinstance(records, RecordCatalog):
         positions = records.id_positions
+        prefetch_page(records, [positions.get(db_id) for db_id in wanted])
         found = {}
         for db_id in wanted:
             position = positions.get(db_id)

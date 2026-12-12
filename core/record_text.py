@@ -128,6 +128,10 @@ class _Group:
                 # asked for again on every candidate loop.
                 self._remember(db_id, self._empty)
 
+    @property
+    def capacity(self) -> int:
+        return self._cache_size
+
     def resize(self, cache_size: int) -> None:
         self._cache_size = max(cache_size, 1)
         _evict(self._cache, self._cache_size)
@@ -175,6 +179,12 @@ class TextStore:
         # measured as fourteen re-foldings per candidate.
         self.reserve(len(ids))
         self._scoring.warm(ids)
+
+    def prefetch_page(self, db_ids: Iterable[int]) -> None:
+        """Warm everything shown of a page of items, details included."""
+        ids = list(db_ids)
+        self._scoring.warm(ids[: self._floor])
+        self._detail.warm(ids[: self._detail.capacity])
 
     def reserve(self, count: int) -> None:
         wanted = min(max(count, self._floor), _MAX_CACHE)

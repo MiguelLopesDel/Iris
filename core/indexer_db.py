@@ -17,7 +17,12 @@ from core.media_dates import (
 from core.media_vectors import copy_out_of_memes, pending_split
 from core.media_vectors import create_table as create_media_vectors_table
 from core.nocow import create_database_file
-from core.search_types import LOCATION_LABEL_SQL
+from core.search_types import (
+    COLD_INDEX,
+    COLD_INDEX_COLUMNS,
+    INFORMATIVE_DESCRIPTION,
+    LOCATION_LABEL_SQL,
+)
 from core.web_enrichment import create_web_enrichment_tables
 
 
@@ -357,6 +362,32 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_memes_name_id ON memes(arquivo COLLATE NOCASE, id)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_ext_id ON memes(file_ext, id)")
+    # Opening a library and working out its source albums read a few short
+    # columns of every item. From the table that is all its text too: over a
+    # hundred megabytes for tens of thousands of items, seconds on a hard disk.
+    # These hold just those columns (IrisEngine._row_sql, core/smart_albums).
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memes_loaded ON memes("
+        f"id, changed_seq, arquivo, file_size, file_mtime, library_id, ({INFORMATIVE_DESCRIPTION}))"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memes_source_path ON memes(source_path)"
+        " WHERE COALESCE(source_path, '') != ''"
+    )
+    # A page of items reads their paths and hashes: short, but from the table
+    # each comes with its row's text, about ten times as much, page by page on
+    # a hard disk. The audio fingerprint can be long and only audio has one, so
+    # it is read from the table, for those items alone (record_catalog.ColdStore).
+    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    if set(COLD_INDEX_COLUMNS) <= present:
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS {COLD_INDEX} ON memes(id, {', '.join(COLD_INDEX_COLUMNS)})"
+        )
+    if "audio_fingerprint" in present:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memes_audio_fingerprint ON memes(id)"
+            " WHERE COALESCE(audio_fingerprint, '') != ''"
+        )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_model_name ON memes(model_name)")
     # The search filter's places: listing them and narrowing to one read this
     # index instead of parsing every item's metadata (core/search_filters).
@@ -364,6 +395,12 @@ def ensure_memes_indexes(conn: sqlite3.Connection) -> None:
         conn.execute(f"CREATE INDEX IF NOT EXISTS idx_memes_location ON memes({LOCATION_LABEL_SQL})")
     # Collections: filter-by-collection queries need collection_id as leading column
     conn.execute("CREATE INDEX IF NOT EXISTS idx_media_collections_collection_id ON media_collections(collection_id)")
+    # Listing albums counts each one's items and finds its newest: from this
+    # index alone, instead of one read of the table per item of every album.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_collections_members"
+        " ON media_collections(collection_id, meme_id)"
+    )
     # Concepts: get_references(concept_id) and get_media_concepts(meme_id) need indexes
     conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_references_concept_id ON concept_references(concept_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_concept_media_meme_id ON concept_media(meme_id)")

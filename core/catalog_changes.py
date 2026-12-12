@@ -302,6 +302,48 @@ _ORIGIN_TRIGGERS = {
 }
 
 
+# The albums by origin are kept in source_albums (core/smart_albums.py); these
+# triggers queue the items whose origin changed, so only those are read again.
+SOURCE_ALBUMS_TABLE = "source_albums"
+SOURCE_ALBUMS_QUEUE = "source_albums_queue"
+_QUEUE = f"INSERT OR IGNORE INTO {SOURCE_ALBUMS_QUEUE} (media_id) "
+_SOURCE_MEDIA = "SELECT media_id FROM media_origins WHERE device_id = {0}.device_id AND source_id = {0}.source_id;"
+_SOURCE_ALBUM_TRIGGERS = {
+    "source_albums_media_origins_insert": (
+        "media_origins", "AFTER INSERT ON media_origins", f"{_QUEUE}VALUES (NEW.media_id);"
+    ),
+    "source_albums_media_origins_update": (
+        "media_origins", "AFTER UPDATE ON media_origins",
+        f"{_QUEUE}VALUES (OLD.media_id); {_QUEUE}VALUES (NEW.media_id);",
+    ),
+    "source_albums_media_origins_delete": (
+        "media_origins", "AFTER DELETE ON media_origins", f"{_QUEUE}VALUES (OLD.media_id);"
+    ),
+    "source_albums_device_sources_insert": (
+        "device_sources", "AFTER INSERT ON device_sources", _QUEUE + _SOURCE_MEDIA.format("NEW")
+    ),
+    # A source is stamped on every sync; only a move of its folder matters.
+    "source_albums_device_sources_update": (
+        "device_sources",
+        "AFTER UPDATE ON device_sources WHEN OLD.relative_path IS NOT NEW.relative_path"
+        " OR OLD.device_id IS NOT NEW.device_id OR OLD.source_id IS NOT NEW.source_id",
+        _QUEUE + _SOURCE_MEDIA.format("OLD") + " " + _QUEUE + _SOURCE_MEDIA.format("NEW"),
+    ),
+    "source_albums_device_sources_delete": (
+        "device_sources", "AFTER DELETE ON device_sources", _QUEUE + _SOURCE_MEDIA.format("OLD")
+    ),
+    "source_albums_memes_insert": (
+        "memes", "AFTER INSERT ON memes WHEN COALESCE(NEW.source_path, '') != ''",
+        f"{_QUEUE}VALUES (NEW.id);",
+    ),
+    "source_albums_memes_update": (
+        "memes", "AFTER UPDATE OF source_path, id ON memes",
+        f"{_QUEUE}VALUES (OLD.id); {_QUEUE}VALUES (NEW.id);",
+    ),
+    "source_albums_memes_delete": ("memes", "AFTER DELETE ON memes", f"{_QUEUE}VALUES (OLD.id);"),
+}
+
+
 def _origin_tables(conn: sqlite3.Connection) -> set[str]:
     tables = {
         row[0] for row in conn.execute(
@@ -326,6 +368,28 @@ def ensure_origins(conn: sqlite3.Connection) -> None:
     for name, (table, event) in _ORIGIN_TRIGGERS.items():
         if table in tables:
             conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {_ORIGINS_BUMP} END")
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {SOURCE_ALBUMS_TABLE} (album TEXT NOT NULL,"
+        " media_id INTEGER NOT NULL, PRIMARY KEY (album, media_id)) WITHOUT ROWID"
+    )
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {SOURCE_ALBUMS_QUEUE} (media_id INTEGER PRIMARY KEY)")
+    for name, (table, event, body) in _SOURCE_ALBUM_TRIGGERS.items():
+        if table in tables:
+            conn.execute(f"CREATE TRIGGER IF NOT EXISTS {name} {event} BEGIN {body} END")
+
+
+def source_albums_followed(conn: sqlite3.Connection) -> bool:
+    """Whether every table that holds an origin queues its changes for source_albums."""
+    tables = _origin_tables(conn)
+    present = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'source_albums_%'"
+        )
+    }
+    return all(
+        table not in tables or name in present
+        for name, (table, _event, _body) in _SOURCE_ALBUM_TRIGGERS.items()
+    )
 
 
 def origins_version(conn: sqlite3.Connection) -> int | None:

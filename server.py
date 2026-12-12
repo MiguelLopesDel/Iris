@@ -98,7 +98,7 @@ from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate, make_current_thread_polite
-from core.record_catalog import IdPositions, RecordCatalog, records_by_ids
+from core.record_catalog import IdPositions, RecordCatalog, prefetch_page, records_by_ids
 from core.search_backend import SearchBackend
 from core.search_engine import (
     DEFAULT_MODEL,
@@ -236,6 +236,9 @@ def _search_worker_count() -> int:
 _search_executor = ThreadPoolExecutor(
     max_workers=_search_worker_count(), thread_name_prefix="iris-search"
 )
+# Searches by words read the full-text index and a page of items: mostly
+# waits for the disk, so several at once cost the machine little.
+_word_search_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="iris-word-search")
 
 # ── Backend singleton ─────────────────────────────────────────────────────────
 _backend: SearchBackend | None = None
@@ -600,6 +603,29 @@ def _media_path_hashes(records, positions: np.ndarray) -> list[int]:
     return [_media_path_hash(_media_path_key(path, cwd)) if path else 0 for path in _paths_at(records, positions)]
 
 
+def _catalogue_names(key: str) -> bool:
+    """Whether the catalogue holds an item whose file is ``key`` (see :func:`_allowed_media_paths`).
+
+    The items that could name it are found by the indexes on the stored paths,
+    and each one's path is then compared exactly. Working out every item's path
+    instead looks for every file of the library on disk: tens of seconds on a
+    hard disk, for the first photo opened after a start.
+    """
+    backend = _get_backend()
+    records = _catalogue(backend)
+    if isinstance(records, RecordCatalog):
+        paths = records.columns.resolved_path
+        cwd = os.getcwd()
+        for position in records.id_positions.positions(backend.engine.ids_storing_path(key)).tolist():
+            if position >= 0 and (path := paths[position]) and _media_path_key(path, cwd) == key:
+                return True
+        # Only a path stored in some unusual spelling is left for the whole
+        # list, and only for a file that is there to be served.
+        if not os.path.exists(key):
+            return False
+    return key in _allowed_media_paths()
+
+
 def _media_request_path(file_path: str) -> str | None:
     """The catalogued path a /media/ request names, or None.
 
@@ -609,7 +635,7 @@ def _media_request_path(file_path: str) -> str | None:
     """
     raw = "/" + file_path
     normalised = os.path.normpath(raw)
-    if normalised != raw or normalised not in _allowed_media_paths():
+    if normalised != raw or not _catalogue_names(normalised):
         return None
     return normalised
 
@@ -1228,6 +1254,8 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     _search_executor.shutdown(wait=False, cancel_futures=True)
+    # The word-search queue is left running: its searches are short, and the
+    # app object (tests reuse it) may serve again after a shutdown.
     if server_lock is not None:
         instance_lock.release(server_lock)
     print("[iris] Shutdown complete")
@@ -1717,7 +1745,11 @@ def _attach_persons(dicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
 async def _results_to_json(results: list[SearchResult]) -> list[dict[str, Any]]:
     # Same reasoning as get_records: _result_to_json can decode/resize a source
     # file on a thumbnail-cache miss, which must not run on the event loop.
-    return await run_in_threadpool(lambda: _attach_persons([_result_to_json(r) for r in results]))
+    def build() -> list[dict[str, Any]]:
+        prefetch_page(_catalogue(_get_backend()), [r.index for r in results])
+        return _attach_persons([_result_to_json(r) for r in results])
+
+    return await run_in_threadpool(build)
 
 
 def _empty_record(r: SearchResult) -> IndexRecord:
@@ -2271,7 +2303,7 @@ def _missing_labels(records, positions: np.ndarray) -> list[bool | None]:
 
 
 @app.get("/api/info", response_model=ServerInfoOut)
-async def get_info(check_missing: int = Query(0)):
+def get_info(check_missing: int = Query(0)):
     backend = _get_backend()
     with trace("api.info"):
         # extension_counts is pure in-memory (cheap). The missing-file scan does
@@ -2279,12 +2311,13 @@ async def get_info(check_missing: int = Query(0)):
         # cached — the sidebar's frequent /api/info stays syscall-free.
         records = backend.get_all_records()
         extension_counts = _extension_counts(backend)
-        fingerprint_coverage = await run_in_threadpool(_fingerprint_coverage, backend)
+        # Reads a column of every row: for the stats panel too.
+        fingerprint_coverage = _fingerprint_coverage(backend) if check_missing else {}
         total = backend.get_total_records()
         missing_count = None
         if check_missing:
             missing_count = (
-                0 if not records else await run_in_threadpool(_missing_count, backend, total)
+                0 if not records else _missing_count(backend, total)
             )
         user = _current_user()
         private_library = _multiuser_enabled()
@@ -2316,7 +2349,7 @@ async def get_info(check_missing: int = Query(0)):
             "databases": [] if user else _available_databases(),
             "capabilities": {
                 "semantic_search": _LOAD_MODEL and model_host.policy().mode != "off",
-                "annotation_synonyms": await run_in_threadpool(_query_phrase_encoder, backend) is not None,
+                "annotation_synonyms": _query_phrase_encoder(backend) is not None,
                 "query_may_leave": _query_may_leave(backend),
                 "image_search": _LOAD_MODEL and model_host.policy().mode != "off",
                 "face_search": _LOAD_MODEL and backend.has_face_tables(),
@@ -3194,7 +3227,7 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
 
 
 @app.get("/thumbs/{index}/{filename}")
-async def serve_record_thumbnail(request: Request, index: int, filename: str):
+def serve_record_thumbnail(request: Request, index: int, filename: str):
     """Serve a record's thumbnail, generating it on this request if missing.
 
     This is where the decode-and-resize moved to (see ``_thumbnail_url``). The
@@ -3216,7 +3249,7 @@ async def serve_record_thumbnail(request: Request, index: int, filename: str):
         # quietly serving a different photo.
         if not source_path or f"{_thumbnail_key(source_path)}.jpg" != filename:
             raise HTTPException(404, "Thumbnail not found")
-        await run_in_threadpool(_generate_thumbnail, source_path, thumb_path)
+        _generate_thumbnail(source_path, thumb_path)
         if not thumb_path.exists():
             raise HTTPException(404, "Thumbnail not found")
 
@@ -3229,7 +3262,7 @@ async def serve_record_thumbnail(request: Request, index: int, filename: str):
 
 
 @app.get("/thumbs/{filename}")
-async def serve_thumbnail(request: Request, filename: str):
+def serve_thumbnail(request: Request, filename: str):
     from core.http_cache import cached_file_response
 
     # Prevent path traversal and keep cached previews inside the caller's library.
@@ -3326,8 +3359,12 @@ async def ai_preview_results(q: str = ""):
 
 
 @app.get("/media/{file_path:path}")
-async def serve_media(request: Request, file_path: str):
-    """Serve an original media file. Path is relative to filesystem root."""
+def serve_media(request: Request, file_path: str):
+    """Serve an original media file. Path is relative to filesystem root.
+
+    Not async, like the other routes that read the catalogue or look for files:
+    on the event loop, each wait for the disk holds every other request.
+    """
     from core.http_cache import cached_file_response
 
     path = _media_request_path(file_path)
@@ -3354,7 +3391,7 @@ def _private_original_for(db_id: int) -> PrivateOriginal | None:
     if record is None or not record.resolved_path:
         return None
     allowed = _media_path_key(record.resolved_path, os.getcwd())
-    if allowed not in _allowed_media_paths():
+    if not _catalogue_names(allowed):
         return None
     resolved = Path(allowed)
     if not resolved.is_file():
@@ -3507,6 +3544,7 @@ app.state.search_route_operations = SearchRouteOperations(
     results_to_json=_results_to_json,
     filter_ids=_filter_ids,
     search_executor=_search_executor,
+    word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
 )

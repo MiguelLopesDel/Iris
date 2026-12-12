@@ -61,6 +61,17 @@ def _operations(request: Request) -> RecordRouteOperations:
     return request.app.state.record_route_operations
 
 
+# The routes here are not async: they read the catalogue and look for files, and
+# on the event loop each wait for the disk would hold every other request.
+
+
+def _page_of(backend, indices: Sequence[int]) -> list[Any]:
+    """The records at these positions, what they need from disk read together."""
+    indices = list(indices)
+    backend.prefetch_records(indices)
+    return [record for index in indices if (record := backend.get_record(index)) is not None]
+
+
 def _type_counts(operations, backend) -> dict[str, int]:
     """How many images, videos and audio files the library holds.
 
@@ -184,7 +195,7 @@ def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None)
     return lambda index: db_id(index) in allowed
 
 
-async def filter_ids(
+def _filter_ids(
     backend, date_from: str, date_to: str, location: str, source: str, person_id: int
 ) -> frozenset[int] | None:
     """Media ids passing the search filters; None without any (see core/search_filters.py)."""
@@ -197,9 +208,14 @@ async def filter_ids(
     engine = getattr(backend, "engine", None)
     if engine is None:
         return frozenset()
-    return await run_in_threadpool(
-        search_filters.allowed_ids, engine.db.get_connection(), backend.get_all_records(), filters
-    )
+    return search_filters.allowed_ids(engine.db.get_connection(), backend.get_all_records(), filters)
+
+
+async def filter_ids(
+    backend, date_from: str, date_to: str, location: str, source: str, person_id: int
+) -> frozenset[int] | None:
+    """:func:`_filter_ids`, off the event loop."""
+    return await run_in_threadpool(_filter_ids, backend, date_from, date_to, location, source, person_id)
 
 
 def _position_mtime(backend) -> Callable[[int], float | None]:
@@ -304,7 +320,7 @@ def _narrow_to_album_and_filters(backend, record_indices, album: str, allowed) -
 
 
 @router.get("/api/records", response_model=RecordsPageOut)
-async def get_records(
+def get_records(
     request: Request,
     page: int = Query(1, ge=1),
     per_page: int = Query(24, ge=12, le=500),
@@ -331,28 +347,17 @@ async def get_records(
         # Cached ordering is stable; memberships and filters remain live.
         record_indices = operations.sorted_records(backend, sort_by, sort_asc)
         record_indices = operations.filter_records(record_indices, backend, options)
-        allowed = await filter_ids(backend, date_from, date_to, location, source, person_id)
+        allowed = _filter_ids(backend, date_from, date_to, location, source, person_id)
         if album or allowed is not None:
-            record_indices = await run_in_threadpool(
-                _narrow_to_album_and_filters, backend, record_indices, album, allowed
-            )
+            record_indices = _narrow_to_album_and_filters(backend, record_indices, album, allowed)
 
         total = len(record_indices)
         total_pages = max(1, (total + per_page - 1) // per_page)
         page = min(page, total_pages)
         start = (page - 1) * per_page
-        page_records = [
-            record
-            for index in record_indices[start : start + per_page]
-            if (record := backend.get_record(index)) is not None
-        ]
-
-        # Thumbnail generation can decode source media on a cache miss. Keep
-        # that CPU-bound work off the event loop so concurrent requests proceed.
-        records = await run_in_threadpool(
-            lambda: operations.attach_persons(
-                [operations.record_to_json(record) for record in page_records]
-            )
+        page_records = _page_of(backend, record_indices[start : start + per_page])
+        records = operations.attach_persons(
+            [operations.record_to_json(record) for record in page_records]
         )
         return {
             "page": page,
@@ -365,12 +370,12 @@ async def get_records(
                 if not record.resolved_path or not os.path.exists(record.resolved_path)
             ),
             "records": records,
-            "type_counts": await run_in_threadpool(_type_counts, operations, backend),
+            "type_counts": _type_counts(operations, backend),
         }
 
 
 @router.get("/api/records/timeline", response_model=TimelineOut)
-async def get_records_timeline(
+def get_records_timeline(
     request: Request,
     media_type: str = Query("all"),
     collection_ids: str = Query(""),
@@ -412,7 +417,7 @@ async def get_records_timeline(
                 visible_position += 1
             return buckets
 
-        buckets = await run_in_threadpool(build_buckets)
+        buckets = build_buckets()
         return {"total": sum(bucket["count"] for bucket in buckets), "buckets": buckets}
 
 
@@ -639,14 +644,14 @@ async def get_documents_of_kind(
             total_pages = max(1, (total + per_page - 1) // per_page)
             current = min(page, total_pages)
             start = (current - 1) * per_page
-            shown = [backend.get_record(i) for i in ordered[start : start + per_page]]
+            shown = _page_of(backend, ordered[start : start + per_page])
             return {
                 "page": current,
                 "per_page": per_page,
                 "total": total,
                 "total_pages": total_pages,
                 "records": operations.attach_persons(
-                    [operations.record_to_json(r) for r in shown if r]
+                    [operations.record_to_json(r) for r in shown]
                 ),
             }
 
@@ -743,11 +748,7 @@ async def get_records_on_this_day(
             dated = ((index, mtime_of(index)) for index in candidates)
             years = []
             for year, indices in on_this_day(dated, today):
-                shown = [
-                    record
-                    for index in indices[:per_year]
-                    if (record := backend.get_record(index)) is not None
-                ]
+                shown = _page_of(backend, indices[:per_year])
                 years.append({
                     "year": year,
                     "years_ago": today.year - year,
@@ -763,14 +764,14 @@ async def get_records_on_this_day(
 
 
 @router.get("/api/records/{idx}", response_model=RecordDetailOut)
-async def get_record_detail(request: Request, idx: int):
+def get_record_detail(request: Request, idx: int):
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_detail"):
         record = backend.get_record(idx)
         if record is None:
             raise HTTPException(404, "Record not found")
-        result = await run_in_threadpool(operations.record_to_json, record)
+        result = operations.record_to_json(record)
         operations.attach_persons([result])
         result["caminho"] = record.caminho
         result["score_details"] = {}
@@ -835,7 +836,7 @@ def _favorite_positions(operations, backend, hearts: frozenset[int]) -> list[int
 
 
 @router.get("/api/favorites", response_model=RecordsPageOut)
-async def get_favorites(
+def get_favorites(
     request: Request,
     page: int = Query(1, ge=1),
     per_page: int = Query(60, ge=12, le=500),
@@ -846,15 +847,13 @@ async def get_favorites(
     conn, db_path = _library_database(backend)
     with trace("api.favorites"):
         hearts = favorites.favorite_ids(conn, db_path)
-        record_indices = await run_in_threadpool(_favorite_positions, operations, backend, hearts)
+        record_indices = _favorite_positions(operations, backend, hearts)
         total = len(record_indices)
         total_pages = max(1, (total + per_page - 1) // per_page)
         page = min(page, total_pages)
         start = (page - 1) * per_page
-        shown = [backend.get_record(index) for index in record_indices[start : start + per_page]]
-        records = await run_in_threadpool(
-            lambda: operations.attach_persons([operations.record_to_json(r) for r in shown if r])
-        )
+        shown = _page_of(backend, record_indices[start : start + per_page])
+        records = operations.attach_persons([operations.record_to_json(r) for r in shown])
         return {
             "page": page,
             "per_page": per_page,
@@ -865,7 +864,7 @@ async def get_favorites(
 
 
 @router.get("/api/records/{idx}/metadata", response_model=RecordMetadataOut)
-async def get_record_metadata(request: Request, idx: int):
+def get_record_metadata(request: Request, idx: int):
     """Return stored metadata and full metadata read from the original."""
     operations = _operations(request)
     backend = operations.get_backend()
@@ -887,12 +886,11 @@ async def get_record_metadata(request: Request, idx: int):
         if path_exists and (not curated or needs_file_metadata(curated)):
             # Legacy rows predate stored extraction, and device sync catalogs without
             # reading the file: read GPS, place and device now, once, and keep them.
-            extracted = await run_in_threadpool(extract_metadata, path)
+            extracted = extract_metadata(path)
             curated = merge_file_metadata(curated, extracted) if curated else extracted
             if record.db_id:
                 try:
-                    await run_in_threadpool(
-                        backend.replace_record_metadata_json,
+                    backend.replace_record_metadata_json(
                         record.db_id,
                         raw,
                         json.dumps(curated, ensure_ascii=False),
@@ -900,7 +898,7 @@ async def get_record_metadata(request: Request, idx: int):
                 except Exception:
                     logger.warning("record_metadata_store_failed db_id=%s", record.db_id, exc_info=True)
 
-        full = await run_in_threadpool(extract_full_metadata, path) if path_exists else {}
+        full = extract_full_metadata(path) if path_exists else {}
         return {"curated": curated, "full": full, "path_exists": path_exists}
 
 

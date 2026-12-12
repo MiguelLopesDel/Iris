@@ -66,6 +66,9 @@ class SearchRouteOperations:
     # (core/phrase_encoder), or None when that is off or this library is not
     # indexed for it yet.
     phrase_encoder: Callable[[Any], Callable[[str], np.ndarray] | None] = lambda _backend: None
+    # Searches that run no model: a queue of their own, so a search by words
+    # does not wait behind other people's searches by content.
+    word_search_executor: Executor | None = None
 
 
 def _ops(request: Request) -> SearchRouteOperations:
@@ -83,15 +86,18 @@ def _require_search_model(ops: SearchRouteOperations, ) -> None:
         raise HTTPException(409, "A busca pelo conteúdo está desligada nas configurações de IA")
 
 
-async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any) -> Any:
+async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any, model: bool = True) -> Any:
     """Run blocking model/FAISS work away from FastAPI's event-loop thread.
 
     Background work (translation, the server's own AI) waits while it runs
     (core/polite.FOREGROUND): beside it, a model made a search several times slower.
+    The model's queue is kept small for the machine; a search without a model
+    (``model=False``) takes its own queue instead of waiting in that one.
     """
     loop = asyncio.get_running_loop()
+    executor = ops.search_executor if model else (ops.word_search_executor or ops.search_executor)
     with FOREGROUND.active():
-        return await loop.run_in_executor(ops.search_executor, callable_, *args)
+        return await loop.run_in_executor(executor, callable_, *args)
 
 
 def _group_search_results(ops: SearchRouteOperations, 
@@ -248,7 +254,7 @@ async def search_words(
             concept_ids=concept_ids,
         )
         options.allowed_db_ids = allowed
-        results = await _run_search(ops, backend.search_words, q.strip(), options, fields)
+        results = await _run_search(ops, backend.search_words, q.strip(), options, fields, model=False)
         return {
             "query": q,
             "total": len(results),

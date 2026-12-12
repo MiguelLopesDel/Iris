@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from starlette.concurrency import run_in_threadpool
 
 from core.api_models import (
     CollectionMembersAddedOut,
@@ -38,7 +37,7 @@ _OPS = Depends(_ops)
 
 
 @router.get("/api/collections", response_model=CollectionsOut)
-async def list_collections(ops: CollectionRouteOperations = _OPS):
+def list_collections(ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.list"):
         collections = backend.list_collections()
@@ -85,18 +84,16 @@ async def delete_collection(col_id: int, ops: CollectionRouteOperations = _OPS):
 
 
 @router.get("/api/collections/{col_id}/members", response_model=CollectionMembersOut)
-async def get_collection_members(col_id: int, ops: CollectionRouteOperations = _OPS):
+def get_collection_members(col_id: int, ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.members"):
         db_ids = backend.get_collection_members(col_id)
 
-        def _build() -> list[dict[str, Any]]:
-            # Each member looked up by id, not a pass over the whole library.
-            found = (ops.record_for_db_id(db_id) for db_id in db_ids)
-            return [ops.record_to_json(record) for record in found if record is not None]
-
-        records = await run_in_threadpool(_build)
-        return {"db_ids": db_ids, "records": records}
+        # Each member looked up by id, not a pass over the whole library.
+        indices = [backend.index_of_db_id(db_id) for db_id in db_ids]
+        backend.prefetch_records([index for index in indices if index is not None])
+        found = (ops.record_for_db_id(db_id) for db_id in db_ids)
+        return {"db_ids": db_ids, "records": [ops.record_to_json(r) for r in found if r is not None]}
 
 
 @router.post("/api/collections/{col_id}/members", response_model=CollectionMembersAddedOut)

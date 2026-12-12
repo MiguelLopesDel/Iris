@@ -277,6 +277,23 @@ def parse_query_terms(query: str) -> tuple[str, list[str]]:
     return " ".join(positive).strip(), [term for term in negative if term]
 
 
+# The short columns a page of items reads, held by this index of the catalogue
+# (core/indexer_db, core/record_catalog.ColdStore).
+COLD_INDEX = "idx_memes_cold"
+COLD_INDEX_COLUMNS = (
+    "caminho", "relative_path", "storage_path", "source_path",
+    "content_hash", "perceptual_hash", "thumb_hash",
+)
+
+# Whether an item's description says something: the description vector of an
+# item without one is not searched, and not counted in its statistics.
+INFORMATIVE_DESCRIPTION = (
+    "(instr(coalesce(descricao_ia, ''), 'Visual:') > 0"
+    " AND length(trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7))) > 3"
+    " AND trim(substr(descricao_ia, instr(descricao_ia, 'Visual:') + 7)) NOT LIKE 'N/A%')"
+    " OR length(trim(coalesce(texto_extraido, ''))) >= 10"
+)
+
 # An item's place name, as the location index stores it; queries must spell it
 # the same way to use the index.
 LOCATION_LABEL_SQL = (
