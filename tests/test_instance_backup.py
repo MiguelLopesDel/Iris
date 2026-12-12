@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -934,17 +935,248 @@ def test_a_changed_catalogue_shares_its_unchanged_blocks_on_a_reflink_disk(
     assert instance_backup.verify(second.snapshot) == []
 
 
-def test_a_disk_without_reflink_keeps_the_fresh_copy(
-    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+# -- databases kept as pages, on a disk without reflink (ext4, NTFS, exFAT) --------
+
+CATALOGUE = "data/users/1/iris.db"
+
+
+@pytest.fixture
+def no_reflink(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The destination behaves like ext4 or exFAT: no block sharing."""
     monkeypatch.setattr(instance_backup, "_clone", lambda source, destination: False)
+
+
+def _pad(instance: dict[str, Path], rows: int = 2000) -> Path:
+    """Give alice's catalogue enough pages (~6 MB) for sizes to mean something."""
+    catalogue = instance["data"] / "users" / "1" / "iris.db"
+    with sqlite3.connect(catalogue) as connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS padding (blob BLOB)")
+        connection.executemany("INSERT INTO padding VALUES (?)", [(os.urandom(3000),) for _ in range(rows)])
+    return catalogue
+
+
+def _edit(catalogue: Path, rowid: int = 7) -> None:
+    with sqlite3.connect(catalogue) as connection:
+        connection.execute("UPDATE padding SET blob = zeroblob(3000) WHERE rowid = ?", (rowid,))
+
+
+def _entry(snapshot: Path, path: str = CATALOGUE) -> dict:
+    return next(e for e in _manifest(snapshot)["files"] if f"{e['root']}/{e['path']}" == path)
+
+
+def _pages_dir(dest: Path) -> Path:
+    return dest / instance_backup.PAGES_DIR
+
+
+def _stored_bytes(dest: Path) -> int:
+    """What the destination holds, each inode once (hard links are not counted twice)."""
+    sizes = {}
+    for path in dest.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            stat = path.stat()
+            sizes[(stat.st_dev, stat.st_ino)] = stat.st_size
+    return sum(sizes.values())
+
+
+def test_without_reflink_a_backup_after_a_small_change_adds_kilobytes_not_the_catalogue(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None
+) -> None:
+    catalogue = _pad(instance)
     dest = tmp_path / "backups"
     instance_backup.create(_roots(instance), dest, now=T0)
-    with sqlite3.connect(instance["data"] / "users.db") as connection:
-        connection.execute("UPDATE users SET display_name = 'renamed' WHERE username = 'bob'")
-    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
-    assert instance_backup.verify(second.snapshot) == []
-    assert not list(second.snapshot.rglob("*.shared"))
+    first = _stored_bytes(dest)
+    _edit(catalogue)
+    instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+    assert _stored_bytes(dest) - first < catalogue.stat().st_size * 0.05
+
+
+def test_without_reflink_a_small_change_stores_only_the_pages_it_changed(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    _edit(catalogue)
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1)).snapshot
+
+    entry = _entry(second)
+    [full, delta] = [_pages_dir(dest) / name for name in entry["pages"]]
+    assert entry["pages"][0] == _entry(first)["pages"][0]  # built on the previous copy
+    assert delta.stat().st_size < entry["size"] * 0.02  # a few pages, not the catalogue again
+    assert full.stat().st_size == _entry(first)["size"]
+    # Not in the tree, and an unchanged database reuses its chain: nothing written.
+    assert not (second / CATALOGUE).exists()
+    assert _entry(second, "data/users.db")["pages"] == _entry(first, "data/users.db")["pages"]
+    assert _manifest(second)["format"] == instance_backup.FORMAT_PAGES
+    assert _pages_dir(dest).stat().st_mode & 0o777 == 0o700  # account databases inside
+    assert instance_backup.verify(first) == [] and instance_backup.verify(second) == []
+
+
+def test_a_restored_chain_is_the_database_the_snapshot_took(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    snapshots = [instance_backup.create(_roots(instance), dest, now=T0).snapshot]
+    _edit(catalogue, 7)
+    snapshots.append(instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1)).snapshot)
+    _pad(instance, rows=300)  # grows: the delta holds new pages too
+    _edit(catalogue, 1500)
+    snapshots.append(instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=2)).snapshot)
+    assert len(_entry(snapshots[-1])["pages"]) == 3
+
+    for n, snapshot in enumerate(snapshots):
+        target = tmp_path / f"restored-{n}"
+        instance_backup.restore(snapshot, {"data": target / "data", "media": target / "media"})
+        restored = target / CATALOGUE
+        entry = _entry(snapshot)
+        assert hashlib.sha256(restored.read_bytes()).hexdigest() == entry["sha256"]
+        assert restored.stat().st_size == entry["size"]
+        with sqlite3.connect(restored) as connection:
+            rows = connection.execute("SELECT COUNT(*) FROM padding").fetchone()[0]
+            seventh = connection.execute("SELECT blob FROM padding WHERE rowid = 7").fetchone()[0]
+        assert rows == (2000 if n < 2 else 2300)
+        assert (seventh == bytes(3000)) == (n > 0)
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "missing"])
+def test_a_broken_link_in_the_chain_is_refused_without_touching_the_live_instance(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None, damage: str
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    _edit(catalogue, 7)
+    instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+    _edit(catalogue, 8)
+    last = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=2)).snapshot
+    middle = _pages_dir(dest) / _entry(last)["pages"][1]
+    if damage == "corrupt":
+        os.chmod(middle, 0o644)
+        with middle.open("r+b") as handle:
+            handle.seek(-100, os.SEEK_END)
+            handle.write(b"rot" * 10)
+    else:
+        middle.rename(tmp_path / "elsewhere")
+    live = {p: p.read_bytes() for p in (catalogue, instance["data"] / "users.db")}
+    around = sorted(p.name for p in tmp_path.iterdir())
+
+    problems = instance_backup.verify(last)
+    assert problems and "iris.db" in problems[0]
+    with pytest.raises(BackupError, match="nada foi alterado"):
+        instance_backup.restore(last, _roots(instance))
+    assert {p: p.read_bytes() for p in live} == live
+    assert sorted(p.name for p in tmp_path.iterdir()) == around
+
+    # The next backup does not build on the broken chain: it starts a new one.
+    healed = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=3)).snapshot
+    assert len(_entry(healed)["pages"]) == 1
+    assert instance_backup.verify(healed) == []
+
+
+def test_retention_keeps_every_link_a_kept_snapshot_needs(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    made = []
+    for day in range(3):
+        _edit(catalogue, 7 + day)
+        made.append(instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=day)).snapshot)
+    chain = _entry(made[-1])["pages"]
+    assert len(chain) == 3  # each day's snapshot wrote one of its links
+
+    removed = instance_backup.prune(dest, instance_backup.RetentionPolicy(1, 0, 0))
+    assert removed == made[:2]
+    assert all((_pages_dir(dest) / name).is_file() for name in chain)
+    assert instance_backup.verify(made[-1]) == []
+
+    # Once no snapshot lists the old chain, it goes too.
+    fresh = instance_backup.create(
+        _roots(instance), dest, now=T0 + timedelta(days=3), kind=instance_backup.FULL
+    ).snapshot
+    instance_backup.prune(dest, instance_backup.RetentionPolicy(1, 0, 0))
+    needed = {name for e in _manifest(fresh)["files"] for name in e.get("pages", [])}
+    assert {p.name for p in _pages_dir(dest).iterdir()} == needed
+    assert not any(name in needed for name in chain)
+    assert instance_backup.verify(fresh) == []
+
+
+def test_a_chain_is_cut_by_a_rewrite_of_the_whole_catalogue_and_by_its_length(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    with sqlite3.connect(catalogue) as connection:
+        connection.execute("DELETE FROM padding WHERE rowid % 2 = 0")
+    sqlite3.connect(catalogue).execute("VACUUM")  # what the idle rewrite does
+    rewritten = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1)).snapshot
+    assert len(_entry(rewritten)["pages"]) == 1  # a full copy, not a delta of almost every page
+
+    monkeypatch.setattr(instance_backup, "_DELTA_LIMIT", 2)
+    lengths = []
+    for hour in range(2, 5):
+        _edit(catalogue, 1 + hour)
+        made = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=hour)).snapshot
+        lengths.append(len(_entry(made)["pages"]))
+    assert lengths == [2, 3, 1]
+
+
+def test_snapshots_of_a_reflink_disk_or_an_older_iris_stay_plain_and_readable(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    # As written before pages existed, or on a disk that can reflink.
+    monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: True)
+    plain = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    manifest = _manifest(plain)
+    assert manifest["format"] == 1 and not any("pages" in e for e in manifest["files"])
+    assert (plain / CATALOGUE).is_file()
+
+    monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: False)
+    _edit(catalogue)
+    paged = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1)).snapshot
+    assert len(_entry(paged)["pages"]) == 1  # a new chain starts with a full copy
+    assert [info.path for info in instance_backup.snapshots(dest)] == [plain, paged]
+    assert instance_backup.verify(plain) == [] and instance_backup.verify(paged) == []
+    instance_backup.restore(plain, {"data": tmp_path / "r/data", "media": tmp_path / "r/media"})
+    assert hashlib.sha256((tmp_path / "r" / CATALOGUE).read_bytes()).hexdigest() == _entry(plain)["sha256"]
+
+
+def test_a_failed_backup_leaves_no_pages_behind(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalogue = _pad(instance)
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    before = sorted(p.name for p in _pages_dir(dest).iterdir())
+    _edit(catalogue)
+    monkeypatch.setattr(instance_backup, "_verify_tree", lambda *args, **kwargs: ["synthetic problem"])
+    with pytest.raises(BackupError, match="synthetic problem"):
+        instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+    assert sorted(p.name for p in _pages_dir(dest).iterdir()) == before
+
+
+def test_databases_command_completes_a_copied_tree(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None
+) -> None:
+    dest = tmp_path / "backups"
+    snapshot = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    copy = tmp_path / "copy"
+    shutil.copytree(snapshot / "data", copy / "data")
+    assert not (copy / CATALOGUE).exists()
+    result = subprocess.run(
+        [sys.executable, "-m", "core.instance_backup", "databases", str(snapshot),
+         "--target", f"data={copy / 'data'}"],
+        capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1],
+    )
+    assert result.returncode == 0, result.stderr
+    for entry in _manifest(snapshot)["files"]:
+        if entry["kind"] == "sqlite":
+            written = copy / entry["root"] / entry["path"]
+            assert hashlib.sha256(written.read_bytes()).hexdigest() == entry["sha256"]
 
 
 def test_a_full_backup_writes_its_own_copy_of_every_file(instance: dict[str, Path], tmp_path: Path) -> None:

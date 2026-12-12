@@ -422,6 +422,19 @@ caminho: uma foto que mudou de pasta (uma biblioteca anexada a uma conta, por
 exemplo) ou que duplica outra também vira hard link. Em discos sem hard link
 (exFAT, FAT) o arquivo é copiado. Um backup interrompido fica como `.incomplete-*` e nunca é usado.
 
+Os bancos também não são gravados inteiros a cada backup. Num disco com reflink
+(btrfs, XFS) cada backup tem sua cópia do banco, que divide com a anterior os
+blocos que não mudaram. Nos outros (ext4, NTFS, exFAT) os bancos ficam fora das
+pastas dos backups, em `iris-db-pages/` no destino: uma cópia completa e, a cada
+backup, só as páginas que mudaram desde o anterior (editar algumas legendas
+grava dezenas de KB, não o catálogo de novo). O `manifest.json` de cada backup
+lista a cadeia de que ele precisa; a verificação e a restauração remontam o banco
+a partir dela e conferem o hash e a integridade antes de usar. A cadeia recomeça
+com uma cópia completa a cada 14 backups, num backup completo, ou quando as
+mudanças passam de metade do banco (como na reorganização semanal do catálogo).
+Para abrir um desses backups sem o Iris, copie a pasta e rode
+`python3 -m core.instance_backup databases <backup> --target data=<cópia>/data`.
+
 ### Retenção
 
 Depois de cada backup, o Iris mantém o mais recente de cada um dos últimos 7
@@ -429,7 +442,11 @@ dias, 4 semanas e 6 meses (`IRIS_BACKUP_KEEP_DAILY`, `_WEEKLY`, `_MONTHLY`) e
 apaga os demais. Zero nos três guarda todos. A limpeza só alcança backups
 feitos sob essa política: os marcados para guardar para sempre e os feitos
 antes de a política existir nunca são apagados. Apagar um backup não afeta os
-outros, mesmo que compartilhem fotos por hard link.
+outros, mesmo que compartilhem fotos por hard link; de `iris-db-pages/` só sai o
+que nenhum backup restante lista (apagar uma pasta de backup à mão também não
+quebra os outros). Não apague arquivos de `iris-db-pages/` à mão: um backup
+cuja cadeia perdeu um elo falha na verificação, e o backup seguinte recomeça a
+cadeia com uma cópia completa.
 
 Para restaurar:
 
