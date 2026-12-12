@@ -348,6 +348,11 @@ refresh_data() {
             as_owner chmod -R u+w "$fresh"
         fi
     done
+    # On a backup disk without reflink the databases live beside the snapshots
+    # as a full copy plus page deltas, not in the tree just copied.
+    as_owner python3 -m core.instance_backup databases "$backup" \
+        --target data="$data.refreshing-$stamp" --target media="$media.refreshing-$stamp" >/dev/null \
+        || die "rebuilding the databases of $backup failed; staging is unchanged (partial copy left in *.refreshing-$stamp)."
     # Production's identity goes aside, always: left in place, its local CA
     # key would sign staging's certificate, which computers that trust
     # production would then accept.
