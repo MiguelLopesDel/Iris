@@ -1266,6 +1266,8 @@
   "page.full_backup_bytes": "No backup completo",
   "page.full_backup_reflink": "Compartilhar o que não mudou (reflink)",
   "page.full_backup_copy": "Copiar tudo de novo",
+  "page.rewrite_catalogue_every_days": "Reorganizar o catálogo no disco a cada (dias)",
+  "page.rewrite_catalogue_hint": "Regrava o banco em ordem quando o servidor fica 15 minutos sem uso, para um HD ler em sequência. Só quando algo mudou. Zero: nunca.",
   "page.keep_this_backup_forever": "Guardar este backup para sempre",
   "page.back_up_now": "Fazer backup agora",
   "page.iris_checks_the_published_versions": "O Iris consulta as versões publicadas a cada poucas horas. Atualizar troca o servidor para a versão nova e confere se ele voltou; suas fotos não são tocadas.",

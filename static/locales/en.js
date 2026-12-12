@@ -1266,6 +1266,8 @@
   "page.full_backup_bytes": "In a full backup",
   "page.full_backup_reflink": "Share what did not change (reflink)",
   "page.full_backup_copy": "Copy everything again",
+  "page.rewrite_catalogue_every_days": "Rewrite the catalogue on disk every (days)",
+  "page.rewrite_catalogue_hint": "Rewrites the database in order once the server has been idle for 15 minutes, so a hard disk reads it in sequence. Only when something changed. Zero: never.",
   "page.keep_this_backup_forever": "Keep this backup forever",
   "page.back_up_now": "Back up now",
   "page.iris_checks_the_published_versions": "Iris checks the published versions every few hours. Updating switches the server to the new version and checks that it came back; your photos are not touched.",
