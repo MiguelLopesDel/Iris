@@ -11,8 +11,11 @@ A snapshot is a plain directory tree, readable without Iris::
         data/...               the data/ root
         media/...              the media/ root, when there is one
 
-SQLite files are copied with the online backup API and copied again at the
-end to reject a run whose databases changed. Catalogued originals, trash and
+SQLite files are copied with the online backup API, and a run whose
+databases changed meanwhile (SQLite's ``data_version``) is taken again. A database identical to the
+previous snapshot's copy is then hard-linked to it, and a changed one, on a
+disk that can reflink (btrfs, XFS), shares the blocks it did not change, so
+a daily backup does not store the whole catalogue again. Catalogued originals, trash and
 copied bytes are checked before publication; files linked because nothing
 about them changed are re-read a slice per day (see ``_RECHECK_DAYS``), not
 all every time: that would read the whole library on every backup. Everything Iris can rebuild
@@ -72,6 +75,13 @@ PRUNING_PREFIX = ".pruning-"
 LOCK_NAME = ".iris-backup.lock"
 POLICY = "policy"  # may be pruned by the retention policy
 PINNED = "pinned"  # kept until someone deletes it by hand
+# What a snapshot takes from the previous one. INCREMENTAL hard-links what did
+# not change; FULL_SHARED gives every file its own inode but, on a disk that
+# can reflink, shares the unchanged bytes; FULL writes every byte again.
+INCREMENTAL = "incremental"
+FULL_SHARED = "full-reflink"
+FULL = "full"
+KINDS = (INCREMENTAL, FULL_SHARED, FULL)
 _PROJECT = Path(__file__).resolve().parents[1]
 _CHUNK = 1024 * 1024
 _SQLITE_HEADER = b"SQLite format 3\x00"
@@ -127,6 +137,8 @@ class Manifest:
     iris_commit: str | None = None
     # None: written before the retention policy existed, so never pruned.
     retention: str | None = None
+    # One of KINDS; None: written before full backups existed.
+    kind: str | None = None
 
     def dump(self, path: Path) -> None:
         payload = asdict(self)
@@ -200,6 +212,89 @@ def _copy_hashing(source: Path, destination: Path) -> str:
         writer.flush()
         os.fsync(writer.fileno())
     return digest.hexdigest()
+
+
+# linux/fs.h FICLONE: make a file share another's blocks (btrfs, XFS reflink).
+_FICLONE = 0x40049409
+# Granularity of the comparison with the previous copy of a database: the
+# filesystem block, so an unchanged block stays shared.
+_BLOCK = 4096
+
+
+def _clone(source: Path, destination: Path) -> bool:
+    """Write ``destination`` as a reflink of ``source``; False where the disk has none."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        with source.open("rb") as reader, destination.open("wb") as writer:
+            fcntl.ioctl(writer.fileno(), _FICLONE, reader.fileno())
+    except OSError:
+        destination.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _share_blocks(earlier: Path, fresh: Path) -> bool:
+    """Rewrite ``fresh`` as a reflink of ``earlier`` with only the differing blocks written.
+
+    The bytes stay exactly ``fresh``'s; on a copy-on-write disk the blocks a
+    database did not change since the previous snapshot are stored once.
+    """
+    patched = fresh.with_name(fresh.name + ".shared")
+    if not _clone(earlier, patched):
+        return False
+    try:
+        with fresh.open("rb") as reader, patched.open("r+b") as writer:
+            offset = 0
+            while chunk := reader.read(_CHUNK):
+                old = writer.read(len(chunk))
+                if old != chunk:
+                    for start in range(0, len(chunk), _BLOCK):
+                        block = chunk[start:start + _BLOCK]
+                        if old[start:start + _BLOCK] != block:
+                            writer.seek(offset + start)
+                            writer.write(block)
+                offset += len(chunk)
+                writer.seek(offset)
+            writer.truncate(offset)
+            writer.flush()
+            os.fsync(writer.fileno())
+        os.replace(patched, fresh)
+    except BaseException:
+        patched.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def _keep_what_changed(
+    target: Path, entry: Entry, previous: tuple[Path, Manifest] | None, kind: str = INCREMENTAL
+) -> bool:
+    """Store a database copy as little as the previous snapshot allows; True if linked.
+
+    An identical copy becomes a hard link to the previous one (incremental
+    snapshots only), a changed one shares its unchanged blocks where the disk
+    can reflink (not in a FULL snapshot), and otherwise the fresh copy stays.
+    """
+    if previous is None or kind == FULL:
+        return False
+    snapshot, manifest = previous
+    known = next(
+        (e for e in manifest.files
+         if e.root == entry.root and e.path == entry.path and e.kind == "sqlite"),
+        None,
+    )
+    if known is None:
+        return False
+    earlier = snapshot / known.root / known.path
+    if not earlier.is_file():
+        return False
+    if kind == INCREMENTAL and (known.sha256, known.size) == (entry.sha256, entry.size):
+        staged = target.with_name(target.name + ".link")
+        if _link(earlier, staged):
+            os.replace(staged, target)
+            return True
+    _share_blocks(earlier, target)
+    return False
 
 
 def _sqlite_copy(source: Path, destination: Path) -> None:
@@ -387,40 +482,59 @@ _DB_CAPTURE_ATTEMPTS = 5
 _DB_CAPTURE_RETRY_SECONDS = 2.0
 
 
+def _watch(source: Path) -> sqlite3.Connection:
+    return sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+
+
+def _data_version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA data_version").fetchone()[0])
+
+
 def _capture_databases(
-    databases: list[tuple[str, Path, Path, Path]], work: Path, manifest: Manifest
-) -> int:
+    databases: list[tuple[str, Path, Path, Path]], work: Path, manifest: Manifest,
+    previous: tuple[Path, Manifest] | None = None, kind: str = INCREMENTAL,
+) -> tuple[int, int]:
     """Copy every SQLite database with the online backup API, all within one short window.
 
     They are taken after the other files, so the copy of a catalogue never
     misses a file it references, and they are taken together, so the
-    accounts' databases agree with each other. Returns how many were copied.
+    accounts' databases agree with each other. Each copy then keeps only what
+    changed since the previous snapshot (see :func:`_keep_what_changed`).
+    Returns how many were copied and how many linked.
     """
     changed: Path | None = None
     for attempt in range(_DB_CAPTURE_ATTEMPTS):
         if attempt:
             time.sleep(_DB_CAPTURE_RETRY_SECONDS)
         entries: list[Entry] = []
-        for name, relative, source, target in databases:
-            target.unlink(missing_ok=True)
-            stat = source.stat()
-            _sqlite_copy(source, target)
-            entries.append(Entry(name, relative.as_posix(), target.stat().st_size,
-                                 stat.st_mtime_ns, _sha256(target), "sqlite"))
-        changed = None
-        audit = work / ".audit.db"
-        for (_, _, source, _), entry in zip(databases, entries, strict=True):
-            audit.unlink(missing_ok=True)
-            _sqlite_copy(source, audit)
-            if _sha256(audit) != entry.sha256:
-                changed = source
-                break
-        audit.unlink(missing_ok=True)
+        # SQLite's data_version moves when another connection commits: watching
+        # each database from before its copy to after the last one tells whether
+        # any changed in the window, without copying them all a second time.
+        watchers = [_watch(source) for _, _, source, _ in databases]
+        try:
+            versions = [_data_version(watcher) for watcher in watchers]
+            for name, relative, source, target in databases:
+                target.unlink(missing_ok=True)
+                stat = source.stat()
+                _sqlite_copy(source, target)
+                entries.append(Entry(name, relative.as_posix(), target.stat().st_size,
+                                     stat.st_mtime_ns, _sha256(target), "sqlite"))
+            changed = next(
+                (source for (_, _, source, _), watcher, version
+                 in zip(databases, watchers, versions, strict=True)
+                 if _data_version(watcher) != version),
+                None,
+            )
+        finally:
+            for watcher in watchers:
+                watcher.close()
         if changed is None:
+            linked = 0
             for (_, _, _, target), entry in zip(databases, entries, strict=True):
+                linked += _keep_what_changed(target, entry, previous, kind)
                 os.chmod(target, 0o444)
                 manifest.files.append(entry)
-            return len(entries)
+            return len(entries) - linked, linked
     raise BackupError(f"banco mudou durante o backup: {changed}")
 
 
@@ -597,22 +711,27 @@ def create(
     now: datetime | None = None,
     retention: str = POLICY,
     accept_missing: bool = False,
+    kind: str = INCREMENTAL,
 ) -> Summary:
     """Write one complete snapshot of ``roots`` under ``dest``.
 
     ``accept_missing`` accepts the catalogued originals absent right now
     (see :func:`_preflight_originals`); later backups keep accepting those only.
+    ``kind`` says how much the snapshot may reuse from the previous one (KINDS).
     """
     if retention not in (POLICY, PINNED):
         raise BackupError(f"retenção desconhecida: {retention}")
+    if kind not in KINDS:
+        raise BackupError(f"tipo de backup desconhecido: {kind}")
     dest.mkdir(parents=True, exist_ok=True)
     _check_roots(roots, dest)
     with _exclusive(dest):
-        return _create(roots, dest, now, retention, accept_missing)
+        return _create(roots, dest, now, retention, accept_missing, kind)
 
 
 def _create(
-    roots: dict[str, Path], dest: Path, now: datetime | None, retention: str, accept_missing: bool = False
+    roots: dict[str, Path], dest: Path, now: datetime | None, retention: str,
+    accept_missing: bool = False, kind: str = INCREMENTAL,
 ) -> Summary:
     stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
     # Two backups in the same second (a manual one right after the scheduled
@@ -628,6 +747,16 @@ def _create(
     work.mkdir(mode=0o700)
     try:
         previous = _latest(dest)
+        # A first snapshot copies every byte whatever was asked.
+        kind = FULL if previous is None else kind
+        from_previous = {INCREMENTAL: _link, FULL_SHARED: _clone}.get(kind)
+
+        def reuse(existing: Path, target: Path) -> bool:
+            # Identical files within this snapshot are stored once whatever the kind.
+            if existing.is_relative_to(work):
+                return _link(existing, target)
+            return from_previous is not None and from_previous(existing, target)
+
         base: dict[tuple[str, str], Entry] = (
             {(e.root, e.path): e for e in previous[1].files} if previous else {}
         )
@@ -638,6 +767,7 @@ def _create(
             iris_version=iris_version(),
             iris_commit=iris_commit(),
             retention=retention,
+            kind=kind,
         )
         # Before copying anything: a vanished original or an unmounted media disk
         # should fail in seconds, not after the whole library was copied.
@@ -689,7 +819,7 @@ def _create(
                 databases.append((name, relative, source, target))
                 return
             else:
-                if unchanged and _link(previous[0] / name / relative, target):
+                if unchanged and reuse(previous[0] / name / relative, target):
                     entry = known
                     linked += 1
                     if not _recheck_due(known.sha256, today):
@@ -701,7 +831,7 @@ def _create(
                     if stat.st_size in known_sizes:
                         digest = _sha256(source)
                         existing = by_content.get((digest, stat.st_size))
-                        if existing is not None and _link(existing, target):
+                        if existing is not None and reuse(existing, target):
                             reused = digest
                     if reused is None:
                         digest = _copy_hashing(source, target)
@@ -763,7 +893,9 @@ def _create(
                 _sha256(secret_target), "file",
             ))
         databases_before = len(databases)
-        copied += _capture_databases(databases, work, manifest)
+        copied_databases, linked_databases = _capture_databases(databases, work, manifest, previous, kind)
+        copied += copied_databases
+        linked += linked_databases
         # Files written while the catalogues were copied may be in them. One
         # that arrives after this pass is not in them, so this snapshot is
         # complete without it and the next backup takes it.
@@ -861,6 +993,7 @@ class SnapshotInfo:
     retention: str | None  # None: from before the retention policy
     files: int
     bytes_total: int
+    kind: str | None = None  # None: from before full backups existed
 
     @property
     def prunable(self) -> bool:
@@ -875,6 +1008,7 @@ def _write_snapshot_summary(path: Path, manifest: Manifest) -> None:
         "iris_version": manifest.iris_version,
         "iris_commit": manifest.iris_commit,
         "retention": manifest.retention,
+        "kind": manifest.kind,
         "files": len(manifest.files),
         "bytes_total": sum(entry.size for entry in manifest.files),
     }
@@ -894,6 +1028,7 @@ def _load_snapshot_info(path: Path) -> SnapshotInfo:
                 retention=data.get("retention"),
                 files=int(data["files"]),
                 bytes_total=int(data["bytes_total"]),
+                kind=data.get("kind"),
             )
     manifest = Manifest.load(path / "manifest.json")
     return SnapshotInfo(
@@ -904,6 +1039,7 @@ def _load_snapshot_info(path: Path) -> SnapshotInfo:
         retention=manifest.retention,
         files=len(manifest.files),
         bytes_total=sum(entry.size for entry in manifest.files),
+        kind=manifest.kind,
     )
 
 

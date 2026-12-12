@@ -195,9 +195,9 @@ def test_second_snapshot_links_unchanged_files_and_copies_new_ones(
     photo = "data/users/2/media/bob.jpg"
     assert (first.snapshot / photo).stat().st_ino == (second.snapshot / photo).stat().st_ino
     assert (second.snapshot / "data/users/2/media/new.jpg").is_file()
-    # Databases are always a fresh consistent copy, never a link.
+    # A database that did not change is stored once, like a photo.
     db = "data/users.db"
-    assert (first.snapshot / db).stat().st_ino != (second.snapshot / db).stat().st_ino
+    assert (first.snapshot / db).stat().st_ino == (second.snapshot / db).stat().st_ino
     assert second.linked >= 4 and second.files == first.files + 1
     assert instance_backup.verify(second.snapshot) == []
 
@@ -259,9 +259,8 @@ def test_a_moved_file_is_linked_by_content_not_copied_again(
         first.snapshot / "data/import/library/clip.mp4"
     ).stat().st_ino
     assert not (second.snapshot / "data/import/library/clip.mp4").exists()
-    # Only the databases (always fresh) were written again.
-    databases = sum(1 for e in _manifest(second.snapshot)["files"] if e["kind"] == "sqlite")
-    assert second.copied == databases
+    # Nothing was written again: the databases did not change either.
+    assert second.copied == 0
     assert instance_backup.verify(second.snapshot) == []
 
 
@@ -500,7 +499,7 @@ def test_database_change_during_media_copy_is_captured(
     assert instance_backup.verify(snapshot) == []
 
 
-def _write_during_database_audit(instance, monkeypatch, *, times: int) -> list[int]:
+def _write_during_database_capture(instance, monkeypatch, *, times: int) -> list[int]:
     """Write to users.db right after its capture, on the first ``times`` attempts."""
     monkeypatch.setattr(instance_backup, "_DB_CAPTURE_RETRY_SECONDS", 0)
     original = instance_backup._sqlite_copy
@@ -508,7 +507,7 @@ def _write_during_database_audit(instance, monkeypatch, *, times: int) -> list[i
 
     def copy_then_write(source: Path, destination: Path) -> None:
         original(source, destination)
-        if source.name == "users.db" and destination.name != ".audit.db" and len(writes) < times:
+        if source.name == "users.db" and len(writes) < times:
             writes.append(1)
             with sqlite3.connect(source) as connection:
                 connection.execute(
@@ -522,7 +521,7 @@ def _write_during_database_audit(instance, monkeypatch, *, times: int) -> list[i
 def test_a_write_while_databases_are_captured_retries_only_the_databases(
     instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    writes = _write_during_database_audit(instance, monkeypatch, times=1)
+    writes = _write_during_database_capture(instance, monkeypatch, times=1)
     copies: list[Path] = []
     original_copy = instance_backup._copy_hashing
 
@@ -544,7 +543,7 @@ def test_a_write_while_databases_are_captured_retries_only_the_databases(
 def test_a_database_that_never_stops_changing_does_not_publish_snapshot(
     instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write_during_database_audit(instance, monkeypatch, times=100)
+    _write_during_database_capture(instance, monkeypatch, times=100)
     dest = tmp_path / "backups"
     with pytest.raises(BackupError, match="banco mudou durante o backup"):
         instance_backup.create(_roots(instance), dest, now=T0)
@@ -876,3 +875,125 @@ def test_one_backup_at_a_time_per_destination(instance: dict[str, Path], tmp_pat
             instance_backup.create(_roots(instance), dest, now=T0)
         with pytest.raises(BackupError, match="andamento"):
             instance_backup.prune(dest, instance_backup.RetentionPolicy())
+
+
+def _shared_bytes(path: Path) -> int:
+    """Bytes of ``path`` stored in extents another file also uses (filefrag -v)."""
+    output = subprocess.run(
+        ["filefrag", "-v", "-b4096", str(path)], capture_output=True, text=True, check=True
+    ).stdout
+    shared = 0
+    for line in output.splitlines():
+        fields = [field.strip() for field in line.split(":")]
+        if len(fields) >= 5 and fields[0].isdigit() and "shared" in fields[-1]:
+            shared += int(fields[3].split()[0] if fields[3] else 0) * 4096
+    return shared
+
+
+def test_a_changed_database_is_a_fresh_copy_and_an_unchanged_one_a_link(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0)
+    with sqlite3.connect(instance["data"] / "users.db") as connection:
+        connection.execute("UPDATE users SET display_name = 'renamed' WHERE username = 'bob'")
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+
+    changed, unchanged = "data/users.db", "data/users/2/iris.db"
+    assert (first.snapshot / unchanged).stat().st_ino == (second.snapshot / unchanged).stat().st_ino
+    assert (first.snapshot / changed).stat().st_ino != (second.snapshot / changed).stat().st_ino
+    with sqlite3.connect(second.snapshot / changed) as connection:
+        name = connection.execute("SELECT display_name FROM users WHERE username = 'bob'").fetchone()[0]
+    assert name == "renamed"
+    with sqlite3.connect(first.snapshot / changed) as connection:
+        name = connection.execute("SELECT display_name FROM users WHERE username = 'bob'").fetchone()[0]
+    assert name != "renamed"
+    assert instance_backup.verify(first.snapshot) == []
+    assert instance_backup.verify(second.snapshot) == []
+
+
+def test_a_changed_catalogue_shares_its_unchanged_blocks_on_a_reflink_disk(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    probe = tmp_path / "probe"
+    probe.write_bytes(b"x" * 4096)
+    if not instance_backup._clone(probe, tmp_path / "probe-clone"):
+        pytest.skip("this disk cannot reflink")
+    catalogue = instance["data"] / "users" / "1" / "iris.db"
+    with sqlite3.connect(catalogue) as connection:
+        connection.execute("CREATE TABLE padding (blob BLOB)")
+        connection.executemany("INSERT INTO padding VALUES (?)", [(os.urandom(3000),) for _ in range(2000)])
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    with sqlite3.connect(catalogue) as connection:
+        connection.execute("UPDATE padding SET blob = zeroblob(3000) WHERE rowid = 7")
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+
+    copy = second.snapshot / "data/users/1/iris.db"
+    assert _shared_bytes(copy) > copy.stat().st_size * 0.9
+    assert instance_backup.verify(second.snapshot) == []
+
+
+def test_a_disk_without_reflink_keeps_the_fresh_copy(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instance_backup, "_clone", lambda source, destination: False)
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    with sqlite3.connect(instance["data"] / "users.db") as connection:
+        connection.execute("UPDATE users SET display_name = 'renamed' WHERE username = 'bob'")
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+    assert instance_backup.verify(second.snapshot) == []
+    assert not list(second.snapshot.rglob("*.shared"))
+
+
+def test_a_full_backup_writes_its_own_copy_of_every_file(instance: dict[str, Path], tmp_path: Path) -> None:
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0)
+    full = instance_backup.create(
+        _roots(instance), dest, now=T0 + timedelta(hours=1), kind=instance_backup.FULL
+    )
+    photo, db = "data/users/2/media/bob.jpg", "data/users.db"
+    for path in (photo, db):
+        assert (first.snapshot / path).stat().st_ino != (full.snapshot / path).stat().st_ino
+        assert _shared_bytes(full.snapshot / path) == 0
+    assert full.linked == 0 and full.copied == full.files
+    assert _manifest(full.snapshot)["kind"] == "full"
+    assert instance_backup.verify(full.snapshot) == []
+
+
+def test_a_reflinked_full_backup_has_its_own_files_sharing_the_unchanged_bytes(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    probe = tmp_path / "probe"
+    probe.write_bytes(b"x" * 4096)
+    if not instance_backup._clone(probe, tmp_path / "probe-clone"):
+        pytest.skip("this disk cannot reflink")
+    big = instance["data"] / "users" / "2" / "media" / "clip.mp4"
+    big.write_bytes(os.urandom(400_000))
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0)
+    full = instance_backup.create(
+        _roots(instance), dest, now=T0 + timedelta(hours=1), kind=instance_backup.FULL_SHARED
+    )
+    clip = "data/users/2/media/clip.mp4"
+    assert (first.snapshot / clip).stat().st_ino != (full.snapshot / clip).stat().st_ino
+    assert _shared_bytes(full.snapshot / clip) >= big.stat().st_size
+    assert instance_backup.verify(full.snapshot) == []
+    assert instance_backup.snapshots(dest)[-1].kind == "full-reflink"
+
+
+def test_each_database_is_copied_once_per_backup(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = instance_backup._sqlite_copy
+    copies: list[Path] = []
+
+    def counting(source: Path, destination: Path) -> None:
+        copies.append(source)
+        original(source, destination)
+
+    monkeypatch.setattr(instance_backup, "_sqlite_copy", counting)
+    snapshot = instance_backup.create(_roots(instance), tmp_path / "backups", now=T0).snapshot
+    databases = [e for e in _manifest(snapshot)["files"] if e["kind"] == "sqlite"]
+    assert len(copies) == len(databases) == len(set(copies))

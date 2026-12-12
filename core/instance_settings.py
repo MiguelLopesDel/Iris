@@ -148,6 +148,9 @@ SETTINGS: dict[str, Setting] = {
         Setting("backup_keep_daily", "IRIS_BACKUP_KEEP_DAILY", 7, _count(_MAX_KEEP)),
         Setting("backup_keep_weekly", "IRIS_BACKUP_KEEP_WEEKLY", 4, _count(_MAX_KEEP)),
         Setting("backup_keep_monthly", "IRIS_BACKUP_KEEP_MONTHLY", 6, _count(_MAX_KEEP)),
+        # 0: every scheduled backup is incremental (unchanged files hard-linked).
+        Setting("backup_full_every_days", "IRIS_BACKUP_FULL_EVERY_DAYS", 0, _count(_MAX_KEEP)),
+        Setting("backup_full_reflink", "IRIS_BACKUP_FULL_REFLINK", "on", _choice("on", "off")),
         # Use an NVIDIA GPU when the installation can see one (core.compute_device).
         Setting("gpu", "IRIS_GPU", "on", _choice("on", "off")),
         # Offered to devices by the pairing code, after the address the browser is using.
