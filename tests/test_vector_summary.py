@@ -280,3 +280,24 @@ def test_a_first_answer_over_every_region_is_the_exact_one(tmp_path, monkeypatch
     for position in (1, 5, 200, 777):
         query = _unit(np.asarray(matrix[position], dtype=np.float32))
         assert matrix.nearest_first(query, 1, share=1.0)[0] == matrix.nearest(query, 1)[0] == position
+
+
+def test_a_direct_scan_scores_the_mapped_rows_where_they_are(tmp_path, monkeypatch):
+    """Scoring most of the file must not copy it, and must find what the gathered copy finds."""
+    db = _catalogue(tmp_path)  # every 13th item has no image vector: the rows are not one run
+    matrix = _engine(tmp_path, db).image_matrix
+    query = _unit(np.asarray(matrix.base[7], dtype=np.float32))
+    rows = matrix._base_rows[matrix.present[matrix._base_positions]]
+    gathered = (np.asarray(matrix.base[np.sort(rows)], dtype=np.float32) @ query) / matrix.base_norms[np.sort(rows)]
+
+    def no_copy(self, rows):
+        raise AssertionError(f"gathered {len(rows)} rows into a copy")
+
+    monkeypatch.setattr(AlignedVectors, "_take", no_copy)
+    shuffled = np.random.default_rng(1).permutation(rows)
+    np.testing.assert_allclose(matrix._exact(np.sort(rows), query), gathered, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(
+        matrix._exact(shuffled, query), gathered[np.argsort(np.argsort(shuffled))], rtol=0, atol=1e-6
+    )
+    for limit in (1, 10, 200):  # below _DIRECT_ROWS: the direct scan
+        _assert_full_scan_answer(matrix, query, limit)
