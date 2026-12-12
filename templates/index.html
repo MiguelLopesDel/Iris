@@ -1012,6 +1012,11 @@
             </select>
             <small class="instance-source" data-source-for="backup_full_reflink"></small>
           </label>
+          <label><span data-i18n="page.rewrite_catalogue_every_days">Reorganizar o catálogo no disco a cada (dias)</span>
+            <input type="number" min="0" max="1000" step="1" inputmode="numeric" data-setting="catalog_rewrite_every_days">
+            <small class="instance-source" data-source-for="catalog_rewrite_every_days"></small>
+            <small class="system-hint" data-i18n="page.rewrite_catalogue_hint">Regrava o banco em ordem quando o servidor fica 15 minutos sem uso, para um HD ler em sequência. Só quando algo mudou. Zero: nunca.</small>
+          </label>
         </div>
         <p class="system-hint" data-i18n="page.clean_up_only_deletes_backups">A limpeza só apaga backups feitos sob esta política. Os marcados para guardar
           para sempre e os de antes dela nunca são apagados. Zero nos três campos guarda todos.</p>

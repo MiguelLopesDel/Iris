@@ -52,6 +52,7 @@ from core import (
     ai_policy,
     annotation_translation,
     app_config,
+    catalog_layout,
     catalog_views,
     compat,
     compute_device,
@@ -1328,7 +1329,7 @@ if app.state.multiuser_enabled:
         _USERS_DB,
         {"data": _DATA_DIR, **({"media": _media_root} if _media_root.is_dir() else {})},
         Path(os.environ.get("IRIS_BACKUP_DEST", "backups")),
-        maintenance=lambda: _sweep_trash(),
+        maintenance=lambda: _hourly_upkeep(),
     )
 
 
@@ -1484,6 +1485,10 @@ async def log_request(request: Request, call_next):
     intentionally omitted: they may contain a password, a search for private
     media, or a session token.
     """
+    global _last_request
+    if request.url.path != "/healthz":
+        # Background upkeep waits for the server to be idle (_rewrite_idle_catalogues).
+        _last_request = time.monotonic()
     request_id = uuid.uuid4().hex[:16]
     request.state.request_id = request_id
     started = time.perf_counter()
@@ -3062,6 +3067,41 @@ def _library_trash_days() -> int:
         return int(instance_settings.resolve_all(_USERS_DB)["library_trash_days"].value)
     # A single-user install has no account registry to hold interface choices.
     return _positive_env_int("IRIS_TRASH_DAYS", library_trash.DEFAULT_TRASH_DAYS)
+
+
+# Monotonic time of the last HTTP request (any client, the AI worker included).
+_last_request = time.monotonic()
+# A catalogue is rewritten only after this long without a request (see core.catalog_layout).
+_LAYOUT_IDLE_SECONDS = 15 * 60
+
+
+def _idle() -> bool:
+    return time.monotonic() - _last_request >= _LAYOUT_IDLE_SECONDS
+
+
+def _hourly_upkeep() -> None:
+    try:
+        _sweep_trash()
+    finally:
+        _rewrite_idle_catalogues()
+
+
+def _rewrite_idle_catalogues() -> None:
+    """Rewrite each private catalogue in order once it is due and the server idle.
+
+    Hourly, from the backup scheduler's loop, never while a backup runs; stops
+    as soon as a request arrives, so at most one rewrite delays a visitor.
+    """
+    every = int(instance_settings.resolve_all(_USERS_DB)["catalog_rewrite_every_days"].value)
+    if every <= 0:
+        return
+    for user in list_users(_USERS_DB):
+        if not _idle() or app.state.backup_service.running:
+            return
+        outcome = catalog_layout.rewrite(user.db_path, every_days=every)
+        if outcome.rewritten:
+            print(f"[iris] catálogo reorganizado em {outcome.seconds:.0f} s "
+                  f"({outcome.bytes_before >> 20} → {outcome.bytes_after >> 20} MB)")
 
 
 def _sweep_trash() -> None:

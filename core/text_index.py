@@ -142,6 +142,28 @@ def reindex(conn: sqlite3.Connection, ids: list[int]) -> None:
     _insert(conn, ids)
 
 
+def pieces(conn: sqlite3.Connection) -> int:
+    """How many segments the index is in; each one is read apart for every query word."""
+    if not _has_table(conn, f"{TABLE}_idx"):
+        return 0
+    return int(conn.execute(f"SELECT COUNT(DISTINCT segid) FROM {TABLE}_idx").fetchone()[0])  # noqa: S608
+
+
+def optimize(conn: sqlite3.Connection) -> bool:
+    """Merge the index into one segment, in the caller's transaction; False when there is none.
+
+    Followed a few items at a time, the index ends up in many segments
+    written at different moments, so on a hard disk a word's list of items
+    is read from all over the file. One segment, written in one go, keeps each
+    list together (and a VACUUM afterwards keeps it in file order). It rewrites
+    the whole index: a maintenance step, not something for a request.
+    """
+    if not _has_table(conn, TABLE):
+        return False
+    conn.execute(f"INSERT INTO {TABLE} ({TABLE}) VALUES ('optimize')")  # noqa: S608
+    return True
+
+
 def _rebuild(conn: sqlite3.Connection, seq: int | None) -> None:
     started = time.perf_counter()
     conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
