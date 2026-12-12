@@ -2,6 +2,34 @@
 #   docker build .                             -> CPU image
 #   docker build --build-arg IRIS_PROFILE=cuda . -> NVIDIA image (CUDA 13 from pip wheels;
 #                                                 the host only needs driver >= 580)
+# SQLite built from its own release, with the options Debian builds it with.
+# The base image's SQLite (3.46) cannot read an expression column from an index
+# alone, so opening a library read its whole table instead of the small index
+# made for it (core/search_engine._LOADED_FROM): seconds per library on a hard
+# disk. 3.47 is the first that can.
+FROM python:3.13-slim AS sqlite
+ARG SQLITE_YEAR=2026
+ARG SQLITE_VERSION=3550000
+# SHA3-256 as published on https://www.sqlite.org/download.html
+ARG SQLITE_SHA3_256=21ba795069fe2197759d1622c281c299e1953c6640c327bc5604e2b0a8367a27
+RUN apt-get update && apt-get install -y --no-install-recommends curl gcc libc6-dev make \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSLo /tmp/sqlite.tar.gz "https://www.sqlite.org/${SQLITE_YEAR}/sqlite-autoconf-${SQLITE_VERSION}.tar.gz" \
+    && python -c "import hashlib, sys; digest = hashlib.sha3_256(open('/tmp/sqlite.tar.gz', 'rb').read()).hexdigest(); sys.exit(digest != '${SQLITE_SHA3_256}')" \
+    && tar -xzf /tmp/sqlite.tar.gz -C /tmp \
+    && cd "/tmp/sqlite-autoconf-${SQLITE_VERSION}" \
+    && CFLAGS="-O2 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_DBSTAT_VTAB \
+        -DSQLITE_ENABLE_DBPAGE_VTAB -DSQLITE_ENABLE_STMTVTAB -DSQLITE_ENABLE_FTS3 \
+        -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS3_TOKENIZER -DSQLITE_ENABLE_FTS4 \
+        -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS \
+        -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_SESSION \
+        -DSQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_SECURE_DELETE -DSQLITE_SOUNDEX -DSQLITE_USE_URI=1 \
+        -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_ALLOW_ROWID_IN_VIEW -DSQLITE_MAX_SCHEMA_RETRY=25 \
+        -DSQLITE_MAX_VARIABLE_NUMBER=250000" \
+       ./configure --prefix=/usr/local --disable-static \
+    && make -j"$(nproc)" \
+    && make install
+
 FROM python:3.13-slim
 
 ARG IRIS_PROFILE=cpu
@@ -22,6 +50,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     tzdata \
     && rm -rf /var/lib/apt/lists/*
+
+# /usr/local/lib comes before the system's in the loader's search, so Python's
+# sqlite3 module loads this one; the build fails if it does not.
+COPY --from=sqlite /usr/local/lib/libsqlite3.so* /usr/local/lib/
+RUN ldconfig \
+    && python -c "import sqlite3, sys; sys.exit(sqlite3.sqlite_version_info < (3, 47, 0))"
 
 COPY requirements.txt requirements-cuda.txt scripts/check_deps.py ./
 
