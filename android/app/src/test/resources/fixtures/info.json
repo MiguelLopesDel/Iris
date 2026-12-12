@@ -13,15 +13,7 @@
     ".png": 1,
     ".mp4": 1
   },
-  "fingerprint_coverage": {
-    "total": 2,
-    "phash": {
-      "evaluated": 0,
-      "unavailable": 0,
-      "pending": 2,
-      "ratio": 0.0
-    }
-  },
+  "fingerprint_coverage": {},
   "databases": [],
   "capabilities": {
     "semantic_search": true,

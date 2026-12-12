@@ -12,14 +12,25 @@ halves: the index must be used, and it must disappear when the backend reloads.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import inspect
 import os
+import random
+import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException, Request
 
 import server
-from core.search_types import IndexRecord
+from core import smart_albums
+from core.backend import create_backend
+from core.indexer_db import init_db
+from core.search_types import IndexRecord, SearchOptions
+from routers import search as search_routes
 
 
 def _record(index: int, db_id: int, path: Path) -> IndexRecord:
@@ -125,7 +136,7 @@ def test_building_the_allow_list_does_not_touch_the_disk(backend, monkeypatch):
 
 def _serve(file_path: str):
     request = Request({"type": "http", "method": "GET", "headers": []})
-    return asyncio.run(server.serve_media(request, file_path))
+    return server.serve_media(request, file_path)
 
 
 def test_the_media_route_serves_a_catalogued_original(backend, tmp_path):
@@ -229,3 +240,259 @@ def test_coverage_is_empty_without_a_local_catalogue(monkeypatch):
     server._invalidate_view_caches()
 
     assert server._fingerprint_coverage(backend) == {}
+
+
+# -- what a hard disk pays for ---------------------------------------------------------
+
+
+_ROUTES_THAT_READ_DISK = {
+    "/media/{file_path:path}", "/thumbs/{index}/{filename}", "/thumbs/{filename}", "/api/info",
+    "/api/records", "/api/records/{idx}", "/api/records/{idx}/metadata", "/api/records/{idx}/faces",
+    "/api/records/timeline", "/api/favorites", "/api/collections", "/api/collections/{col_id}/members",
+    "/api/concepts", "/api/faces/{face_id}/thumb",
+}
+
+
+def _endpoints(routes):
+    """(path, function) of every GET route, those of included routers too."""
+    for route in routes:
+        router = getattr(route, "original_router", None)
+        if router is not None:
+            yield from _endpoints(router.routes)
+        elif "GET" in (getattr(route, "methods", None) or ()):
+            yield route.path, route.endpoint
+
+
+def test_routes_that_wait_for_the_disk_stay_off_the_event_loop():
+    """An async route runs on the event loop, where one slow read held every other request."""
+    found = {
+        path: inspect.iscoroutinefunction(endpoint)
+        for path, endpoint in _endpoints(server.app.routes) if path in _ROUTES_THAT_READ_DISK
+    }
+
+    assert found == dict.fromkeys(_ROUTES_THAT_READ_DISK, False)
+
+
+@pytest.fixture
+def library(tmp_path, monkeypatch):
+    """A followed catalogue of 40 items: some kept by library folder, some by media folder or full path."""
+    db = tmp_path / "iris.db"
+    init_db(db).close()
+    media, store = tmp_path / "media", tmp_path / "library"
+    files = []
+    with sqlite3.connect(db) as conn:
+        library_id = conn.execute(
+            "INSERT INTO media_libraries (name, root_path) VALUES ('default', ?)", (str(store),)
+        ).lastrowid
+        for i in range(40):
+            name = f"IMG_{i:04}.jpg"
+            relative = f"2026/{name}"
+            row = {"arquivo": name, "caminho": f"/gone/{name}", "source_path": f"/DCIM/Camera/{name}"}
+            if i % 3 == 0:
+                path, row["storage_path"], row["library_id"] = store / relative, relative, library_id
+            elif i % 3 == 1:
+                path, row["relative_path"] = media / relative, relative
+            else:
+                path = row["caminho"] = tmp_path / "elsewhere" / name
+                row["caminho"] = str(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"bytes")
+            files.append(path)
+            conn.execute(
+                f"INSERT INTO memes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+            )
+    backend = create_backend(db_path=str(db), media_root=str(media), load_model=False)
+    monkeypatch.setattr(server, "_get_backend", lambda: backend)
+    server._invalidate_view_caches()
+    return SimpleNamespace(backend=backend, engine=backend.engine, files=files, db=db, root=tmp_path)
+
+
+def test_opening_one_original_does_not_look_for_every_file(library, monkeypatch):
+    """The first photo opened after a start looked for each file of the library on disk."""
+    looked: list[str] = []
+    resolve = type(library.engine).resolve_media_path
+    monkeypatch.setattr(
+        type(library.engine), "resolve_media_path",
+        lambda self, caminho, *a, **k: looked.append(caminho) or resolve(self, caminho, *a, **k),
+    )
+
+    for path in library.files[:3]:  # by library folder, by media folder, by full path
+        assert Path(_serve(str(path).lstrip("/")).path) == path
+
+    assert len(looked) == 3
+
+
+def test_an_uncatalogued_file_is_refused_wherever_it_is(library):
+    for folder in ("library/2026", "media/2026", "elsewhere", "."):
+        intruder = library.root / folder / "secret.txt"
+        intruder.write_text("nope")
+        with pytest.raises(HTTPException) as refused:
+            _serve(str(intruder).lstrip("/"))
+        assert refused.value.status_code == 404
+
+
+def test_an_item_stored_elsewhere_does_not_open_the_file_its_old_path_names(library):
+    """Only the file an item resolves to is served, not every path its row mentions."""
+    old = library.root / "old" / "IMG_0000.jpg"
+    old.parent.mkdir()
+    old.write_bytes(b"another file")
+    with sqlite3.connect(library.db) as conn:
+        conn.execute("UPDATE memes SET caminho = ? WHERE arquivo = 'IMG_0000.jpg'", (str(old),))
+    library.engine.catch_up()
+
+    with pytest.raises(HTTPException):
+        _serve(str(old).lstrip("/"))
+
+
+def test_a_path_stored_in_an_unusual_spelling_still_opens(library):
+    path = library.files[2]
+    with sqlite3.connect(library.db) as conn:
+        conn.execute("UPDATE memes SET caminho = ? WHERE arquivo = ?", (f"{path.parent}/./{path.name}", path.name))
+    library.engine.catch_up()
+
+    assert Path(_serve(str(path).lstrip("/")).path) == path
+
+
+def test_a_page_of_records_is_read_in_one_query_and_unchanged(library):
+    expected = [library.backend.get_record(i).resolved_path for i in range(40)]
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    queries: list[str] = []
+    fresh.engine.db.get_connection().set_trace_callback(queries.append)
+
+    fresh.prefetch_records(range(40))
+    page = [fresh.get_record(i) for i in range(40)]
+    [(r.texto_extraido, r.visual_json) for r in page]
+
+    assert [r.resolved_path for r in page] == expected
+    assert len([q for q in queries if "FROM memes" in q]) <= 4  # paths, audio prints, text, details
+
+
+def test_whole_library_reads_use_the_small_indexes(library):
+    """From the table, they read every item's text too: seconds on a hard disk."""
+    conn = library.engine.db.get_connection()
+    columns = library.engine.db.table_columns("memes")
+    for query, index in (
+        (f"{library.engine._row_sql(columns)} ORDER BY id", "idx_memes_loaded"),
+        (smart_albums.IMPORTED_PATHS_SQL, "idx_memes_source_path"),
+    ):
+        plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
+        assert f"USING COVERING INDEX {index}" in plan
+
+
+def test_the_sidebar_does_not_read_a_column_of_every_item(library, monkeypatch):
+    asked = []
+    monkeypatch.setattr(server, "_fingerprint_coverage", lambda _b: asked.append(1) or {"total": 40})
+
+    assert server.get_info(check_missing=0)["fingerprint_coverage"] == {}
+    assert asked == []
+    assert server.get_info(check_missing=1)["fingerprint_coverage"] == {"total": 40}
+
+
+def test_a_page_reads_paths_and_hashes_from_the_small_index(library):
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    conn = fresh.engine.db.get_connection()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+    fresh.prefetch_records(range(10))
+    conn.set_trace_callback(None)
+
+    cold = [q for q in queries if "caminho" in q and "FROM memes" in q]
+    assert cold
+    for query in cold:
+        plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
+        assert "COVERING INDEX idx_memes_cold" in plan
+
+
+def test_an_audio_fingerprint_is_still_read_with_its_item(library):
+    with sqlite3.connect(library.db) as conn:
+        conn.execute("UPDATE memes SET audio_fingerprint = 'AQAAfingerprint' WHERE arquivo = 'IMG_0004.jpg'")
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    fresh.prefetch_records(range(40))
+
+    prints = {r.arquivo: r.audio_fingerprint for r in (fresh.get_record(i) for i in range(40))}
+    assert prints["IMG_0004.jpg"] == "AQAAfingerprint"
+    assert {v for k, v in prints.items() if k != "IMG_0004.jpg"} == {""}
+    assert prints["IMG_0005.jpg"] == ""
+
+
+def test_a_catalogue_without_the_small_index_still_reads_its_items(library):
+    with sqlite3.connect(library.db) as conn:
+        conn.execute("DROP INDEX idx_memes_cold")
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+
+    assert [fresh.get_record(i).caminho for i in range(3)] == [
+        library.backend.get_record(i).caminho for i in range(3)
+    ]
+
+
+def test_listing_albums_reads_only_the_membership_index(library):
+    conn = library.engine.db.get_connection()
+    conn.execute("INSERT INTO collections (name, created_at) VALUES ('alice', '2026-01-01')")
+    conn.commit()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+    library.backend.list_collections()
+    conn.set_trace_callback(None)
+
+    listing = [q for q in queries if "media_collections mc" in q]
+    plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {listing[0]}"))
+    assert "mc USING COVERING INDEX idx_media_collections_members" in plan
+
+
+def test_a_word_search_reads_its_results_together(library):
+    """Each hit read its row on its own: a disk wait per result, one after another."""
+    order = list(range(1, 41))
+    random.Random(4).shuffle(order)  # best first is then not id order, as in a real search
+    with sqlite3.connect(library.db) as conn:
+        for rank, db_id in enumerate(order):
+            text = " ".join(["praia"] * (rank % 7 + 1) + ["sol"] * (rank * 3 % 11))
+            conn.execute("UPDATE memes SET texto_extraido = ? WHERE id = ?", (text, db_id))
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    fresh.engine.search_words("aquecer")  # builds the word index once
+    conn = fresh.engine.db.get_connection()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+
+    found = fresh.engine.search_words("praia", SearchOptions(top_k=30))
+
+    conn.set_trace_callback(None)
+    assert len(found) == 30
+    assert all(r.caminho for r in found)
+    reads = [q for q in queries if "caminho" in q and "FROM memes" in q]
+    assert len(reads) <= 2  # one batch (and its read-ahead), not one per result
+
+
+def test_random_results_read_their_items_together(library):
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    conn = fresh.engine.db.get_connection()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+
+    found = fresh.engine.random_results(20)
+
+    conn.set_trace_callback(None)
+    assert len(found) == 20
+    assert len([q for q in queries if "caminho" in q and "FROM memes" in q]) == 1
+
+
+def test_a_word_search_does_not_wait_behind_searches_by_content(library):
+    """The model's queue holds two searches: a search by words waited behind other people's."""
+    with sqlite3.connect(library.db) as conn:
+        conn.execute("UPDATE memes SET texto_extraido = 'praia'")
+    library.engine.catch_up()
+    busy, gate = ThreadPoolExecutor(1), threading.Event()
+    busy.submit(gate.wait)  # every content search slot taken
+    ops = dataclasses.replace(
+        server.app.state.search_route_operations, get_backend=lambda: library.backend, search_executor=busy
+    )
+    search = search_routes.search_words(
+        q="praia", fields="all", top_k=10, media_type="all", collection_ids="", concept_ids="",
+        date_from="", date_to="", location="", source="", person_id=0, ops=ops,
+    )
+    try:
+        found = asyncio.run(asyncio.wait_for(search, 5))
+    finally:
+        gate.set()
+        busy.shutdown()
+
+    assert found["total"] == 10

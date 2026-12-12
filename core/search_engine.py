@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import contextlib
+import itertools
 import json
 import logging
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +45,7 @@ from core.record_catalog import (
     LazyPaths,
     RecordCatalog,
     RecordColumns,
+    prefetch_page,
 )
 from core.record_text import SCORING_COLUMNS, TEXT_COLUMNS, TextStore
 from core.search_types import (
@@ -1459,6 +1462,54 @@ class IrisEngine:
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:top_k]
 
+    def prefetch_records(self, positions: Iterable[int | None]) -> None:
+        """Read what showing these items needs from disk together (record_catalog.prefetch_page)."""
+        positions = [p for p in positions if p is not None]
+        if isinstance(self.records, RecordCatalog):
+            prefetch_page(self.records, positions)
+        else:
+            self._prefetch_text(positions)
+
+    def _in_batches(self, hits: Iterable[tuple[int, Any]], size: int) -> Iterator[tuple[int, Any]]:
+        """``(position, value)`` pairs of ``hits``, each batch's items read from disk together.
+
+        A search that walks its hits one by one read each one's row and text on
+        its own: a disk wait per result, in a row. Batches of the page's size
+        keep the stop-when-enough of a lazy walk.
+        """
+        hits = iter(hits)
+        while batch := list(itertools.islice(hits, max(size, 2))):
+            self.prefetch_records([position for position, _ in batch])
+            yield from batch
+
+    def ids_storing_path(self, path: str) -> list[int]:
+        """Items whose stored columns can resolve to ``path`` (see :func:`resolve_media_path`).
+
+        Candidates, found by index: the caller still compares the path each
+        one resolves to. A path stored in another spelling is not found.
+        """
+        wanted: set[tuple[str, str]] = {("caminho", path)}
+        for column, root in (
+            ("caminho", Path.cwd()),
+            ("relative_path", self.media_root),
+            *(("storage_path", root) for root in self.library_roots.values()),
+        ):
+            with contextlib.suppress(ValueError):
+                wanted.add((column, str(Path(path).relative_to(root))))
+        present = self.db.table_columns("memes")
+        conn = self.db.get_connection()
+        found: set[int] = set()
+        for column, value in wanted:
+            if column in present:
+                found.update(int(row[0]) for row in conn.execute(
+                    f"SELECT id FROM memes WHERE {column} = ?", (value,)  # noqa: S608
+                ))
+        if Path(path).parent == self.media_root:  # found there by its name alone
+            found.update(int(row[0]) for row in conn.execute(
+                "SELECT id FROM memes WHERE arquivo = ? COLLATE NOCASE", (Path(path).name,)
+            ))
+        return sorted(found)
+
     def resolve_media_path(
         self,
         caminho: str,
@@ -1602,6 +1653,7 @@ class IrisEngine:
             k = min(top_k, len(self.audio_record_indices))
             scores, indices = self.audio_index.search(text_vec, k)
             results = []
+            self.prefetch_records([self.audio_record_indices[int(i)] for i in indices[0] if i >= 0])
             for score, idx in zip(scores[0], indices[0], strict=False):
                 if idx < 0:
                     continue
@@ -1776,8 +1828,10 @@ class IrisEngine:
                 if score > best.get(meme_id, -1.0):
                     best[meme_id] = float(score)
         db_id_to_idx = self._db_id_to_idx()
+        ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)
+        self.prefetch_records([db_id_to_idx.get(meme_id) for meme_id, _ in ranked[:top_k]])
         results: list[SearchResult] = []
-        for meme_id, score in sorted(best.items(), key=lambda kv: kv[1], reverse=True):
+        for meme_id, score in ranked:
             res = self._face_result(meme_id, score, db_id_to_idx)
             if res is not None:
                 results.append(res)
@@ -2001,10 +2055,12 @@ class IrisEngine:
         keep = self._word_filter(options)
         text_record = getattr(self.records, "text_record", self.records.__getitem__)
         results: list[SearchResult] = []
-        for db_id, relevance in text_index.search(conn, words, fields, excluded):
-            position = positions.get(db_id)
-            if position is None or not keep(position):
-                continue
+        hits = (
+            (position, relevance)
+            for db_id, relevance in text_index.search(conn, words, fields, excluded)
+            if (position := positions.get(db_id)) is not None and keep(position)
+        )
+        for position, relevance in self._in_batches(hits, options.top_k):
             joined = text_record(position).normalized_text()[1] + " " + normalize_text(
                 self._record_filename(position)
             )
@@ -2044,10 +2100,12 @@ class IrisEngine:
         positions = self._id_positions()
         keep = self._word_filter(options)
         results: list[SearchResult] = []
-        for db_id, closeness in phrase_index.search(self.db.get_connection(), vector, floor):
-            position = positions.get(db_id)
-            if position is None or not keep(position):
-                continue
+        hits = (
+            (position, closeness)
+            for db_id, closeness in phrase_index.search(self.db.get_connection(), vector, floor)
+            if (position := positions.get(db_id)) is not None and keep(position)
+        )
+        for position, closeness in self._in_batches(hits, options.top_k):
             record = self.records[position]
             if negative and self._matches_negative(record, negative):
                 continue
@@ -2252,8 +2310,8 @@ class IrisEngine:
             kept.append((idx, score))
             if len(kept) >= options.top_k:
                 break
-        # The text of what is returned, in one batch rather than a read per result.
-        self._prefetch_text(idx for idx, _ in kept)
+        # What is returned, read in one batch rather than a read per result.
+        self.prefetch_records([idx for idx, _ in kept])
 
         results: list[SearchResult] = []
         for idx, score in kept:
@@ -2705,6 +2763,7 @@ class IrisEngine:
 
     def random_results(self, top_k: int) -> list[SearchResult]:
         indices = np.random.permutation(len(self.records))[:top_k]
+        self.prefetch_records(indices.tolist())
         results: list[SearchResult] = []
         for idx in indices:
             record = self.records[int(idx)]

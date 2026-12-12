@@ -207,7 +207,7 @@ async def cluster_persons(recluster: bool = Form(False), ops: PersonRouteOperati
 
 
 @router.get("/api/records/{idx}/faces", response_model=RecordFacesOut)
-async def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
+def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.records.faces"):
         record = backend.get_record(idx)
@@ -219,7 +219,7 @@ async def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
 
 
 @router.get("/api/faces/{face_id}/thumb")
-async def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS):
+def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.faces.thumb"):
         blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None

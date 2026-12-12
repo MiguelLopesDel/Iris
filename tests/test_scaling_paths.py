@@ -255,9 +255,10 @@ def test_source_albums_are_kept_until_an_origin_changes(mixed, monkeypatch):
     assert smart_albums.source_album_ids(conn) == first and not reads
 
     conn.execute("UPDATE memes SET source_path = '/sdcard/Download/x.jpg' WHERE id = 1")
-    assert 1 in smart_albums.source_album_ids(conn)["downloads"] and reads == [1]
+    # Only the changed item is read again, never the whole library.
+    assert 1 in smart_albums.source_album_ids(conn)["downloads"] and not reads
     conn.execute("DELETE FROM memes WHERE id = 1")
-    assert 1 not in smart_albums.source_album_ids(conn)["downloads"] and reads == [1, 1]
+    assert 1 not in smart_albums.source_album_ids(conn)["downloads"] and not reads
     conn.commit()
 
 
