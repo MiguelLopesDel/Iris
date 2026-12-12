@@ -1003,12 +1003,12 @@
           <label><span data-i18n="page.full_backup_every_days">Backup completo a cada (dias)</span>
             <input type="number" min="0" max="1000" step="1" inputmode="numeric" data-setting="backup_full_every_days">
             <small class="instance-source" data-source-for="backup_full_every_days"></small>
-            <small class="system-hint" data-i18n="page.full_backup_hint">Os outros backups só guardam o que mudou. Zero: nunca fazer um completo.</small>
+            <small class="system-hint" data-i18n="page.full_backup_hint">Os outros backups só guardam o que mudou. Reflink funciona em btrfs e XFS. Zero: nunca fazer um completo.</small>
           </label>
           <label><span data-i18n="page.full_backup_bytes">No backup completo</span>
             <select data-setting="backup_full_reflink">
-              <option value="on" data-i18n="page.full_backup_reflink">Reaproveitar os blocos que não mudaram (reflink, em btrfs ou XFS)</option>
-              <option value="off" data-i18n="page.full_backup_copy">Copiar todos os bytes de novo</option>
+              <option value="on" data-i18n="page.full_backup_reflink">Compartilhar o que não mudou (reflink)</option>
+              <option value="off" data-i18n="page.full_backup_copy">Copiar tudo de novo</option>
             </select>
             <small class="instance-source" data-source-for="backup_full_reflink"></small>
           </label>
