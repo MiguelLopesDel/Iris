@@ -37,6 +37,8 @@ class BackupSettings:
     at: str  # "HH:MM"
     zone: ZoneInfo
     policy: RetentionPolicy
+    full_every_days: int = 0  # 0: never; otherwise a full snapshot this often
+    full_reflink: bool = True  # a full snapshot may share unchanged bytes (reflink)
 
 
 @dataclass(frozen=True)
@@ -150,7 +152,22 @@ class BackupService:
                 weekly=int(values["backup_keep_weekly"]),
                 monthly=int(values["backup_keep_monthly"]),
             ),
+            full_every_days=int(values["backup_full_every_days"]),
+            full_reflink=values["backup_full_reflink"] == "on",
         )
+
+    def kind_due(self, settings: BackupSettings, now: datetime) -> str:
+        """A full snapshot when the last one is older than the setting asks."""
+        if settings.full_every_days <= 0:
+            return instance_backup.INCREMENTAL
+        full = (instance_backup.FULL, instance_backup.FULL_SHARED)
+        last = max(
+            (s.created_at for s in instance_backup.snapshots(self.dest) if s.kind in full),
+            default=None,
+        )
+        if last is not None and now - last < timedelta(days=settings.full_every_days):
+            return instance_backup.INCREMENTAL
+        return instance_backup.FULL_SHARED if settings.full_reflink else instance_backup.FULL
 
     def runs(self, limit: int = 10) -> list[Run]:
         connection = _connect(self.users_db)
@@ -252,6 +269,7 @@ class BackupService:
                     self.roots, self.dest, now=self._clock(),
                     retention=instance_backup.PINNED if pinned else instance_backup.POLICY,
                     accept_missing=accept_missing,
+                    kind=self.kind_due(settings, self._clock()),
                 )
                 snapshot = summary.snapshot.name
                 message = "; ".join(summary.warnings)

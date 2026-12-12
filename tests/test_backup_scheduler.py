@@ -275,3 +275,32 @@ def test_the_administrator_can_accept_originals_that_are_already_lost(setup) -> 
     clock.advance(minutes=1)
     assert service.run("manual").status == "ok"
 
+
+
+def _kinds(service: BackupService) -> list[str | None]:
+    from core import instance_backup
+
+    return [snapshot.kind for snapshot in instance_backup.snapshots(service.dest)]
+
+
+@pytest.mark.parametrize(("reflink", "full"), [("on", "full-reflink"), ("off", "full")])
+def test_a_full_backup_comes_back_every_so_many_days(setup, reflink: str, full: str) -> None:
+    service, clock, data = setup
+    instance_settings.save(
+        data / "users.db",
+        {"backup_full_every_days": 3, "backup_full_reflink": reflink},
+        actor_id=1,
+    )
+    for _ in range(5):
+        clock.advance(hours=24)
+        assert service.run("schedule").status == "ok"
+    # The first snapshot has nothing to reuse, so it is complete whatever was asked.
+    assert _kinds(service) == ["full", "incremental", "incremental", full, "incremental"]
+
+
+def test_without_full_backups_every_backup_after_the_first_is_incremental(setup) -> None:
+    service, clock, _ = setup
+    for _ in range(3):
+        clock.advance(hours=24)
+        assert service.run("schedule").status == "ok"
+    assert _kinds(service) == ["full", "incremental", "incremental"]
