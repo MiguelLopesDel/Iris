@@ -155,7 +155,7 @@ def _seed_catalog(root: Path) -> Path:
     try:
         insert_media(conn,
             """
-            INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,
+            INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, tags,
                                file_size, file_mtime, embedding, desc_embedding, thumb_hash,
                                metadata_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -170,7 +170,7 @@ def _seed_catalog(root: Path) -> Path:
         # Mídia sem placeholder: catálogo antigo, ainda sem backfill.
         insert_media(conn,
             """
-            INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,
+            INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, tags,
                                file_size, file_mtime, embedding, desc_embedding, thumb_hash)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,

@@ -453,7 +453,7 @@ def _index(tmp_path: Path, name: str, files: list[Path], models) -> dict[str, tu
         return {
             row[0]: row[1:]
             for row in conn.execute(
-                "SELECT arquivo, texto_extraido, descricao_ia, tags, visual_json, objects FROM memes"
+                "SELECT arquivo, texto_extraido, descricao_ia, tags, visual_json, objects FROM media"
             )
         }
 

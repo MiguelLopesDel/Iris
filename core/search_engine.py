@@ -88,11 +88,11 @@ _FIRST_STAGE_POOL = 600
 # 0.26 and fell out of the results. A description counts when it has a real
 # caption after "Visual:" or the item has extracted text.
 _INFORMATIVE_DESCRIPTION = vector_sidecar.INFORMATIVE_DESCRIPTION
-# idx_memes_loaded holds the informative flag as an expression. SQLite reads an
+# idx_media_loaded holds the informative flag as an expression. SQLite reads an
 # expression from an index without the table only since 3.47; before that,
 # using the index means reading the index and every row, so the whole-library
 # read scans the table, as it did before the index existed.
-_LOADED_FROM = "memes" if sqlite3.sqlite_version_info >= (3, 47, 0) else "memes NOT INDEXED"
+_LOADED_FROM = "media" if sqlite3.sqlite_version_info >= (3, 47, 0) else "media NOT INDEXED"
 
 # A smaller checkpoint for machines with few CPU cores and shared video memory.
 # The index and query encoder must always use the same checkpoint.
@@ -285,7 +285,7 @@ _UNRESOLVED_PATH = UNRESOLVED
 
 @dataclass
 class _Rows:
-    """Rows of ``memes`` as aligned columns, in id order."""
+    """Rows of ``media`` as aligned columns, in id order."""
 
     ids: np.ndarray
     arquivo: np.ndarray
@@ -669,9 +669,9 @@ class IrisEngine:
             return []
 
         conn = self.db.get_connection()
-        columns = self.db.table_columns("memes")
+        columns = self.db.table_columns("media")
         if not columns:
-            # DB file exists but was never indexed (no `memes` table yet) —
+            # DB file exists but was never indexed (no `media` table yet) —
             # treat as empty instead of crashing on the SELECT below.
             return []
         # Catalogues are moved to it by init_db; one opened without going
@@ -726,10 +726,10 @@ class IrisEngine:
             for column in ("embedding", "desc_embedding", "audio_embedding"):
                 select_columns.append(f"v.{column} AS {column}" if vectors_table else f"NULL AS {column}")
             order_column = "id" if "id" in columns else "arquivo"
-            source = "memes"
+            source = "media"
             if vectors_table:
-                source = "memes LEFT JOIN media_vectors v ON v.media_id = memes.rowid"
-            sql = f"SELECT {', '.join(select_columns)} FROM {source} ORDER BY memes.{order_column}"
+                source = "media LEFT JOIN media_vectors v ON v.media_id = media.rowid"
+            sql = f"SELECT {', '.join(select_columns)} FROM {source} ORDER BY media.{order_column}"
             # Streamed, not fetched: fetchall held every row, blobs included,
             # while the matrices were filled from copies of the same bytes.
             rows = conn.execute(sql)
@@ -878,7 +878,7 @@ class IrisEngine:
     def _load_followed(self, conn, columns: set[str]) -> RecordCatalog | list[IndexRecord]:
         """Read the catalogue's rows, and take its vectors from the sidecars.
 
-        Only ``memes`` is scanned: which items have a vector the sidecars'
+        Only ``media`` is scanned: which items have a vector the sidecars'
         flags say. Vectors written after the sidecars (items changed since
         their change number) are read by id, so a catalogue with uploads
         still waiting for their vectors loads like any other.
@@ -1153,7 +1153,7 @@ class IrisEngine:
 
     def _apply(self, conn, current: RecordCatalog, changes: catalog_changes.Changes) -> RecordCatalog:
         """The next state of the catalogue: the current one plus ``changes``."""
-        columns = set(self.db.table_columns("memes"))
+        columns = set(self.db.table_columns("media"))
         conn.execute("BEGIN")
         try:
             mapped = vector_sidecar.open_set(conn, self.db_path)
@@ -1501,17 +1501,17 @@ class IrisEngine:
         ):
             with contextlib.suppress(ValueError):
                 wanted.add((column, str(Path(path).relative_to(root))))
-        present = self.db.table_columns("memes")
+        present = self.db.table_columns("media")
         conn = self.db.get_connection()
         found: set[int] = set()
         for column, value in wanted:
             if column in present:
                 found.update(int(row[0]) for row in conn.execute(
-                    f"SELECT id FROM memes WHERE {column} = ?", (value,)  # noqa: S608
+                    f"SELECT id FROM media WHERE {column} = ?", (value,)  # noqa: S608
                 ))
         if Path(path).parent == self.media_root:  # found there by its name alone
             found.update(int(row[0]) for row in conn.execute(
-                "SELECT id FROM memes WHERE arquivo = ? COLLATE NOCASE", (Path(path).name,)
+                "SELECT id FROM media WHERE arquivo = ? COLLATE NOCASE", (Path(path).name,)
             ))
         return sorted(found)
 
@@ -2365,14 +2365,14 @@ class IrisEngine:
             named = [
                 row[0]
                 for row in conn.execute(
-                    "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''"
+                    "SELECT DISTINCT model_name FROM media WHERE model_name IS NOT NULL AND model_name != ''"
                 )
             ]
             catalog_models = {self.model_name} & set(named)
             for model in named:
                 if model != self.model_name and conn.execute(
-                    "SELECT 1 FROM memes JOIN media_vectors v ON v.media_id = memes.id "
-                    "WHERE memes.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
+                    "SELECT 1 FROM media JOIN media_vectors v ON v.media_id = media.id "
+                    "WHERE media.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
                     (model,),
                 ).fetchone():
                     catalog_models.add(model)

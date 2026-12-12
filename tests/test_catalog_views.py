@@ -40,7 +40,7 @@ def _insert(conn, rng: random.Random, item_id: int | None = None) -> None:
     mtime = rng.choice((None, 1_700_000_000.0, 1_700_000_100.0, 1_600_000_000.0))
     size = rng.choice((-1, 0, 10, 10, 2048))
     conn.execute(
-        "INSERT INTO memes (id, arquivo, caminho, file_mtime, file_size) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO media (id, arquivo, caminho, file_mtime, file_size) VALUES (?, ?, ?, ?, ?)",
         (item_id, name, f"/library/{rng.randrange(10**6)}-{name}", mtime, size),
     )
 
@@ -103,20 +103,20 @@ def library(tmp_path):
 def _change_something(library) -> None:
     conn, rng = library.conn, library.rng
     for _ in range(rng.randint(1, 4)):
-        ids = [row[0] for row in conn.execute("SELECT id FROM memes")]
+        ids = [row[0] for row in conn.execute("SELECT id FROM media")]
         action = rng.choice(("insert", "rename", "touch", "delete", "restore"))
         if action == "insert":
             _insert(conn, rng)
         elif action == "rename" and ids:
-            conn.execute("UPDATE memes SET arquivo = ? WHERE id = ?", (rng.choice(NAMES), rng.choice(ids)))
+            conn.execute("UPDATE media SET arquivo = ? WHERE id = ?", (rng.choice(NAMES), rng.choice(ids)))
         elif action == "touch" and ids:
             conn.execute(
-                "UPDATE memes SET file_mtime = ?, file_size = ? WHERE id = ?",
+                "UPDATE media SET file_mtime = ?, file_size = ? WHERE id = ?",
                 (rng.choice((None, 1_700_000_000.0, 1_800_000_000.0)), rng.choice((0, 10, 99)), rng.choice(ids)),
             )
         elif action == "delete" and len(ids) > 5:
             gone = rng.choice(ids)
-            conn.execute("DELETE FROM memes WHERE id = ?", (gone,))
+            conn.execute("DELETE FROM media WHERE id = ?", (gone,))
         elif action == "restore":
             # Back from the trash: an old id, so it lands between the others.
             free = sorted(set(range(1, max(ids, default=1))) - set(ids))
@@ -179,14 +179,14 @@ def test_the_media_allow_list_lets_go_of_items_that_left(library):
     backend, engine, conn = library.backend, library.engine, library.conn
     server._get_backend, previous = (lambda: backend), server._get_backend
     try:
-        row = conn.execute("SELECT id FROM memes ORDER BY id LIMIT 1").fetchone()
+        row = conn.execute("SELECT id FROM media ORDER BY id LIMIT 1").fetchone()
         position = engine.records.id_positions[row[0]]
         before = engine.records.columns.resolved_path[position]
         key = server._media_path_key(before, os.getcwd()) if before else None
         assert key is None or key in server._allowed_media_paths()
 
-        conn.execute("DELETE FROM memes WHERE id = ?", (row[0],))
-        conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('new.jpg', '/library/new.jpg')")
+        conn.execute("DELETE FROM media WHERE id = ?", (row[0],))
+        conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('new.jpg', '/library/new.jpg')")
         conn.commit()
         assert engine.catch_up()
 
@@ -213,7 +213,7 @@ def test_missing_files_are_checked_again_only_for_new_items(library, monkeypatch
     real_exists = os.path.exists
     monkeypatch.setattr(server.os.path, "exists", lambda path: checked.append(path) or real_exists(path))
 
-    conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('new.jpg', '/library/new.jpg')")
+    conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('new.jpg', '/library/new.jpg')")
     conn.commit()
     assert engine.catch_up()
 
@@ -264,7 +264,7 @@ def test_a_catalogue_read_whole_again_starts_the_views_over(library, monkeypatch
     backend, engine, conn = library.backend, library.engine, library.conn
     server._sorted_records(backend, "nome", 1)
     monkeypatch.setattr(search_engine, "_FOLLOW_MIN", 1)
-    conn.execute("UPDATE memes SET tags = 'all'")
+    conn.execute("UPDATE media SET tags = 'all'")
     conn.commit()
 
     assert engine.catch_up()
@@ -274,21 +274,21 @@ def test_a_catalogue_read_whole_again_starts_the_views_over(library, monkeypatch
 
 def test_the_fingerprint_coverage_follows_changes(library):
     backend, engine, conn = library.backend, library.engine, library.conn
-    conn.execute("UPDATE memes SET perceptual_hash = 'ff00' WHERE id % 3 = 0")
-    conn.execute("UPDATE memes SET perceptual_hash = '' WHERE id % 3 = 1")
+    conn.execute("UPDATE media SET perceptual_hash = 'ff00' WHERE id % 3 = 0")
+    conn.execute("UPDATE media SET perceptual_hash = '' WHERE id % 3 = 1")
     conn.commit()
     engine.catch_up()
     server._fingerprint_coverage(backend)
 
-    conn.execute("UPDATE memes SET perceptual_hash = 'abcd' WHERE id = (SELECT MIN(id) FROM memes WHERE perceptual_hash IS NULL)")
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('new.jpg')")
+    conn.execute("UPDATE media SET perceptual_hash = 'abcd' WHERE id = (SELECT MIN(id) FROM media WHERE perceptual_hash IS NULL)")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('new.jpg')")
     conn.commit()
     assert engine.catch_up()
 
     expected = dict(
         conn.execute(
             "SELECT CASE WHEN perceptual_hash IS NULL THEN 'pending' WHEN perceptual_hash = '' THEN 'unavailable'"
-            " ELSE 'evaluated' END, COUNT(*) FROM memes GROUP BY 1"
+            " ELSE 'evaluated' END, COUNT(*) FROM media GROUP BY 1"
         ).fetchall()
     )
     coverage = server._fingerprint_coverage(backend)
@@ -300,7 +300,7 @@ def test_the_fingerprint_coverage_follows_changes(library):
 def test_a_new_backend_for_the_same_library_does_not_reuse_its_views(library, tmp_path):
     backend = library.backend
     first = list(server._sorted_records(backend, "nome", 1))
-    library.conn.execute("INSERT INTO memes (arquivo) VALUES ('aaa.jpg')")
+    library.conn.execute("INSERT INTO media (arquivo) VALUES ('aaa.jpg')")
     library.conn.commit()
     engine = _engine(tmp_path, library.db)
     other = SimpleNamespace(engine=engine, get_all_records=lambda: engine.records)
@@ -329,7 +329,7 @@ def test_nothing_is_derived_from_a_catalogue_that_is_not_followed():
 
 def test_sqlite_has_the_rows_the_fixture_wrote(library):
     """Guards the fixture: a schema change must not leave these tests checking nothing."""
-    assert library.conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 40
+    assert library.conn.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 40
     assert len(library.engine.records) == 40
     assert isinstance(library.conn, sqlite3.Connection)
 
@@ -340,8 +340,8 @@ def test_document_kinds_classify_only_the_items_that_came_in(library, monkeypatc
 
     backend, engine, conn = library.backend, library.engine, library.conn
     conn.execute(
-        "UPDATE memes SET texto_extraido = 'Comprovante de transferência Pix  R$ 10,00'"
-        " WHERE id = (SELECT MIN(id) FROM memes)"
+        "UPDATE media SET texto_extraido = 'Comprovante de transferência Pix  R$ 10,00'"
+        " WHERE id = (SELECT MIN(id) FROM media)"
     )
     conn.commit()
     engine.catch_up()
@@ -356,7 +356,7 @@ def test_document_kinds_classify_only_the_items_that_came_in(library, monkeypatc
         ) or original(vectors, present, prompts, texts)
     )
     conn.execute(
-        "INSERT INTO memes (arquivo, texto_extraido) VALUES ('nota.jpg', 'DANFE NFC-e consumidor')"
+        "INSERT INTO media (arquivo, texto_extraido) VALUES ('nota.jpg', 'DANFE NFC-e consumidor')"
     )
     conn.commit()
     assert engine.catch_up()
@@ -366,7 +366,7 @@ def test_document_kinds_classify_only_the_items_that_came_in(library, monkeypatc
     assert classified == [1]
     newest = record_routes._documents_newest_first(None, backend, "notas")
     assert [int(engine.records.columns.db_id[p]) for p in newest] == [
-        conn.execute("SELECT MAX(id) FROM memes").fetchone()[0]
+        conn.execute("SELECT MAX(id) FROM media").fetchone()[0]
     ]
 
 

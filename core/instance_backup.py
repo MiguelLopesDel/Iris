@@ -66,6 +66,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
+from core import catalog_table
 from core.file_digest import FileDigest
 
 FORMAT_VERSION = 1
@@ -349,7 +350,9 @@ def _catalogue_originals(
     label = f"users/{database.parent.name}/iris.db"
     with sqlite3.connect(database.resolve().as_uri() + f"?{sqlite_options}", uri=True) as connection:
         connection.row_factory = sqlite3.Row
-        columns = {row[1] for row in connection.execute("PRAGMA table_info(memes)")}
+        # A snapshot an older Iris took keeps the items under their old name.
+        catalog_table.read_legacy(connection)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(media)")}
         selected = [name for name in _ORIGINAL_COLUMNS if name in columns]
         if not selected:
             return
@@ -362,7 +365,7 @@ def _catalogue_originals(
                 for lib_id, root in connection.execute("SELECT id, root_path FROM media_libraries")
                 if root
             }
-        for row in connection.execute(f"SELECT {', '.join(selected)} FROM memes").fetchall():
+        for row in connection.execute(f"SELECT {', '.join(selected)} FROM media").fetchall():
             candidates: list[Path] = []
             if "storage_path" in columns and "library_id" in columns and row["storage_path"] and row["library_id"] in roots:
                 candidates.append(roots[row["library_id"]] / row["storage_path"])

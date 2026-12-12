@@ -15,6 +15,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from core import catalog_table
 from core.embedding_models import resolve_embedding_model
 from core.first_setup import (
     LegacyLibrary,
@@ -37,20 +38,26 @@ _ACTIVE_UPLOAD_STATES = ("uploading", "finalizing", "pending_processing", "proce
 
 
 def _read_only(db: Path) -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    return catalog_table.connect_read_only(db)
 
 
 def _tables(conn: sqlite3.Connection) -> set[str]:
-    return {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    # The temporary schema holds the view an older catalogue is read through.
+    return {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+            " UNION SELECT name FROM sqlite_temp_master WHERE type='view'"
+        )
+    }
 
 
 def catalog_models(db: Path) -> set[str]:
     conn = _read_only(db)
     try:
-        if "memes" not in _tables(conn):
+        if "media" not in _tables(conn):
             return set()
         return {
-            str(row[0]) for row in conn.execute("SELECT DISTINCT model_name FROM memes")
+            str(row[0]) for row in conn.execute("SELECT DISTINCT model_name FROM media")
             if row[0]
         }
     finally:
@@ -63,7 +70,7 @@ def check_account_is_empty(user: IrisUser) -> None:
         conn = _read_only(user.db_path)
         try:
             tables = _tables(conn)
-            items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0] if "memes" in tables else 0
+            items = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0] if "media" in tables else 0
             uploads = 0
             if "sync_uploads" in tables:
                 marks = ", ".join("?" for _ in _ACTIVE_UPLOAD_STATES)

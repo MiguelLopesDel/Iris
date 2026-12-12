@@ -113,7 +113,7 @@ def test_an_older_server_gets_one_batch_at_a_time():
 def test_a_claim_ahead_skips_what_this_device_already_holds(tmp_path):
     conn = init_db(tmp_path / "library.db")
     for i in range(3):
-        conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
+        conn.execute("INSERT INTO media (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
                      (f"IMG_{i:04}.jpg", f"/media/IMG_{i:04}.jpg", 1.7e9 + i))
     conn.commit()
     ai_jobs.claim(conn, "pc-1", 2, now=1000)

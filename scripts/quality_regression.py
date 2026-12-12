@@ -116,7 +116,7 @@ def _translated_copy(db: Path, device: str) -> Path:
 
 def _texts(db: Path) -> tuple[dict[str, str], dict[str, str]]:
     conn = sqlite3.connect(db)
-    rows = conn.execute("SELECT arquivo, texto_extraido, descricao_ia FROM memes").fetchall()
+    rows = conn.execute("SELECT arquivo, texto_extraido, descricao_ia FROM media").fetchall()
     conn.close()
     return {r[0]: r[1] or "" for r in rows}, {r[0]: r[2] or "" for r in rows}
 
@@ -168,7 +168,7 @@ def evaluate(folder: Path, manifest: catalog.Manifest, db: Path, model: str, tra
     # catalogue: caught all the same.
     with sqlite3.connect(db) as conn:
         found_groups += [[Path(candidate).name, matched] for candidate, matched in conn.execute(
-            "SELECT r.candidate_path, m.arquivo FROM import_review r JOIN memes m ON m.id = r.match_meme_id"
+            "SELECT r.candidate_path, m.arquivo FROM import_review r JOIN media m ON m.id = r.match_meme_id"
         )]
     out.update(metrics.duplicates(copies.values(), found_groups))
     together = metrics._pairs(found_groups)

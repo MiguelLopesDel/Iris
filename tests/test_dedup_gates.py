@@ -33,7 +33,7 @@ def _flip_bits(hex_str: str, n: int) -> str:
 def _db_with(rows, deleted=None) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY, content_hash TEXT, "
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT, "
         "perceptual_hash TEXT)"
     )
     vectors_table(conn)
@@ -42,7 +42,7 @@ def _db_with(rows, deleted=None) -> sqlite3.Connection:
     )
     for mid, chash, phash, emb in rows:
         insert_media(conn,
-            "INSERT INTO memes (id, content_hash, perceptual_hash, embedding) VALUES (?,?,?,?)",
+            "INSERT INTO media (id, content_hash, perceptual_hash, embedding) VALUES (?,?,?,?)",
             (mid, chash, phash, emb),
         )
     for did, phash in (deleted or []):

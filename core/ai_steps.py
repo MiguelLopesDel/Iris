@@ -67,7 +67,7 @@ def ensure_table(conn: sqlite3.Connection) -> None:
                    found INTEGER NOT NULL DEFAULT 0,
                    updated_at REAL NOT NULL,
                    PRIMARY KEY (meme_id, step),
-                   FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+                   FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
                )"""
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_steps_step ON ai_steps(step, status)")
@@ -119,7 +119,7 @@ def request(conn: sqlite3.Connection, step: str, meme_ids: Iterable[int] | None 
         if meme_ids is None:
             cursor = conn.execute(
                 f"""INSERT INTO ai_steps (meme_id, step, status, priority, updated_at)
-                    SELECT m.id, ?, ?, ?, ? FROM memes m WHERE {has_picture_sql()}
+                    SELECT m.id, ?, ?, ?, ? FROM media m WHERE {has_picture_sql()}
                     ON CONFLICT(meme_id, step) DO UPDATE SET status = excluded.status,
                         priority = excluded.priority, attempts = 0, error = '',
                         updated_at = excluded.updated_at""",

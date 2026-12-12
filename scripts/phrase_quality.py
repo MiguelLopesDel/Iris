@@ -29,9 +29,9 @@ def main() -> int:
     encoder = phrase_encoder.PhraseEncoder(weights=phrase_encoder.FULL if args.full else None)
 
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, descricao_ia TEXT)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, descricao_ia TEXT)")
     names = dict(enumerate(phrases.ANNOTATIONS, 1))
-    conn.executemany("INSERT INTO memes VALUES (?, ?)", [(i, phrases.ANNOTATIONS[n]) for i, n in names.items()])
+    conn.executemany("INSERT INTO media VALUES (?, ?)", [(i, phrases.ANNOTATIONS[n]) for i, n in names.items()])
     conn.commit()
     phrase_index.ensure(conn, phrase_encoder.NAME)
     while phrase_index.index_batch(conn, encoder.encode, lambda text: text or ""):

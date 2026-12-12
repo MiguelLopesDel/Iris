@@ -60,7 +60,7 @@ def _complete(service, user, upload_ids: list[str], *, on_finished=lambda: None)
 
 def _cataloged(user: IrisUser) -> list[Path]:
     with sqlite3.connect(user.db_path) as conn:
-        return [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes")]
+        return [Path(row[0]) for row in conn.execute("SELECT caminho FROM media")]
 
 
 def test_a_batch_syncs_each_directory_once_after_moving_and_before_recording(

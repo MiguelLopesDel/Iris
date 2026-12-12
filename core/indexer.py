@@ -390,9 +390,9 @@ class _IndexedLookup:
 
 def _processed_lookup(conn: sqlite3.Connection) -> _IndexedLookup:
     """Which relative paths (or, on an old schema, file names) are already in the catalogue."""
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     column = "relative_path" if "relative_path" in columns else "arquivo"
-    return _IndexedLookup(conn, f"SELECT 1 FROM memes WHERE {column} = ? LIMIT 1")  # noqa: S608
+    return _IndexedLookup(conn, f"SELECT 1 FROM media WHERE {column} = ? LIMIT 1")  # noqa: S608
 
 
 _PHASH_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff"})
@@ -585,7 +585,7 @@ class _HashToMeme:
         if not content_hash:
             return default
         row = self._conn.execute(
-            "SELECT id FROM memes WHERE content_hash = ? ORDER BY id LIMIT 1", (content_hash,)
+            "SELECT id FROM media WHERE content_hash = ? ORDER BY id LIMIT 1", (content_hash,)
         ).fetchone()
         return int(row[0]) if row else default
 
@@ -674,7 +674,7 @@ def _phash_index_ready(conn: sqlite3.Connection) -> bool:
     try:
         stored = fingerprint_index.indexed_count(conn, kind=_PHASH_KIND)
         present = conn.execute(
-            "SELECT COUNT(*) FROM memes WHERE COALESCE(perceptual_hash, '') != ''"
+            "SELECT COUNT(*) FROM media WHERE COALESCE(perceptual_hash, '') != ''"
         ).fetchone()[0]
     except sqlite3.Error:
         return False
@@ -689,7 +689,7 @@ def _add_clip_block(index, block: np.ndarray, filled: int) -> None:
 
 
 def _build_dedup_context(conn: sqlite3.Connection, *, include_clip: bool = True) -> _DedupContext:
-    """Snapshot existing memes (hash → id, phash array, CLIP FAISS) for the dedup gates.
+    """Snapshot existing media (hash → id, phash array, CLIP FAISS) for the dedup gates.
 
     Built once at the start of an import. Pass ``include_clip=False`` when
     embedding quarantine is disabled to skip reading ``media_vectors``.
@@ -720,16 +720,16 @@ def _build_dedup_context(conn: sqlite3.Connection, *, include_clip: bool = True)
     clip_block = np.empty((_CLIP_LOAD_BLOCK, 0), dtype=np.float32)
     clip_filled = 0
     # Tolerate older schemas missing perceptual_hash/embedding columns.
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     chash_col = "content_hash" if "content_hash" in cols else "NULL"
     phash_col = "perceptual_hash" if "perceptual_hash" in cols else "NULL"
     if include_clip:
         query = (
-            f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM memes"  # noqa: S608
-            " LEFT JOIN media_vectors v ON v.media_id = memes.id"
+            f"SELECT id, {chash_col}, {phash_col}, v.embedding FROM media"  # noqa: S608
+            " LEFT JOIN media_vectors v ON v.media_id = media.id"
         )
     else:
-        query = f"SELECT id, {chash_col}, {phash_col}, NULL FROM memes"  # noqa: S608
+        query = f"SELECT id, {chash_col}, {phash_col}, NULL FROM media"  # noqa: S608
     for mid, chash, phash, embedding in conn.execute(query):
         if chash:
             hash_to_meme.setdefault(chash, int(mid))
@@ -845,14 +845,14 @@ def process_images(
     conn = init_db(config.db_path)
     named_models = [
         row[0] for row in conn.execute(
-            "SELECT DISTINCT model_name FROM memes WHERE model_name IS NOT NULL AND model_name != ''"
+            "SELECT DISTINCT model_name FROM media WHERE model_name IS NOT NULL AND model_name != ''"
         )
     ]
     existing_models = {config.model_name} & set(named_models)
     for model in named_models:
         if model != config.model_name and conn.execute(
-            "SELECT 1 FROM memes JOIN media_vectors v ON v.media_id = memes.id "
-            "WHERE memes.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
+            "SELECT 1 FROM media JOIN media_vectors v ON v.media_id = media.id "
+            "WHERE media.model_name = ? AND v.embedding IS NOT NULL LIMIT 1",
             (model,),
         ).fetchone():
             existing_models.add(model)
@@ -863,7 +863,7 @@ def process_images(
             f"{', '.join(sorted(existing_models))}). Use o mesmo modelo ou reindexe."
         )
     processed = _processed_lookup(conn)
-    known_hashes = _IndexedLookup(conn, "SELECT 1 FROM memes WHERE content_hash = ? LIMIT 1")
+    known_hashes = _IndexedLookup(conn, "SELECT 1 FROM media WHERE content_hash = ? LIMIT 1")
     _deleted_hashes = _IndexedLookup(
         conn, "SELECT 1 FROM deleted_media WHERE content_hash = ? LIMIT 1"
     )
@@ -944,7 +944,7 @@ def process_images(
     _collection_id: int | None = None
     _last_assigned_id: int = 0
     if config.collection_name:
-        row = conn.execute("SELECT MAX(id) FROM memes").fetchone()
+        row = conn.execute("SELECT MAX(id) FROM media").fetchone()
         _last_assigned_id = int(row[0]) if row and row[0] is not None else 0
         _collection_id = find_or_create_collection(conn, config.collection_name)
 
@@ -992,12 +992,12 @@ def process_images(
                             if _is_force:
                                 # Remove the old record so the new INSERT creates a fresh one
                                 conn.execute(
-                                    "DELETE FROM memes WHERE content_hash = ?", (content_hash,)
+                                    "DELETE FROM media WHERE content_hash = ?", (content_hash,)
                                 )
                             elif _collection_id is not None:
                                 # Importing into an album: register the existing meme, don't quarantine.
                                 row = conn.execute(
-                                    "SELECT id FROM memes WHERE content_hash = ?", (content_hash,)
+                                    "SELECT id FROM media WHERE content_hash = ?", (content_hash,)
                                 ).fetchone()
                                 if row:
                                     _existing_col_ids.append(int(row[0]))
@@ -1363,7 +1363,7 @@ def process_images(
                     full_description = compose_description(tags, str(item["visual"]))
                     cursor.execute(
                         """
-                        INSERT OR REPLACE INTO memes (
+                        INSERT OR REPLACE INTO media (
                             arquivo, caminho, relative_path, storage_path, source_path, library_id, imported_at,
                             file_size, file_mtime,
                             texto_extraido, descricao_ia, tags, content_hash,
@@ -1462,7 +1462,7 @@ def process_images(
                     batch_new_ids = [
                         row[0]
                         for row in conn.execute(
-                            "SELECT id FROM memes WHERE id > ?", (_last_assigned_id,)
+                            "SELECT id FROM media WHERE id > ?", (_last_assigned_id,)
                         )
                     ]
                     all_for_collection = batch_new_ids + _existing_col_ids

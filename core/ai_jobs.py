@@ -91,7 +91,7 @@ def ensure_table(conn: sqlite3.Connection) -> None:
                lease_expires_at REAL NOT NULL DEFAULT 0,
                attempts INTEGER NOT NULL DEFAULT 0,
                last_error TEXT NOT NULL DEFAULT '',
-               FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+               FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
            )"""
     )
     # Who wrote an item's AI data from a worker (ADR 0002, decision 6). An
@@ -104,7 +104,7 @@ def ensure_table(conn: sqlite3.Connection) -> None:
                device_id TEXT NOT NULL,
                faces INTEGER NOT NULL DEFAULT 0,
                produced_at REAL NOT NULL,
-               FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+               FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
            )"""
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_producers_device ON ai_producers(device_id)")
@@ -292,7 +292,7 @@ def _classify_sql() -> str:
                    CASE WHEN NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}
                         THEN {ai_steps.faces_priority_sql()} END AS faces_priority,
                    COALESCE(m.file_mtime, 0)
-               FROM memes m"""
+               FROM media m"""
 
 
 def _definition() -> str:
@@ -362,7 +362,7 @@ def _build_order(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM ai_queue_meta")
         conn.execute("DELETE FROM ai_queue_order")
         conn.execute("DELETE FROM ai_queue_dirty")
-    highest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM memes").fetchone()[0]
+    highest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM media").fetchone()[0]
     for low in range(0, highest + 1, _BUILD_BLOCK):
         with conn:
             conn.execute(
@@ -395,7 +395,7 @@ def _follow_order(conn: sqlite3.Connection) -> bool:
     dirty = [row[0] for row in conn.execute("SELECT meme_id FROM ai_queue_dirty")]
     if seen == seq and not dirty:
         return True
-    changed = [row[0] for row in conn.execute("SELECT id FROM memes WHERE changed_seq > ?", (seen,))]
+    changed = [row[0] for row in conn.execute("SELECT id FROM media WHERE changed_seq > ?", (seen,))]
     removed = [row[0] for row in conn.execute("SELECT media_id FROM catalog_removed WHERE seq > ?", (seen,))]
     _place(conn, sorted(set(changed) | set(dirty) | set(removed)))
     conn.execute("DELETE FROM ai_queue_dirty")
@@ -438,7 +438,7 @@ def pending_count(
     if with_faces:
         where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
     count = conn.execute(
-        f"""SELECT COUNT(*) FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+        f"""SELECT COUNT(*) FROM media m LEFT JOIN ai_jobs j ON j.meme_id = m.id
             WHERE {where} AND COALESCE(j.attempts, 0) < ?""",
         (*params, MAX_ATTEMPTS),
     ).fetchone()[0]
@@ -502,7 +502,7 @@ def claim(
             # The kept order drives the loop (CROSS JOIN), so the walk stops at the limit.
             rows = conn.execute(
                 f"""SELECT {columns}
-                    FROM ai_queue_order q CROSS JOIN memes m ON m.id = q.meme_id
+                    FROM ai_queue_order q CROSS JOIN media m ON m.id = q.meme_id
                     LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
                     WHERE q.tier IS NOT NULL AND q.tier <= ? AND {where} AND {free}
                     ORDER BY q.tier, q.mtime DESC, q.meme_id DESC
@@ -512,7 +512,7 @@ def claim(
         else:
             rows = conn.execute(
                 f"""SELECT {columns}
-                    FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+                    FROM media m LEFT JOIN ai_jobs j ON j.meme_id = m.id
                     WHERE {where} AND {free}
                     ORDER BY CASE WHEN {_NO_AI} THEN 0 WHEN {ai_steps.full_requested_sql()} THEN 1 ELSE 2 END,
                              COALESCE(m.file_mtime, 0) DESC, m.id DESC
@@ -532,7 +532,7 @@ def claim(
             if followed:
                 face_rows = conn.execute(
                     f"""SELECT {columns}
-                        FROM ai_queue_order q CROSS JOIN memes m ON m.id = q.meme_id
+                        FROM ai_queue_order q CROSS JOIN media m ON m.id = q.meme_id
                         LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
                         WHERE q.faces_priority IS NOT NULL
                           AND NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
@@ -543,7 +543,7 @@ def claim(
             else:
                 face_rows = conn.execute(
                     f"""SELECT {columns}
-                        FROM memes m LEFT JOIN ai_jobs j ON j.meme_id = m.id
+                        FROM media m LEFT JOIN ai_jobs j ON j.meme_id = m.id
                         WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
                         ORDER BY {ai_steps.faces_priority_sql()},
                                  COALESCE(m.file_mtime, 0) DESC, m.id DESC
@@ -597,7 +597,7 @@ def _embedding_texts(conn: sqlite3.Connection, media_ids: list[int]) -> dict[int
     return {
         int(row[0]): embedding_text(row[1], row[2], row[3], row[4])
         for row in conn.execute(
-            f"SELECT id, texto_extraido, descricao_ia, tags, visual_json FROM memes WHERE id IN ({marks})",  # noqa: S608
+            f"SELECT id, texto_extraido, descricao_ia, tags, visual_json FROM media WHERE id IN ({marks})",  # noqa: S608
             media_ids,
         )
     }
@@ -683,7 +683,7 @@ def is_settled(conn: sqlite3.Connection, media_id: int, target: str = "",
     to write to.
     """
     ensure_table(conn)
-    if conn.execute("SELECT 1 FROM memes WHERE id = ?", (media_id,)).fetchone() is None:
+    if conn.execute("SELECT 1 FROM media WHERE id = ?", (media_id,)).fetchone() is None:
         return True
     if tuple(steps) == STEPS_VECTORS and not target:
         return True
@@ -696,7 +696,7 @@ def is_settled(conn: sqlite3.Connection, media_id: int, target: str = "",
             pending = _NO_AI
             params = ()
     row = conn.execute(
-        f"SELECT 1 FROM memes m WHERE m.id = ? AND {pending}", (media_id, *params)  # noqa: S608
+        f"SELECT 1 FROM media m WHERE m.id = ? AND {pending}", (media_id, *params)  # noqa: S608
     ).fetchone()
     return row is None
 
@@ -901,7 +901,7 @@ def store_result(
     require_lease(conn, media_id, device_id)
     columns, faces = _validated(payload, model_name)
     current = conn.execute(
-        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM memes m"
+        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM media m"
         " LEFT JOIN media_vectors v ON v.media_id = m.id WHERE m.id = ?",
         (media_id,),
     ).fetchone()
@@ -926,7 +926,7 @@ def store_result(
         vectors = {name: columns.pop(name) for name in media_vectors.VECTOR_COLUMNS if name in columns}
         if columns:
             assignments = ", ".join(f"{name} = ?" for name in columns)
-            conn.execute(f"UPDATE memes SET {assignments} WHERE id = ?", [*columns.values(), media_id])
+            conn.execute(f"UPDATE media SET {assignments} WHERE id = ?", [*columns.values(), media_id])
         if vectors:
             media_vectors.store(conn, media_id, vectors)
         has_faces = conn.execute(
@@ -940,7 +940,7 @@ def store_result(
         # Faces are touched only where detection is still to run: an item
         # processed again for a caption keeps the faces and people it has.
         wanted = bool(has_faces) and _faces_allowed(conn) and bool(conn.execute(
-            f"SELECT {ai_steps.faces_pending_sql()} FROM memes m WHERE m.id = ?", (media_id,)
+            f"SELECT {ai_steps.faces_pending_sql()} FROM media m WHERE m.id = ?", (media_id,)
         ).fetchone()[0])
         if not wanted:
             faces_ran = None
@@ -985,7 +985,7 @@ def store_vectors_result(
     require_lease(conn, media_id, device_id)
     columns = _validated_vectors(payload, model_name)
     current = conn.execute(
-        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM memes m"
+        "SELECT content_hash, IFNULL(length(v.embedding) > 0, 0) FROM media m"
         " LEFT JOIN media_vectors v ON v.media_id = m.id WHERE m.id = ?",
         (media_id,),
     ).fetchone()
@@ -1062,7 +1062,7 @@ def store_faces_result(
     if not isinstance(payload, dict):
         raise AiJobError(400, "Resultado inválido")
     faces = _validated_faces(payload)
-    current = conn.execute("SELECT content_hash FROM memes WHERE id = ?", (media_id,)).fetchone()
+    current = conn.execute("SELECT content_hash FROM media WHERE id = ?", (media_id,)).fetchone()
     if current is None:
         raise AiJobError(404, "Item não existe mais")
     if payload.get("sha256") and current[0] and payload["sha256"] != current[0]:
@@ -1133,7 +1133,7 @@ def forget(conn: sqlite3.Connection) -> int:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     with conn:
         assignments = ", ".join(f"{name} = ?" for name in FORGET_COLUMNS)
-        conn.execute(f"UPDATE memes SET {assignments}", list(FORGET_COLUMNS.values()))
+        conn.execute(f"UPDATE media SET {assignments}", list(FORGET_COLUMNS.values()))
         conn.execute("UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL")
         for table in ("faces", "persons", "embedding_next", "ai_jobs", "ai_producers", "ai_steps"):
             if table in tables:
@@ -1197,7 +1197,7 @@ def forget_device(conn: sqlite3.Connection, device_id: str) -> int:
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
             marks = ",".join("?" * len(chunk))
-            conn.execute(f"UPDATE memes SET {assignments} WHERE id IN ({marks})",
+            conn.execute(f"UPDATE media SET {assignments} WHERE id IN ({marks})",
                          [*FORGET_COLUMNS.values(), *chunk])
             conn.execute(
                 "UPDATE media_vectors SET embedding = NULL, desc_embedding = NULL"

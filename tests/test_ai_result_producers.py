@@ -25,7 +25,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i in range(4):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
             (f"IMG_{i:04}.jpg", f"/media/IMG_{i:04}.jpg", 1.7e9 + i, f"{i:064x}"),
         )
     conn.commit()
@@ -107,11 +107,11 @@ def test_erasing_one_workers_results_leaves_the_others(library):
 
     assert ai_jobs.forget_device(library, "member-pc") == 1
 
-    row = library.execute("SELECT embedding, descricao_ia FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (gone,)).fetchone()
+    row = library.execute("SELECT embedding, descricao_ia FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (gone,)).fetchone()
     assert tuple(row) == (None, "")
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (gone,)).fetchone()[0] == 0
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = ?", (kept,)).fetchone()[0] == 1
-    assert library.execute("SELECT embedding IS NOT NULL FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (kept,)).fetchone()[0] == 1
+    assert library.execute("SELECT embedding IS NOT NULL FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (kept,)).fetchone()[0] == 1
     # Back in the queue, to be processed again.
     assert gone in {job.media_id for job in ai_jobs.claim(library, "admin-pc", 10)}
     assert ai_jobs.forget_device(library, "member-pc") == 0
@@ -224,7 +224,7 @@ def instance(tmp_path: Path):
             "            path = user.media_root / f'{name}_{i}.jpg'\n"
             "            Image.new('RGB', (16, 16), (i * 90, 80, 160 if admin else 20)).save(path)\n"
             "            digest = hashlib.sha256(path.read_bytes()).hexdigest()\n"
-            "            conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, content_hash)'\n"
+            "            conn.execute('INSERT INTO media (arquivo, caminho, file_mtime, content_hash)'\n"
             "                         ' VALUES (?, ?, ?, ?)', (path.name, str(path), 1.7e9 + i, digest))\n"
         )],
         cwd=home, env=env, check=True, timeout=60,
@@ -299,7 +299,7 @@ def test_a_members_own_results_stay_out_of_shared_spaces_and_can_be_erased(insta
     bia_db = data / "users" / "2" / "iris.db"
     with sqlite3.connect(bia_db) as conn:
         producers = {row[0] for row in conn.execute("SELECT producer FROM ai_producers")}
-        first = conn.execute("SELECT MIN(id) FROM memes").fetchone()[0]
+        first = conn.execute("SELECT MIN(id) FROM media").fetchone()[0]
     assert producers == {ai_jobs.PRODUCER_MEMBER}
     _wait_for_descriptions(bia, "praia")
 
@@ -312,7 +312,7 @@ def test_a_members_own_results_stay_out_of_shared_spaces_and_can_be_erased(insta
     iris_ai_worker.work_once(ana, batch=4, process=_fake_pipeline("um gato dormindo"), log=lambda _m: None)
     _wait_for_descriptions(ana, "gato")
     with sqlite3.connect(data / "users" / "1" / "iris.db") as conn:
-        ana_first = conn.execute("SELECT MIN(id) FROM memes").fetchone()[0]
+        ana_first = conn.execute("SELECT MIN(id) FROM media").fetchone()[0]
     ana_space = _add_to_new_space(ana, ana_first)
     description, has_vector = _space_item(data, ana_space)
     assert "gato" in description and has_vector

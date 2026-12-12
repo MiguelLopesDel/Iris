@@ -224,14 +224,14 @@ class Pipeline:
 
         db_path = workdir / "faces.db"
         conn = sqlite3.connect(db_path)
-        conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT)")
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT)")
         faces_mod.create_face_tables(conn)
         device = resolve_device("auto")
         self._check_faces_device(device)
         results: dict[str, dict] = {}
         try:
             for index, path in enumerate(files, start=1):
-                conn.execute("INSERT INTO memes (id, arquivo) VALUES (?, ?)", (index, path.name))
+                conn.execute("INSERT INTO media (id, arquivo) VALUES (?, ?)", (index, path.name))
                 try:
                     if path.suffix.lower() in VIDEO_SUFFIXES:
                         sampled = _sample_video_frames(path, 6)
@@ -278,7 +278,7 @@ def read_results(db_path: Path) -> dict[str, dict]:
             }
         results: dict[str, dict] = {}
         for row in conn.execute(
-            "SELECT m.*, v.embedding, v.desc_embedding FROM memes m"
+            "SELECT m.*, v.embedding, v.desc_embedding FROM media m"
             " LEFT JOIN media_vectors v ON v.media_id = m.id"
         ):
             if not row["embedding"]:
@@ -312,7 +312,7 @@ def read_results(db_path: Path) -> dict[str, dict]:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'secondary_vectors'"
         ).fetchone()
         if secondary:
-            names = {r["id"]: r["arquivo"] for r in conn.execute("SELECT id, arquivo FROM memes")}
+            names = {r["id"]: r["arquivo"] for r in conn.execute("SELECT id, arquivo FROM media")}
             for row in conn.execute("SELECT meme_id, model_name, embedding, desc_embedding FROM secondary_vectors"):
                 name = names.get(row["meme_id"])
                 if name in results:

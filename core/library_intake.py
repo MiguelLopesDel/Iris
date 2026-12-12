@@ -42,7 +42,7 @@ class Intake:
 def _known(conn: sqlite3.Connection, sha256: str) -> Intake | None:
     """Already in the library, or already queued: saving twice is a no-op."""
     media = conn.execute(
-        "SELECT id FROM memes WHERE content_hash = ? LIMIT 1", (sha256,)
+        "SELECT id FROM media WHERE content_hash = ? LIMIT 1", (sha256,)
     ).fetchone()
     if media is not None:
         return Intake("duplicate", None, int(media[0]), None)

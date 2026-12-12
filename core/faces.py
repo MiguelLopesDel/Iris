@@ -176,7 +176,7 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
             embedding BLOB NOT NULL,
             thumbnail BLOB,
             created_at TEXT NOT NULL,
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE,
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE,
             FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE SET NULL
         )
         """
@@ -218,7 +218,7 @@ def create_face_tables(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             PRIMARY KEY (person_id, meme_id),
             FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE,
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
         )
         """
     )
@@ -772,7 +772,7 @@ def add_person_media(conn: sqlite3.Connection, person_id: int, meme_ids: list[in
     now = UtcTimestamp.now_iso_seconds()
     added = 0
     for meme_id in dict.fromkeys(int(m) for m in meme_ids):
-        if conn.execute("SELECT 1 FROM memes WHERE id = ?", (meme_id,)).fetchone() is None:
+        if conn.execute("SELECT 1 FROM media WHERE id = ?", (meme_id,)).fetchone() is None:
             continue
         if conn.execute(
             "SELECT 1 FROM faces WHERE meme_id = ? AND person_id = ?", (meme_id, person_id)

@@ -110,7 +110,7 @@ def seed_sandbox(root: Path) -> None:
         Image.new("RGB", (640, 420), color=color).save(image_path, "JPEG")
         with sqlite3.connect(user.db_path) as conn:
             cursor = conn.execute(
-                "INSERT INTO memes (arquivo, caminho, file_size) VALUES (?, ?, ?)",
+                "INSERT INTO media (arquivo, caminho, file_size) VALUES (?, ?, ?)",
                 (image_path.name, str(image_path), image_path.stat().st_size),
             )
             media_vectors.store(conn, cursor.lastrowid, {"embedding": _demo_embedding(color)})

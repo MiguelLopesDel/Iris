@@ -27,7 +27,7 @@ def library(tmp_path: Path):
     for number in range(300):
         name = NAMES[number % len(NAMES)]
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
             (name, f"/library/{number}-{name}", 1_700_000_000.0 + number),
         )
     conn.commit()
@@ -78,7 +78,7 @@ def test_folded_names_follow_the_catalogue(library, monkeypatch):
         lambda records, positions: folded.append(len(positions)) or original(records, positions),
     )
     conn = init_db(db)
-    conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('Aniversário.jpg', '/library/x.jpg')")
+    conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('Aniversário.jpg', '/library/x.jpg')")
     conn.commit()
     conn.close()
     assert backend.engine.catch_up()
@@ -98,8 +98,8 @@ def test_favourites_are_found_by_id_in_gallery_order(library):
     db, backend = library
     conn = init_db(db)
     # Ties and items without a date, so the order's tie rule is exercised.
-    conn.execute("UPDATE memes SET file_mtime = 1700000000.0 WHERE id % 3 = 0")
-    conn.execute("UPDATE memes SET file_mtime = NULL WHERE id % 7 = 0")
+    conn.execute("UPDATE media SET file_mtime = 1700000000.0 WHERE id % 3 = 0")
+    conn.execute("UPDATE media SET file_mtime = NULL WHERE id % 7 = 0")
     conn.commit()
     conn.close()
     assert backend.engine.catch_up()
@@ -137,7 +137,7 @@ def test_known_sizes_use_the_size_index(tmp_path):
 
     conn = init_db(tmp_path / "sizes.db")
     conn.executemany(
-        "INSERT INTO memes (arquivo, caminho, file_size, content_hash) VALUES (?, ?, ?, ?)",
+        "INSERT INTO media (arquivo, caminho, file_size, content_hash) VALUES (?, ?, ?, ?)",
         [("IMG_0001.jpg", "/a", 10, "a" * 64), ("IMG_0002.jpg", "/b", 20, None), ("IMG_0003.jpg", "/c", 30, "c" * 64)],
     )
     statements: list[str] = []
@@ -148,9 +148,9 @@ def test_known_sizes_use_the_size_index(tmp_path):
         conn.set_trace_callback(None)
     for sql in statements:
         plan = " | ".join(str(row[-1]) for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", ()))
-        assert "SCAN memes" not in plan and "SCAN m " not in plan, f"{plan}\n  for: {sql}"
+        assert "SCAN media" not in plan and "SCAN m " not in plan, f"{plan}\n  for: {sql}"
 
-    conn.execute("INSERT INTO memes (arquivo, caminho, file_size, content_hash) VALUES ('x', '/x', NULL, ?)", ("d" * 64,))
+    conn.execute("INSERT INTO media (arquivo, caminho, file_size, content_hash) VALUES ('x', '/x', NULL, ?)", ("d" * 64,))
     assert held_sizes(conn, {10}) == {"known": [10], "complete": False}
     conn.close()
 
@@ -168,8 +168,8 @@ def test_on_this_day_compares_followed_days(library, today):
     conn = init_db(db)
     # A spread of past days, a leap day and an item without a date.
     for stamp in (dt.datetime(2020, 2, 29, 12), dt.datetime(2021, 3, 1, 9), dt.datetime(2019, 12, 31, 23)):
-        conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('x.jpg', '/x', ?)", (stamp.timestamp(),))
-    conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('y.jpg', '/y', NULL)")
+        conn.execute("INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('x.jpg', '/x', ?)", (stamp.timestamp(),))
+    conn.execute("INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('y.jpg', '/y', NULL)")
     conn.commit()
     conn.close()
     assert backend.engine.catch_up()
@@ -188,11 +188,11 @@ def mixed(library):
     """The library with origins, hearts, ties and undated items."""
     db, backend = library
     conn = init_db(db)
-    conn.execute("UPDATE memes SET source_path = '/sdcard/DCIM/Camera/' || arquivo WHERE id % 5 = 0")
-    conn.execute("UPDATE memes SET source_path = '/sdcard/WhatsApp/Media/' || arquivo WHERE id % 11 = 0")
-    conn.execute("UPDATE memes SET file_mtime = 1700000000.0 WHERE id % 3 = 0")
-    conn.execute("UPDATE memes SET file_mtime = NULL WHERE id % 13 = 0")
-    conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('a.gif', '/g', 1.0), ('b.', '/b', 2.0)")
+    conn.execute("UPDATE media SET source_path = '/sdcard/DCIM/Camera/' || arquivo WHERE id % 5 = 0")
+    conn.execute("UPDATE media SET source_path = '/sdcard/WhatsApp/Media/' || arquivo WHERE id % 11 = 0")
+    conn.execute("UPDATE media SET file_mtime = 1700000000.0 WHERE id % 3 = 0")
+    conn.execute("UPDATE media SET file_mtime = NULL WHERE id % 13 = 0")
+    conn.execute("INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('a.gif', '/g', 1.0), ('b.', '/b', 2.0)")
     conn.execute("CREATE TABLE IF NOT EXISTS favorites (meme_id INTEGER PRIMARY KEY, added_at TEXT NOT NULL)")
     conn.executemany("INSERT INTO favorites VALUES (?, 'x')", [(i,) for i in range(2, 300, 9)])
     conn.commit()
@@ -251,13 +251,13 @@ def test_source_albums_are_kept_until_an_origin_changes(mixed, monkeypatch):
     monkeypatch.setattr(smart_albums, "_read_source_album_ids", lambda c: reads.append(1) or original(c))
 
     assert smart_albums.source_album_ids(conn) == first
-    conn.execute("UPDATE memes SET descricao_ia = 'x' WHERE id = 1")  # not an origin
+    conn.execute("UPDATE media SET descricao_ia = 'x' WHERE id = 1")  # not an origin
     assert smart_albums.source_album_ids(conn) == first and not reads
 
-    conn.execute("UPDATE memes SET source_path = '/sdcard/Download/x.jpg' WHERE id = 1")
+    conn.execute("UPDATE media SET source_path = '/sdcard/Download/x.jpg' WHERE id = 1")
     # Only the changed item is read again, never the whole library.
     assert 1 in smart_albums.source_album_ids(conn)["downloads"] and not reads
-    conn.execute("DELETE FROM memes WHERE id = 1")
+    conn.execute("DELETE FROM media WHERE id = 1")
     assert 1 not in smart_albums.source_album_ids(conn)["downloads"] and not reads
     conn.commit()
 
@@ -295,7 +295,7 @@ def test_identity_duplicates_read_hashes_not_the_library(tmp_path, monkeypatch):
         if on_disk:
             path.write_bytes(b"x")
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, content_hash, perceptual_hash, embedding)"
+            "INSERT INTO media (arquivo, caminho, content_hash, perceptual_hash, embedding)"
             " VALUES (?, ?, ?, ?, ?)",
             (name, str(path), content, phash, vector.tobytes()),
         )
@@ -340,7 +340,7 @@ def test_similar_pairs_are_compared_once_per_catalogue_state(tmp_path, monkeypat
         path = media / f"IMG_000{n}.jpg"
         path.write_bytes(b"x")
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, content_hash, embedding) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, content_hash, embedding) VALUES (?, ?, ?, ?)",
             (path.name, str(path), content, vector.tobytes()),
         )
     conn.commit()
@@ -376,7 +376,7 @@ def test_ranking_similar_items_builds_records_for_results_only(tmp_path, built):
     conn = init_db(db)
     for number in range(400):
         item_id = conn.execute(
-            "INSERT INTO memes (arquivo, caminho, descricao_ia) VALUES (?, ?, 'Visual: a red kite')",
+            "INSERT INTO media (arquivo, caminho, descricao_ia) VALUES (?, ?, 'Visual: a red kite')",
             (f"IMG_{number:04}.jpg", f"/library/IMG_{number:04}.jpg"),
         ).lastrowid
         vectors = rng.standard_normal((2, 16)).astype(np.float32)
@@ -403,14 +403,14 @@ def test_only_vectors_of_another_model_are_refused(tmp_path, other_has_vectors):
     conn = init_db(db)
     rng = np.random.default_rng(1)
     for number in range(20):
-        item_id = conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"IMG_{number:04}.jpg",)).lastrowid
+        item_id = conn.execute("INSERT INTO media (arquivo) VALUES (?)", (f"IMG_{number:04}.jpg",)).lastrowid
         media_vectors.store(conn, item_id, {"embedding": rng.standard_normal(16).astype(np.float32).tobytes()})
     conn.commit()
     conn.close()
     engine = IrisEngine(db_path=db, media_root=tmp_path / "media", weights_path=tmp_path / "w.json", load_model=False)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE memes SET model_name = ?", (engine.model_name,))
-    other = conn.execute("INSERT INTO memes (arquivo, model_name) VALUES ('IMG_9999.jpg', 'other-model')").lastrowid
+    conn.execute("UPDATE media SET model_name = ?", (engine.model_name,))
+    other = conn.execute("INSERT INTO media (arquivo, model_name) VALUES ('IMG_9999.jpg', 'other-model')").lastrowid
     if other_has_vectors:
         media_vectors.store(conn, other, {"embedding": rng.standard_normal(16).astype(np.float32).tobytes()})
     conn.commit()

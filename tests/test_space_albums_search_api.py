@@ -31,7 +31,7 @@ for name in ("root", "alice", "bob", "carol", "dave"):
     Image.new("RGB", (16, 16), (len(name) * 40, 90, 120)).save(image)
     with sqlite3.connect(user.db_path) as conn:
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, descricao_ia) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, descricao_ia) VALUES (?, ?, ?)",
             (image.name, str(image), descriptions.get(name, "")),
         )
         conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\0" * 16,))

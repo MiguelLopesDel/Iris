@@ -40,7 +40,7 @@ def _fill(conn: sqlite3.Connection, encoder=encode) -> None:
 
 
 def _add(conn: sqlite3.Connection, name: str, descricao: str) -> int:
-    cursor = conn.execute("INSERT INTO memes (arquivo, descricao_ia) VALUES (?, ?)", (name, descricao))
+    cursor = conn.execute("INSERT INTO media (arquivo, descricao_ia) VALUES (?, ?)", (name, descricao))
     conn.commit()
     return int(cursor.lastrowid)
 
@@ -84,19 +84,19 @@ def test_only_a_new_or_changed_annotation_is_encoded_again(conn):
         calls.extend(texts)
         return encode(texts)
 
-    conn.execute("UPDATE memes SET arquivo = 'renamed.png', tags = 'x' WHERE id = ?", (item,))
+    conn.execute("UPDATE media SET arquivo = 'renamed.png', tags = 'x' WHERE id = ?", (item,))
     conn.commit()
     _fill(conn, counting)
     assert calls == []
 
-    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (item,))
+    conn.execute("UPDATE media SET descricao_ia = 'Visual: a dog' WHERE id = ?", (item,))
     conn.commit()
     _fill(conn, counting)
     assert calls == ["a dog"]
     assert _found(conn, "sorrindo") == []
     assert _found(conn, "cachorro") == [item]
 
-    conn.execute("UPDATE memes SET descricao_ia = NULL WHERE id = ?", (item,))
+    conn.execute("UPDATE media SET descricao_ia = NULL WHERE id = ?", (item,))
     conn.commit()
     _fill(conn, counting)
     assert phrase_index.progress(conn) == (0, 0)
@@ -105,7 +105,7 @@ def test_only_a_new_or_changed_annotation_is_encoded_again(conn):
 def test_a_deleted_item_leaves_the_index(conn):
     item = _add(conn, "IMG_0001.png", "Visual: a smiley on white")
     _fill(conn)
-    conn.execute("DELETE FROM memes WHERE id = ?", (item,))
+    conn.execute("DELETE FROM media WHERE id = ?", (item,))
     conn.commit()
     assert phrase_index.progress(conn) == (0, 0)
 
@@ -116,7 +116,7 @@ def test_an_annotation_changed_while_it_is_encoded_stays_queued(conn, tmp_path):
 
     def slow(texts):
         with sqlite3.connect(tmp_path / "iris.db") as other:
-            other.execute("UPDATE memes SET descricao_ia = 'Visual: a dog' WHERE id = ?", (item,))
+            other.execute("UPDATE media SET descricao_ia = 'Visual: a dog' WHERE id = ?", (item,))
         return encode(texts)
 
     phrase_index.index_batch(conn, slow, annotations.annotation_text)
@@ -154,7 +154,7 @@ def test_stored_vectors_keep_the_order_of_the_exact_ones():
     vectors = rng.standard_normal((400, 384)).astype(np.float32)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, descricao_ia TEXT)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, descricao_ia TEXT)")
     phrase_index.ensure(conn, MODEL)
     conn.executemany(f"INSERT INTO {phrase_index.TABLE} VALUES (?, ?)",
                      [(i, phrase_index.to_bytes(v)) for i, v in enumerate(vectors)])

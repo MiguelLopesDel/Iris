@@ -29,7 +29,7 @@ def _catalogue(tmp_path: Path, rows: int = 6) -> Path:
     conn = init_db(db)
     for index in range(rows):
         conn.execute(
-            "INSERT INTO memes (arquivo, descricao_ia, file_size) VALUES (?, 'Visual: a red bicycle', ?)",
+            "INSERT INTO media (arquivo, descricao_ia, file_size) VALUES (?, 'Visual: a red bicycle', ?)",
             (f"IMG_{index:04}.jpg", 1000 + index),
         )
         media_vectors.store(
@@ -65,16 +65,16 @@ def test_every_change_stamps_its_item_and_nothing_grows(tmp_path):
     start = catalog_changes.current(conn)
 
     for _ in range(50):
-        conn.execute("UPDATE memes SET tags = tags || 'x' WHERE id = 2")
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('new.jpg')")
+        conn.execute("UPDATE media SET tags = tags || 'x' WHERE id = 2")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('new.jpg')")
     media_vectors.store(conn, 3, {"embedding": _vector(9)})
-    conn.execute("DELETE FROM memes WHERE id = 1")
+    conn.execute("DELETE FROM media WHERE id = 1")
     conn.commit()
 
     changes = catalog_changes.since(conn, start)
     assert changes.changed == [2, 3, 4] and changes.removed == [1]
     # One number per item, overwritten: fifty edits of one item leave one row.
-    assert conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 3
     assert conn.execute("SELECT COUNT(*) FROM catalog_removed").fetchone()[0] == 1
     assert catalog_changes.since(conn, changes.seq).changed == []
 
@@ -83,8 +83,8 @@ def test_an_item_back_from_the_trash_is_a_change_not_a_removal(tmp_path):
     db = _catalogue(tmp_path, rows=2)
     conn = sqlite3.connect(db)
     start = catalog_changes.current(conn)
-    conn.execute("DELETE FROM memes WHERE id = 1")
-    conn.execute("INSERT INTO memes (id, arquivo) VALUES (1, 'IMG_0000.jpg')")
+    conn.execute("DELETE FROM media WHERE id = 1")
+    conn.execute("INSERT INTO media (id, arquivo) VALUES (1, 'IMG_0000.jpg')")
     conn.commit()
 
     changes = catalog_changes.since(conn, start)
@@ -132,10 +132,10 @@ def test_the_sidecars_follow_changes_in_place(tmp_path, monkeypatch):
 
     conn = sqlite3.connect(db)
     media_vectors.store(conn, 2, {"embedding": _vector(20)})  # written over
-    conn.execute("DELETE FROM memes WHERE id = 3")  # flagged dead
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0100.jpg')")
+    conn.execute("DELETE FROM media WHERE id = 3")  # flagged dead
+    conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0100.jpg')")
     media_vectors.store(conn, 7, {"embedding": _vector(70)})  # appended
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0101.jpg')")  # no vector yet
+    conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0101.jpg')")  # no vector yet
     conn.commit()
     assert vector_sidecar.refresh(db, conn)
 
@@ -165,7 +165,7 @@ def test_sidecars_a_restored_backup_does_not_know_are_written_whole(tmp_path):
 def test_a_column_written_without_vectors_takes_the_width_of_its_first_one(tmp_path):
     db = tmp_path / "iris.db"
     conn = init_db(db)
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0000.jpg')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0000.jpg')")
     media_vectors.store(conn, 1, {"embedding": _vector(1)})
     conn.commit()
     assert vector_sidecar.refresh(db, conn)
@@ -185,7 +185,7 @@ def test_running_out_of_room_writes_the_sidecars_whole_with_room_again(tmp_path,
     inode = _inode(db)
     conn = sqlite3.connect(db)
     for index in range(10):
-        conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"new-{index}.jpg",))
+        conn.execute("INSERT INTO media (arquivo) VALUES (?)", (f"new-{index}.jpg",))
         media_vectors.store(conn, 5 + index, {"embedding": _vector(100 + index)})
     conn.commit()
     assert vector_sidecar.refresh(db, conn)
@@ -202,10 +202,10 @@ def test_a_followed_catalogue_serves_what_a_fresh_read_does(tmp_path):
     db = _catalogue(tmp_path)
     engine = _engine(tmp_path, db)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE memes SET arquivo = 'renamed.jpg', file_size = 5 WHERE id = 2")
-    conn.execute("DELETE FROM memes WHERE id = 4")
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('upload-without-vectors.jpg')")
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('upload.jpg')")
+    conn.execute("UPDATE media SET arquivo = 'renamed.jpg', file_size = 5 WHERE id = 2")
+    conn.execute("DELETE FROM media WHERE id = 4")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('upload-without-vectors.jpg')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('upload.jpg')")
     media_vectors.store(conn, 8, {"embedding": _vector(80), "audio_embedding": _vector(0.5)})
     media_vectors.store(conn, 3, {"embedding": _vector(30)})
     media_vectors.clear(conn, 5, ("desc_embedding",))
@@ -217,7 +217,7 @@ def test_a_followed_catalogue_serves_what_a_fresh_read_does(tmp_path):
     assert not engine.catch_up()  # nothing left to apply
 
     # An item back from the trash takes its place again, in id order.
-    conn.execute("INSERT INTO memes (id, arquivo) VALUES (4, 'IMG_0003.jpg')")
+    conn.execute("INSERT INTO media (id, arquivo) VALUES (4, 'IMG_0003.jpg')")
     media_vectors.store(conn, 4, {"embedding": _vector(40)})
     conn.commit()
     assert engine.catch_up()
@@ -228,14 +228,14 @@ def test_following_a_change_reads_only_the_items_it_touched(tmp_path):
     db = _catalogue(tmp_path, rows=40)
     engine = _engine(tmp_path, db)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE memes SET arquivo = 'renamed.jpg' WHERE id = 7")
+    conn.execute("UPDATE media SET arquivo = 'renamed.jpg' WHERE id = 7")
     conn.commit()
     seen: list[str] = []
     engine.db.get_connection().set_trace_callback(seen.append)
 
     assert engine.catch_up()
 
-    scans = [sql for sql in seen if "FROM memes" in sql and "WHERE" not in sql]
+    scans = [sql for sql in seen if "FROM media" in sql and "WHERE" not in sql]
     assert scans == [], scans
     assert str(engine.records.columns.arquivo[6]) == "renamed.jpg"
 
@@ -245,7 +245,7 @@ def test_an_upload_waiting_for_its_vectors_keeps_the_sidecars_mapped(tmp_path):
     db = _catalogue(tmp_path)
     engine = _engine(tmp_path, db)
     conn = sqlite3.connect(db)
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('upload.jpg')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('upload.jpg')")
     conn.commit()
 
     assert engine.catch_up()
@@ -261,7 +261,7 @@ def test_a_large_share_of_changes_reads_the_catalogue_again(tmp_path, monkeypatc
     db = _catalogue(tmp_path, rows=8)
     engine = _engine(tmp_path, db)
     conn = sqlite3.connect(db)
-    conn.execute("UPDATE memes SET tags = 'all'")
+    conn.execute("UPDATE media SET tags = 'all'")
     conn.commit()
     loads: list[bool] = []
     original = IrisEngine._load_records
@@ -287,7 +287,7 @@ def test_the_registry_applies_changes_to_the_backend_it_has(tmp_path):
     registry._build = lambda _user: built.append(True)  # type: ignore[method-assign]
 
     conn = sqlite3.connect(db)
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('upload.jpg')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('upload.jpg')")
     conn.commit()
     registry.catch_up(1)
 
@@ -300,10 +300,10 @@ def test_an_empty_or_small_catalogue_can_be_followed(tmp_path, rows):
     db = tmp_path / "iris.db"
     conn = init_db(db)
     for index in range(rows):
-        conn.execute("INSERT INTO memes (arquivo) VALUES (?)", (f"{index}.jpg",))
+        conn.execute("INSERT INTO media (arquivo) VALUES (?)", (f"{index}.jpg",))
     conn.commit()
     engine = _engine(tmp_path, db)
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('new.jpg')")
+    conn.execute("INSERT INTO media (arquivo) VALUES ('new.jpg')")
     media_vectors.store(conn, rows + 1, {"embedding": _vector(1)})
     conn.commit()
 
@@ -324,11 +324,11 @@ def test_the_audio_index_follows_changes_without_reading_the_whole_column(tmp_pa
     original = VectorStore.build_audio_index
     monkeypatch.setattr(VectorStore, "build_audio_index", lambda self, records: builds.append(True) or original(self, records))
 
-    conn.execute("DELETE FROM memes WHERE id = 3")  # every later position moves
+    conn.execute("DELETE FROM media WHERE id = 3")  # every later position moves
     conn.commit()
     assert engine.catch_up()
     media_vectors.store(conn, 7, {"audio_embedding": _vector(0.7) + _vector(0.3)})
-    conn.execute("DELETE FROM memes WHERE id = 5")  # one with audio leaves
+    conn.execute("DELETE FROM media WHERE id = 5")  # one with audio leaves
     conn.commit()
     assert engine.catch_up()
 
@@ -341,7 +341,7 @@ def test_the_audio_index_follows_changes_without_reading_the_whole_column(tmp_pa
 
 
 def _counted_slowly(conn: sqlite3.Connection) -> tuple[int, int]:
-    items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+    items = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
     with_vector = conn.execute(
         "SELECT COUNT(*) FROM media_vectors WHERE COALESCE(length(embedding), 0) > 0"
     ).fetchone()[0]
@@ -352,8 +352,8 @@ def test_item_and_vector_counts_follow_every_write(tmp_path):
     conn = sqlite3.connect(_catalogue(tmp_path, rows=4))
     assert catalog_changes.item_counts(conn) == (4, 4)
 
-    conn.execute("INSERT INTO memes (arquivo) VALUES ('IMG_0100.jpg')")  # no AI yet
-    new = conn.execute("SELECT MAX(id) FROM memes").fetchone()[0]
+    conn.execute("INSERT INTO media (arquivo) VALUES ('IMG_0100.jpg')")  # no AI yet
+    new = conn.execute("SELECT MAX(id) FROM media").fetchone()[0]
     assert catalog_changes.item_counts(conn) == (5, 4)
     media_vectors.store(conn, new, {"desc_embedding": _vector(9.0)})  # a description only
     assert catalog_changes.item_counts(conn) == (5, 4)
@@ -362,7 +362,7 @@ def test_item_and_vector_counts_follow_every_write(tmp_path):
     conn.execute("UPDATE media_vectors SET embedding = NULL WHERE media_id = 1")
     conn.execute("UPDATE media_vectors SET embedding = x'' WHERE media_id = 2")
     assert catalog_changes.item_counts(conn) == (5, 3)
-    conn.execute("DELETE FROM memes WHERE id IN (2, 3)")  # their vectors go with them
+    conn.execute("DELETE FROM media WHERE id IN (2, 3)")  # their vectors go with them
     assert catalog_changes.item_counts(conn) == _counted_slowly(conn) == (3, 2)
     conn.commit()
 

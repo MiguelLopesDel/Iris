@@ -38,7 +38,7 @@ def make_db(path: Path, media_root: Path) -> None:
     )
     conn.execute(
         """
-        CREATE TABLE memes (
+        CREATE TABLE media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT UNIQUE,
             caminho TEXT,
@@ -81,7 +81,7 @@ def make_db(path: Path, media_root: Path) -> None:
     for row in rows:
         insert_media(conn,
             """
-            INSERT INTO memes (
+            INSERT INTO media (
                 arquivo, caminho, relative_path, storage_path, library_id,
                 texto_extraido, descricao_ia, tags, embedding, desc_embedding
             )
@@ -130,7 +130,7 @@ class SearchEngineTests(unittest.TestCase):
             media = root / "media"
             media.mkdir()
             (media / "cat.jpg").write_bytes(b"fake")
-            db_path = root / "memes.db"
+            db_path = root / "media.db"
             make_db(db_path, media)
 
             engine = IrisEngine(db_path=db_path, media_root=media, load_model=False)
@@ -162,7 +162,7 @@ class SearchEngineTests(unittest.TestCase):
             media = root / "library_default"
             media.mkdir()
             (media / "cat.jpg").write_bytes(b"fake")
-            db_path = root / "memes.db"
+            db_path = root / "media.db"
             make_db(db_path, media)
 
             engine = IrisEngine(db_path=db_path, media_root=root / "other", load_model=False)
@@ -183,10 +183,10 @@ class DescriptionMatrixGapTests(unittest.TestCase):
         from core.search_engine import IrisEngine
 
         tmp = tempfile.mkdtemp()
-        db_path = Path(tmp) / "memes.db"
+        db_path = Path(tmp) / "media.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
@@ -198,7 +198,7 @@ class DescriptionMatrixGapTests(unittest.TestCase):
         ]
         for name, emb, desc in rows:
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia,"
                 " embedding, desc_embedding) VALUES (?, ?, '', 'Visual: a cat on a sofa', ?, ?)",
                 (name, name, emb, desc),
             )
@@ -275,16 +275,16 @@ class EmptyDescriptionTests(unittest.TestCase):
     def _engine(self):
         from core.search_engine import IrisEngine
 
-        db_path = Path(tempfile.mkdtemp()) / "memes.db"
+        db_path = Path(tempfile.mkdtemp()) / "media.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
         for name, description, text, image, desc in self.ROWS:
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
                 " desc_embedding) VALUES (?, ?, ?, ?, ?, ?)",
                 (name, name, text, description, np.asarray(image, dtype=np.float32).tobytes(),
                  np.asarray(desc, dtype=np.float32).tobytes()),
@@ -340,16 +340,16 @@ class DescriptionScaleTests(unittest.TestCase):
     def _engine(self, rows):
         from core.search_engine import IrisEngine
 
-        db_path = Path(tempfile.mkdtemp()) / "memes.db"
+        db_path = Path(tempfile.mkdtemp()) / "media.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
         for name, description, image, desc in rows:
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
                 " desc_embedding) VALUES (?, ?, '', ?, ?, ?)",
                 (name, name, description, np.asarray(image, dtype=np.float32).tobytes(),
                  np.asarray(desc, dtype=np.float32).tobytes()),
@@ -549,10 +549,10 @@ class VectorSidecarTests(unittest.TestCase):
         import numpy as np
 
         tmp = Path(tempfile.mkdtemp())
-        db_path = tmp / "memes.db"
+        db_path = tmp / "media.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
@@ -564,7 +564,7 @@ class VectorSidecarTests(unittest.TestCase):
             vector = np.full(8, position + 1, dtype=np.float32).tobytes()
             desc = None if (with_gap and position == 2) else vector
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia,"
                 " embedding, desc_embedding) VALUES (?, ?, '', 'Visual: a cat on a sofa', ?, ?)",
                 (f"{position}.jpg", f"{position}.jpg", vector, desc),
             )
@@ -613,7 +613,7 @@ class VectorSidecarTests(unittest.TestCase):
         import numpy as np
 
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia,"
+            "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia,"
             " embedding, desc_embedding) VALUES ('new.jpg', 'new.jpg', '', '', ?, ?)",
             (np.full(8, 99, dtype=np.float32).tobytes(),) * 2,
         )
@@ -648,10 +648,10 @@ class FilteredSearchTests(unittest.TestCase):
         from core.search_engine import IrisEngine
 
         tmp = tempfile.mkdtemp()
-        db_path = Path(tmp) / "memes.db"
+        db_path = Path(tmp) / "media.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
@@ -660,7 +660,7 @@ class FilteredSearchTests(unittest.TestCase):
         rows = [(f"img{i}.jpg", near) for i in range(5)] + [("clip.mp4", far)]
         for name, vector in rows:
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding)"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, embedding)"
                 " VALUES (?, ?, '', '', ?)",
                 (name, name, vector.tobytes()),
             )
@@ -736,7 +736,7 @@ class ExactCandidateTests(unittest.TestCase):
         db_path = root / "catalogue.db"
         conn = sqlite3.connect(db_path)
         conn.execute(
-            "CREATE TABLE memes (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
+            "CREATE TABLE media (id INTEGER PRIMARY KEY, arquivo TEXT, caminho TEXT,"
             " texto_extraido TEXT, descricao_ia TEXT)"
         )
         vectors_table(conn)
@@ -745,7 +745,7 @@ class ExactCandidateTests(unittest.TestCase):
             image = rng.standard_normal(8).astype(np.float32)
             desc = rng.standard_normal(8).astype(np.float32)
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
+                "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, embedding,"
                 " desc_embedding) VALUES (?, ?, '', ?, ?, ?)",
                 (
                     f"item{i}.jpg",

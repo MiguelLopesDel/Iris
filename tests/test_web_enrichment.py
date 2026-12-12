@@ -42,7 +42,7 @@ def _make_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(
         """
-        CREATE TABLE memes (
+        CREATE TABLE media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT,
             caminho TEXT,
@@ -57,7 +57,7 @@ def _make_conn() -> sqlite3.Connection:
     create_concept_tables(conn)
     create_web_enrichment_tables(conn)
     conn.execute(
-        "INSERT INTO memes (id, arquivo, caminho, tags, descricao_ia) VALUES (1, 'x.jpg', '/x.jpg', 'old', '')"
+        "INSERT INTO media (id, arquivo, caminho, tags, descricao_ia) VALUES (1, 'x.jpg', '/x.jpg', 'old', '')"
     )
     conn.commit()
     return conn
@@ -127,7 +127,7 @@ def test_apply_suggestion_updates_metadata_and_creates_concepts() -> None:
     result = apply_suggestion(conn, suggestion_id, [])
 
     assert result["ok"] is True
-    row = conn.execute("SELECT * FROM memes WHERE id = 1").fetchone()
+    row = conn.execute("SELECT * FROM media WHERE id = 1").fetchone()
     assert row["style"] == "wojak"
     assert row["source_work"] == "Wojak"
     assert "doomer" in row["tags"]
@@ -526,7 +526,7 @@ def test_build_webchat_url_shrinks_vocabulary_to_fit() -> None:
 
 def test_gather_vocabulary_buckets_concepts_by_category() -> None:
     conn = _make_conn()
-    conn.execute("UPDATE memes SET style = 'anime', tags = 'frieren, olhar, anime' WHERE id = 1")
+    conn.execute("UPDATE media SET style = 'anime', tags = 'frieren, olhar, anime' WHERE id = 1")
     for name, category in [
         ("Frieren", "personagem"),
         ("Sousou no Frieren", "obra"),
@@ -552,13 +552,13 @@ def test_gather_vocabulary_buckets_concepts_by_category() -> None:
 
 def test_gather_vocabulary_cleans_duplicates_and_florence_junk() -> None:
     conn = _make_conn()
-    conn.execute("INSERT INTO memes (id, arquivo, caminho) VALUES (2, 'b.jpg', '/b.jpg')")
+    conn.execute("INSERT INTO media (id, arquivo, caminho) VALUES (2, 'b.jpg', '/b.jpg')")
     # Duplicate styles (one with trailing space) -> must collapse to one.
-    conn.execute("UPDATE memes SET style = 'anime/manga' WHERE id = 1")
-    conn.execute("UPDATE memes SET style = 'anime/manga ' WHERE id = 2")
+    conn.execute("UPDATE media SET style = 'anime/manga' WHERE id = 1")
+    conn.execute("UPDATE media SET style = 'anime/manga ' WHERE id = 2")
     # A good tag plus Florence-2 caption junk that must be dropped.
     conn.execute(
-        "UPDATE memes SET tags = 'frieren, VQA>What is this meme<loc_0><loc_999>, N/A' WHERE id = 1"
+        "UPDATE media SET tags = 'frieren, VQA>What is this meme<loc_0><loc_999>, N/A' WHERE id = 1"
     )
     conn.commit()
 

@@ -39,7 +39,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
         INSERT INTO media_libraries (id, name, root_path, created_at)
         VALUES (1, 'default', '{media_dir}', '2026-01-01T00:00:00Z');
 
-        CREATE TABLE IF NOT EXISTS memes (
+        CREATE TABLE IF NOT EXISTS media (
             id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE, caminho TEXT,
             relative_path TEXT, storage_path TEXT, library_id INTEGER,
             texto_extraido TEXT, descricao_ia TEXT, tags TEXT,
@@ -59,7 +59,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
             meme_id INTEGER NOT NULL, collection_id INTEGER NOT NULL,
             added_at TEXT,
             PRIMARY KEY (meme_id, collection_id),
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE,
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE,
             FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE
         );
 
@@ -85,7 +85,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
             confirmed INTEGER NOT NULL DEFAULT 0, added_at TEXT NOT NULL,
             PRIMARY KEY (concept_id, meme_id),
             FOREIGN KEY (concept_id) REFERENCES concepts(id) ON DELETE CASCADE,
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
         );
         """
     )
@@ -120,7 +120,7 @@ def _make_test_db(db_path: Path, media_dir: Path) -> None:
         file_path = media_dir / name
         file_path.touch()
         insert_media(conn,
-            """INSERT INTO memes (arquivo, caminho, relative_path, storage_path, library_id,
+            """INSERT INTO media (arquivo, caminho, relative_path, storage_path, library_id,
                texto_extraido, descricao_ia, tags, embedding, desc_embedding, content_hash)
                VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
             (name, str(file_path), name, name, texto, desc, tags,
@@ -138,7 +138,7 @@ def _create_minimal_faiss(db_path: Path) -> None:
     import faiss
 
     conn = sqlite3.connect(str(db_path))
-    rows = conn.execute("SELECT embedding, desc_embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id").fetchall()
+    rows = conn.execute("SELECT embedding, desc_embedding FROM media LEFT JOIN media_vectors ON media_id = media.id").fetchall()
     conn.close()
 
     img_vecs = [np.frombuffer(r[0], dtype=np.float32) for r in rows]

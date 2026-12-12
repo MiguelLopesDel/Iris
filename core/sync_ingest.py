@@ -221,7 +221,7 @@ class SyncIngestPipeline:
             }
             hashes = sorted({row[5] for row in rows.values()})
             known = {row[0] for row in _select_in(
-                connection, "SELECT content_hash FROM memes WHERE content_hash IN ({marks})", hashes,
+                connection, "SELECT content_hash FROM media WHERE content_hash IN ({marks})", hashes,
             )}
         for item in items:
             row = rows.get(item.upload_id)
@@ -281,7 +281,7 @@ class SyncIngestPipeline:
                     candidates.append((item, row))
             known = dict(_select_in(
                 connection,
-                "SELECT content_hash, id FROM memes WHERE content_hash IN ({marks})",
+                "SELECT content_hash, id FROM media WHERE content_hash IN ({marks})",
                 sorted({row[2] for _, row in candidates}),
             ))
             fresh: list[tuple[_Item, Any, Path, Path]] = []
@@ -641,10 +641,10 @@ def _paths_in_use(
         except ValueError:
             pass
     taken = {forms[row[0]] for row in _select_in(
-        connection, "SELECT caminho FROM memes WHERE caminho IN ({marks})", list(forms)
+        connection, "SELECT caminho FROM media WHERE caminho IN ({marks})", list(forms)
     )}
     taken |= {relative[row[0]] for row in _select_in(
-        connection, "SELECT storage_path FROM memes WHERE storage_path IN ({marks})", list(relative)
+        connection, "SELECT storage_path FROM media WHERE storage_path IN ({marks})", list(relative)
     )}
     for path, upload_id in _select_in(
         connection, "SELECT final_path, id FROM sync_uploads WHERE final_path IN ({marks})", list(forms)

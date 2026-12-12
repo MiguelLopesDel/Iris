@@ -327,7 +327,7 @@ def test_an_interrupted_sync_stores_the_photo_exactly_once(tmp_path: Path, monke
     assert server.crash_at is None, f"the flow never reached {stage}"
     conn = sqlite3.connect(user.db_path)
     rows = conn.execute(
-        "SELECT caminho FROM memes WHERE content_hash = ?", (hashlib.sha256(data).hexdigest(),)
+        "SELECT caminho FROM media WHERE content_hash = ?", (hashlib.sha256(data).hexdigest(),)
     ).fetchall()
     states = [row[0] for row in conn.execute("SELECT state FROM sync_uploads")]
     conn.close()
@@ -352,7 +352,7 @@ def test_a_confirmed_photo_survives_a_power_loss_right_after(tmp_path: Path, mon
 
     conn = sqlite3.connect(user.db_path)
     assert conn.execute("SELECT state FROM sync_uploads").fetchone()[0] == "ready"
-    assert conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 1
     conn.close()
 
 
@@ -371,7 +371,7 @@ def test_a_power_loss_after_another_requests_sync_still_stores_the_photo(tmp_pat
     assert _sync_like_the_app(server, data, power_loss=True) == "ready"
 
     conn = sqlite3.connect(user.db_path)
-    rows = conn.execute("SELECT caminho FROM memes").fetchall()
+    rows = conn.execute("SELECT caminho FROM media").fetchall()
     states = [row[0] for row in conn.execute("SELECT state FROM sync_uploads")]
     conn.close()
     assert len(rows) == 1 and Path(rows[0][0]).read_bytes() == data
@@ -382,7 +382,7 @@ def test_a_power_loss_after_another_requests_sync_still_stores_the_photo(tmp_pat
 
 def _cataloged(user: IrisUser) -> list[Path]:
     conn = sqlite3.connect(user.db_path)
-    rows = [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes")]
+    rows = [Path(row[0]) for row in conn.execute("SELECT caminho FROM media")]
     conn.close()
     return rows
 
@@ -466,7 +466,7 @@ def test_a_batch_interrupted_midway_stores_every_photo_exactly_once(
         assert state == "ready"
 
     conn = sqlite3.connect(user.db_path)
-    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes")]
+    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM media")]
     states = [row[0] for row in conn.execute("SELECT state FROM sync_uploads")]
     conn.close()
     assert sorted(path.read_bytes() for path in cataloged) == sorted(photos)
@@ -533,7 +533,7 @@ def test_a_batch_ingest_interrupted_anywhere_stores_every_photo_once(
     assert states == ["ready"] * 3, states
     assert server.crash_at is None, f"the batch never reached {stage}"
     conn = sqlite3.connect(user.db_path)
-    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes")]
+    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM media")]
     upload_states = [row[0] for row in conn.execute("SELECT state FROM sync_uploads")]
     conn.close()
     assert sorted(path.read_bytes() for path in cataloged) == sorted(photos)
@@ -564,7 +564,7 @@ def test_a_power_loss_after_the_relaxed_commit_is_rebuilt_from_the_files(tmp_pat
 
     conn = sqlite3.connect(user.db_path)
     states = [row[0] for row in conn.execute("SELECT state FROM sync_uploads")]
-    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes")]
+    cataloged = [Path(row[0]) for row in conn.execute("SELECT caminho FROM media")]
     conn.close()
     assert states == ["ready"] * 3, states
     assert sorted(path.read_bytes() for path in cataloged) == sorted(photos)

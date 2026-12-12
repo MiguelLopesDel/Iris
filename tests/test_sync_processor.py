@@ -18,7 +18,7 @@ from core.upload_processing_store import UploadProcessingStore
 
 def _database_with_jobs(path, *upload_ids: str) -> None:
     conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
     ensure_tables(conn)
     conn.executemany(
         """INSERT INTO sync_uploads
@@ -153,8 +153,8 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
     digest = hashlib.sha256(b"photo bytes").hexdigest()
     _database_with_jobs(database, "upload-ai")
     conn = sqlite3.connect(database)
-    conn.execute("ALTER TABLE memes ADD COLUMN content_hash TEXT")
-    conn.execute("ALTER TABLE memes ADD COLUMN file_mtime REAL")
+    conn.execute("ALTER TABLE media ADD COLUMN content_hash TEXT")
+    conn.execute("ALTER TABLE media ADD COLUMN file_mtime REAL")
     conn.execute(
         "UPDATE sync_uploads SET filename = ?, expected_size = ?, expected_hash = ?, "
         "temp_path = ?, captured_at = ?, source_id = ?, source_name = ?, "
@@ -189,7 +189,7 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
         assert job[2] == 1
         # The indexer dates the item by the received file's mtime (arrival).
         conn.execute(
-            "INSERT INTO memes (content_hash, file_size, file_mtime) VALUES (?, ?, ?)",
+            "INSERT INTO media (content_hash, file_size, file_mtime) VALUES (?, ?, ?)",
             (digest, 11, 1_791_000_000.0),
         )
         conn.commit()
@@ -262,7 +262,7 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
     assert upload == ("ready", 1, None)
     # Dated by when the photo was taken (2026-09-29T10:00:00Z), not by arrival.
     conn = sqlite3.connect(database)
-    assert conn.execute("SELECT file_mtime FROM memes").fetchone()[0] == 1_790_676_000.0
+    assert conn.execute("SELECT file_mtime FROM media").fetchone()[0] == 1_790_676_000.0
     conn.close()
     assert origin == ("device", "camera", "media-42", 7, "Camera", "DCIM/Camera", "external", "image")
     assert [change[0] for change in changes] == [2, 3]

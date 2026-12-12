@@ -59,7 +59,7 @@ def _add_meme(conn: sqlite3.Connection, arquivo: str) -> int:
     emb = _unit([1.0, 0.0, 0.0, 0.0]).tobytes()
     media_id = insert_media(
         conn,
-        "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version)"
+        "INSERT INTO media (arquivo, caminho, embedding, model_name, schema_version)"
         " VALUES (?,?,?,?,?)",
         (arquivo, f"/{arquivo}", emb, "m", 4),
     )

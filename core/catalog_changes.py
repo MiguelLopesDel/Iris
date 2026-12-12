@@ -10,7 +10,7 @@ generation number per row:
 
 - ``catalog_state['seq']`` counts changes; triggers bump it on every insert,
   update or delete of an item or of its vectors.
-- ``memes.changed_seq`` holds the number of the item's last change. It is
+- ``media.changed_seq`` holds the number of the item's last change. It is
   overwritten, not appended: a thousand edits of one item are still one number,
   so nothing grows. An index on it answers "what changed since N" by reading
   only what changed.
@@ -44,21 +44,21 @@ WINDOW = 1_000_000
 
 _NEXT = "UPDATE catalog_state SET value = value + 1 WHERE key = 'seq';"
 _CURRENT = "(SELECT value FROM catalog_state WHERE key = 'seq')"
-_STAMP = f"UPDATE memes SET changed_seq = {_CURRENT} WHERE id = %s;"
+_STAMP = f"UPDATE media SET changed_seq = {_CURRENT} WHERE id = %s;"
 
 # Trigger name -> (event, body). Any column of an item counts: what a reader
 # keeps of an item is its business, and a reader asked to re-read one row it
 # did not need has lost microseconds, where one that missed a change serves
 # stale data.
 _TRIGGERS = {
-    "memes_seq_insert": ("AFTER INSERT ON memes", _NEXT + _STAMP % "NEW.id"),
+    "media_seq_insert": ("AFTER INSERT ON media", _NEXT + _STAMP % "NEW.id"),
     # The WHEN stops the stamp itself from counting as another change.
-    "memes_seq_update": (
-        "AFTER UPDATE ON memes WHEN NEW.changed_seq IS OLD.changed_seq",
+    "media_seq_update": (
+        "AFTER UPDATE ON media WHEN NEW.changed_seq IS OLD.changed_seq",
         _NEXT + _STAMP % "NEW.id",
     ),
-    "memes_seq_delete": (
-        "AFTER DELETE ON memes",
+    "media_seq_delete": (
+        "AFTER DELETE ON media",
         _NEXT
         + f"INSERT OR REPLACE INTO catalog_removed (seq, media_id) VALUES ({_CURRENT}, OLD.id);"
         + f"DELETE FROM catalog_removed WHERE seq <= {_CURRENT} - {WINDOW};",
@@ -87,8 +87,8 @@ _TRIGGERS = {
 _COUNT = "UPDATE catalog_state SET value = value %s WHERE key = '%s';"
 _HAS_VECTOR = "COALESCE(length(%s.embedding), 0) > 0"
 _COUNT_TRIGGERS = {
-    "count_items_insert": ("AFTER INSERT ON memes", _COUNT % ("+ 1", "items")),
-    "count_items_delete": ("AFTER DELETE ON memes", _COUNT % ("- 1", "items")),
+    "count_items_insert": ("AFTER INSERT ON media", _COUNT % ("+ 1", "items")),
+    "count_items_delete": ("AFTER DELETE ON media", _COUNT % ("- 1", "items")),
     "count_vectors_insert": (
         f"AFTER INSERT ON media_vectors WHEN {_HAS_VECTOR % 'NEW'}", _COUNT % ("+ 1", "with_vector")
     ),
@@ -102,9 +102,9 @@ _COUNT_TRIGGERS = {
 }
 # Counted once, when the counters are created; the triggers keep them after.
 _COUNT_START = {
-    "items": "SELECT COUNT(*) FROM memes",
+    "items": "SELECT COUNT(*) FROM media",
     "with_vector": (
-        "SELECT COUNT(*) FROM media_vectors v JOIN memes m ON m.id = v.media_id"
+        "SELECT COUNT(*) FROM media_vectors v JOIN media m ON m.id = v.media_id"
         f" WHERE {_HAS_VECTOR % 'v'}"
     ),
 }
@@ -120,14 +120,14 @@ _RETIRED_TRIGGERS = (
 def ensure(conn: sqlite3.Connection) -> None:
     """Create the counters, the removal table and the triggers. Idempotent.
 
-    Needs ``memes`` and ``media_vectors``; ``changed_seq`` is added when the
+    Needs ``media`` and ``media_vectors``; ``changed_seq`` is added when the
     table lacks it, and faces are followed when their table exists. Items
     present before this ran carry 0, which every reader that starts from
     scratch has read anyway.
     """
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    if "changed_seq" not in {row[1] for row in conn.execute("PRAGMA table_info(memes)")}:
-        conn.execute("ALTER TABLE memes ADD COLUMN changed_seq INTEGER NOT NULL DEFAULT 0")
+    if "changed_seq" not in {row[1] for row in conn.execute("PRAGMA table_info(media)")}:
+        conn.execute("ALTER TABLE media ADD COLUMN changed_seq INTEGER NOT NULL DEFAULT 0")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
     )
@@ -135,7 +135,7 @@ def ensure(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS catalog_removed"
         " (seq INTEGER PRIMARY KEY, media_id INTEGER NOT NULL)"
     )
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_memes_changed_seq ON memes(changed_seq)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_media_changed_seq ON media(changed_seq)")
     for key in ("seq", "faces"):
         conn.execute("INSERT OR IGNORE INTO catalog_state (key, value) VALUES (?, 0)", (key,))
     for name in _RETIRED_TRIGGERS:
@@ -229,7 +229,7 @@ def since(conn: sqlite3.Connection, seen: int, *, limit: int | None = None) -> C
         changed = sorted(
             int(row[0])
             for row in conn.execute(
-                f"SELECT id FROM memes WHERE changed_seq > ?{cap}", (seen,)  # noqa: S608
+                f"SELECT id FROM media WHERE changed_seq > ?{cap}", (seen,)  # noqa: S608
             )
         )
         # An id deleted and then put back (a restore from the trash) is a change, not a removal.
@@ -237,7 +237,7 @@ def since(conn: sqlite3.Connection, seen: int, *, limit: int | None = None) -> C
             int(row[0])
             for row in conn.execute(
                 "SELECT r.media_id FROM catalog_removed r WHERE r.seq > ?"
-                f" AND NOT EXISTS (SELECT 1 FROM memes m WHERE m.id = r.media_id){cap}",
+                f" AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id = r.media_id){cap}",
                 (seen,),
             )
         })
@@ -292,12 +292,12 @@ _ORIGIN_TRIGGERS = {
     "origins_seq_device_sources_insert": ("device_sources", "AFTER INSERT ON device_sources"),
     "origins_seq_device_sources_update": ("device_sources", "AFTER UPDATE ON device_sources"),
     "origins_seq_device_sources_delete": ("device_sources", "AFTER DELETE ON device_sources"),
-    "origins_seq_memes_insert": (
-        "memes", "AFTER INSERT ON memes WHEN COALESCE(NEW.source_path, '') != ''"
+    "origins_seq_media_insert": (
+        "media", "AFTER INSERT ON media WHEN COALESCE(NEW.source_path, '') != ''"
     ),
-    "origins_seq_memes_update": ("memes", "AFTER UPDATE OF source_path ON memes"),
-    "origins_seq_memes_delete": (
-        "memes", "AFTER DELETE ON memes WHEN COALESCE(OLD.source_path, '') != ''"
+    "origins_seq_media_update": ("media", "AFTER UPDATE OF source_path ON media"),
+    "origins_seq_media_delete": (
+        "media", "AFTER DELETE ON media WHEN COALESCE(OLD.source_path, '') != ''"
     ),
 }
 
@@ -332,15 +332,15 @@ _SOURCE_ALBUM_TRIGGERS = {
     "source_albums_device_sources_delete": (
         "device_sources", "AFTER DELETE ON device_sources", _QUEUE + _SOURCE_MEDIA.format("OLD")
     ),
-    "source_albums_memes_insert": (
-        "memes", "AFTER INSERT ON memes WHEN COALESCE(NEW.source_path, '') != ''",
+    "source_albums_media_insert": (
+        "media", "AFTER INSERT ON media WHEN COALESCE(NEW.source_path, '') != ''",
         f"{_QUEUE}VALUES (NEW.id);",
     ),
-    "source_albums_memes_update": (
-        "memes", "AFTER UPDATE OF source_path, id ON memes",
+    "source_albums_media_update": (
+        "media", "AFTER UPDATE OF source_path, id ON media",
         f"{_QUEUE}VALUES (OLD.id); {_QUEUE}VALUES (NEW.id);",
     ),
-    "source_albums_memes_delete": ("memes", "AFTER DELETE ON memes", f"{_QUEUE}VALUES (OLD.id);"),
+    "source_albums_media_delete": ("media", "AFTER DELETE ON media", f"{_QUEUE}VALUES (OLD.id);"),
 }
 
 
@@ -348,13 +348,13 @@ def _origin_tables(conn: sqlite3.Connection) -> set[str]:
     tables = {
         row[0] for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'"
-            " AND name IN ('media_origins', 'device_sources', 'memes')"
+            " AND name IN ('media_origins', 'device_sources', 'media')"
         )
     }
-    if "memes" in tables and "source_path" not in {
-        row[1] for row in conn.execute("PRAGMA table_info(memes)")
+    if "media" in tables and "source_path" not in {
+        row[1] for row in conn.execute("PRAGMA table_info(media)")
     }:
-        tables.discard("memes")
+        tables.discard("media")
     return tables
 
 

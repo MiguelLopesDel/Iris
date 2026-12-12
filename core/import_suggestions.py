@@ -1,6 +1,6 @@
 """Turn the metadata read at import time into collection suggestions.
 
-Given a set of just-imported memes, group them by capture date, source app, location
+Given a set of just-imported media, group them by capture date, source app, location
 and device, then propose a named collection per group (only when enough items share the
 value). The user confirms/edits before anything is created — see the post-import panel.
 """
@@ -55,9 +55,9 @@ def suggest_collections(
     min_count: int = DEFAULT_MIN_COUNT,
     max_suggestions: int = DEFAULT_MAX_SUGGESTIONS,
 ) -> list[dict]:
-    """Return suggested collections over the selected memes.
+    """Return suggested collections over the selected media.
 
-    Scope: explicit ``db_ids`` if given, else memes with ``imported_at >= since``, else
+    Scope: explicit ``db_ids`` if given, else media with ``imported_at >= since``, else
     the whole catalog. Each suggestion: ``{dimension, value, name, count, db_ids}``.
     """
     rows = _fetch_rows(conn, db_ids=db_ids, since=since)
@@ -122,13 +122,13 @@ def _fetch_rows(
 ) -> list[tuple[int, str]]:
     if db_ids:
         placeholders = ",".join("?" for _ in db_ids)
-        sql = f"SELECT id, metadata_json FROM memes WHERE id IN ({placeholders})"
+        sql = f"SELECT id, metadata_json FROM media WHERE id IN ({placeholders})"
         params: tuple = tuple(db_ids)
     elif since:
-        sql = "SELECT id, metadata_json FROM memes WHERE imported_at >= ?"
+        sql = "SELECT id, metadata_json FROM media WHERE imported_at >= ?"
         params = (since,)
     else:
-        sql = "SELECT id, metadata_json FROM memes"
+        sql = "SELECT id, metadata_json FROM media"
         params = ()
     try:
         return [(row[0], row[1] or "") for row in conn.execute(sql, params)]

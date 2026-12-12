@@ -116,7 +116,7 @@ def test_vectors_alone_equal_the_whole_pipeline(tmp_path, monkeypatch):
             row[0]: row[1:]
             for row in conn.execute(
                 "SELECT m.arquivo, m.texto_extraido, m.descricao_ia, m.tags, m.visual_json,"
-                " v.embedding, v.desc_embedding FROM memes m JOIN media_vectors v ON v.media_id = m.id"
+                " v.embedding, v.desc_embedding FROM media m JOIN media_vectors v ON v.media_id = m.id"
             )
         }
     assert sorted(rows) == sorted(path.name for path in files)

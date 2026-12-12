@@ -220,7 +220,7 @@ português funcionar nativamente.
    dias), e é pré-requisito da decisão, não detalhe.
 2. **Mudança de dimensão** 768 → 1152 (ou 1024). O `_validate_dimension`
    (`core/search_engine.py:792`) já detecta descasamento e erra explicitamente — bom. A
-   coluna `model_name` já existe em `memes` (`core/indexer_db.py:159`), então dá para migrar
+   coluna `model_name` já existe em `media` (`core/indexer_db.py:159`), então dá para migrar
    incrementalmente e saber quais linhas já foram convertidas. Armazenamento: 17k × 1152 × 4B
    ≈ 78 MB, irrelevante.
 3. **Recalibração obrigatória da taxonomia.** Os limiares de `core/taxonomy.py` (0,18/0,19)

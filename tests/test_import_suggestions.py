@@ -10,11 +10,11 @@ from core.import_suggestions import suggest_collections
 def _make_conn(rows: list[dict]) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY, imported_at TEXT, metadata_json TEXT)"
+        "CREATE TABLE media (id INTEGER PRIMARY KEY, imported_at TEXT, metadata_json TEXT)"
     )
     for i, meta in enumerate(rows, start=1):
         conn.execute(
-            "INSERT INTO memes (id, imported_at, metadata_json) VALUES (?, '2026-06-18T00:00:00', ?)",
+            "INSERT INTO media (id, imported_at, metadata_json) VALUES (?, '2026-06-18T00:00:00', ?)",
             (i, json.dumps(meta)),
         )
     conn.commit()
@@ -67,7 +67,7 @@ class SuggestionTests(unittest.TestCase):
 
     def test_missing_metadata_column_returns_empty(self) -> None:
         conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY)")
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY)")
         self.assertEqual(suggest_collections(conn, since="2026-01-01"), [])
 
 

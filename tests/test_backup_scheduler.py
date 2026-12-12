@@ -103,7 +103,7 @@ def test_missing_original_marks_run_failed_and_keeps_previous_snapshot(setup) ->
     missing = data / "users" / "1" / "media" / "missing.jpg"
     with sqlite3.connect(database) as connection:
         insert_media(connection,
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             (missing.name, str(missing), b"\0" * 16),
         )
 
@@ -263,7 +263,7 @@ def test_the_administrator_can_accept_originals_that_are_already_lost(setup) -> 
     lost = data / "users" / "1" / "media" / "lost-long-ago.jpg"
     with sqlite3.connect(database) as connection:
         insert_media_many(connection,
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             [(present.name, str(present), b"\0" * 16), (lost.name, str(lost), b"\0" * 16)],
         )
     refused = service.run("manual")

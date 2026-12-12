@@ -70,7 +70,7 @@ def prepare(root: Path, *, users: int, records_per_user: int) -> int:
         with sqlite3.connect(user.db_path) as conn:
             for name, path, vector, size in rows:
                 cursor = conn.execute(
-                    "INSERT INTO memes (arquivo, caminho, file_size) VALUES (?, ?, ?)", (name, path, size)
+                    "INSERT INTO media (arquivo, caminho, file_size) VALUES (?, ?, ?)", (name, path, size)
                 )
                 media_vectors.store(conn, cursor.lastrowid, {"embedding": vector})
         credentials.append({"username": username, "password": password})

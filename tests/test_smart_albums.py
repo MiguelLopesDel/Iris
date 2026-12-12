@@ -61,7 +61,7 @@ def _seed(root: Path) -> Path:
                 path.write_bytes(b"not-real-media")
             media_id = insert_media(
                 conn,
-                "INSERT INTO memes (arquivo, caminho, relative_path, source_path, texto_extraido,"
+                "INSERT INTO media (arquivo, caminho, relative_path, source_path, texto_extraido,"
                 " descricao_ia, tags, file_mtime, embedding, desc_embedding)"
                 " VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?)",
                 (name, str(path), name, source_path, 1_780_000_000.0 - position,
@@ -79,7 +79,7 @@ def _seed(root: Path) -> Path:
                     " VALUES (?, 'phone', ?, 'x')",
                     (media_id, source_id),
                 )
-        conn.execute("INSERT INTO favorites (meme_id, added_at) SELECT id, 'x' FROM memes WHERE arquivo = 'zap-1.jpg'")
+        conn.execute("INSERT INTO favorites (meme_id, added_at) SELECT id, 'x' FROM media WHERE arquivo = 'zap-1.jpg'")
         conn.commit()
     finally:
         conn.close()

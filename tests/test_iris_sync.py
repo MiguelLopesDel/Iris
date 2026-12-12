@@ -107,7 +107,7 @@ def _photo(path: Path, color: tuple[int, int, int], age_seconds: int = 3600) -> 
 def _library_count(data: Path) -> int:
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        return conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
 
 
 def _wait_for_library(data: Path, expected: int) -> None:

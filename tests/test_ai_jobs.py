@@ -60,7 +60,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i in range(3):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
             (f"IMG_{i:04}.jpg", f"/media/IMG_{i:04}.jpg", 1.7e9 + i, f"{i:064x}"),
         )
     conn.commit()
@@ -84,14 +84,14 @@ def test_an_expired_lease_goes_back_to_the_queue(library):
     assert len(ai_jobs.claim(library, "pc-2", 3, now=later)) == 3
 
 
-def _memes_scans(conn, call):
+def _media_scans(conn, call):
     statements: list[str] = []
     conn.set_trace_callback(statements.append)
     try:
         result = call()
     finally:
         conn.set_trace_callback(None)
-    return result, [sql for sql in statements if "FROM memes m" in sql]
+    return result, [sql for sql in statements if "FROM media m" in sql]
 
 
 def test_an_idle_queue_is_answered_without_reading_the_library(library):
@@ -99,10 +99,10 @@ def test_an_idle_queue_is_answered_without_reading_the_library(library):
     assert len(leased) == 3
     # Everything is leased to pc-1: pc-2 finds nothing, once by looking.
     assert ai_jobs.claim(library, "pc-2", 3, now=1001) == []
-    again, scans = _memes_scans(library, lambda: ai_jobs.claim(library, "pc-2", 3, now=1002))
+    again, scans = _media_scans(library, lambda: ai_jobs.claim(library, "pc-2", 3, now=1002))
     assert again == [] and scans == []
     count = ai_jobs.pending_count(library)
-    assert _memes_scans(library, lambda: ai_jobs.pending_count(library)) == (count, [])
+    assert _media_scans(library, lambda: ai_jobs.pending_count(library)) == (count, [])
 
     # A lease running out gives items back without any write.
     later = 1000 + ai_jobs.LEASE_SECONDS + 1
@@ -111,7 +111,7 @@ def test_an_idle_queue_is_answered_without_reading_the_library(library):
     # A new item is a change of the catalogue: it is found at once.
     assert ai_jobs.claim(library, "pc-3", 3, now=later + 1) == []
     library.execute(
-        "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES ('IMG_0009.jpg', '/m', 2e9, ?)",
+        "INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES ('IMG_0009.jpg', '/m', 2e9, ?)",
         ("9" * 64,),
     )
     library.commit()
@@ -136,7 +136,7 @@ def test_a_result_writes_only_the_ai_columns_and_the_faces(library):
                          _result(arquivo="renomeado.jpg", caminho="/etc/passwd"))
 
     row = library.execute(
-        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
+        "SELECT arquivo, caminho, texto_extraido, embedding_dim, length(embedding), width FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?",
         (job.media_id,),
     ).fetchone()
     assert tuple(row) == ("IMG_0002.jpg", "/media/IMG_0002.jpg", "CARTEIRA DE IDENTIDADE", DIM, DIM * 4, 640)
@@ -145,12 +145,12 @@ def test_a_result_writes_only_the_ai_columns_and_the_faces(library):
 
 
 def test_unmeasured_dimensions_do_not_erase_known_ones(library):
-    library.execute("UPDATE memes SET width = 4000, height = 3000")
+    library.execute("UPDATE media SET width = 4000, height = 3000")
     job = ai_jobs.claim(library, "pc-1", 1)[0]
 
     ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, _result(width=0, height=0))
 
-    row = library.execute("SELECT width, height FROM memes WHERE id = ?", (job.media_id,)).fetchone()
+    row = library.execute("SELECT width, height FROM media WHERE id = ?", (job.media_id,)).fetchone()
     assert tuple(row) == (4000, 3000)
 
 
@@ -171,7 +171,7 @@ def test_a_result_that_does_not_fit_the_library_is_refused(library, payload, sta
         ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, payload)
 
     assert refused.value.status == status
-    assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+    assert library.execute("SELECT embedding FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
 
 
 def test_only_the_device_holding_the_lease_may_answer(library):
@@ -215,7 +215,7 @@ def test_the_worker_reads_what_the_indexer_wrote(tmp_path):
     conn = init_db(tmp_path / "work.db")
     embedding = np.ones(DIM, np.float32).tobytes()
     insert_media(conn,
-        "INSERT INTO memes (arquivo, model_name, embedding, texto_extraido, width) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO media (arquivo, model_name, embedding, texto_extraido, width) VALUES (?, ?, ?, ?, ?)",
         ("7.jpg", MODEL, embedding, "texto", 10),
     )
     conn.execute(
@@ -267,7 +267,7 @@ def server(tmp_path: Path):
             "        path = ana.media_root / f'IMG_{i:04}.jpg'\n"
             "        Image.new('RGB', (16, 16), (i * 40, 80, 160)).save(path)\n"
             "        digest = hashlib.sha256(path.read_bytes()).hexdigest()\n"
-            "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, content_hash)'\n"
+            "        conn.execute('INSERT INTO media (arquivo, caminho, file_mtime, content_hash)'\n"
             "                     ' VALUES (?, ?, ?, ?)', (path.name, str(path), 1.7e9 + i, digest))\n"
         )],
         cwd=home, env=env, check=True, timeout=60,
@@ -318,7 +318,7 @@ def test_a_worker_fills_the_library_and_the_search_indices(server, tmp_path, mon
     with sqlite3.connect(db) as conn:
         filled = conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0]
         faces = conn.execute("SELECT COUNT(*) FROM faces WHERE person_id IS NOT NULL").fetchone()[0]
-        hashes = {row[0] for row in conn.execute("SELECT content_hash FROM memes")}
+        hashes = {row[0] for row in conn.execute("SELECT content_hash FROM media")}
     # The unreadable one is retried by later batches until it is given up on.
     assert totals == {"done": 4, "failed": ai_jobs.MAX_ATTEMPTS}
     assert filled == 4
@@ -346,7 +346,7 @@ def test_a_web_page_cannot_act_as_a_worker_for_another_account(server):
 
 
 def _give_ai(conn: sqlite3.Connection, filename: str, description: str) -> None:
-    conn.execute("UPDATE memes SET descricao_ia = ? WHERE arquivo = ?", (description, filename))
+    conn.execute("UPDATE media SET descricao_ia = ? WHERE arquivo = ?", (description, filename))
     set_vectors_where(conn, "arquivo = ?", (filename,), embedding=np.ones(DIM, dtype=np.float32).tobytes())
     conn.commit()
 
@@ -410,7 +410,7 @@ def test_a_caption_written_by_the_worker_takes_the_item_off_the_queue(library):
     ai_jobs.store_result(library, job.media_id, "pc-1", MODEL,
                          _result(descricao_ia="Visual: a pigeon on a tiled floor", captioned=True))
 
-    row = library.execute("SELECT descricao_ia FROM memes WHERE arquivo = 'IMG_0001.jpg'").fetchone()
+    row = library.execute("SELECT descricao_ia FROM media WHERE arquivo = 'IMG_0001.jpg'").fetchone()
     assert row[0] == "Visual: a pigeon on a tiled floor"
     assert library.execute("SELECT COUNT(*) FROM ai_jobs WHERE meme_id = ?", (job.media_id,)).fetchone()[0] == 0
 
@@ -455,7 +455,7 @@ def _mixed_library(path: Path) -> sqlite3.Connection:
         name = f"IMG_{index:04}.jpg" if index != 7 else "SONG_0007.mp3"
         caption = "Visual: a red bicycle" if index % 3 else ""
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, descricao_ia) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, descricao_ia) VALUES (?, ?, ?, ?)",
             (name, f"/media/{name}", mtime, caption),
         )
     vector = np.ones(4, dtype=np.float32).tobytes()
@@ -477,16 +477,16 @@ def _changes(conn: sqlite3.Connection) -> None:
     from core import ai_steps, media_vectors
 
     conn.execute(
-        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        "INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
         (1.8e9,),
     )
     media_vectors.store(conn, 9, {"embedding": np.ones(4, dtype=np.float32).tobytes()})
     ai_steps.record(conn, 3, ai_steps.FACES, ai_steps.DONE)
     ai_steps.clear(conn, 1, ai_steps.FACES)  # its faces were never really looked for
     ai_steps.clear(conn, 5, ai_steps.FULL)
-    conn.execute("UPDATE memes SET descricao_ia = 'Visual: a dog on a beach' WHERE id = 6")
-    conn.execute("UPDATE memes SET file_mtime = ? WHERE id = 2", (1.9e9,))
-    conn.execute("DELETE FROM memes WHERE id = 10")
+    conn.execute("UPDATE media SET descricao_ia = 'Visual: a dog on a beach' WHERE id = 6")
+    conn.execute("UPDATE media SET file_mtime = ? WHERE id = 2", (1.9e9,))
+    conn.execute("DELETE FROM media WHERE id = 10")
     conn.commit()
 
 
@@ -525,7 +525,7 @@ def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
     conn = _mixed_library(tmp_path / "library.db")
     ai_jobs.claim(conn, "pc-1", 2, now=1000, faces=True)  # builds the order once
     conn.execute(
-        "INSERT INTO memes (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
+        "INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
         (1.8e9,),
     )
     conn.commit()
@@ -540,7 +540,7 @@ def test_a_claim_reads_only_the_items_it_takes_and_what_changed(tmp_path):
     for statement in reads:
         plan = " | ".join(row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
         # Never a pass over every item: the order, the changed item, or one item by id.
-        assert "SCAN m" not in plan and "SCAN memes" not in plan, (statement, plan)
+        assert "SCAN m" not in plan and "SCAN media" not in plan, (statement, plan)
 
 
 # ── Annotation translation ──────────────────────────────────────────────────
@@ -557,8 +557,8 @@ def test_a_worker_translates_the_annotation_queue_and_the_server_keeps_it(server
     base, data = server
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE memes SET descricao_ia = 'Tags: sea. Visual: a boat on the sea.', tags = 'boat, sea'")
-        conn.execute("UPDATE memes SET descricao_ia = '', tags = '' WHERE arquivo = 'IMG_0004.jpg'")
+        conn.execute("UPDATE media SET descricao_ia = 'Tags: sea. Visual: a boat on the sea.', tags = 'boat, sea'")
+        conn.execute("UPDATE media SET descricao_ia = '', tags = '' WHERE arquivo = 'IMG_0004.jpg'")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     config = iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig)
     client = iris_sync.Client(config)
@@ -581,7 +581,7 @@ def test_a_translation_into_a_language_the_account_no_longer_uses_is_refused(ser
     base, data = server
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE memes SET descricao_ia = 'Visual: a boat.'")
+        conn.execute("UPDATE media SET descricao_ia = 'Visual: a boat.'")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     client = iris_sync.Client(
         iris_sync.login(base, "ana", PASSWORD, "PC de teste (IA)", iris_ai_worker.WorkerConfig))

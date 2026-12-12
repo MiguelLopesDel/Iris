@@ -20,6 +20,7 @@ from core import (
     ai_steps,
     annotation_languages,
     catalog_changes,
+    catalog_table,
     instance_settings,
     model_migration,
     phrase_index,
@@ -50,7 +51,7 @@ def _user(request: Request):
 def _library_counts(user) -> dict:
     target = model_migration.migration_target(user.db_path, user.model_name)
     try:
-        conn = sqlite3.connect(f"file:{user.db_path}?mode=ro", uri=True, timeout=10)
+        conn = catalog_table.connect_read_only(user.db_path, timeout=10)
     except sqlite3.OperationalError:
         return {"items": 0, "without_ai": 0, "migrated": 0}
     try:
@@ -58,9 +59,9 @@ def _library_counts(user) -> dict:
         if counted is not None:
             items, without = counted[0], counted[0] - counted[1]
         else:  # a catalogue not opened since the counters came
-            items = conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+            items = conn.execute("SELECT COUNT(*) FROM media").fetchone()[0]
             without = conn.execute(
-                "SELECT COUNT(*) FROM memes m WHERE NOT EXISTS (SELECT 1 FROM media_vectors v"
+                "SELECT COUNT(*) FROM media m WHERE NOT EXISTS (SELECT 1 FROM media_vectors v"
                 " WHERE v.media_id = m.id AND length(v.embedding) > 0)"
             ).fetchone()[0]
         migrated = 0
@@ -361,7 +362,7 @@ async def redo_my_item(request: Request, db_id: int):
     user = _user(request)
 
     def run(conn) -> bool:
-        if conn.execute("SELECT 1 FROM memes WHERE id = ?", (db_id,)).fetchone() is None:
+        if conn.execute("SELECT 1 FROM media WHERE id = ?", (db_id,)).fetchone() is None:
             return False
         ai_steps.request(conn, ai_steps.FULL, [db_id], priority=ai_steps.PRIORITY_ITEM)
         ai_steps.request(conn, ai_steps.FACES, [db_id], priority=ai_steps.PRIORITY_ITEM)

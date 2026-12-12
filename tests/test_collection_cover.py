@@ -40,7 +40,7 @@ def _seed(root: Path) -> Path:
         for name in ("a.png", "b.png", "c.png", "fora.png"):
             Image.new("RGB", (16, 16), (10, 20, 30)).save(media / name)
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
+                "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
                 " file_mtime, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', 1, ?, ?)",
                 (name, str(media / name), name, embedding.tobytes(), embedding.tobytes()),
             )

@@ -58,7 +58,7 @@ def ensure_tables(conn: sqlite3.Connection) -> None:
         media_store_id TEXT NOT NULL DEFAULT '', source_generation INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         PRIMARY KEY (media_id, device_id, source_id, media_store_id),
-        FOREIGN KEY (media_id) REFERENCES memes(id) ON DELETE CASCADE)"""
+        FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE)"""
     )
     conn.execute(
         """CREATE TABLE IF NOT EXISTS sync_processing_leases (

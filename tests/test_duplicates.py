@@ -22,7 +22,7 @@ def make_duplicate_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     conn.execute(
         """
-        CREATE TABLE memes (
+        CREATE TABLE media (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             arquivo TEXT UNIQUE,
             caminho TEXT,
@@ -43,7 +43,7 @@ def make_duplicate_db(path: Path) -> None:
     for name, content_hash, embedding in rows:
         insert_media(conn,
             """
-            INSERT INTO memes (
+            INSERT INTO media (
                 arquivo, caminho, texto_extraido, descricao_ia, tags,
                 content_hash, embedding, desc_embedding
             )
@@ -67,7 +67,7 @@ class DuplicateTests(unittest.TestCase):
         far apart as 0.574.
         """
         with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "memes.db"
+            db_path = Path(tmp) / "media.db"
             make_duplicate_db(db_path)
             engine = IrisEngine(db_path=db_path, load_model=False)
 
@@ -82,7 +82,7 @@ class DuplicateTests(unittest.TestCase):
         from core.duplicates import find_similar_pairs
 
         with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "memes.db"
+            db_path = Path(tmp) / "media.db"
             make_duplicate_db(db_path)
             engine = IrisEngine(db_path=db_path, load_model=False)
 
@@ -95,7 +95,7 @@ class DuplicateTests(unittest.TestCase):
 
     def test_embedding_grouping_remains_available_for_measurement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "memes.db"
+            db_path = Path(tmp) / "media.db"
             make_duplicate_db(db_path)
             engine = IrisEngine(db_path=db_path, load_model=False)
 
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 def _make_db(path: Path, rows: list[tuple[str, str, list[float]]]) -> None:
     conn = sqlite3.connect(path)
     conn.execute(
-        "CREATE TABLE memes (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE,"
+        "CREATE TABLE media (id INTEGER PRIMARY KEY AUTOINCREMENT, arquivo TEXT UNIQUE,"
         " caminho TEXT, texto_extraido TEXT, descricao_ia TEXT, tags TEXT,"
         " content_hash TEXT)"
     )
@@ -182,7 +182,7 @@ def _make_db(path: Path, rows: list[tuple[str, str, list[float]]]) -> None:
     for name, content_hash, vector in rows:
         blob = np.array(vector, dtype=np.float32).tobytes()
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags,"
+            "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, tags,"
             " content_hash, embedding, desc_embedding) VALUES (?, ?, '', '', '', ?, ?, ?)",
             (name, name, content_hash, blob, blob),
         )
@@ -195,7 +195,7 @@ class IdentityOnlyMergeTests(unittest.TestCase):
 
     def _groups(self, rows):
         with tempfile.TemporaryDirectory() as tmp:
-            db_path = Path(tmp) / "memes.db"
+            db_path = Path(tmp) / "media.db"
             _make_db(db_path, rows)
             engine = IrisEngine(db_path=db_path, load_model=False)
             groups = find_duplicate_groups(engine, require_existing_files=False)

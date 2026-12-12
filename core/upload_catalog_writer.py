@@ -27,7 +27,7 @@ class UploadCatalogWriter:
     ) -> int | None:
         ordering = " ORDER BY id DESC" if latest_first else ""
         row = self._connection.execute(
-            f"SELECT id FROM memes WHERE content_hash = ?{ordering} LIMIT 1",
+            f"SELECT id FROM media WHERE content_hash = ?{ordering} LIMIT 1",
             (content_hash,),
         ).fetchone()
         return int(row[0]) if row is not None else None

@@ -63,7 +63,7 @@ def _seed(root: Path) -> Path:
             else:
                 caminho.write_bytes(b"nao-e-video-de-verdade")
             insert_media(conn,
-                "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido,"
+                "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido,"
                 " descricao_ia, tags, file_mtime, embedding, desc_embedding)"
                 " VALUES (?, ?, ?, '', '', '', ?, ?, ?)",
                 (nome, str(caminho), nome, mtime, embedding.tobytes(), embedding.tobytes()),
@@ -129,11 +129,11 @@ def test_documents_are_grouped_by_kind_from_their_text(client, tmp_path):
     db_path = tmp_path / "catalog.db"
     conn = sqlite3.connect(db_path)
     conn.execute(
-        "UPDATE memes SET texto_extraido = 'REPUBLICA FEDERATIVA DO BRASIL CARTEIRA DE IDENTIDADE'"
+        "UPDATE media SET texto_extraido = 'REPUBLICA FEDERATIVA DO BRASIL CARTEIRA DE IDENTIDADE'"
         " WHERE arquivo = 'foto-a.png'"
     )
     conn.execute(
-        "UPDATE memes SET texto_extraido = 'Comprovante de pagamento Pix' WHERE arquivo = 'foto-c.png'"
+        "UPDATE media SET texto_extraido = 'Comprovante de pagamento Pix' WHERE arquivo = 'foto-c.png'"
     )
     conn.commit()
     conn.close()
@@ -164,7 +164,7 @@ def test_library_version_changes_when_media_arrives(client, tmp_path):
     db_path = tmp_path / "catalog.db"
     conn = sqlite3.connect(db_path)
     conn.execute(
-        "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
+        "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
         " file_mtime) VALUES ('nova.png', 'nova.png', 'nova.png', '', '', '', 1781000500.0)"
     )
     conn.commit()

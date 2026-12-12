@@ -1,6 +1,6 @@
 """Unit tests for core/backup.py — catalog snapshots, restore, retention, media.
 
-No models/torch: builds a realistic memes DB via init_db and tiny fake embeddings.
+No models/torch: builds a realistic media DB via init_db and tiny fake embeddings.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ def _make_db(path, rows):
     for arquivo, storage_path, chash, size in rows:
         emb = np.zeros(4, dtype=np.float32).tobytes()
         insert_media(conn,
-            "INSERT INTO memes (arquivo, storage_path, content_hash, file_size, "
+            "INSERT INTO media (arquivo, storage_path, content_hash, file_size, "
             "embedding, desc_embedding, embedding_dim, schema_version, model_name, imported_at) "
             "VALUES (?, ?, ?, ?, ?, ?, 4, 4, 'clip', ?)",
             (arquivo, storage_path, chash, size, emb, emb, now_iso()),
@@ -76,17 +76,17 @@ def test_restore_roundtrip_rebuilds_faiss(tmp_path):
 
     # Mutate the live DB after the snapshot.
     conn = sqlite3.connect(db)
-    conn.execute("DELETE FROM memes")
+    conn.execute("DELETE FROM media")
     conn.commit()
     conn.close()
-    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 0
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM media").fetchone()[0] == 0
 
     calls = []
     backup.restore_snapshot(
         dest / info["id"], db_path=db,
         rebuild_faiss=lambda p, m: calls.append((str(p), m)), model_name="clip",
     )
-    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 2
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM media").fetchone()[0] == 2
     assert calls == [(str(db), "clip")]
 
 
@@ -180,8 +180,8 @@ def test_restore_keeps_the_replaced_catalog(tmp_path):
 
     kept = Path(res["previous_db"])
     assert kept.parent == data
-    assert sqlite3.connect(kept).execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 2
-    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 1
+    assert sqlite3.connect(kept).execute("SELECT COUNT(*) FROM media").fetchone()[0] == 2
+    assert sqlite3.connect(db).execute("SELECT COUNT(*) FROM media").fetchone()[0] == 1
 
 
 def test_restore_mirror_trashes_instead_of_deleting(tmp_path):

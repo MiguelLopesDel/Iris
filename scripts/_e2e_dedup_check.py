@@ -72,8 +72,8 @@ def main() -> None:
     print("   resultado:", r2)
 
     conn = sqlite3.connect(db)
-    print("\n=== memes no banco ===")
-    for row in conn.execute("SELECT id, arquivo FROM memes ORDER BY id"):
+    print("\n=== media no banco ===")
+    for row in conn.execute("SELECT id, arquivo FROM media ORDER BY id"):
         print("  ", row[0], row[1])
     print("\n=== fila de revisão (quarentena) ===")
     for row in import_review.list_items(conn):

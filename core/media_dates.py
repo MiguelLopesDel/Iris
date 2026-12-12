@@ -95,7 +95,7 @@ def repair_naive_capture_local_time(conn: sqlite3.Connection) -> int:
     """
     rows = conn.execute(
         """
-        SELECT id, caminho, file_mtime, json_extract(metadata_json, '$.captured_at') FROM memes
+        SELECT id, caminho, file_mtime, json_extract(metadata_json, '$.captured_at') FROM media
         WHERE json_valid(metadata_json)
           AND COALESCE(json_extract(metadata_json, '$.captured_at'), '') != ''
           AND file_mtime IS NOT NULL
@@ -111,7 +111,7 @@ def repair_naive_capture_local_time(conn: sqlite3.Connection) -> int:
             continue  # carries an offset, or nothing to fix
         if abs(file_mtime - as_utc) < 1:
             updates.append((as_local, media_id))
-    conn.executemany("UPDATE memes SET file_mtime = ? WHERE id = ?", updates)
+    conn.executemany("UPDATE media SET file_mtime = ? WHERE id = ?", updates)
     return len(updates)
 
 
@@ -155,7 +155,7 @@ def repair_metadata_capture_dates(conn: sqlite3.Connection) -> int:
     """
     rows = conn.execute(
         """
-        SELECT id, caminho, file_mtime, metadata_json FROM memes
+        SELECT id, caminho, file_mtime, metadata_json FROM media
         WHERE json_valid(metadata_json)
           AND COALESCE(json_extract(metadata_json, '$.captured_at'), '') != ''
         """
@@ -165,7 +165,7 @@ def repair_metadata_capture_dates(conn: sqlite3.Connection) -> int:
         captured = metadata_capture_timestamp(json.loads(metadata_json), path or "")
         if captured is not None and abs((file_mtime or 0.0) - captured) > _FILE_DATE_GAP_SECONDS:
             updates.append((captured, media_id))
-    conn.executemany("UPDATE memes SET file_mtime = ? WHERE id = ?", updates)
+    conn.executemany("UPDATE media SET file_mtime = ? WHERE id = ?", updates)
     return len(updates)
 
 
@@ -179,7 +179,7 @@ def repair_device_upload_dates(conn: sqlite3.Connection) -> int:
     captured = "strftime('%s', json_extract(metadata_json, '$.captured_at'))"
     cursor = conn.execute(
         f"""
-        UPDATE memes SET file_mtime = CAST({captured} AS REAL)
+        UPDATE media SET file_mtime = CAST({captured} AS REAL)
         WHERE library_id IN (SELECT id FROM media_libraries WHERE name = 'device-uploads')
           AND json_valid(metadata_json)
           AND {captured} IS NOT NULL
@@ -213,13 +213,13 @@ def _repair_indexed_device_uploads(conn: sqlite3.Connection) -> int:
         return 0
     captured = (
         "(SELECT CAST(strftime('%s', u.captured_at) AS REAL) FROM sync_uploads u "
-        "WHERE u.state = 'ready' AND u.final_path = memes.caminho "
-        "AND u.expected_hash = memes.content_hash AND strftime('%s', u.captured_at) IS NOT NULL "
+        "WHERE u.state = 'ready' AND u.final_path = media.caminho "
+        "AND u.expected_hash = media.content_hash AND strftime('%s', u.captured_at) IS NOT NULL "
         "ORDER BY u.updated_at DESC LIMIT 1)"
     )
     cursor = conn.execute(
         f"""
-        UPDATE memes SET file_mtime = {captured}
+        UPDATE media SET file_mtime = {captured}
         WHERE content_hash IS NOT NULL
           AND imported_at IS NOT NULL
           AND ABS(file_mtime - CAST(strftime('%s', imported_at) AS REAL)) < 300

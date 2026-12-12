@@ -87,7 +87,7 @@ def test_writer_commits_per_item_catalog_and_feed_before_duplicate_cleanup(
                 states = [row[0] for row in connection.execute(
                     "SELECT state FROM sync_uploads ORDER BY id"
                 )]
-                media_count = connection.execute("SELECT COUNT(*) FROM memes").fetchone()[0]
+                media_count = connection.execute("SELECT COUNT(*) FROM media").fetchone()[0]
                 feed_count = connection.execute("SELECT COUNT(*) FROM sync_changes").fetchone()[0]
             unlink_observations.append((media_count, states, feed_count))
         return original_unlink(path, *args, **kwargs)
@@ -158,7 +158,7 @@ def test_writer_rolls_back_entire_catalog_batch_before_cleanup_or_callbacks(
     assert all(path.is_file() for _upload_id, path in uploads)
     assert finished == []
     with sqlite3.connect(db_path) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM sync_changes").fetchone()[0] == 0
         assert connection.execute(
             "SELECT COUNT(*) FROM sync_uploads WHERE state != 'processing'"

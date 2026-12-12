@@ -54,7 +54,7 @@ def create_concept_tables(conn: sqlite3.Connection) -> None:
             added_at TEXT NOT NULL,
             PRIMARY KEY (concept_id, meme_id),
             FOREIGN KEY (concept_id) REFERENCES concepts(id) ON DELETE CASCADE,
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
         )
         """
     )

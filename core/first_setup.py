@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from core import catalog_table
 from core.indexer_db import init_db
 from core.users_db import IrisUser, create_user, delete_user, has_users
 
@@ -221,10 +222,10 @@ def summarize_legacy_library(legacy: LegacyLibrary) -> LegacySummary:
     stores = {store.library_id: store for store in legacy.stores}
     movable_roots = [legacy.media_root] + [store.directory for store in legacy.stores if store.directory]
     try:
-        conn = sqlite3.connect(f"file:{legacy.db}?mode=ro", uri=True)
+        conn = catalog_table.connect_read_only(legacy.db)
         try:
             rows = conn.execute(
-                "SELECT caminho, relative_path, storage_path, library_id FROM memes"
+                "SELECT caminho, relative_path, storage_path, library_id FROM media"
             ).fetchall()
         finally:
             conn.close()

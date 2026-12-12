@@ -239,10 +239,10 @@ def catalogue_profile(conn: sqlite3.Connection) -> CatalogueProfile:
     # Counted here rather than with GROUP BY: SQLite sorts every row into a
     # temporary tree to group them, which took seven times as long as handing
     # the two lengths over and counting the handful of distinct pairs.
-    records = int(conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0])
+    records = int(conn.execute("SELECT COUNT(*) FROM media").fetchone()[0])
     pairs = Counter(conn.execute(
         "SELECT LENGTH(v.embedding), LENGTH(v.desc_embedding)"
-        " FROM media_vectors v JOIN memes m ON m.id = v.media_id"
+        " FROM media_vectors v JOIN media m ON m.id = v.media_id"
     ))
     for (image_size, desc_size), count in pairs.items():
         if image_size is not None:
@@ -381,7 +381,7 @@ def build(conn: sqlite3.Connection, db_path: Path) -> bool:
         if seq is None:
             return False
         widths = {column: dominant_width(conn, column) or 1 for column in COLUMNS}
-        records = int(conn.execute("SELECT COUNT(*) FROM memes").fetchone()[0])
+        records = int(conn.execute("SELECT COUNT(*) FROM media").fetchone()[0])
         capacity = max(_MIN_CAPACITY, int(records * _GROWTH))
         layouts = {column: _Layout(capacity, widths[column]) for column in COLUMNS}
         ids: list[int] = []
@@ -394,7 +394,7 @@ def build(conn: sqlite3.Connection, db_path: Path) -> bool:
                 handle.seek(layouts[column].vectors)
             for row_id, *blobs in conn.execute(
                 "SELECT v.media_id, v.embedding, v.desc_embedding FROM media_vectors v"
-                " JOIN memes m ON m.id = v.media_id"
+                " JOIN media m ON m.id = v.media_id"
                 " WHERE v.embedding IS NOT NULL OR v.desc_embedding IS NOT NULL"
                 " ORDER BY v.media_id"
             ):
@@ -899,7 +899,7 @@ def _units(vectors: np.ndarray, norms: np.ndarray) -> np.ndarray:
 def _informative(conn: sqlite3.Connection, ids: np.ndarray) -> np.ndarray:
     """Whether each item's description says something (INFORMATIVE_DESCRIPTION)."""
     ids = np.asarray(ids, dtype=np.int64)
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     if not {"descricao_ia", "texto_extraido"} <= columns:
         return np.ones(len(ids), dtype=bool)
     out = np.zeros(len(ids), dtype=bool)
@@ -911,7 +911,7 @@ def _informative(conn: sqlite3.Connection, ids: np.ndarray) -> np.ndarray:
     if len(ids) > 2000:
         # Most of the catalogue: one pass in id order.
         cursor = conn.execute(
-            f"SELECT id FROM memes WHERE id BETWEEN ? AND ? AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
+            f"SELECT id FROM media WHERE id BETWEEN ? AND ? AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
             (low, high),
         )
         found = np.fromiter((row[0] for row in cursor), dtype=np.int64)
@@ -921,7 +921,7 @@ def _informative(conn: sqlite3.Connection, ids: np.ndarray) -> np.ndarray:
             chunk = sorted_ids[start : start + 500].tolist()
             marks = ",".join("?" * len(chunk))
             found_list += [row[0] for row in conn.execute(
-                f"SELECT id FROM memes WHERE id IN ({marks}) AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
+                f"SELECT id FROM media WHERE id IN ({marks}) AND ({INFORMATIVE_DESCRIPTION})",  # noqa: S608
                 chunk,
             )]
         found = np.asarray(found_list, dtype=np.int64)

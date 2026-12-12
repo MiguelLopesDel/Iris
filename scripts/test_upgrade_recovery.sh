@@ -229,7 +229,7 @@ for username, color in (("alice", (220, 40, 40)), ("bob", (40, 40, 220))):
     init_db(user.db_path).close()
     with sqlite3.connect(user.db_path) as connection:
         connection.execute(
-            "INSERT INTO memes (arquivo, caminho, embedding) VALUES (?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
             (image.name, str(image), b"\0" * 16),
         )
     users[username] = user

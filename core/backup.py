@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from core import catalog_table
 from core.file_digest import FileDigest
 from core.file_ops import move_to_trash
 
@@ -63,12 +64,14 @@ def _consistent_db_copy(db_path: Path, dest_file: Path) -> None:
 def _db_stats(db_path: Path) -> dict:
     conn = sqlite3.connect(str(db_path))
     try:
+        # A snapshot an older Iris took keeps the items under their old name.
+        catalog_table.read_legacy(conn)
         row = conn.execute(
-            "SELECT COUNT(*), MAX(embedding_dim), MAX(schema_version) FROM memes"
+            "SELECT COUNT(*), MAX(embedding_dim), MAX(schema_version) FROM media"
         ).fetchone()
         count, dim, schema = (row[0] or 0, row[1] or 0, row[2] or 0)
         mrow = conn.execute(
-            "SELECT model_name FROM memes WHERE model_name <> '' LIMIT 1"
+            "SELECT model_name FROM media WHERE model_name <> '' LIMIT 1"
         ).fetchone()
         model = mrow[0] if mrow else ""
     except sqlite3.OperationalError:
@@ -97,8 +100,9 @@ def build_media_manifest(db_path: Path) -> list[dict]:
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:
+        catalog_table.read_legacy(conn)
         rows = conn.execute(
-            "SELECT arquivo, storage_path, source_path, content_hash, file_size FROM memes"
+            "SELECT arquivo, storage_path, source_path, content_hash, file_size FROM media"
         ).fetchall()
     except sqlite3.OperationalError:
         rows = []

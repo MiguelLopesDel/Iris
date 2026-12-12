@@ -57,7 +57,7 @@ def _copied_legacy(source: Path, *, model: str = MODEL) -> None:
         ("/old/lost.jpg", None, "lost.jpg", 1),
     ):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, relative_path, storage_path, library_id, model_name) "
+            "INSERT INTO media (arquivo, caminho, relative_path, storage_path, library_id, model_name) "
             "VALUES (?, ?, ?, ?, ?, ?)",
             (Path(caminho).name, caminho, relative, storage, library_id, model),
         )
@@ -71,7 +71,7 @@ def _opened(db: Path, media_root: Path) -> list[bytes | None]:
 
     engine = IrisEngine(db_path=db, media_root=media_root, load_model=False)
     rows = sqlite3.connect(db).execute(
-        "SELECT caminho, relative_path, storage_path, library_id FROM memes ORDER BY id"
+        "SELECT caminho, relative_path, storage_path, library_id FROM media ORDER BY id"
     ).fetchall()
     out = []
     for caminho, relative, storage, library_id in rows:
@@ -144,7 +144,7 @@ def test_refuses_a_running_server_and_anything_but_an_empty_account_with_the_sam
     holder = None
     if occupied == "items":
         with sqlite3.connect(user.db_path) as conn:
-            conn.execute("INSERT INTO memes (arquivo, caminho) VALUES ('phone.jpg', '/x/phone.jpg')")
+            conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('phone.jpg', '/x/phone.jpg')")
     elif occupied == "media":
         (user.media_root / "uploads").mkdir()
         (user.media_root / "uploads" / "phone.jpg").write_bytes(b"phone")

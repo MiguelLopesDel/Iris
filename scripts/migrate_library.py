@@ -73,7 +73,7 @@ def main() -> None:
     rows = conn.execute(
         """
         SELECT id, arquivo, caminho, relative_path, storage_path, source_path, library_id, content_hash
-        FROM memes
+        FROM media
         ORDER BY id
         """
     ).fetchall()
@@ -115,7 +115,7 @@ def main() -> None:
 
             conn.execute(
                 """
-                UPDATE memes
+                UPDATE media
                 SET library_id = ?,
                     storage_path = ?,
                     source_path = COALESCE(source_path, ?),

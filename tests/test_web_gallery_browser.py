@@ -68,7 +68,7 @@ def server(tmp_path: Path, request):
             f"    for i in range({items}):\n"
             "        name = f'IMG_{i:04}.jpg'\n"
             "        Image.new('RGB', (8, 8), (i * 8 % 256, 80, 160)).save(ana.media_root / name)\n"
-            "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime)'\n"
+            "        conn.execute('INSERT INTO media (arquivo, caminho, file_mtime)'\n"
             "                     ' VALUES (?, ?, ?)',"
             f" (name, str(ana.media_root / name), 1.7e9 + i * {spacing}))\n"
         )],

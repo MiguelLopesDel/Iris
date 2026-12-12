@@ -26,7 +26,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i, name in enumerate(["a.jpg", "b.jpg"]):
         insert_media(conn,
-            "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash, embedding, embedding_dim, model_name)"
+            "INSERT INTO media (arquivo, caminho, file_mtime, content_hash, embedding, embedding_dim, model_name)"
             " VALUES (?, ?, ?, ?, ?, 768, ?)",
             (name, f"/media/{name}", 1.7e9 + i, f"{i:064x}", base64.b64decode(_vec(i)), MODEL),
         )

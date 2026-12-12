@@ -193,7 +193,7 @@ with TestClient(server.app) as client:
     # Dated by when it was taken (the device's captured_at), not when it arrived.
     dated = sqlite3.connect(data / "users" / "1" / "iris.db")
     assert dated.execute(
-        "SELECT file_mtime FROM memes WHERE id = ?", (completed.json()["media_id"],)
+        "SELECT file_mtime FROM media WHERE id = ?", (completed.json()["media_id"],)
     ).fetchone()[0] == 1788955200.0
     dated.close()
 
@@ -304,7 +304,7 @@ with TestClient(server.app) as client:
     assert replayed_batch.status_code == 200, replayed_batch.text
     assert [item.get("state") for item in replayed_batch.json()["uploads"][:2]] == ["ready", "ready"]
     db = sqlite3.connect(data / "users" / "1" / "iris.db")
-    assert db.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 3
+    assert db.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 3
     assert db.execute("SELECT COUNT(*) FROM sync_changes WHERE entity_type = 'media'").fetchone()[0] == 9
     # The phone's folder is recorded as the origin, its path kept as data only.
     sources = db.execute(
@@ -326,9 +326,9 @@ with TestClient(server.app) as client:
     assert record["thumbnail_url"].startswith("/thumbs/0/")
     assert client.get(record["thumbnail_url"], headers=headers).status_code == 200
     db = sqlite3.connect(data / "users" / "1" / "iris.db")
-    row = db.execute("SELECT embedding, desc_embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id").fetchone()
+    row = db.execute("SELECT embedding, desc_embedding FROM media LEFT JOIN media_vectors ON media_id = media.id").fetchone()
     assert row == (None, None), row
-    stored_bytes = db.execute("SELECT SUM(file_size) FROM memes").fetchone()[0]
+    stored_bytes = db.execute("SELECT SUM(file_size) FROM media").fetchone()[0]
     assert stored_bytes == len(body) + len(recovery_body) + len(second_body), stored_bytes
     db.close()
 

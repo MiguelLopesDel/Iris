@@ -105,7 +105,7 @@ class _Group:
             return
         placeholders = ",".join("?" * len(db_ids))
         sql = (
-            f"SELECT id, {', '.join(self._columns)} FROM memes WHERE id IN ({placeholders})"  # noqa: S608
+            f"SELECT id, {', '.join(self._columns)} FROM media WHERE id IN ({placeholders})"  # noqa: S608
         )
         try:
             rows = self._db.get_connection().execute(sql, db_ids).fetchall()

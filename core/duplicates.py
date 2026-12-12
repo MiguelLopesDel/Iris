@@ -1113,7 +1113,7 @@ def _identity_candidates(
     if columns is None or lookup is None or db is None:
         return None
     conn = db.get_connection()
-    present = {row[1] for row in conn.execute("PRAGMA table_info(memes)")}
+    present = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
 
     def column(name: str) -> str:
         return f"COALESCE({name}, '')" if name in present else "''"
@@ -1125,7 +1125,7 @@ def _identity_candidates(
         where.append("COALESCE(audio_fingerprint, '') != ''")
     if "content_hash" in present:
         where.append(
-            "content_hash IN (SELECT content_hash FROM memes WHERE COALESCE(content_hash, '') != ''"
+            "content_hash IN (SELECT content_hash FROM media WHERE COALESCE(content_hash, '') != ''"
             " GROUP BY content_hash HAVING COUNT(*) > 1)"
         )
     if not where:
@@ -1133,7 +1133,7 @@ def _identity_candidates(
     audio_col = column("audio_fingerprint") if include_audio else "''"
     rows = conn.execute(
         f"SELECT id, {column('content_hash')}, {column('perceptual_hash')},"  # noqa: S608
-        f" {audio_col} FROM memes WHERE {' OR '.join(where)}"
+        f" {audio_col} FROM media WHERE {' OR '.join(where)}"
     ).fetchall()
     if not rows:
         return []

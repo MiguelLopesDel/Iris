@@ -151,8 +151,8 @@ def _reinsert(connection: sqlite3.Connection, captured: list[dict]) -> int:
                 row[1] for row in connection.execute(f'PRAGMA table_xinfo("{table}")') if row[6] in (2, 3)
             }
         row = {k: _decode(v) for k, v in entry["row"].items() if k not in generated[table]}
-        # Trashed before the vectors left `memes`: they go back to their table.
-        vectors = {k: row.pop(k) for k in VECTOR_COLUMNS if k in row} if table == "memes" else {}
+        # Trashed before the vectors left `media`: they go back to their table.
+        vectors = {k: row.pop(k) for k in VECTOR_COLUMNS if k in row} if table == "media" else {}
         if any(value is not None for value in vectors.values()):
             captured.append({"table": "media_vectors", "row": {
                 "media_id": row["id"], **{k: _encode(v) for k, v in vectors.items()},
@@ -164,7 +164,7 @@ def _reinsert(connection: sqlite3.Connection, captured: list[dict]) -> int:
                 f'INSERT INTO "{entry["table"]}" ({columns}) VALUES ({marks})', tuple(row.values())
             )
         except sqlite3.IntegrityError:
-            if entry["table"] == "memes":
+            if entry["table"] == "media":
                 raise
             skipped += 1
     return skipped
@@ -197,7 +197,7 @@ def move_to_trash(
     connection = _connect(db_path)
     try:
         for meme_id, original in originals.items():
-            found = connection.execute("SELECT * FROM memes WHERE id = ?", (meme_id,)).fetchone()
+            found = connection.execute("SELECT * FROM media WHERE id = ?", (meme_id,)).fetchone()
             if found is None:
                 continue
             # Older catalogues lack some columns; absent reads as empty.
@@ -209,7 +209,7 @@ def move_to_trash(
             target = root / str(meme_id) / (original.name if original else str(row["arquivo"]))
             connection.execute("BEGIN IMMEDIATE")
             try:
-                captured = _snapshot(connection, "memes", "id", meme_id)
+                captured = _snapshot(connection, "media", "id", meme_id)
                 connection.execute(
                     """
                     INSERT OR REPLACE INTO library_trash
@@ -229,7 +229,7 @@ def move_to_trash(
                     # So an import of the same bytes is not silently accepted
                     # back while the user considers it deleted.
                     register_deleted_hashes(connection, [str(row["content_hash"])])
-                connection.execute("DELETE FROM memes WHERE id = ?", (meme_id,))
+                connection.execute("DELETE FROM media WHERE id = ?", (meme_id,))
                 if has_file:
                     _move(original, target)
                 try:

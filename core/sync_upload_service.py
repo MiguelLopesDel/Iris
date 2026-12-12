@@ -1038,7 +1038,7 @@ class SyncUploadService:
             if (
                 recovered is None
                 and connection.execute(
-                    "SELECT 1 FROM memes WHERE content_hash = ? LIMIT 1", (row[2],)
+                    "SELECT 1 FROM media WHERE content_hash = ? LIMIT 1", (row[2],)
                 ).fetchone()
                 is None
             ):
@@ -1057,7 +1057,7 @@ class SyncUploadService:
             raise SyncUploadError(422, "Hash do arquivo não confere")
 
         duplicate = connection.execute(
-            "SELECT id FROM memes WHERE content_hash = ? LIMIT 1", (row[2],)
+            "SELECT id FROM media WHERE content_hash = ? LIMIT 1", (row[2],)
         ).fetchone()
         if duplicate is not None:
             media_id = int(duplicate[0])
@@ -1300,7 +1300,7 @@ def _referenced_elsewhere(
 ) -> bool:
     """Whether the catalog or another upload points to ``path``."""
     names = (str(path), str(path.resolve()))
-    if connection.execute("SELECT 1 FROM memes WHERE caminho IN (?, ?) LIMIT 1", names).fetchone():
+    if connection.execute("SELECT 1 FROM media WHERE caminho IN (?, ?) LIMIT 1", names).fetchone():
         return True
     try:
         relative = path.resolve().relative_to(media_root.resolve()).as_posix()
@@ -1309,7 +1309,7 @@ def _referenced_elsewhere(
     if (
         relative is not None
         and connection.execute(
-            "SELECT 1 FROM memes WHERE storage_path = ? LIMIT 1", (relative,)
+            "SELECT 1 FROM media WHERE storage_path = ? LIMIT 1", (relative,)
         ).fetchone()
     ):
         return True

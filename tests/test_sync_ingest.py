@@ -74,7 +74,7 @@ def _states(user) -> dict[str, str]:
 
 def _cataloged(user) -> list[Path]:
     with sqlite3.connect(user.db_path) as conn:
-        return [Path(row[0]) for row in conn.execute("SELECT caminho FROM memes ORDER BY id")]
+        return [Path(row[0]) for row in conn.execute("SELECT caminho FROM media ORDER BY id")]
 
 
 def test_a_batch_is_stored_and_cataloged_in_one_request(tmp_path: Path):
@@ -404,9 +404,9 @@ def test_the_batch_ownership_check_agrees_with_the_single_one(tmp_path: Path):
         library / name for name in ("a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg")
     )
     with service.open_connection(user) as connection:
-        connection.execute("INSERT INTO memes (arquivo, caminho, content_hash) VALUES ('a', ?, 'h1')", (str(by_catalog),))
+        connection.execute("INSERT INTO media (arquivo, caminho, content_hash) VALUES ('a', ?, 'h1')", (str(by_catalog),))
         connection.execute(
-            "INSERT INTO memes (arquivo, caminho, storage_path, content_hash) VALUES ('b', '/elsewhere/b.jpg', ?, 'h2')",
+            "INSERT INTO media (arquivo, caminho, storage_path, content_hash) VALUES ('b', '/elsewhere/b.jpg', ?, 'h2')",
             (by_relative.relative_to(user.media_root).as_posix(),),
         )
     ids = _reserve(service, user, [_photo(1), _photo(2)])

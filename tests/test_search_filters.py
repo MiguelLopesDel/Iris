@@ -64,7 +64,7 @@ def _seed(root: Path) -> Path:
             metadata = json.dumps({"location_label": place}) if place else ""
             media_id = insert_media(
                 conn,
-                "INSERT INTO memes (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
+                "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
                 " file_mtime, metadata_json, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', ?, ?, ?, ?)",
                 (name, str(media / name), name, _epoch(day), metadata, embedding.tobytes(), embedding.tobytes()),
             )

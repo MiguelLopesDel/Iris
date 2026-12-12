@@ -30,7 +30,7 @@ for username, colour in (("alice", (200, 30, 30)), ("bob", (30, 200, 30)),
     image = user.media_root / f"{username}.jpg"
     Image.new("RGB", (40, 30), colour).save(image)
     with sqlite3.connect(user.db_path) as conn:
-        conn.execute("INSERT INTO memes (arquivo, caminho) VALUES (?, ?)", (image.name, str(image)))
+        conn.execute("INSERT INTO media (arquivo, caminho) VALUES (?, ?)", (image.name, str(image)))
         conn.execute("INSERT INTO media_vectors (media_id, embedding) VALUES (last_insert_rowid(), ?)", (b"\0" * 16,))
     private[username] = (user, image)
 

@@ -23,7 +23,7 @@ def _catalogue(tmp_path) -> sqlite3.Connection:
     for number in range(300):
         insert_media(
             conn,
-            "INSERT INTO memes (arquivo, caminho, texto_extraido, descricao_ia, tags)"
+            "INSERT INTO media (arquivo, caminho, texto_extraido, descricao_ia, tags)"
             " VALUES (?, ?, ?, ?, '')",
             (f"IMG_{number:04d}.jpg", f"/media/IMG_{number:04d}.jpg",
              " ".join(rng.choices(WORDS, k=20)), " ".join(rng.choices(WORDS, k=20))),

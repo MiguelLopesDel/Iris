@@ -41,7 +41,7 @@ class ASGITestClient:
 def ctx(tmp_path, monkeypatch):
     db_path = tmp_path / "t.db"
     conn = init_db(db_path)
-    conn.execute("INSERT INTO memes (id, arquivo) VALUES (1, 'match.jpg')")
+    conn.execute("INSERT INTO media (id, arquivo) VALUES (1, 'match.jpg')")
     import_review.quarantine_candidate(
         conn, job_id="j", candidate_path=str(tmp_path / "dupe_exact.jpg"),
         candidate_hash="h1", candidate_phash=None, candidate_thumb=None,

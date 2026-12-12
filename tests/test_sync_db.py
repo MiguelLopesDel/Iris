@@ -33,20 +33,20 @@ def test_sync_schema_upgrade_preserves_existing_uploads() -> None:
 
 def test_library_usage_counter_tracks_catalog_changes() -> None:
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
     conn.executemany(
-        "INSERT INTO memes (id, file_size) VALUES (?, ?)",
+        "INSERT INTO media (id, file_size) VALUES (?, ?)",
         [(1, 12), (2, 8), (3, 0)],
     )
 
     ensure_tables(conn)
     assert used_bytes(conn) == 20
 
-    conn.execute("INSERT INTO memes (id, file_size) VALUES (4, 5)")
+    conn.execute("INSERT INTO media (id, file_size) VALUES (4, 5)")
     assert used_bytes(conn) == 25
-    conn.execute("UPDATE memes SET file_size = 2 WHERE id = 1")
+    conn.execute("UPDATE media SET file_size = 2 WHERE id = 1")
     assert used_bytes(conn) == 15
-    conn.execute("DELETE FROM memes WHERE id = 2")
+    conn.execute("DELETE FROM media WHERE id = 2")
     assert used_bytes(conn) == 7
 
 
@@ -54,8 +54,8 @@ def test_library_usage_is_summed_once_not_on_every_request() -> None:
     # ensure_tables runs on every sync request; summing the whole library
     # each time made every request scan it.
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
-    conn.executemany("INSERT INTO memes (id, file_size) VALUES (?, ?)", [(1, 12), (2, 8)])
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
+    conn.executemany("INSERT INTO media (id, file_size) VALUES (?, ?)", [(1, 12), (2, 8)])
     statements: list[str] = []
     conn.set_trace_callback(statements.append)
 
@@ -83,8 +83,8 @@ class _OtherConnectionWritesFirst:
 def test_two_connections_creating_the_usage_counter_at_once(tmp_path) -> None:
     db = tmp_path / "iris.db"
     first = sqlite3.connect(db, isolation_level=None)
-    first.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
-    first.execute("INSERT INTO memes (id, file_size) VALUES (1, 7)")
+    first.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, file_size INTEGER DEFAULT 0)")
+    first.execute("INSERT INTO media (id, file_size) VALUES (1, 7)")
     second = sqlite3.connect(db, isolation_level=None)
 
     ensure_tables(_OtherConnectionWritesFirst(

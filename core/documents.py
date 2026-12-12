@@ -8,7 +8,7 @@ the OCR text the indexer already extracted for the cues that settle a kind
 (a CPF, "CARTEIRA NACIONAL DE HABILITAÇÃO", a boleto's digit line).
 
 An item counts as a document only when it looks more like a document than like
-any of the usual non-documents a phone fills with -- memes, screenshots of
+any of the usual non-documents a phone fills with -- media, screenshots of
 posts and chats, people, food -- because text on a picture is not enough: a
 meme has text too.
 """

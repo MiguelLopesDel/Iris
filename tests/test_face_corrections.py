@@ -32,7 +32,7 @@ def conn(tmp_path):
 def _meme(conn, name: str) -> int:
     media_id = insert_media(
         conn,
-        "INSERT INTO memes (arquivo, caminho, embedding, model_name, schema_version) VALUES (?,?,?,?,?)",
+        "INSERT INTO media (arquivo, caminho, embedding, model_name, schema_version) VALUES (?,?,?,?,?)",
         (name, f"/{name}", _unit([1, 0, 0, 0]).tobytes(), "m", 4),
     )
     conn.commit()

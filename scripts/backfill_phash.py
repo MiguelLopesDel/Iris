@@ -48,7 +48,7 @@ _IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", 
 def _pending(conn: sqlite3.Connection, limit: int | None) -> list[tuple[int, str, str]]:
     """Linhas que nunca foram tentadas: NULL, não string vazia."""
     sql = (
-        "SELECT id, arquivo, COALESCE(caminho, '') FROM memes"
+        "SELECT id, arquivo, COALESCE(caminho, '') FROM media"
         " WHERE perceptual_hash IS NULL ORDER BY id"
     )
     if limit:
@@ -106,7 +106,7 @@ def backfill(
 
             if not dry_run and len(pending_writes) >= _COMMIT_EVERY:
                 conn.executemany(
-                    "UPDATE memes SET perceptual_hash = ? WHERE id = ?", pending_writes
+                    "UPDATE media SET perceptual_hash = ? WHERE id = ?", pending_writes
                 )
                 conn.commit()
                 pending_writes.clear()
@@ -115,7 +115,7 @@ def backfill(
 
         if pending_writes and not dry_run:
             conn.executemany(
-                "UPDATE memes SET perceptual_hash = ? WHERE id = ?", pending_writes
+                "UPDATE media SET perceptual_hash = ? WHERE id = ?", pending_writes
             )
             conn.commit()
         return counts

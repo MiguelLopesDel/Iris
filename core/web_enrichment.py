@@ -80,7 +80,7 @@ def create_web_enrichment_tables(conn: sqlite3.Connection) -> None:
             error_message TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            FOREIGN KEY (meme_id) REFERENCES memes(id) ON DELETE CASCADE
+            FOREIGN KEY (meme_id) REFERENCES media(id) ON DELETE CASCADE
         )
         """
     )
@@ -918,13 +918,13 @@ def gather_vocabulary(
         pass
     try:
         vocab["styles"] = [
-            r[0] for r in conn.execute("SELECT style FROM memes WHERE style != ''") if r[0]
+            r[0] for r in conn.execute("SELECT style FROM media WHERE style != ''") if r[0]
         ]
     except Exception:
         pass
     try:
         counts: dict[str, int] = {}
-        for (tag_str,) in conn.execute("SELECT tags FROM memes WHERE tags != ''"):
+        for (tag_str,) in conn.execute("SELECT tags FROM media WHERE tags != ''"):
             for tag in (tag_str or "").split(","):
                 tag = tag.strip()
                 if tag and tag.lower() != "web-enriched":
@@ -1598,7 +1598,7 @@ def find_existing_suggestion(conn: sqlite3.Connection, meme_id: int) -> dict[str
 
 
 def count_cached_ids(conn: sqlite3.Connection, meme_ids: list[int]) -> int:
-    """How many of these memes already have a reusable suggestion."""
+    """How many of these media already have a reusable suggestion."""
     return sum(1 for meme_id in meme_ids if find_existing_suggestion(conn, meme_id) is not None)
 
 
@@ -1695,7 +1695,7 @@ def list_suggestions(conn: sqlite3.Connection, status: str = "pending") -> list[
         f"""
         SELECT s.*, m.arquivo, m.caminho
         FROM web_enrichment_suggestions s
-        LEFT JOIN memes m ON m.id = s.meme_id
+        LEFT JOIN media m ON m.id = s.meme_id
         {where}
         ORDER BY s.created_at DESC, s.id DESC
         """,
@@ -1736,7 +1736,7 @@ def apply_suggestion(conn: sqlite3.Connection, suggestion_id: int, fields: list[
     }
     meme_id = int(suggestion["meme_id"])
     current = conn.execute(
-        "SELECT tags, descricao_ia FROM memes WHERE id = ?", (meme_id,)
+        "SELECT tags, descricao_ia FROM media WHERE id = ?", (meme_id,)
     ).fetchone()
     if not current:
         raise ValueError("Registro nao encontrado")
@@ -1764,7 +1764,7 @@ def apply_suggestion(conn: sqlite3.Connection, suggestion_id: int, fields: list[
     if updates:
         set_clause = ", ".join(f"{key} = ?" for key in updates)
         conn.execute(
-            f"UPDATE memes SET {set_clause} WHERE id = ?",
+            f"UPDATE media SET {set_clause} WHERE id = ?",
             list(updates.values()) + [meme_id],
         )
 
@@ -1821,7 +1821,7 @@ def _candidate_from_titles(sources: list[WebSource]) -> str:
         "image",
         "images",
         "meme",
-        "memes",
+        "media",
         "wallpaper",
         "png",
         "jpg",

@@ -79,7 +79,7 @@ def ingest_upload_with_ai(
             captured = capture_timestamp(upload["captured_at"])
             if media_id is not None and captured is not None:
                 connection.execute(
-                    "UPDATE memes SET file_mtime = ? WHERE id = ?", (captured, media_id)
+                    "UPDATE media SET file_mtime = ? WHERE id = ?", (captured, media_id)
                 )
             catalog.complete_upload(
                 upload=upload,

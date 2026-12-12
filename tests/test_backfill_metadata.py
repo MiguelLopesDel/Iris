@@ -16,8 +16,8 @@ from backfill_metadata import run_backfill  # noqa: E402
 
 def _make_db(rows: list[tuple[int, str]]) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, metadata_json TEXT)")
-    conn.executemany("INSERT INTO memes (id, metadata_json) VALUES (?, ?)", rows)
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, metadata_json TEXT)")
+    conn.executemany("INSERT INTO media (id, metadata_json) VALUES (?, ?)", rows)
     conn.commit()
     return conn
 
@@ -50,18 +50,18 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(stats["updated"], 0)     # dry-run writes nothing
         self.assertEqual(stats["missing"], 1)     # gone.jpg
         self.assertEqual(stats["no_metadata"], 1)  # plain.png
-        stored = conn.execute("SELECT metadata_json FROM memes WHERE id = 1").fetchone()[0]
+        stored = conn.execute("SELECT metadata_json FROM media WHERE id = 1").fetchone()[0]
         self.assertEqual(stored, "")
 
     def test_apply_writes_metadata(self) -> None:
         conn = _make_db([(1, ""), (2, ""), (3, "")])
         stats = run_backfill(conn, self._resolver, apply=True)
         self.assertEqual(stats["updated"], 1)
-        meta = json.loads(conn.execute("SELECT metadata_json FROM memes WHERE id = 1").fetchone()[0])
+        meta = json.loads(conn.execute("SELECT metadata_json FROM media WHERE id = 1").fetchone()[0])
         self.assertEqual(meta["source_app"], "WhatsApp")
         self.assertEqual(meta["captured_at"], "2026-06-18T14:30:00")
         # rows without usable metadata are left untouched (retryable later)
-        self.assertEqual(conn.execute("SELECT metadata_json FROM memes WHERE id = 2").fetchone()[0], "")
+        self.assertEqual(conn.execute("SELECT metadata_json FROM media WHERE id = 2").fetchone()[0], "")
 
     def test_only_empty_skips_already_filled(self) -> None:
         conn = _make_db([(1, '{"source_app": "x"}')])
@@ -69,20 +69,20 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(stats["scanned"], 0)  # row already has metadata_json
 
     def test_missing_column_added_on_apply(self) -> None:
-        # Simulate a pre-feature DB: memes without the metadata_json column.
+        # Simulate a pre-feature DB: media without the metadata_json column.
         conn = sqlite3.connect(":memory:")
-        conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY)")
-        conn.executemany("INSERT INTO memes (id) VALUES (?)", [(1,), (2,)])
+        conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY)")
+        conn.executemany("INSERT INTO media (id) VALUES (?)", [(1,), (2,)])
         conn.commit()
 
         # Dry-run must not alter the schema.
         run_backfill(conn, self._resolver, apply=False)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(memes)")}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(media)")}
         self.assertNotIn("metadata_json", cols)
 
         # Apply adds the column and fills it.
         stats = run_backfill(conn, self._resolver, apply=True)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(memes)")}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(media)")}
         self.assertIn("metadata_json", cols)
         self.assertEqual(stats["updated"], 1)
 

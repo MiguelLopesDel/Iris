@@ -61,11 +61,11 @@ def library(tmp_path: Path, monkeypatch) -> sqlite3.Connection:
     # Two items already processed with CLIP (one with a named person), one without AI.
     for i in range(2):
         insert_media(conn,
-            "INSERT INTO memes (arquivo, file_mtime, content_hash, model_name, embedding_dim, embedding,"
+            "INSERT INTO media (arquivo, file_mtime, content_hash, model_name, embedding_dim, embedding,"
             " texto_extraido, tags) VALUES (?, ?, ?, ?, ?, ?, 'leitura velha', 'tags velhas')",
             (f"IMG_{i}.jpg", 1.7e9 + i, f"{i:064x}", CLIP, DIM, _blob(i)),
         )
-    conn.execute("INSERT INTO memes (arquivo, file_mtime, content_hash) VALUES ('IMG_2.jpg', 1.7e9, ?)",
+    conn.execute("INSERT INTO media (arquivo, file_mtime, content_hash) VALUES ('IMG_2.jpg', 1.7e9, ?)",
                  (f"{2:064x}",))
     conn.execute("INSERT INTO persons (name, created_at, updated_at) VALUES ('Alice', '', '')")
     conn.execute(
@@ -91,7 +91,7 @@ def test_new_vectors_wait_beside_the_catalogue_until_the_library_switches(librar
 
     ai_jobs.store_result(library, first.media_id, "pc", SIGLIP, _result(1), migrating=True)
 
-    row = library.execute("SELECT model_name, embedding, texto_extraido, tags FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
+    row = library.execute("SELECT model_name, embedding, texto_extraido, tags FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?",
                           (first.media_id,)).fetchone()
     # Search still has the CLIP vector; the text reading is refreshed, the taxonomy kept.
     assert (row[0], bytes(row[1]), row[2], row[3]) == (CLIP, _blob(0), "leitura nova", "tags velhas")
@@ -108,13 +108,13 @@ def test_the_library_switches_once_every_item_has_new_vectors(library):
 
     assert model_migration.complete_if_ready(library, SIGLIP) is True
 
-    models = {r[0] for r in library.execute("SELECT model_name FROM memes")}
+    models = {r[0] for r in library.execute("SELECT model_name FROM media")}
     assert models == {SIGLIP}
     assert library.execute("SELECT COUNT(*) FROM embedding_next").fetchone()[0] == 0
     assert model_migration.library_model(library_path(library), CLIP) == SIGLIP
     assert model_migration.migration_target(library_path(library), CLIP) == ""
     # The item that had no AI got everything, faces included.
-    new = library.execute("SELECT tags FROM memes WHERE arquivo = 'IMG_2.jpg'").fetchone()[0]
+    new = library.execute("SELECT tags FROM media WHERE arquivo = 'IMG_2.jpg'").fetchone()[0]
     assert new == "tags novas"
     assert library.execute("SELECT COUNT(*) FROM faces WHERE meme_id = 3").fetchone()[0] == 1
 
@@ -175,7 +175,7 @@ def server(tmp_path: Path):
             "        Image.new('RGB', (16, 16), (i * 50, 80, 160)).save(path)\n"
             "        digest = hashlib.sha256(path.read_bytes()).hexdigest()\n"
             "        vector = np.random.default_rng(i).standard_normal(768).astype(np.float32).tobytes()\n"
-            "        conn.execute('INSERT INTO memes (arquivo, caminho, file_mtime, content_hash, model_name,'\n"
+            "        conn.execute('INSERT INTO media (arquivo, caminho, file_mtime, content_hash, model_name,'\n"
             "                     ' embedding_dim) VALUES (?, ?, ?, ?, ?, 768)',\n"
             f"                     (path.name, str(path), 1.7e9 + i, digest, {CLIP!r}))\n"
             "        conn.execute('INSERT INTO media_vectors (media_id, embedding)'\n"
@@ -233,7 +233,7 @@ def test_a_worker_moves_a_library_to_the_new_model(server, tmp_path, monkeypatch
     assert texts == [{"visual": "", "ocr": "", "tags": ""}] * 4
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        assert {r[0] for r in conn.execute("SELECT model_name FROM memes")} == {SIGLIP}
+        assert {r[0] for r in conn.execute("SELECT model_name FROM media")} == {SIGLIP}
     status, body = client.request("GET", "/api/ai-jobs/status")
     assert "migration" not in body and body["pending"] == 0
     # The library is now searched with the new model.
@@ -345,7 +345,7 @@ def test_an_item_without_ai_becomes_searchable_with_the_current_model_right_away
     ai_jobs.store_result(library, job.media_id, "pc", SIGLIP,
                          _result(9, current_vectors=_current(77)), migrating=True, current_model=CLIP)
 
-    row = library.execute("SELECT model_name, embedding, embedding_dim FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?",
+    row = library.execute("SELECT model_name, embedding, embedding_dim FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?",
                           (job.media_id,)).fetchone()
     assert (row[0], bytes(row[1]), row[2]) == (CLIP, _blob(77), DIM)
     # The new model's vectors still wait for the switch.
@@ -359,7 +359,7 @@ def test_current_vectors_never_replace_what_an_item_already_has(library):
     ai_jobs.store_result(library, job.media_id, "pc", SIGLIP,
                          _result(9, current_vectors=_current(77)), migrating=True, current_model=CLIP)
 
-    assert bytes(library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0]) == _blob(0)
+    assert bytes(library.execute("SELECT embedding FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (job.media_id,)).fetchone()[0]) == _blob(0)
 
 
 def test_current_vectors_of_another_model_are_ignored(library):
@@ -369,7 +369,7 @@ def test_current_vectors_of_another_model_are_ignored(library):
                          _result(9, current_vectors=_current(77, model="other/model")),
                          migrating=True, current_model=CLIP)
 
-    assert library.execute("SELECT embedding FROM memes LEFT JOIN media_vectors ON media_id = memes.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
+    assert library.execute("SELECT embedding FROM media LEFT JOIN media_vectors ON media_id = media.id WHERE id = ?", (job.media_id,)).fetchone()[0] is None
 
 
 # ── Items that have AI: only the new model's vectors ───────────────────────
@@ -385,7 +385,7 @@ def _vectors(seed: int, **overrides) -> dict:
 
 def test_a_worker_that_computes_vectors_alone_gets_them_for_items_that_have_ai(library):
     library.execute(
-        "UPDATE memes SET descricao_ia = 'Tags: cat. Visual: a cat on a sofa', visual_json = ? WHERE id = 1",
+        "UPDATE media SET descricao_ia = 'Tags: cat. Visual: a cat on a sofa', visual_json = ? WHERE id = 1",
         (json.dumps({"caption": "a cat on a sofa", "tags": "cat, sofa", "ocr_translated": "x"}),),
     )
     library.commit()
@@ -420,9 +420,9 @@ def test_the_caption_comes_from_the_description_without_a_profile():
 
 
 def test_a_vectors_result_leaves_the_text_and_the_faces_as_they_are(library):
-    library.execute("UPDATE memes SET descricao_ia = 'Visual: a cat', ocr_normalized = 'lv' WHERE id = 1")
+    library.execute("UPDATE media SET descricao_ia = 'Visual: a cat', ocr_normalized = 'lv' WHERE id = 1")
     library.commit()
-    before = library.execute("SELECT * FROM memes WHERE id = 1").fetchone()
+    before = library.execute("SELECT * FROM media WHERE id = 1").fetchone()
     job = next(j for j in ai_jobs.claim(library, "pc", 10, target=SIGLIP, vectors=True) if j.media_id == 1)
     steps = [tuple(r) for r in library.execute("SELECT * FROM ai_steps WHERE meme_id = 1")]
 
@@ -432,7 +432,7 @@ def test_a_vectors_result_leaves_the_text_and_the_faces_as_they_are(library):
         target=SIGLIP, steps=ai_jobs.STEPS_VECTORS)
 
     assert outcome == "stored"
-    assert tuple(library.execute("SELECT * FROM memes WHERE id = 1").fetchone()) == tuple(before)
+    assert tuple(library.execute("SELECT * FROM media WHERE id = 1").fetchone()) == tuple(before)
     assert bytes(library.execute("SELECT embedding FROM media_vectors WHERE media_id = 1").fetchone()[0]) == _blob(0)
     row = library.execute("SELECT model_name, embedding, desc_embedding FROM embedding_next WHERE meme_id = 1").fetchone()
     assert (row[0], bytes(row[1]), bytes(row[2])) == (SIGLIP, _blob(5), _blob(55))
@@ -471,7 +471,7 @@ def test_the_library_switches_when_the_last_vectors_arrive(library):
 
     assert model_migration.complete_if_ready(library, SIGLIP) is True
     rows = library.execute(
-        "SELECT m.model_name, m.texto_extraido, v.embedding FROM memes m JOIN media_vectors v ON v.media_id = m.id"
+        "SELECT m.model_name, m.texto_extraido, v.embedding FROM media m JOIN media_vectors v ON v.media_id = m.id"
         " WHERE m.id = 1").fetchone()
     assert (rows[0], rows[1], bytes(rows[2])) == (SIGLIP, "leitura velha", _blob(1))
 
@@ -494,7 +494,7 @@ def test_a_forced_switch_takes_what_is_ready_and_sends_the_rest_back_to_the_queu
     assert model_migration.complete_if_ready(library, SIGLIP, force=True) is True
 
     rows = dict(library.execute(
-        "SELECT m.id, m.model_name FROM memes m").fetchall())
+        "SELECT m.id, m.model_name FROM media m").fetchall())
     left = [media_id for media_id in rows if media_id != first.media_id]
     assert rows[first.media_id] == SIGLIP
     assert all(rows[media_id] == "" for media_id in left)
@@ -554,7 +554,7 @@ def test_the_administrator_switches_a_stuck_move_and_retries_failures(server):
     assert call("POST", "/api/admin/ai/migration/finish") == {"ok": True, "switched": 1}
 
     with sqlite3.connect(db) as conn:
-        assert dict(conn.execute("SELECT id, model_name FROM memes")) == {1: SIGLIP, 2: "", 3: "", 4: ""}
+        assert dict(conn.execute("SELECT id, model_name FROM media")) == {1: SIGLIP, 2: "", 3: "", 4: ""}
     info = json.load(urllib.request.urlopen(urllib.request.Request(base + "/api/info", headers={"Cookie": cookie})))
     assert info["model_name"] == SIGLIP
     # The forced switch already forgot the failures of the items it sent back.

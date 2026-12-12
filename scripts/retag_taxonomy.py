@@ -49,7 +49,7 @@ def retag_library(db_path: Path, prompt_embeddings: np.ndarray, prompt_rows, app
     try:
         rows = conn.execute(
             f"""SELECT id, arquivo, texto_extraido, v.embedding AS embedding, {", ".join(COLUMNS)}
-                FROM memes JOIN media_vectors v ON v.media_id = memes.id
+                FROM media JOIN media_vectors v ON v.media_id = media.id
                 WHERE length(v.embedding) > 0 AND model_name = ?""",
             (DEFAULT_MODEL,),
         ).fetchall()
@@ -75,7 +75,7 @@ def retag_library(db_path: Path, prompt_embeddings: np.ndarray, prompt_rows, app
         if apply and updates:
             with conn:
                 conn.executemany(
-                    f"UPDATE memes SET {', '.join(f'{name} = ?' for name in COLUMNS)} WHERE id = ?",
+                    f"UPDATE media SET {', '.join(f'{name} = ?' for name in COLUMNS)} WHERE id = ?",
                     updates,
                 )
             print("  written")

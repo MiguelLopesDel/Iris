@@ -32,7 +32,7 @@ def library(tmp_path: Path) -> sqlite3.Connection:
     conn = init_db(tmp_path / "library.db")
     for i in range(3):
         conn.execute(
-            "INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
+            "INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
             (f"IMG_{i:04}.jpg", f"/media/IMG_{i:04}.jpg", 1.7e9 + i, f"{i:064x}"),
         )
     conn.commit()
@@ -364,7 +364,7 @@ alice.media_root.mkdir(parents=True, exist_ok=True)
 path = alice.media_root / "IMG_0001.jpg"
 Image.new("RGB", (16, 16), (10, 80, 160)).save(path)
 with sqlite3.connect(alice.db_path) as conn:
-    conn.execute("INSERT INTO memes (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
+    conn.execute("INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
                  (path.name, str(path), 1.7e9, hashlib.sha256(path.read_bytes()).hexdigest()))
 instance_settings.save(Path("data/users.db"), {"ai_processing": "auto"}, alice.id)
 
@@ -386,7 +386,7 @@ fallback = server._build_ai_fallback(server.app)
 assert fallback.step() is True
 fallback.step()
 with sqlite3.connect(alice.db_path) as conn:
-    assert conn.execute("SELECT texto_extraido FROM memes").fetchone()[0] == "CARTEIRA DE IDENTIDADE"
+    assert conn.execute("SELECT texto_extraido FROM media").fetchone()[0] == "CARTEIRA DE IDENTIDADE"
     assert conn.execute("SELECT COUNT(*) FROM media_vectors WHERE embedding IS NOT NULL").fetchone()[0] == 1
 assert (fallback.totals.stored, fallback.totals.failed) == (1, 0)
 # A connected computer takes over: the server leaves the queue to it.

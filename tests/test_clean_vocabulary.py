@@ -16,7 +16,7 @@ SCRIPT = "scripts/clean_vocabulary.py"
 def _make_db(tmp_path: Path) -> Path:
     db = tmp_path / "t.db"
     conn = sqlite3.connect(db)
-    conn.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, tags TEXT DEFAULT '')")
+    conn.execute("CREATE TABLE media (id INTEGER PRIMARY KEY, tags TEXT DEFAULT '')")
     create_concept_tables(conn)
     # A verbose concept that cleans to 'Frieren', colliding with an existing one.
     conn.execute(
@@ -26,7 +26,7 @@ def _make_db(tmp_path: Path) -> Path:
     conn.execute(
         "INSERT INTO concepts (name, category, created_at) VALUES ('Frieren', 'personagem', 'x')"
     )
-    conn.execute("INSERT INTO memes (id, tags) VALUES (1, 'frieren, VQA>x<loc_0>, N/A')")
+    conn.execute("INSERT INTO media (id, tags) VALUES (1, 'frieren, VQA>x<loc_0>, N/A')")
     conn.commit()
     conn.close()
     return db
@@ -44,7 +44,7 @@ def test_dry_run_changes_nothing(tmp_path) -> None:
 
     conn = sqlite3.connect(db)
     assert conn.execute("SELECT COUNT(*) FROM concepts").fetchone()[0] == 2
-    assert conn.execute("SELECT tags FROM memes WHERE id = 1").fetchone()[0].count("loc_") == 1
+    assert conn.execute("SELECT tags FROM media WHERE id = 1").fetchone()[0].count("loc_") == 1
     conn.close()
 
 
@@ -54,7 +54,7 @@ def test_apply_merges_concepts_and_cleans_tags(tmp_path) -> None:
 
     conn = sqlite3.connect(db)
     names = sorted(r[0] for r in conn.execute("SELECT name FROM concepts"))
-    tags = conn.execute("SELECT tags FROM memes WHERE id = 1").fetchone()[0]
+    tags = conn.execute("SELECT tags FROM media WHERE id = 1").fetchone()[0]
     conn.close()
 
     assert names == ["Frieren"]  # verbose concept merged into the canonical one

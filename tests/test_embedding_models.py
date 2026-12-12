@@ -141,7 +141,7 @@ def _catalog_with_models(
             media_path = media_root / filename
             media_path.write_bytes(b"fake")
             insert_media(connection,
-                "INSERT INTO memes (arquivo, caminho, relative_path, storage_path, "
+                "INSERT INTO media (arquivo, caminho, relative_path, storage_path, "
                 "texto_extraido, descricao_ia, tags, model_name, embedding, desc_embedding) "
                 "VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?)",
                 (
