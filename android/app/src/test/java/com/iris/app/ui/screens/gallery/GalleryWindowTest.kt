@@ -3,8 +3,10 @@ package com.iris.app.ui.screens.gallery
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.RecordsResponse
 import com.iris.app.data.model.TimelineBucket
+import com.iris.app.data.model.TimelineDayBucket
 import com.iris.app.data.model.TimelineResponse
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -32,8 +34,9 @@ class GalleryWindowTest {
         var beforePage: (Library) -> Unit = {}
         var mostRecords = 0
 
-        fun answer(): TimelineResponse {
+        fun answer(includeDays: Boolean = true): TimelineResponse {
             val buckets = mutableListOf<TimelineBucket>()
+            val days = mutableListOf<TimelineDayBucket>()
             server.forEachIndexed { position, record ->
                 val month = record.fileMtime?.let {
                     YearMonth.from(Instant.ofEpochSecond(it.toLong()).atZone(zone)).toString()
@@ -41,8 +44,16 @@ class GalleryWindowTest {
                 val last = buckets.lastOrNull()
                 if (last?.month == month) buckets[buckets.lastIndex] = last.copy(count = last.count + 1)
                 else buckets += TimelineBucket(month, 1, position)
+                if (includeDays) {
+                    val day = record.fileMtime?.let {
+                        LocalDate.from(Instant.ofEpochSecond(it.toLong()).atZone(zone)).toString()
+                    } ?: "desconhecido"
+                    val lastDay = days.lastOrNull()
+                    if (lastDay?.day == day) days[days.lastIndex] = lastDay.copy(count = lastDay.count + 1)
+                    else days += TimelineDayBucket(day, 1, position)
+                }
             }
-            return TimelineResponse(server.size, buckets)
+            return TimelineResponse(server.size, buckets, days)
         }
 
         override suspend fun timeline(): TimelineResponse = answer().also { timelines++ }
@@ -365,5 +376,35 @@ class GalleryWindowTest {
         val window = loaderOf(library).jump("2020-01", library.answer())!!.window
         assertFalse(window.hasOlder)
         assertEquals(whole(library).takeLast(window.server.size), window.ids())
+    }
+
+    @Test
+    fun `a day jump lands on the newest item of that exact day without reading prior pages`() = runTest {
+        val library = Library(bigServer())
+        val jump = loaderOf(library).jump("2021-06-15", library.answer(includeDays = true))!!
+
+        val dayEnd = LocalDate.of(2021, 6, 16).atStartOfDay(ZoneOffset.UTC).toEpochSecond().toDouble()
+        val expected = library.server.first { it.galleryDate < dayEnd }
+        assertEquals(expected.arquivo, jump.first().arquivo)
+        assertTrue("asked ${library.pages}", library.pages.size <= 2)
+        assertStretchOf(whole(library), jump.window.ids())
+    }
+
+    @Test
+    fun `a day jump includes newer phone-only items from the same day`() = runTest {
+        val phoneItem = onPhone(1, at("2021-06", 15, hour = 23))
+        val library = Library(bigServer(), device = listOf(phoneItem))
+        val jump = loaderOf(library).jump("2021-06-15", library.answer(includeDays = true))!!
+
+        assertEquals(phoneItem.arquivo, jump.first().arquivo)
+    }
+
+    @Test
+    fun `a day jump falls back to its month when an older server omits day buckets`() = runTest {
+        val library = Library(bigServer())
+        val jump = loaderOf(library).jump("2021-06-15", library.answer(includeDays = false))!!
+
+        val expected = library.server.first { it.galleryDate < at("2021-07", 1, 0) }
+        assertEquals(expected.arquivo, jump.first().arquivo)
     }
 }

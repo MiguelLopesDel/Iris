@@ -391,14 +391,15 @@ def get_records(
         }
 
 
-@router.get("/api/records/timeline", response_model=TimelineOut)
+@router.get("/api/records/timeline", response_model=TimelineOut, response_model_exclude_none=True)
 def get_records_timeline(
     request: Request,
     media_type: str = Query("all"),
     collection_ids: str = Query(""),
     concept_ids: str = Query(""),
+    granularity: str = Query("month"),
 ):
-    """Return record counts and start offsets grouped by capture month."""
+    """Return record counts and start offsets grouped by capture month (and optionally day)."""
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.records.timeline"):
@@ -435,7 +436,54 @@ def get_records_timeline(
             return buckets
 
         buckets = build_buckets()
-        return {"total": sum(bucket["count"] for bucket in buckets), "buckets": buckets}
+        result: dict[str, Any] = {
+            "total": sum(bucket["count"] for bucket in buckets),
+            "buckets": buckets,
+        }
+        if granularity == "day":
+            result["days"] = _build_day_buckets(backend, record_indices)
+        return result
+
+
+def _day_runs(days: np.ndarray, record_indices: Sequence[int]) -> list[dict[str, Any]]:
+    """Day buckets of an order of positions, from the followed local days."""
+    if not len(record_indices):
+        return []
+    ordered_days = days[np.asarray(record_indices, dtype=np.int64)]
+    starts = np.r_[0, np.flatnonzero(np.diff(ordered_days)) + 1]
+    counts = np.diff(np.r_[starts, len(ordered_days)])
+    return [
+        {
+            "day": (
+                f"{int(day) // 10000:04d}-{(int(day) // 100) % 100:02d}-{int(day) % 100:02d}"
+                if day
+                else "desconhecido"
+            ),
+            "count": int(count),
+            "offset": int(start),
+        }
+        for day, count, start in zip(ordered_days[starts].tolist(), counts.tolist(), starts.tolist(), strict=True)
+    ]
+
+
+def _build_day_buckets(backend, record_indices: Sequence[int]) -> list[dict[str, Any]]:
+    """Build per-day timeline buckets matching ``record_indices`` order."""
+    days = _day_numbers(backend)
+    if days is not None:
+        return _day_runs(days, record_indices)
+    buckets: list[dict[str, Any]] = []
+    current: str | None = None
+    visible_position = 0
+    mtime_of = _position_mtime(backend)
+    for index in record_indices:
+        mtime = mtime_of(index) or 0.0
+        day = dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d") if mtime else "desconhecido"
+        if day != current:
+            buckets.append({"day": day, "count": 0, "offset": visible_position})
+            current = day
+        buckets[-1]["count"] += 1
+        visible_position += 1
+    return buckets
 
 
 def _month_runs(days: np.ndarray, record_indices: Sequence[int]) -> list[dict[str, Any]]:

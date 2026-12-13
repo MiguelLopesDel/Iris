@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import java.io.ByteArrayOutputStream
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
@@ -42,6 +43,8 @@ internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispa
 
     fun monthOf(item: Item): String = YearMonth.from(Instant.ofEpochSecond(item.seconds).atZone(ZoneId.systemDefault())).toString()
 
+    fun dayOf(item: Item): String = LocalDate.from(Instant.ofEpochSecond(item.seconds).atZone(ZoneId.systemDefault())).toString()
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val url = requireNotNull(request.requestUrl)
         val path = url.encodedPath
@@ -62,7 +65,15 @@ internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispa
                 val buckets = shown.groupBy(::monthOf).map { (month, of) ->
                     """{"month":"$month","count":${of.size},"offset":$offset}""".also { offset += of.size }
                 }
-                """{"total":${shown.size},"buckets":[${buckets.joinToString()}]}"""
+                if (url.queryParameter("granularity") == "day") {
+                    var dayOffset = 0
+                    val days = shown.groupBy(::dayOf).map { (day, of) ->
+                        """{"day":"$day","count":${of.size},"offset":$dayOffset}""".also { dayOffset += of.size }
+                    }
+                    """{"total":${shown.size},"buckets":[${buckets.joinToString()}],"days":[${days.joinToString()}]}"""
+                } else {
+                    """{"total":${shown.size},"buckets":[${buckets.joinToString()}]}"""
+                }
             }
             path == "/api/records" -> page(
                 of(mediaType),

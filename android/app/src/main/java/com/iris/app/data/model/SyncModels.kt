@@ -255,10 +255,19 @@ data class TimelineBucket(
     @SerialName("offset") val offset: Int = 0
 )
 
+/** Um dia do acervo e onde ele começa na listagem ordenada por data. */
+@Serializable
+data class TimelineDayBucket(
+    @SerialName("day") val day: String = "",
+    @SerialName("count") val count: Int = 0,
+    @SerialName("offset") val offset: Int = 0
+)
+
 @Serializable
 data class TimelineResponse(
     @SerialName("total") val total: Int = 0,
-    @SerialName("buckets") val buckets: List<TimelineBucket> = emptyList()
+    @SerialName("buckets") val buckets: List<TimelineBucket> = emptyList(),
+    @SerialName("days") val days: List<TimelineDayBucket> = emptyList()
 )
 
 /** Asks which of these contents the library already holds; see [com.iris.app.data.sync.MediaRecognizer]. */

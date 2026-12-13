@@ -161,9 +161,20 @@ class TimelineBucketOut(_Out):
     offset: int
 
 
+class TimelineDayOut(_Out):
+    """Um dia do acervo, e onde ele começa na listagem ordenada por data."""
+
+    day: str
+    count: int
+    offset: int
+
+
 class TimelineOut(_Out):
     total: int = 0
     buckets: list[TimelineBucketOut] = []
+    # Presente apenas quando granularity=day é pedido; omitido no modo padrão
+    # para manter a resposta compacta e compatível com clientes anteriores.
+    days: list[TimelineDayOut] | None = None
 
 
 class DocumentKindOut(_Out):

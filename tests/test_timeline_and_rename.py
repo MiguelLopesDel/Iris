@@ -135,6 +135,22 @@ def test_timeline_respects_the_media_type_filter(client):
 
     assert todos["total"] == 4
     assert videos["total"] == 1
+    assert "days" not in todos
+
+
+@pytest.mark.parametrize("media_type", ["all", "image", "video"])
+def test_timeline_day_granularity_matches_gallery_offsets(client, media_type):
+    """granularity=day adds per-day buckets whose offsets match /api/records?sort_by=data."""
+    timeline = client.get(f"/api/records/timeline?media_type={media_type}&granularity=day").json()
+    page = client.get(f"/api/records?page=1&per_page=100&sort_by=data&light=1&media_type={media_type}").json()
+    days = [dt.datetime.fromtimestamp(r["file_mtime"]).strftime("%Y-%m-%d") for r in page["records"]]
+
+    assert timeline["total"] == page["total"] == len(days) > 0
+    assert sum(d["count"] for d in timeline["days"]) == timeline["total"]
+    for bucket in timeline["days"]:
+        start, end = bucket["offset"], bucket["offset"] + bucket["count"]
+        assert set(days[start:end]) == {bucket["day"]}
+        assert bucket["day"] not in days[:start] + days[end:]
 
 
 # ── Documentos ───────────────────────────────────────────────────────────────
