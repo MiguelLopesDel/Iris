@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import com.iris.app.ui.components.ImageTrafficInterceptor
 import com.iris.app.ui.state.LatestJob
 import com.iris.app.data.update.fetchServerRelease
 import java.security.MessageDigest
@@ -336,6 +337,7 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
             .okHttpClient { apiClient.authenticatedOkHttpClient }
             .components {
                 add(VideoFrameDecoder.Factory())
+                add(ImageTrafficInterceptor())
             }
             .memoryCache {
                 MemoryCache.Builder(this)

@@ -8,6 +8,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.data.remote.IrisMediaDataSourceFactory
+import com.iris.app.ui.components.ImagePrefetcher
+import coil.decode.DataSource
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.flow.first
@@ -98,6 +100,45 @@ class AuthenticatedMediaTransportTest {
 
         assertEquals(SuccessResult::class, result::class)
         assertEquals("Bearer video-token", server.takeRequest().getHeader("Authorization"))
+    }
+
+    /**
+     * A cell scrolled into view while its thumbnail is being fetched ahead
+     * draws that download; it does not ask for the image a second time (#77).
+     */
+    @Test
+    fun image_fetched_ahead_is_downloaded_once() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "image/png")
+                .setBody(Buffer().write(tinyPng()))
+                .setBodyDelay(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        )
+        val loader = app.newImageLoader()
+        val url = server.url("/thumbs/ahead-${System.nanoTime()}.png").toString()
+
+        ImagePrefetcher.coil(app, loader, atOnce = 1).update(listOf(url))
+        server.takeRequest()
+        val shown = withTimeout(10_000) { loader.execute(ImageRequest.Builder(app).data(url).build()) }
+
+        assertEquals(SuccessResult::class, shown::class)
+        assertEquals(DataSource.DISK, (shown as SuccessResult).dataSource)
+        assertEquals(1, server.requestCount)
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    @Test
+    fun image_fetched_ahead_costs_disk_and_no_memory() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(tinyPng())))
+        val loader = app.newImageLoader()
+        val url = server.url("/thumbs/ahead-${System.nanoTime()}.png").toString()
+
+        ImagePrefetcher.coil(app, loader, atOnce = 1).update(listOf(url))
+
+        withTimeout(10_000) {
+            while (loader.diskCache!!.openSnapshot(url)?.use { true } != true) delay(20)
+        }
+        assertEquals(0, loader.memoryCache!!.size)
     }
 
     private fun tinyPng(): ByteArray {

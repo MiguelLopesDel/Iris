@@ -57,6 +57,11 @@ ENDPOINTS: dict[str, str] = {
     "record_metadata.json": "/api/records/0/metadata",
     "collection_members.json": "/api/collections/1/members",
     "person_media.json": "/api/persons/1/media",
+    # What the app's grids ask for: the text fields and the path come null.
+    "records_light.json": "/api/records?page=1&per_page=12&light=1",
+    "collection_members_light.json": "/api/collections/1/members?light=1",
+    "person_media_light.json": "/api/persons/1/media?light=1",
+    "search_filename_light.json": "/api/search/filename?q=meme&light=1",
     "record_faces.json": "/api/records/0/faces",
     "import_status.json": "/api/import/status",
     "import_review.json": "/api/import/review",
@@ -113,6 +118,10 @@ def _mask_volatile(value):
                 masked[k] = {}
             elif k in _VOLATILE_NUMBERS:
                 masked[k] = 0.0
+            elif k == "resolved_path" and v is None:
+                # A light list answers null whatever the machine: that null is
+                # the contract, not a local path.
+                masked[k] = None
             elif k in _VOLATILE_KEYS:
                 masked[k] = "<masked>"
             else:

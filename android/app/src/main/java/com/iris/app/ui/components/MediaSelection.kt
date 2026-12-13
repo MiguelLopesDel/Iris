@@ -147,7 +147,6 @@ fun RowScope.LibrarySelectionActions(
     val context = LocalContext.current
     val application = context.applicationContext as IrisApplication
     val repository = application.irisRepository
-    val apiClient = application.apiClient
     val scope = rememberCoroutineScope()
     val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     val shareAll = rememberMediaShareAll(toast)
@@ -159,11 +158,7 @@ fun RowScope.LibrarySelectionActions(
     var menuOpen by remember { mutableStateOf(false) }
 
     primary()
-    IconButton(onClick = {
-        shareAll(records.filter { it.deviceUri == null }.map {
-            apiClient.resolveMediaUrl(it.resolvedPath ?: it.caminho) to it.cleanFilename
-        })
-    }) {
+    IconButton(onClick = { shareAll(records.filter { it.deviceUri == null }) }) {
         Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.gallery_share))
     }
     IconButton(onClick = { pickingSpace = true }) {

@@ -186,9 +186,11 @@ fun CollectionMediaScreen(
     }
     val shouldLoadMore by remember {
         derivedStateOf {
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = gridState.layoutInfo.totalItemsCount
-            total > 0 && lastVisible >= total - 8
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val lastVisible = visible.lastOrNull()?.index ?: 0
+            com.iris.app.ui.screens.gallery.GridPrefetch.shouldLoadMore(
+                lastVisible, visible.size, gridState.layoutInfo.totalItemsCount
+            )
         }
     }
 

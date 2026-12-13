@@ -35,11 +35,22 @@ internal object ViewerSequence {
     @Volatile
     private var items: List<ViewerItem> = emptyList()
 
+    /** The grid's own list, not a copy of it. */
+    @Volatile
+    private var records: List<MediaRecord> = emptyList()
+
     fun set(items: List<ViewerItem>) {
         this.items = items.distinctBy { it.key }
+        records = emptyList()
     }
 
-    fun setRecords(records: List<MediaRecord>) = set(records.map(ViewerItem::of))
+    fun setRecords(records: List<MediaRecord>) {
+        set(records.map(ViewerItem::of))
+        this.records = records
+    }
+
+    /** The grid's record of an Iris item, for fetching it ahead; null when it is not known. */
+    fun record(index: Int): MediaRecord? = records.firstOrNull { it.index == index }
 
     /**
      * The sequence to page through, always containing [start]. Items are

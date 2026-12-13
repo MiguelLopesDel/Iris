@@ -122,7 +122,7 @@ class ScreenDataSmokeTest {
 
         val url = checkNotNull(server.takeRequest().requestUrl)
         assertEquals("/api/search/random", url.encodedPath)
-        assertEquals(setOf("n"), url.queryParameterNames)
+        assertEquals(setOf("n", "light"), url.queryParameterNames)
         assertEquals("30", url.queryParameter("n"))
     }
 }

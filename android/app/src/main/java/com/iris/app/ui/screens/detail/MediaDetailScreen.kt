@@ -123,7 +123,7 @@ internal fun visibleDeviceBackupState(
 @Composable
 internal fun MediaDetailScreen(
     start: ViewerItem,
-    viewModelFor: @Composable (Int) -> MediaDetailViewModel,
+    viewModelFor: (Int) -> MediaDetailViewModel,
     onBack: () -> Unit,
     onMediaClick: (Int) -> Unit,
     onPersonClick: (Int, String) -> Unit,
@@ -146,6 +146,7 @@ internal fun MediaDetailScreen(
             sequence.getOrNull(page)?.let { currentKey = it.key }
         }
     }
+    PrefetchNextPage(pagerState, sequence, viewModelFor)
 
     var chromeVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }

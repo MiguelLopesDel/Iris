@@ -31,12 +31,15 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import com.iris.app.ui.screens.gallery.BACKUP_STATUS_TAG
 import com.iris.app.ui.screens.gallery.GALLERY_GRID_TAG
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
+import com.iris.app.data.net.isActiveNetworkMetered
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.data.local.DeviceGalleryReader
 import kotlinx.coroutines.flow.first
@@ -527,6 +530,54 @@ class InterfaceSmokeTest {
         assertTrue("No unexpected API paths: ${unhandledPaths.joinToString()}", unhandledPaths.isEmpty())
     }
 
+    /**
+     * The grid fetches the thumbnails of the next screen and the viewer the
+     * page after those it builds, from lists that carry no path; each image is
+     * asked of the server once, also when it comes on screen meanwhile (#77).
+     */
+    @Test
+    fun next_images_are_fetched_ahead_each_one_once() {
+        fixture.lightRecords = 90
+        pullToRefresh()
+        waitForDescription("IMG_0000.jpg")
+
+        fun asked(prefix: String) = requestedPaths.filter { it.startsWith(prefix) }
+        fun settled(prefix: String): List<String> {
+            var before = -1
+            compose.waitUntil(15_000) {
+                val now = asked(prefix).size
+                (now > 0 && now == before).also { before = now; Thread.sleep(700) }
+            }
+            return asked(prefix)
+        }
+
+        val shown = compose.onAllNodesWithContentDescription("IMG_", substring = true).fetchSemanticsNodes().size
+        val thumbnails = settled("/thumbs/")
+        assertTrue("$shown shown, ${thumbnails.size} asked", thumbnails.size > shown)
+        assertTrue("$shown shown, ${thumbnails.size} asked", thumbnails.size <= shown * 2 + 6)
+        compose.onNodeWithTag(GALLERY_GRID_TAG).performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        assertEquals("each thumbnail once", emptyList<String>(), repeated(settled("/thumbs/")))
+
+        // The viewer, opened on one in the middle of the grid, then a swipe on.
+        compose.onNodeWithTag(GALLERY_GRID_TAG).performScrollToIndex(31)
+        waitForDescription("IMG_0030.jpg")
+        compose.onNodeWithContentDescription("IMG_0030.jpg").performClick()
+        waitForText("Compartilhar")
+        // Two away only where data is free; the neighbours are the pager's own.
+        val metered = isActiveNetworkMetered(app)
+        fun originals(range: IntRange) = range.map { "/media/library/IMG_%04d.jpg".format(it) }
+        waitForRequestPath(originals(31..31).single())
+        assertEquals(if (metered) originals(29..31) else originals(28..32), settled("/media/library/IMG_").sorted())
+
+        compose.onRoot().performTouchInput { swipeLeft() }
+        waitForRequestPath(originals(32..32).single())
+        if (!metered) waitForRequestPath(originals(33..33).single())
+        assertEquals(if (metered) originals(29..32) else originals(28..33), settled("/media/library/IMG_").sorted())
+    }
+
+    private fun repeated(paths: List<String>) = paths.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.toList()
+
     private fun waitForText(text: String, timeoutMillis: Long = 15_000) {
         compose.waitUntil(timeoutMillis) {
             compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
@@ -574,6 +625,33 @@ class InterfaceSmokeTest {
         @Volatile
         var emptyRecords = false
 
+        /** How many photos the gallery has instead of the usual two, listed as light lists are. */
+        @Volatile
+        var lightRecords = 0
+
+        private val png: ByteArray by lazy {
+            val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        }
+
+        private fun lightRecord(index: Int, path: String = "null") =
+            """{"index":$index,"db_id":${1000 + index},"arquivo":"${"IMG_%04d.jpg".format(index)}","resolved_path":$path,"file_size":1000,"media_type":"image","thumbnail_url":"/thumbs/$index/key.jpg","persons":[]}"""
+
+        private fun lightAnswer(path: String): MockResponse? {
+            if (path.startsWith("/thumbs/") || path.startsWith("/media/")) {
+                return MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(png))
+                    .setHeadersDelay(50, TimeUnit.MILLISECONDS)
+            }
+            val detail = Regex("/api/records/(\\d+)").matchEntire(path)?.groupValues?.get(1)?.toInt()
+            val json = when {
+                path == "/api/records" ->
+                    """{"page":1,"per_page":$lightRecords,"total":$lightRecords,"total_pages":1,"missing_count":null,"records":[${(0 until lightRecords).joinToString { lightRecord(it) }}]}"""
+                detail != null -> lightRecord(detail, path = "\"library/${"IMG_%04d.jpg".format(detail)}\"")
+                else -> return null
+            }
+            return MockResponse().setHeader("Content-Type", "application/json; charset=utf-8").setBody(json)
+        }
+
         @Volatile
         private var photoFilename = "foto-teste.jpg"
 
@@ -583,6 +661,7 @@ class InterfaceSmokeTest {
         override fun dispatch(request: RecordedRequest): MockResponse {
             val path = request.requestUrl?.encodedPath.orEmpty()
             requestedPaths += path
+            if (lightRecords > 0) lightAnswer(path)?.let { return it }
             if (path.startsWith("/media/")) {
                 mediaAuthorizationHeaders += request.getHeader("Authorization").orEmpty()
                 return MockResponse()

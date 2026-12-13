@@ -89,7 +89,8 @@ data class RecordsResponse(
     @SerialName("per_page") val perPage: Int = 24,
     @SerialName("total") val total: Int = 0,
     @SerialName("total_pages") val totalPages: Int = 1,
-    @SerialName("missing_count") val missingCount: Int = 0,
+    /** Files of this page the server did not find; null when it did not look (a light list). */
+    @SerialName("missing_count") val missingCount: Int? = null,
     @SerialName("records") val records: List<MediaRecord> = emptyList(),
     /** The whole library by kind ("image", "video", "audio"), whatever the filter; empty on older servers. */
     @SerialName("type_counts") val typeCounts: Map<String, Int> = emptyMap()
