@@ -380,6 +380,13 @@ fotos mais novas para as mais antigas, um minuto depois de o servidor subir e
 com prioridade baixa: a galeria fica rápida de novo sem esperar cada uma ser
 pedida. `IRIS_THUMBNAIL_WARMUP=0` no `.env` desliga isso.
 
+As miniaturas de cada biblioteca ficam num só arquivo, `thumbnails/pack.bin`,
+com o índice em `thumbnails/pack.db` (os dois fora do backup): uma página da
+galeria lê registros vizinhos em vez de abrir um arquivo por foto, o que num
+disco rígido troca dezenas de buscas da cabeça por poucas. Miniaturas salvas
+como arquivos por versões anteriores são lidas para o pacote na primeira vez
+que são pedidas, sem refazer a imagem, e os arquivos ficam onde estavam.
+
 O Iris só publica o backup depois de conferir os arquivos, a integridade dos
 bancos e os originais referenciados pelos catálogos. A execução aparece como
 **falha** no painel, e não aciona a retenção, quando:

@@ -4,7 +4,8 @@ On a cold hard disk a stat of an original costs about a seek, and the
 originals of a page are spread over the disk: an album of 200 items paid about
 200 of them only to name its thumbnails. The key is now the item's content
 hash and size, which the catalogue already holds; thumbnails saved under the
-older key (the original's path, mtime and size) are renamed, not rebuilt.
+older key (the original's path, mtime and size) are read into the library's
+pack (core/thumbnail_pack.py), not rebuilt.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 from PIL import Image
 
 import server
+from core import thumbnail_pack
 from core.backend import create_backend
 from core.indexer_db import init_db
 from core.search_types import IndexRecord
@@ -63,6 +65,7 @@ def library(tmp_path, monkeypatch):
     server._invalidate_view_caches()
     yield album, media, thumbs
     server._invalidate_view_caches()
+    thumbnail_pack.close_packs()
 
 
 @pytest.fixture
@@ -134,24 +137,30 @@ def test_a_thumbnail_is_served_as_immutable_under_its_key(library):
 
     response = _get(item["thumbnail_url"])
 
+    key = item["thumbnail_url"].rsplit("/", 1)[1][:-4]
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, max-age=86400, immutable"
-    assert (thumbs / item["thumbnail_url"].rsplit("/", 1)[1]).is_file()
+    assert response.headers["etag"] == f'"{key}"'
+    assert thumbnail_pack.open_pack(thumbs).get(item["db_id"], bytes.fromhex(key)) == response.content
+    assert not list(thumbs.glob("*.jpg"))
 
 
-def test_a_thumbnail_saved_under_the_older_key_is_renamed_not_rebuilt(library, monkeypatch):
+def test_a_thumbnail_saved_under_the_older_key_is_read_not_rebuilt(library, monkeypatch):
     _album, media, thumbs = library
     item = _get("/api/records", light=1, per_page=12).json()["records"][0]
     source = media / item["arquivo"]
     older = thumbs / f"{server._thumbnail_key(str(source))}.jpg"
     older.write_bytes(b"older thumbnail")
-    monkeypatch.setattr(server, "_generate_thumbnail", lambda *_: pytest.fail("rebuilt"))
+    monkeypatch.setattr(server, "_thumbnail_bytes", lambda *_: pytest.fail("rebuilt"))
 
     response = _get(item["thumbnail_url"])
+    again = _get(item["thumbnail_url"])
 
-    assert response.status_code == 200
-    assert response.content == b"older thumbnail"
-    assert not older.exists()
+    assert response.status_code == again.status_code == 200
+    assert response.content == again.content == b"older thumbnail"
+    key = bytes.fromhex(item["thumbnail_url"].rsplit("/", 1)[1][:-4])
+    assert thumbnail_pack.open_pack(thumbs).get(item["db_id"], key) == b"older thumbnail"
+    assert older.exists()  # left as the fallback it was
 
 
 def test_a_stale_address_is_refused(library):
@@ -166,7 +175,7 @@ def test_a_stale_address_is_refused(library):
     assert list(thumbs.iterdir()) == []
 
 
-def test_the_warm_up_renames_older_thumbnails_and_markers_without_decoding(library, monkeypatch):
+def test_the_warm_up_reads_older_thumbnails_and_markers_into_the_pack(library, monkeypatch):
     _album, media, thumbs = library
     db = Path(server._backend.engine.db_path)
     sources = sorted(media.iterdir())
@@ -174,20 +183,24 @@ def test_the_warm_up_renames_older_thumbnails_and_markers_without_decoding(libra
         (thumbs / f"{server._thumbnail_key(str(source))}.jpg").write_bytes(b"older")
     (thumbs / f"{server._thumbnail_key(str(sources[2]))}.none").touch()
     built: list[str] = []
-    monkeypatch.setattr(server, "_generate_thumbnail", lambda source, target: built.append(source))
+
+    def build(source):
+        built.append(source)
+        return b"new " + source.encode()
+
+    monkeypatch.setattr(server, "_thumbnail_bytes", build)
     records = StoredOriginals(db, lambda caminho, *_a, **_k: caminho)
-
     warmer = ThumbnailWarmer(
-        lambda: [Library("alice", thumbs, lambda: records)],
-        server._original_thumbnail_key, server._warm_thumbnail, pause=0,
+        lambda: [Library("alice", thumbs, lambda: records)], server._warm_has, server._warm_build, pause=0,
     )
-    warmer.run_once()
 
+    assert warmer.run_once() == 11  # one has no picture
+    assert warmer.run_once() == 0
     assert sorted(built) == sorted(str(s) for s in sources[3:])
-    names = {path.name for path in thumbs.iterdir()}
     with sqlite3.connect(db) as conn:
-        rows = conn.execute("SELECT caminho, content_hash, file_size FROM media ORDER BY id").fetchall()
-    keys = {caminho: server._content_thumbnail_key(h, size) for caminho, h, size in rows}
-    assert {f"{keys[str(s)]}.jpg" for s in sources[:2]} <= names
-    assert f"{keys[str(sources[2])]}.none" in names
-    assert not any(server._thumbnail_key(str(s)) in name for s in sources[:3] for name in names)
+        rows = conn.execute("SELECT id, caminho, content_hash, file_size FROM media").fetchall()
+    pack = thumbnail_pack.open_pack(thumbs)
+    held = {caminho: pack.get(i, bytes.fromhex(server._content_thumbnail_key(h, size)))
+            for i, caminho, h, size in rows}
+    assert [held[str(s)] for s in sources[:3]] == [b"older", b"older", b""]
+    assert held[str(sources[3])] == b"new " + str(sources[3]).encode()

@@ -72,9 +72,14 @@ def cached_bytes_response(
     *,
     media_type: str,
     cache_control: str = "private, max-age=86400",
+    etag: str | None = None,
 ) -> Response:
-    """Return raw bytes with an ``ETag`` and ``Cache-Control``, or ``304 Not Modified``."""
-    etag = f'"{hashlib.sha256(content).hexdigest()[:32]}"'
+    """Return raw bytes with an ``ETag`` and ``Cache-Control``, or ``304 Not Modified``.
+
+    ``etag``: a tag the caller already has for these bytes (a content key);
+    by default the bytes are hashed.
+    """
+    etag = etag or f'"{hashlib.sha256(content).hexdigest()[:32]}"'
     headers = {"ETag": etag, "Cache-Control": cache_control}
     if _is_not_modified(request, etag=etag):
         return Response(status_code=304, headers=headers)

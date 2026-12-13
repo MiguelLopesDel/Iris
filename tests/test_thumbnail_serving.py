@@ -72,7 +72,9 @@ def test_a_missing_thumbnail_is_generated_when_it_is_requested(tmp_path, thumb_d
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/jpeg"
-    assert len(list(thumb_dir.iterdir())) == 1
+    # Kept in the library's pack, not as a file of its own (tests/test_thumbnail_pack.py).
+    assert (thumb_dir / "pack.bin").is_file()
+    assert not list(thumb_dir.glob("*.jpg"))
 
 
 def test_a_stale_index_is_refused_instead_of_serving_another_photo(tmp_path, thumb_dir):
@@ -128,6 +130,43 @@ def test_generation_is_atomic_so_a_reader_never_sees_a_partial_file(tmp_path, th
     assert destination.is_file()
     assert Image.open(destination).size[0] <= 300
     assert not any(p.name.startswith(".") for p in thumb_dir.iterdir()), "sobrou temporário"
+
+
+def test_concurrent_requests_for_one_item_of_a_pack_build_it_once(tmp_path, thumb_dir, monkeypatch):
+    import threading
+    import time
+
+    from core.thumbnail_pack import ThumbnailPack
+
+    source = tmp_path / "photo.jpg"
+    Image.new("RGB", (900, 600), (40, 200, 40)).save(source)
+    pack = ThumbnailPack(thumb_dir, min_free_bytes=0)
+    builds: list[int] = []
+    original = server._thumbnail_bytes
+
+    def slow_build(source_path):
+        builds.append(1)
+        time.sleep(0.2)  # long enough for every caller to arrive meanwhile
+        return original(source_path)
+
+    monkeypatch.setattr(server, "_thumbnail_bytes", slow_build)
+    served: list[bytes] = []
+    callers = [
+        threading.Thread(target=lambda: served.append(
+            server._library_thumbnail(pack, 1, "ab" * 16, str(source))
+        ))
+        for _ in range(4)
+    ]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(timeout=10)
+
+    assert builds == [1]
+    assert len(served) == 4 and len(set(served)) == 1 and served[0][:2] == b"\xff\xd8"
+    assert (thumb_dir / "pack.bin").stat().st_size == 24 + len(served[0])  # one record
+    assert server._thumbnail_builds == {}
+    pack.close()
 
 
 def test_concurrent_requests_for_one_missing_thumbnail_build_it_once(tmp_path, thumb_dir, monkeypatch):
