@@ -75,10 +75,20 @@ internal data class MediaContent(
 
     companion object {
         /**
+         * Whether a viewer page may fetch the original file. On metered networks,
+         * off-screen neighbour pages composed by the pager keep their thumbnail
+         * until the user swipes to them.
+         */
+        fun shouldLoadOriginal(isCurrent: Boolean, metered: Boolean): Boolean =
+            isCurrent || !metered
+
+        /**
          * What a page shows of an item of Iris. [details] are the item as the
          * server answers when it is opened, with the address of its file;
          * until they come, [listed], the grid's own record, is enough for the
-         * preview. Null when neither says what to draw.
+         * preview. When [loadOriginal] is false, a photo keeps only its
+         * thumbnail until the page becomes current. Null when neither says
+         * what to draw.
          */
         fun of(
             key: String,
@@ -86,6 +96,7 @@ internal data class MediaContent(
             listed: MediaRecord?,
             thumbnailUrl: (String?) -> String,
             mediaUrl: (String?) -> String,
+            loadOriginal: Boolean = true,
         ): MediaContent? {
             val record = details ?: listed?.takeUnless { it.thumbnailUrl.isNullOrBlank() } ?: return null
             val thumbnail = record.thumbnailUrl?.takeIf(String::isNotBlank)?.let(thumbnailUrl)
@@ -94,6 +105,7 @@ internal data class MediaContent(
                 image = when {
                     record.isAudio -> null
                     record.isVideo -> thumbnail
+                    !loadOriginal -> null
                     else -> details?.let { mediaUrl(it.resolvedPath ?: it.caminho) }
                 },
                 preview = thumbnail.takeUnless { record.isAudio },
