@@ -2061,8 +2061,11 @@ class IrisEngine:
 
         Reads the full-text index (core/text_index) over the text written on
         the image, the annotations, the tags and the file name, or only the
-        written text and the name (``fields="written"``). The score is the
-        share of the query's words the item holds.
+        written text and the name (``fields="written"``). The index also ranks
+        them, so no item's text is read to order the results. The score is the
+        share of the query's words the item holds, again as the index has them.
+        With ``options.light`` the results carry no text and no path: a grid
+        shows neither, and each hit's text is a disk wait of its own.
         """
         options = options or SearchOptions()
         positive, negative = parse_query_terms(query)
@@ -2078,35 +2081,40 @@ class IrisEngine:
         text_index.follow(conn, catalog_changes.current, catalog_changes.since)
         positions = self._id_positions()
         keep = self._word_filter(options)
-        text_record = getattr(self.records, "text_record", self.records.__getitem__)
-        results: list[SearchResult] = []
         hits = (
-            (position, relevance)
+            (db_id, position, relevance)
             for db_id, relevance in text_index.search(conn, words, fields, excluded)
             if (position := positions.get(db_id)) is not None and keep(position)
         )
-        for position, relevance in self._in_batches(hits, options.top_k):
-            joined = text_record(position).normalized_text()[1] + " " + normalize_text(
-                self._record_filename(position)
-            )
-            matched = sum(1 for word in words if _has_term(joined, word))
+        page = list(itertools.islice(hits, max(options.top_k, 1)))
+        matched = dict.fromkeys((db_id for db_id, _, _ in page), 1)
+        if len(words) > 1:  # with one word, every hit holds it
+            held = [text_index.holders(conn, list(matched), word) for word in words]
+            matched = {db_id: sum(db_id in holding for holding in held) for db_id in matched}
+        light = options.light
+        shown = [position for _, position, _ in page]
+        self.prefetch_records(shown, text=False, files=not light)
+        if not light:
+            self._prefetch_text(shown)  # not the detail column: the response reads it if it shows it
+        results: list[SearchResult] = []
+        for db_id, position, relevance in page:
             record = self.records[position]
             results.append(
                 SearchResult(
-                    score=matched / len(words),
+                    score=matched[db_id] / len(words),
                     index=position,
                     arquivo=record.arquivo,
                     caminho=record.caminho,
-                    resolved_path=record.resolved_path,
-                    texto_extraido=record.texto_extraido,
-                    descricao_ia=record.descricao_ia,
-                    tags=record.tags,
+                    resolved_path=None if light else record.resolved_path,
+                    texto_extraido="" if light else record.texto_extraido,
+                    descricao_ia="" if light else record.descricao_ia,
+                    tags="" if light else record.tags,
                     embedding=record.embedding,
-                    score_details={"kind": "words", "fields": fields, "matched": matched, "relevance": relevance},
+                    score_details={
+                        "kind": "words", "fields": fields, "matched": matched[db_id], "relevance": relevance,
+                    },
                 )
             )
-            if len(results) >= options.top_k:
-                break
         return results
 
     def search_phrases(

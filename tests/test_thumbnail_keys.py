@@ -97,6 +97,14 @@ def test_a_light_page_stats_no_original(library, original_stats, path):
     assert original_stats == []
 
 
+def test_a_light_word_search_stats_no_original(library, original_stats):
+    items = _get("/api/search/words", q="IMG", light=1, top_k=12).json()["results"]
+
+    assert len(items) == 12
+    assert all(item["resolved_path"] is None for item in items)
+    assert original_stats == []
+
+
 def test_a_full_page_still_answers_where_each_file_is(library):
     _album, media, _thumbs = library
     items = _get("/api/records", per_page=12).json()["records"]

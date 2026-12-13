@@ -261,6 +261,7 @@ async def search_words(
             concept_ids=concept_ids,
         )
         options.allowed_db_ids = allowed
+        options.light = light
         results = await _run_search(ops, backend.search_words, q.strip(), options, fields, model=False)
         return {
             "query": q,
