@@ -29,6 +29,7 @@ import com.iris.app.data.LibraryChanges
 import com.iris.app.data.local.DeviceGalleryReader
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.ui.screens.gallery.GALLERY_BACK_TO_NEWEST_TAG
+import com.iris.app.ui.screens.gallery.GALLERY_CALENDAR_MONTH_BUTTON_TAG
 import com.iris.app.ui.screens.gallery.GALLERY_GRID_TAG
 import com.iris.app.ui.screens.gallery.GALLERY_MONTHS_TAG
 import java.time.Instant
@@ -148,7 +149,7 @@ class GalleryJumpTest {
         compose.onNodeWithTag(GALLERY_BACK_TO_NEWEST_TAG).performClick()
         waitFor("the newest item again") { shown().firstOrNull() == library.items.first().name }
         compose.waitForIdle()
-        assertTrue(compose.onAllNodesWithContentDescription("Ir para um mês").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithContentDescription("Ir para uma data").fetchSemanticsNodes().isNotEmpty())
         assertEquals(0, nodes(GALLERY_BACK_TO_NEWEST_TAG))
     }
 
@@ -159,7 +160,7 @@ class GalleryJumpTest {
         val videos = library.of("video")
         waitFor("only videos") { shown().firstOrNull() == videos.first().name }
 
-        jumpTo(YearMonth.of(2024, 2))
+        jumpTo(YearMonth.of(2024, 2), mediaType = "video")
 
         val first = videos.indexOfFirst { library.monthOf(it) == "2024-02" }
         waitFor("the month's first video") { shown().firstOrNull() == videos[first].name }
@@ -268,14 +269,14 @@ class GalleryJumpTest {
     private fun positionOf(name: String) =
         compose.onNodeWithContentDescription(name, substring = true).fetchSemanticsNode().positionInRoot
 
-    private fun jumpTo(month: YearMonth) {
-        compose.onNodeWithContentDescription("Ir para um mês").performClick()
-        waitFor("the months") { nodes(GALLERY_MONTHS_TAG) == 1 }
-        val name = month.month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault()).replaceFirstChar { it.titlecase() }
-        // A year's months come after its heading, which is in view first.
-        compose.onNodeWithTag(GALLERY_MONTHS_TAG).performScrollToNode(hasText("${month.year}"))
-        compose.onNodeWithTag(GALLERY_MONTHS_TAG).performScrollToNode(hasText(name))
-        compose.onNodeWithText(name).performClick()
+    private fun jumpTo(month: YearMonth, mediaType: String = "all") {
+        compose.onNodeWithContentDescription("Ir para uma data").performClick()
+        waitFor("the calendar") { nodes(GALLERY_MONTHS_TAG) == 1 }
+        // Opens on the current month's days: tap month -> pick target month -> pick its newest day.
+        compose.onNodeWithTag(GALLERY_CALENDAR_MONTH_BUTTON_TAG).performClick()
+        compose.onNodeWithTag("calendar-month-$month").performClick()
+        val newestDay = library.of(mediaType).first { library.monthOf(it) == month.toString() }.let(library::dayOf)
+        compose.onNodeWithTag("calendar-day-$newestDay").performClick()
         waitFor("the sheet to close") { nodes(GALLERY_MONTHS_TAG) == 0 }
     }
 

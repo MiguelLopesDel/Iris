@@ -173,7 +173,8 @@ interface IrisApiService {
 
     @GET("api/records/timeline")
     suspend fun getTimeline(
-        @Query("media_type") mediaType: String = "all"
+        @Query("media_type") mediaType: String = "all",
+        @Query("granularity") granularity: String = "day",
     ): com.iris.app.data.model.TimelineResponse
 
     /** Makes an item of the album its cover; dbId 0 goes back to the newest item. */

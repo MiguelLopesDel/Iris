@@ -646,13 +646,25 @@ fun GalleryScreen(
     }
 
     if (choosingMonth) {
+        val currentCalendarDate = remember {
+            val topIndex = gridState.firstVisibleItemIndex
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val byKey = HashMap<Any, com.iris.app.data.model.MediaRecord>(uiState.records.size).apply {
+                uiState.records.forEach { put(it.gridKey, it) }
+            }
+            val topRecord = visible.firstNotNullOfOrNull { info ->
+                if (info.index >= topIndex) byKey[info.key] else null
+            } ?: uiState.records.firstOrNull()
+            recordLocalDate(topRecord)
+        }
         GalleryMonthsSheet(
             timeline = uiState.timeline,
+            currentDate = currentCalendarDate,
             onLoad = viewModel::loadTimeline,
-            onSelect = { month ->
+            onSelect = { target ->
                 choosingMonth = false
                 selected = emptySet()
-                viewModel.jumpToMonth(month)
+                viewModel.jumpToMonth(target)
             },
             onDismiss = { choosingMonth = false },
         )

@@ -3,7 +3,9 @@ package com.iris.app.ui.screens.gallery
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.RecordsResponse
 import com.iris.app.data.model.TimelineBucket
+import com.iris.app.data.model.TimelineDayBucket
 import com.iris.app.data.model.TimelineResponse
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -151,20 +153,27 @@ internal class GalleryWindowLoader(
         fun at(offset: Int): MediaRecord? = records.getOrNull(offset - start)
     }
 
+    private class JumpTarget(
+        val offset: Int,
+        val day: LocalDate? = null,
+        val month: YearMonth? = null,
+    )
+
     /**
-     * The window that starts at [month], an entry of the timeline the server
-     * gave as [known]. The page must agree with that answer: items added or
-     * removed in between move the month, and it is asked again. Null when the
-     * library has nothing left to show.
+     * The window that starts at [target] (either a day "YYYY-MM-DD", a month
+     * "YYYY-MM", or the undated bucket), from the timeline the server gave as
+     * [known]. The page must agree with that answer: items added or removed in
+     * between move the target, and it is asked again. Null when the library
+     * has nothing left to show.
      */
-    suspend fun jump(month: String, known: TimelineResponse): Jump? {
+    suspend fun jump(target: String, known: TimelineResponse): Jump? {
         var timeline = known
         for (attempt in 1..ATTEMPTS) {
-            val bucket = timeline.entryFor(month) ?: return null
-            val stretch = serverAround(bucket.offset)
-            val agrees = stretch.total == timeline.total && stretch.opens(bucket)
+            val resolved = timeline.targetFor(target) ?: return null
+            val stretch = serverAround(resolved.offset)
+            val agrees = stretch.total == timeline.total && stretch.opens(resolved)
             // A library that keeps changing (an upload running): next to the right place is enough.
-            if (agrees || attempt == ATTEMPTS) return land(bucket, stretch)
+            if (agrees || attempt == ATTEMPTS) return land(resolved, stretch)
             timeline = source.timeline()
         }
         return null
@@ -214,14 +223,18 @@ internal class GalleryWindowLoader(
         }
     }
 
-    /** The month starts at its newest item, the server's or one only on the phone. */
-    private suspend fun land(bucket: TimelineBucket, server: Stretch): Jump? {
-        val first = server.at(bucket.offset) ?: server.records.lastOrNull() ?: return null
-        val before = server.at(bucket.offset - 1)
-        val monthEnd = monthOf(bucket)?.plusMonths(1)?.atDay(1)?.atStartOfDay(zone)?.toEpochSecond()
-        // The phone's items of the month above the server's first one.
+    /** The day or month starts at its newest item, the server's or one only on the phone. */
+    private suspend fun land(target: JumpTarget, server: Stretch): Jump? {
+        val first = server.at(target.offset) ?: server.records.lastOrNull() ?: return null
+        val before = server.at(target.offset - 1)
+        val periodEnd = when {
+            target.day != null -> target.day.plusDays(1).atStartOfDay(zone).toEpochSecond()
+            target.month != null -> target.month.plusMonths(1).atDay(1).atStartOfDay(zone).toEpochSecond()
+            else -> null
+        }
+        // The phone's items of the period above the server's first one.
         val newerThanFirst = source.deviceNewerThan(first.galleryDate)
-        var above = if (newerThanFirst > 0 && monthEnd != null) source.deviceNewerThan(monthEnd - 1.0) else newerThanFirst
+        var above = if (newerThanFirst > 0 && periodEnd != null) source.deviceNewerThan(periodEnd - 1.0) else newerThanFirst
         if (above < newerThanFirst && before != null) above = maxOf(above, source.deviceNewerThan(before.galleryDate))
         val position = minOf(above, newerThanFirst)
         val (deviceStart, device, atEnd) = deviceAround(position)
@@ -232,6 +245,23 @@ internal class GalleryWindowLoader(
         )
     }
 
+    private fun TimelineResponse.targetFor(entry: String): JumpTarget? {
+        val parsedDay = runCatching { LocalDate.parse(entry) }.getOrNull()
+        if (parsedDay != null) {
+            if (days.isNotEmpty()) {
+                val dayBucket = days.firstOrNull { it.day == entry }
+                    ?: days.firstOrNull { dayOf(it) != null && it.day < entry }
+                    ?: days.lastOrNull()
+                    ?: return null
+                return JumpTarget(offset = dayBucket.offset, day = dayOf(dayBucket))
+            }
+            // Older server without day granularity: fall back to the containing month.
+            val fallbackMonth = YearMonth.from(parsedDay).toString()
+            return entryFor(fallbackMonth)?.let { JumpTarget(offset = it.offset, month = monthOf(it)) }
+        }
+        return entryFor(entry)?.let { JumpTarget(offset = it.offset, month = monthOf(it)) }
+    }
+
     private fun TimelineResponse.entryFor(month: String): TimelineBucket? =
         buckets.firstOrNull { it.month == month }
             // The month was emptied meanwhile: the next older one, the undated items being the oldest.
@@ -240,16 +270,29 @@ internal class GalleryWindowLoader(
 
     private fun monthOf(bucket: TimelineBucket): YearMonth? = runCatching { YearMonth.parse(bucket.month) }.getOrNull()
 
+    private fun dayOf(bucket: TimelineDayBucket): LocalDate? = runCatching { LocalDate.parse(bucket.day) }.getOrNull()
+
     /**
-     * Whether [bucket] may start where the timeline said. The server's months
+     * Whether [target] may start where the timeline said. The server's dates
      * follow its own time zone, so a day of doubt is left at each end.
      */
-    private fun Stretch.opens(bucket: TimelineBucket): Boolean {
-        val first = at(bucket.offset) ?: return false
-        val month = monthOf(bucket) ?: return first.galleryDate == 0.0
-        val start = month.atDay(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
-        val end = month.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
-        val before = at(bucket.offset - 1)
+    private fun Stretch.opens(target: JumpTarget): Boolean {
+        val first = at(target.offset) ?: return false
+        val range = when {
+            target.day != null -> {
+                val start = target.day.atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+                val end = target.day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+                start to end
+            }
+            target.month != null -> {
+                val start = target.month.atDay(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+                val end = target.month.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toEpochSecond()
+                start to end
+            }
+            else -> return first.galleryDate == 0.0
+        }
+        val (start, end) = range
+        val before = at(target.offset - 1)
         return first.galleryDate >= start - DAY && first.galleryDate < end + DAY &&
             (before == null || before.galleryDate >= end - DAY)
     }
