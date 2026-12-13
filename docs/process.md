@@ -238,9 +238,6 @@ que estou fazendo, ou é grave?**
 
 ### Pare de começar, comece a terminar
 
-- **No máximo 3 PRs abertos.** Bateu o limite, não se abre outro: revisa-se e
-  faz-se o merge de um dos que existem. PR aberto é trabalho que ainda não
-  entregou nada, e cada um deixa os próximos mais difíceis.
 - **PRs pequenos, merge assim que validados:** CI verde, diff revisado e
   homologação quando fizer sentido. Não se espera juntar vários.
 - **Branch sempre a partir da `main` atualizada.** Empilhar uma branch sobre
