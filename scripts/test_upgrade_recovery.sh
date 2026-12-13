@@ -24,6 +24,7 @@ new_image="iris-upgrade-new:$run_id"
 old_container="iris-upgrade-old-$run_id"
 new_container="iris-upgrade-new-$run_id"
 seed_container="iris-upgrade-seed-$run_id"
+restore_container="iris-upgrade-restore-$run_id"
 release_dir="$(mktemp -d "$project_root/.iris-upgrade-test.XXXXXX")"
 relative_dir="${release_dir#"$project_root"/}"
 host_release_dir="$docker_workspace/$relative_dir"
@@ -43,7 +44,8 @@ cleanup() {
         echo "Keeping isolated failure artifacts at $release_dir for inspection." >&2
         return "$status"
     fi
-    docker rm -f "$old_container" "$new_container" "$seed_container" >/dev/null 2>&1 || true
+    docker rm -f "$old_container" "$new_container" "$seed_container" "$restore_container" \
+        >/dev/null 2>&1 || true
     docker image rm "$old_image" "$new_image" >/dev/null 2>&1 || true
     rm -rf -- "$release_dir"
     return "$status"
@@ -66,7 +68,9 @@ git archive HEAD | tar -x -C "$release_dir/current"
 # The snapshots live below the Git worktree, so apply must explicitly prefix
 # the destination; `git -C snapshot apply` would resolve the parent .git and
 # silently inspect/patch the real worktree instead of the isolated copy.
-git diff --binary HEAD | git apply --binary --directory="$relative_dir/current"
+# A clean worktree yields an empty patch, which apply refuses by default.
+git diff --binary HEAD \
+    | git apply --allow-empty --binary --directory="$relative_dir/current"
 
 # Docker's daemon must be able to see bind sources. This path is explicitly
 # host-visible in devcontainer use; builds themselves use client-side contexts.
@@ -193,60 +197,26 @@ print("PASS: two logins, private library isolation, shared membership and origin
 PY
 }
 
+# The album API migrates the space catalogue to the schema the running code declares.
+check_space_schema() {
+    docker exec "$new_container" python -c '
+import sqlite3, sys
+from core.space_catalog import SCHEMA_VERSION
+found = sqlite3.connect("data/spaces/1/space.db").execute("PRAGMA user_version").fetchone()[0]
+if found != SCHEMA_VERSION:
+    sys.exit(f"Expected space schema v{SCHEMA_VERSION} {sys.argv[1]}; got v{found}.")
+print(f"Space schema v{found} {sys.argv[1]}.")
+' "$1"
+}
+
 echo "Building and starting the previous committed version..."
 build_image "$old_image" "$release_dir/head"
 
-expected="$(docker run --rm -i --name "$seed_container" --network none \
+expected="$(docker run --rm --name "$seed_container" --network none \
     --user "$test_uid:$test_gid" \
     --mount "type=bind,src=$host_release_dir/head/data,dst=/app/data" \
     --mount "type=bind,src=$host_release_dir/head/media,dst=/app/media" \
-    --env PYTHONPATH=/app "$old_image" python - <<'PY'
-import hashlib
-import json
-import sqlite3
-from pathlib import Path
-
-from PIL import Image
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.shared_spaces import add_member, create_space
-from core.space_catalog import add_item, space_root
-from core.users_db import create_user
-
-data = Path("data")
-password_hash = hash_password("synthetic recovery password")
-users = {}
-hashes = {}
-for username, color in (("alice", (220, 40, 40)), ("bob", (40, 40, 220))):
-    user = create_user(
-        data / "users.db", data, username=username,
-        display_name=username.title(), password_hash=password_hash,
-        is_admin=username == "alice",
-    )
-    image = user.media_root / f"{username}.jpg"
-    Image.new("RGB", (32, 32), color).save(image)
-    hashes[username] = hashlib.sha256(image.read_bytes()).hexdigest()
-    init_db(user.db_path).close()
-    with sqlite3.connect(user.db_path) as connection:
-        connection.execute(
-            "INSERT INTO media (arquivo, caminho, embedding) VALUES (?, ?, ?)",
-            (image.name, str(image), b"\0" * 16),
-        )
-    users[username] = user
-
-(data / "secret_key").write_bytes(b"synthetic test-only session secret")
-space = create_space(data / "users.db", users["alice"].id, "Recovery family")
-add_member(data / "users.db", space.id, users["alice"].id, "bob", "viewer")
-item, _ = add_item(
-    space_root(data, space.id), users["alice"].media_root / "alice.jpg",
-    "alice.jpg", users["alice"].id,
-)
-print(json.dumps({
-    "space_id": space.id, "item_id": item.id,
-    "alice_sha256": hashes["alice"], "bob_sha256": hashes["bob"],
-}))
-PY
-)"
+    "$old_image" python scripts/seed_recovery_instance.py)"
 echo "Synthetic two-account instance created."
 
 run_server "$old_container" "$old_image" head >/dev/null
@@ -280,17 +250,12 @@ docker exec "$new_container" python -c \
     'from routers.spaces import router; print("Registered album routes:", [r.path for r in router.routes if "albums" in r.path])'
 verify_server 1
 
-schema_version="$(docker exec "$new_container" python -c \
-    'import sqlite3; print(sqlite3.connect("data/spaces/1/space.db").execute("PRAGMA user_version").fetchone()[0])')"
-if [ "$schema_version" != 3 ]; then
-    echo "Expected space schema v3 after album API access; got $schema_version." >&2
-    exit 1
-fi
+check_space_schema "after the upgrade"
 
 echo "Stopping current server and restoring the old-version snapshot..."
 docker stop "$new_container" >/dev/null
 docker rm "$new_container" >/dev/null
-docker run --rm --name "iris-upgrade-restore-$run_id" --network none \
+docker run --rm --name "$restore_container" --network none \
     --user "$test_uid:$test_gid" \
     --mount "type=bind,src=$host_release_dir/current,dst=/restore-root" \
     --mount "type=bind,src=$host_release_dir/current/backups,dst=/backup,readonly" \
@@ -303,11 +268,6 @@ run_server "$new_container" "$new_image" current >/dev/null
 wait_healthy "$new_container"
 verify_server 1
 
-schema_version="$(docker exec "$new_container" python -c \
-    'import sqlite3; print(sqlite3.connect("data/spaces/1/space.db").execute("PRAGMA user_version").fetchone()[0])')"
-if [ "$schema_version" != 3 ]; then
-    echo "Expected restored space to migrate to schema v3; got $schema_version." >&2
-    exit 1
-fi
+check_space_schema "after the restore"
 
-echo "PASS: real Docker upgrade, backup verification, v2→v3 migration, restore, and post-restore startup."
+echo "PASS: real Docker upgrade, backup verification, restore, and post-restore startup."

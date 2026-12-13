@@ -68,7 +68,11 @@ def test_upgrade_recovery_test_uses_isolated_synthetic_data_and_real_restore():
     script = (ROOT / "scripts" / "test_upgrade_recovery.sh").read_text()
     assert "git archive HEAD" in script
     assert "git diff --binary HEAD" in script
-    assert 'git apply --binary --directory="$relative_dir/current"' in script
+    # A clean worktree gives an empty patch, which must not end the rehearsal.
+    assert 'git apply --allow-empty --binary --directory="$relative_dir/current"' in script
+    # Seeded by the script tests/test_disposable_recovery.py runs against the current schema.
+    assert "python scripts/seed_recovery_instance.py" in script
+    assert "INSERT INTO" not in script
     assert ".iris-upgrade-test." in script
     assert "synthetic recovery password" in script
     assert "core.backup_scheduler run --pin" in script
