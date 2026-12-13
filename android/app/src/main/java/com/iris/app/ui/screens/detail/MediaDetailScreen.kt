@@ -123,9 +123,9 @@ internal fun visibleDeviceBackupState(
 @Composable
 internal fun MediaDetailScreen(
     start: ViewerItem,
-    viewModelFor: (Int) -> MediaDetailViewModel,
+    viewModelFor: (ViewerItem.Server) -> MediaDetailViewModel,
     onBack: () -> Unit,
-    onMediaClick: (Int) -> Unit,
+    onMediaClick: (Int, Int?) -> Unit,
     onPersonClick: (Int, String) -> Unit,
     onSearchText: (String) -> Unit,
 ) {
@@ -170,7 +170,7 @@ internal fun MediaDetailScreen(
     val current = sequence[pagerState.currentPage.coerceIn(sequence.indices)]
 
     // The current item, when it is Iris's.
-    val viewModel = (current as? ViewerItem.Server)?.let { viewModelFor(it.index) }
+    val viewModel = (current as? ViewerItem.Server)?.let(viewModelFor)
     val uiState = viewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val record = uiState?.record
     val mediaUrl = record?.let { apiClient.resolveMediaUrl(it.resolvedPath ?: it.caminho) }
@@ -315,7 +315,10 @@ internal fun MediaDetailScreen(
                     onMediaClick = { index ->
                         showDetails = false
                         ViewerSequence.setRecords(uiState.similarRecords)
-                        onMediaClick(index)
+                        val dbId = uiState.similarRecords
+                            .firstOrNull { it.index == index && it.deviceUri == null }
+                            ?.dbId
+                        onMediaClick(index, dbId)
                     },
                     onSearchText = onSearchText,
                     onPeopleChanged = { viewModel?.loadDetail() },
@@ -351,7 +354,7 @@ internal fun MediaDetailScreen(
                 )
                 when (val item = sequence[page]) {
                     is ViewerItem.Server -> {
-                        val pageViewModel = viewModelFor(item.index)
+                        val pageViewModel = viewModelFor(item)
                         val pageState by pageViewModel.uiState.collectAsStateWithLifecycle()
                         ServerPage(
                             item, pageState, apiClient, isCurrent, gestures,
@@ -458,7 +461,7 @@ private fun ServerPage(
     val localIsVideo = remember(item.localUri) { localUri?.let { isVideo(context, it) } }
     val localIsAudio = remember(item.localUri) { localUri?.let { isAudio(context, it) } }
     // What the grid knows of the item shows its preview before the server answers.
-    val listed = remember(item.index) { ViewerSequence.record(item.index) }
+    val listed = remember(item.key) { ViewerSequence.record(item) }
     val content = remember(record, listed, state.isLoading) {
         MediaContent.of(
             item.key, record, listed.takeIf { state.isLoading }, apiClient::resolveThumbnailUrl, apiClient::resolveMediaUrl,

@@ -7,9 +7,16 @@ internal sealed interface ViewerItem {
     /** Stable across the pager's lifetime, unique within a sequence. */
     val key: String
 
-    /** [localUri]: the phone's copy of the file, shown instead of downloading it ([MediaRecord.localCopyUri]). */
-    data class Server(val index: Int, val localUri: String? = null) : ViewerItem {
-        override val key: String get() = "server:$index"
+    /**
+     * [localUri]: the phone's copy of the file, shown instead of downloading it ([MediaRecord.localCopyUri]).
+     * [dbId]: stable database id so opening the viewer survives catalogue position shifts (#323).
+     */
+    data class Server(
+        val index: Int,
+        val localUri: String? = null,
+        val dbId: Int? = null,
+    ) : ViewerItem {
+        override val key: String get() = if (dbId != null && dbId > 0) "server:id:$dbId" else "server:$index"
     }
 
     data class Device(val uri: String) : ViewerItem {
@@ -19,7 +26,11 @@ internal sealed interface ViewerItem {
     companion object {
         /** The item a grid record opens: the phone's file when it has one, Iris's otherwise. */
         fun of(record: MediaRecord): ViewerItem =
-            record.deviceUri?.let(::Device) ?: Server(record.index, record.localCopyUri)
+            record.deviceUri?.let(::Device) ?: Server(
+                index = record.index,
+                localUri = record.localCopyUri,
+                dbId = record.dbId?.takeIf { it > 0 },
+            )
     }
 }
 
@@ -51,6 +62,11 @@ internal object ViewerSequence {
 
     /** The grid's record of an Iris item, for fetching it ahead; null when it is not known. */
     fun record(index: Int): MediaRecord? = records.firstOrNull { it.index == index }
+
+    /** Looks up by stable [ViewerItem.Server.dbId] when known, falling back to positional [ViewerItem.Server.index]. */
+    fun record(item: ViewerItem.Server): MediaRecord? =
+        item.dbId?.let { id -> records.firstOrNull { it.dbId == id } }
+            ?: records.firstOrNull { it.index == item.index }
 
     /**
      * The sequence to page through, always containing [start]. Items are

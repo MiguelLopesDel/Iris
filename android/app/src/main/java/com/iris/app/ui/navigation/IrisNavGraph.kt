@@ -247,13 +247,11 @@ fun IrisNavGraph(
                 GalleryScreen(
                     viewModel = viewModel,
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.records)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.records, index)
                     },
                     onMemoryClick = { records, index ->
                         // Swiping stays within that year's day, not the whole gallery.
-                        ViewerSequence.setRecords(records)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(records, index)
                     },
                     onDeviceMediaClick = { uri ->
                         // The phone's own items page along with Iris's, in the grid's order.
@@ -286,8 +284,7 @@ fun IrisNavGraph(
                 SearchScreen(
                     viewModel = viewModel,
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.results)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.results, index)
                     }
                 )
             }
@@ -324,8 +321,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.media)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.media, index)
                     }
                 )
             }
@@ -376,8 +372,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.members)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
                 )
             }
@@ -408,18 +403,24 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.members)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
                 )
             }
 
             composable(
                 route = NavRoute.Detail.route,
-                arguments = listOf(navArgument("recordIndex") { type = NavType.IntType })
+                arguments = listOf(
+                    navArgument("recordIndex") { type = NavType.IntType },
+                    navArgument("dbId") {
+                        type = NavType.IntType
+                        defaultValue = -1
+                    }
+                )
             ) { backStackEntry ->
                 val recordIndex = backStackEntry.arguments?.getInt("recordIndex") ?: 0
-                Viewer(ViewerItem.Server(recordIndex), navController, application)
+                val dbId = backStackEntry.arguments?.getInt("dbId")?.takeIf { it > 0 }
+                Viewer(ViewerItem.Server(recordIndex, dbId = dbId), navController, application)
             }
 
             composable(NavRoute.Spaces.route) {
@@ -521,8 +522,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onMediaClick = { index ->
-                        ViewerSequence.setRecords(viewModel.uiState.value.members)
-                        navController.navigate(NavRoute.Detail.createRoute(index))
+                        navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
                 )
             }
@@ -578,6 +578,15 @@ private fun BottomNavItem.navigationMetric(): Metric = when (route) {
     else -> Metric.NavigationGallery
 }
 
+private fun NavHostController.openServerMedia(
+    records: List<com.iris.app.data.model.MediaRecord>,
+    index: Int,
+) {
+    ViewerSequence.setRecords(records)
+    val dbId = records.firstOrNull { it.index == index && it.deviceUri == null }?.dbId
+    navigate(NavRoute.Detail.createRoute(index, dbId))
+}
+
 /** The media viewer, opened on [start] and paging through [ViewerSequence]. */
 @Composable
 private fun Viewer(start: ViewerItem, navController: NavHostController, application: IrisApplication) {
@@ -588,10 +597,10 @@ private fun Viewer(start: ViewerItem, navController: NavHostController, applicat
     )
     MediaDetailScreen(
         start = start,
-        viewModelFor = { index -> detailPool.get(index) },
+        viewModelFor = { item -> detailPool.get(item) },
         onBack = { navController.popBackStack() },
-        onMediaClick = { index ->
-            navController.navigate(NavRoute.Detail.createRoute(index))
+        onMediaClick = { index, dbId ->
+            navController.navigate(NavRoute.Detail.createRoute(index, dbId))
         },
         onPersonClick = { personId, personName ->
             navController.navigate(NavRoute.PersonMedia.createRoute(personId, personName))

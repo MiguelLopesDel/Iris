@@ -54,4 +54,13 @@ class GridListsLightTest {
     fun `the viewer's own request is the full item`() {
         assertNull(lightOf("""{"index":1}""") { client.apiService.getRecordDetail(1) })
     }
+
+    @Test
+    fun `the viewer sends db_id when known so stale indices resolve to the right item`() {
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody("""{"index":7,"db_id":42}"""))
+        runBlocking { client.apiService.getRecordDetail(5, dbId = 42) }
+        val request = server.takeRequest().requestUrl
+        assertEquals("/api/records/5", request?.encodedPath)
+        assertEquals("42", request?.queryParameter("db_id"))
+    }
 }

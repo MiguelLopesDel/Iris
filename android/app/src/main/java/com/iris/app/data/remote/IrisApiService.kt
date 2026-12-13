@@ -167,7 +167,8 @@ interface IrisApiService {
 
     @GET("api/records/{idx}")
     suspend fun getRecordDetail(
-        @Path("idx") idx: Int
+        @Path("idx") idx: Int,
+        @Query("db_id") dbId: Int? = null
     ): MediaRecord
 
     @GET("api/records/timeline")
