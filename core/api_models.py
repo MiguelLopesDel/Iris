@@ -55,8 +55,9 @@ class CollectionRefOut(_Out):
 # a person's media): only what a grid shows. Off by default, so clients that read
 # the text from a list (installed apps) keep getting it.
 LIGHT_HELP = (
-    "Only what a grid shows: the text fields come back null and persons empty, and"
-    " the items' rows are not read. The text comes with GET /api/records/{index}."
+    "Only what a grid shows: the text fields and the path come back null and persons"
+    " empty; the items' text is not read and their files are not looked for. Both"
+    " come with GET /api/records/{index}."
 )
 
 
@@ -205,7 +206,8 @@ class RecordsPageOut(_Out):
     per_page: int
     total: int
     total_pages: int
-    missing_count: int = 0
+    # Of this page; null for a light page, which looks for no file.
+    missing_count: int | None = 0
     records: list[RecordOut] = []
     # The whole library by kind ({"image": n, "video": n, "audio": n}), not
     # just this filter: the gallery header says what the library holds.

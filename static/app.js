@@ -23,9 +23,9 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=69';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=70';
-import { openDetail } from './detail.js?v=28';
-import { initCollections } from './collections.js?v=49';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=71';
+import { openDetail } from './detail.js?v=29';
+import { initCollections } from './collections.js?v=50';
 import { initConcepts } from './concepts.js?v=48';
 import { initDuplicates } from './duplicates.js?v=48';
 import { initSystem, uploadDroppedFiles } from './system.js?v=94';

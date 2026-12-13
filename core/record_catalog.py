@@ -824,7 +824,8 @@ class RecordCatalog(Sequence[IndexRecord]):
             index=index,
             arquivo=self.columns.arquivo[index],
             caminho=self.columns.caminho[index],
-            resolved_path=self.columns.resolved_path[index],
+            resolved_path=None,
+            paths=self.columns.resolved_path,
             embedding=(
                 self.image_vectors[index]
                 if has_image and self.image_vectors is not None
@@ -941,13 +942,17 @@ _FILE_LOOKUPS = ThreadPoolExecutor(8, thread_name_prefix="iris-page-files")
 _PAGE_LIMIT = 2000
 
 
-def prefetch_page(records: Sequence[IndexRecord], positions: Iterable[int], *, text: bool = True) -> None:
+def prefetch_page(
+    records: Sequence[IndexRecord], positions: Iterable[int], *, text: bool = True, files: bool | None = None
+) -> None:
     """Read from disk, together, what showing these items will ask for one by one.
 
-    Their rows come in one query and their files are looked for in parallel:
-    the path, and the date and size the thumbnail's address is made of. It only
-    warms what is read again right after, so anything else is left to the caller.
-    ``text=False`` is for a page that shows no text: its text is not read.
+    Their rows come in one query and their files are looked for in parallel
+    (the path a full record answers). It only warms what is read again right
+    after, so anything else is left to the caller. ``text=False`` is for a grid
+    page, which shows no text and no path: neither its text is read nor, unless
+    ``files`` says otherwise, its files looked for (its thumbnail addresses come
+    from the rows).
     """
     if not isinstance(records, RecordCatalog):
         return
@@ -955,6 +960,8 @@ def prefetch_page(records: Sequence[IndexRecord], positions: Iterable[int], *, t
     if len(wanted) < 2:
         return
     records.prefetch_rows(wanted, text=text)
+    if not (text if files is None else files):
+        return
     paths = records.columns.resolved_path
 
     def look(part: list[int]) -> None:

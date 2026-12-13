@@ -367,7 +367,9 @@ def get_records(
             "per_page": per_page,
             "total": total,
             "total_pages": total_pages,
-            "missing_count": sum(
+            # A light page looks for no file (null): the library's count of
+            # missing files is /api/info?check_missing=1, followed incrementally.
+            "missing_count": None if light else sum(
                 1
                 for record in page_records
                 if not record.resolved_path or not os.path.exists(record.resolved_path)
