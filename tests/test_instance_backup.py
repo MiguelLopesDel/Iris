@@ -29,6 +29,16 @@ PASSWORD = "synthetic backup password"
 T0 = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _plain_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep databases as files in the snapshot whatever disk runs the tests.
+
+    A destination without reflink keeps them as pages instead; the tests of
+    that layout ask for it with ``no_reflink``.
+    """
+    monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: True)
+
+
 def _image(path: Path, colour: tuple[int, int, int]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (24, 16), colour).save(path)
@@ -942,8 +952,9 @@ CATALOGUE = "data/users/1/iris.db"
 
 @pytest.fixture
 def no_reflink(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The destination behaves like ext4 or exFAT: no block sharing."""
+    """The destination behaves like ext4 or exFAT: no block sharing, databases kept as pages."""
     monkeypatch.setattr(instance_backup, "_clone", lambda source, destination: False)
+    monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: False)
 
 
 def _pad(instance: dict[str, Path], rows: int = 2000) -> Path:
