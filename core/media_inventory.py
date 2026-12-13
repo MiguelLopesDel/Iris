@@ -49,8 +49,10 @@ def image_dimensions(path: Path) -> tuple[int | None, int | None]:
     if path.suffix.lower() in {".mp4", ".webm", ".mkv", ".mov", ".ogg", ".mp3"}:
         return None, None
     try:
+        from core.image_orientation import display_size
+
         with Image.open(path) as image:
-            return image.size
+            return display_size(image)
     except Exception:
         return None, None
 

@@ -57,7 +57,15 @@ CREATE TABLE IF NOT EXISTS thumbnails (
     key BLOB NOT NULL,
     offset INTEGER NOT NULL,
     length INTEGER NOT NULL
-)
+);
+CREATE TABLE IF NOT EXISTS thumbnail_revisions (
+    media_id INTEGER PRIMARY KEY,
+    revision INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pack_state (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -135,6 +143,7 @@ class ThumbnailPack:
         self._writer: sqlite3.Connection | None = None
         self._read_file: PackFile | None = None
         self._append_file: PackFile | None = None
+        self._revisions: dict[int, int] | None = None
 
     # -- reading ---------------------------------------------------------
 
@@ -168,6 +177,66 @@ class ThumbnailPack:
         """Whether the item has a row for this key: a thumbnail, or the answer that it has none."""
         found = self.lookup(media_id)
         return found is not None and found.key == key
+
+    def revision_of(self, media_id: int) -> int:
+        """Revision stored for ``media_id`` (0 when never explicitly revised).
+
+        Cached in memory per pack and read-only: never creates ``pack.db`` on a
+        missing directory.
+        """
+        with self._read_lock:
+            if self._revisions is None:
+                reader = self._reading()
+                if reader is None:
+                    return 0
+                try:
+                    rows = reader.execute("SELECT media_id, revision FROM thumbnail_revisions").fetchall()
+                    self._revisions = {int(mid): int(rev) for mid, rev in rows}
+                except sqlite3.Error:
+                    self._revisions = {}
+            return self._revisions.get(int(media_id), 0)
+
+    def state(self, name: str) -> str | None:
+        """Read a maintenance value from ``pack_state`` (None when absent; read-only)."""
+        with self._read_lock:
+            reader = self._reading()
+            if reader is None:
+                return None
+            try:
+                row = reader.execute("SELECT value FROM pack_state WHERE name = ?", (name,)).fetchone()
+                return str(row[0]) if row is not None else None
+            except sqlite3.Error:
+                return None
+
+    def set_state(self, name: str, value: str) -> None:
+        """Persist a maintenance value in ``pack_state``."""
+        with self._write_lock:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            writer = self._writing()
+            with writer:
+                writer.execute(
+                    "INSERT OR REPLACE INTO pack_state (name, value) VALUES (?, ?)", (name, value)
+                )
+
+    def put_revision(self, media_id: int, key: bytes, data: bytes, revision: int) -> bool:
+        """Store a rebuilt thumbnail and record its cache-busting revision."""
+        if not self.put(media_id, key, data):
+            return False
+        with self._write_lock:
+            try:
+                writer = self._writing()
+                with writer:
+                    writer.execute(
+                        "INSERT OR REPLACE INTO thumbnail_revisions (media_id, revision) VALUES (?, ?)",
+                        (int(media_id), int(revision)),
+                    )
+            except sqlite3.Error:
+                return False
+        with self._read_lock:
+            if self._revisions is None:
+                self._revisions = {}
+            self._revisions[int(media_id)] = int(revision)
+        return True
 
     def get(self, media_id: int, key: bytes) -> bytes | None:
         """The item's thumbnail for this key; b"" if it has none; None if not held here."""
@@ -289,7 +358,7 @@ class ThumbnailPack:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         if create:
-            conn.execute(_SCHEMA)
+            conn.executescript(_SCHEMA)
             conn.commit()
         return conn
 
@@ -300,6 +369,7 @@ class ThumbnailPack:
                     conn.close()
             self._reader = self._writer = None
             self._read_file = self._append_file = None
+            self._revisions = None
 
     def release_files(self) -> None:
         """Let go of the open files: a replaced one takes up space while it is open."""

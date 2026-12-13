@@ -68,11 +68,13 @@ def _load_image(path_str: str | None) -> Image.Image | None:
         sampled = _sample_video_frames(path, 1)
         return sampled[0][0] if sampled else None
     try:
-        img = Image.open(path)
-        # Lets the JPEG decoder downscale while decoding instead of after —
-        # the difference over a whole catalog is large, and the target is 6x6.
-        img.draft("RGB", (GRID_SIDE * 8, GRID_SIDE * 8))
-        return img.convert("RGB")
+        from core.image_orientation import apply_exif_orientation
+
+        with Image.open(path) as img:
+            # Lets the JPEG decoder downscale while decoding instead of after —
+            # the difference over a whole catalog is large, and the target is 6x6.
+            img.draft("RGB", (GRID_SIDE * 8, GRID_SIDE * 8))
+            return apply_exif_orientation(img).convert("RGB")
     except Exception:
         return None
 

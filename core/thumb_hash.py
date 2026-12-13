@@ -30,7 +30,9 @@ def encode_thumb_hash(image) -> str:
     try:
         from PIL import Image
 
-        small = image.convert("RGB").resize((GRID_SIDE, GRID_SIDE), Image.BILINEAR)
+        from core.image_orientation import apply_exif_orientation
+
+        small = apply_exif_orientation(image).convert("RGB").resize((GRID_SIDE, GRID_SIDE), Image.BILINEAR)
         return base64.b64encode(small.tobytes()).decode("ascii")
     except Exception:
         return ""
