@@ -25,10 +25,10 @@ import {
 } from './api.js?v=71';
 import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=73';
 import { openDetail } from './detail.js?v=31';
-import { albumNameError, initCollections } from './collections.js?v=52';
+import { albumNameError, initCollections } from './collections.js?v=53';
 import { initConcepts } from './concepts.js?v=50';
 import { initDuplicates } from './duplicates.js?v=50';
-import { initSystem, uploadDroppedFiles } from './system.js?v=96';
+import { initSystem, uploadDroppedFiles } from './system.js?v=97';
 import { choosePersonToMark, initPersons } from './persons.js?v=23';
 import { initImportReview } from './import-review.js?v=23';
 import { chooseSpaceFor, initSpaces } from './spaces.js?v=21';

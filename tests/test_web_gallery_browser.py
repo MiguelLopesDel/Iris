@@ -354,6 +354,50 @@ def test_a_taken_album_name_is_explained_where_it_was_typed(server) -> None:
         browser.close()
 
 
+def test_deleting_an_album_and_failed_suggestions_surface_errors(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        created = page.request.post(base + "/api/collections", multipart={"name": "Apagar"})
+        album = created.json()["collection_id"]
+
+        page.evaluate("window.location.hash = 'collections'")
+        page.locator(".album-card", has_text="Apagar").click()
+        sync_api.expect(page.locator(".album-head h2")).to_have_text("Apagar")
+
+        # Remove the album behind the UI so the delete click hits 404.
+        assert page.request.post(f"{base}/api/collections/{album}/delete").status == 200
+        page.locator("[data-album-delete]").click()
+        page.locator(".app-modal .btn-danger, .app-modal button.btn-primary").first.click()
+        toasts = page.locator("#toast-container .toast")
+        sync_api.expect(toasts).to_have_count(1)
+        sync_api.expect(toasts.first).to_contain_text("não encontrado")
+
+        # Suggestion modal: a failing creation keeps its error visible and does not reload.
+        page.route(
+            "**/api/collections/from-suggestion",
+            lambda route: route.fulfill(
+                status=409,
+                content_type="application/json",
+                body='{"detail":"Já existe um álbum chamado \\"Viagem\\""}',
+            ),
+        )
+        page.evaluate(
+            "() => import('/static/system.js?v=97').then((m) => m.showSuggestionModal("
+            "[{ dimension: 'date', name: 'Viagem', count: 2, db_ids: [1, 2] }]))"
+        )
+        modal = page.locator(".suggest-modal")
+        sync_api.expect(modal).to_be_visible()
+        modal.locator('[data-act="create"]').click()
+        sync_api.expect(modal.locator(".suggest-status")).to_contain_text("Viagem")
+        page.wait_for_timeout(900)
+        # Modal must still be open with the failure message (no 0.7s auto-reload).
+        sync_api.expect(modal).to_be_visible()
+        sync_api.expect(modal.locator(".suggest-status")).to_contain_text("Viagem")
+        sync_api.expect(modal.locator('[data-act="create"]')).to_be_enabled()
+        browser.close()
+
+
 def test_shift_click_selects_a_range_and_escape_lets_go(server) -> None:
     base, _media = server
     with sync_api.sync_playwright() as playwright:
