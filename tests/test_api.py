@@ -502,7 +502,7 @@ class TestSearchValidation:
 
         server._backend.random_results.reset_mock()
         assert client.get(f"/api/search/random{query}").status_code == 200
-        server._backend.random_results.assert_called_once_with(count)
+        server._backend.random_results.assert_called_once_with(count, light=False)
 
     @pytest.mark.parametrize("name", ["n", "k"])
     @pytest.mark.parametrize("count", [0, 101])

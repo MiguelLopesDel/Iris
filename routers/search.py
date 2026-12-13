@@ -174,16 +174,19 @@ def _name_match_score(arquivo: str, normalized_query: str, words: list[str]) -> 
     return (matched / len(words)) * 0.7
 
 
-def _record_to_search_result(record: IndexRecord, score: float, kind: str) -> SearchResult:
+def _record_to_search_result(
+    record: IndexRecord, score: float, kind: str, *, light: bool = False
+) -> SearchResult:
+    """A record as a result; ``light`` leaves its text and its file unread (SearchOptions.light)."""
     return SearchResult(
         score=score,
         index=record.index,
         arquivo=record.arquivo,
         caminho=record.caminho,
-        resolved_path=record.resolved_path,
-        texto_extraido=record.texto_extraido,
-        descricao_ia=record.descricao_ia,
-        tags=record.tags,
+        resolved_path=None if light else record.resolved_path,
+        texto_extraido="" if light else record.texto_extraido,
+        descricao_ia="" if light else record.descricao_ia,
+        tags="" if light else record.tags,
         embedding=record.embedding,
         score_details={"filename": score, "kind": kind},
     )
@@ -225,6 +228,7 @@ async def search_text(
             concept_ids=concept_ids,
         )
         options.allowed_db_ids = allowed
+        options.light = light
         results = await _run_search(ops, backend.search_text, q.strip(), options)
         return {
             "query": q,
@@ -300,6 +304,7 @@ async def search_meaning(
             concept_ids=concept_ids,
         )
         options.allowed_db_ids = allowed
+        options.light = light
         wanted, _excluded = parse_query_terms(q)
         results: list[SearchResult] = []
         if wanted.strip():
@@ -340,6 +345,7 @@ async def search_filename(
             collection_ids=collection_ids,
             concept_ids=concept_ids,
         )
+        options.light = light
         records = backend.get_all_records()
         if getattr(records, "columns", None) is not None:
             results = await run_in_threadpool(
@@ -385,6 +391,7 @@ async def search_image(
             collection_ids=collection_ids,
             concept_ids=concept_ids,
         )
+        options.light = light
         results = await _run_search(ops, backend.search_image, img, options)
         response = {
             "filename": file.filename,
@@ -413,7 +420,7 @@ async def search_face(
         if not backend.has_face_tables():
             raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
         results = await run_in_threadpool(
-            backend.search_face, img, max(1, min(top_k, ops.max_search_top_k))
+            backend.search_face, img, max(1, min(top_k, ops.max_search_top_k)), light=light
         )
         if results is None:
             raise HTTPException(422, "Nenhum rosto detectado na imagem enviada.")
@@ -434,7 +441,9 @@ async def search_face_by_record(
     with trace("api.search.face.by_record"):
         if not backend.has_face_tables():
             raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_record(idx, max(1, min(top_k, ops.max_search_top_k)))
+        results = await run_in_threadpool(
+            backend.search_face_by_record, idx, max(1, min(top_k, ops.max_search_top_k)), light=light
+        )
         if results is None:
             raise HTTPException(422, "Nenhum rosto detectado nesta mídia.")
         return {
@@ -454,7 +463,9 @@ async def search_face_by_face(
     with trace("api.search.face.by_face"):
         if not backend.has_face_tables():
             raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
-        results = backend.search_face_by_face(face_id, max(1, min(top_k, ops.max_search_top_k)))
+        results = await run_in_threadpool(
+            backend.search_face_by_face, face_id, max(1, min(top_k, ops.max_search_top_k)), light=light
+        )
         return {
             "source_face": face_id,
             "total": len(results),
@@ -487,7 +498,7 @@ async def search_similar(
             lexical_weight=lexical_weight,
             media_type=media_type,
         )
-        options = replace(options, first_stage=stage == "first")
+        options = replace(options, first_stage=stage == "first", light=light)
         results = await _run_search(ops, backend.search_similar, idx, options)
         return {
             "source_index": idx,
@@ -507,7 +518,7 @@ async def search_random(
     backend = ops.get_backend()
     count = next((asked for asked in (n, k) if asked is not None), RANDOM_RESULTS_DEFAULT)
     with trace("api.search.random"):
-        results = backend.random_results(count)
+        results = await run_in_threadpool(backend.random_results, count, light=light)
         return {
             "total": len(results),
             "results": await ops.results_to_json(results, light=light),
@@ -547,9 +558,11 @@ def _filename_results_from_columns(
         if score > 0:
             scored.append((-score, name.lower(), int(columns.db_id[position]), position))
     scored.sort()
+    shown = scored[: options.top_k]
+    backend.prefetch_records([position for *_, position in shown], text=not options.light)
     return [
-        _record_to_search_result(backend.get_record(position), -neg_score, "filename")
-        for neg_score, _name, _db_id, position in scored[: options.top_k]
+        _record_to_search_result(backend.get_record(position), -neg_score, "filename", light=options.light)
+        for neg_score, _name, _db_id, position in shown
     ]
 
 
@@ -575,4 +588,7 @@ def _filename_results_from_records(
         if (score := _filename_match_score(record, query)) > 0
     ]
     scored.sort(key=lambda item: (-item[0], item[1].arquivo.lower(), item[1].db_id))
-    return [_record_to_search_result(record, score, "filename") for score, record in scored[: options.top_k]]
+    return [
+        _record_to_search_result(record, score, "filename", light=options.light)
+        for score, record in scored[: options.top_k]
+    ]

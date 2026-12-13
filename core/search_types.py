@@ -49,9 +49,8 @@ class SearchOptions:
     # Set by the search: an English-only model searched a query that no
     # translator could render (the page says the results may suffer).
     untranslated: bool = False
-    # The answer shows a grid: the results carry no text ("") and no path
-    # (None), so a search that does not need them leaves them unread. Honoured
-    # by the search by words.
+    # The answer shows a grid: the results carry no text ("", nor in the score
+    # details) and no path (None), so what ranking does not need is not read.
     light: bool = False
 
 

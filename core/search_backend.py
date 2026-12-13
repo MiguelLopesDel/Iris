@@ -71,7 +71,7 @@ class SearchBackend(ABC):
     def search_audio_text(self, query: str, top_k: int) -> list[SearchResult]: pass
 
     @abstractmethod
-    def random_results(self, n: int) -> list[SearchResult]: pass
+    def random_results(self, n: int, *, light: bool = False) -> list[SearchResult]: pass
 
     # --- Duplicates ---
     @abstractmethod
@@ -159,13 +159,17 @@ class SearchBackend(ABC):
     def has_face_tables(self) -> bool: pass
 
     @abstractmethod
-    def search_face(self, image: Image.Image, top_k: int = 50) -> list[SearchResult] | None: pass
+    def search_face(
+        self, image: Image.Image, top_k: int = 50, *, light: bool = False
+    ) -> list[SearchResult] | None: pass
 
     @abstractmethod
-    def search_face_by_record(self, idx: int, top_k: int = 50) -> list[SearchResult] | None: pass
+    def search_face_by_record(
+        self, idx: int, top_k: int = 50, *, light: bool = False
+    ) -> list[SearchResult] | None: pass
 
     @abstractmethod
-    def search_face_by_face(self, face_id: int, top_k: int = 50) -> list[SearchResult]: pass
+    def search_face_by_face(self, face_id: int, top_k: int = 50, *, light: bool = False) -> list[SearchResult]: pass
 
     @abstractmethod
     def list_persons(self, include_single: bool = True) -> list[dict]: pass
@@ -176,7 +180,7 @@ class SearchBackend(ABC):
         return None if person is None else (person.get("name") or "")
 
     @abstractmethod
-    def get_person_media(self, person_id: int) -> list[SearchResult]: pass
+    def get_person_media(self, person_id: int, *, light: bool = False) -> list[SearchResult]: pass
 
     @abstractmethod
     def rename_person(self, person_id: int, name: str) -> None: pass
