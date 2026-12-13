@@ -40,6 +40,11 @@ versões, verifica backup e restauração e confirma o login, isolamento e hashe
 após a migração. Em devcontainer, `IRIS_DOCKER_HOST_WORKSPACE` deve apontar para
 o caminho do workspace visível ao daemon Docker.
 
+A CI não roda esse ensaio, mas os dados sintéticos vêm de
+`scripts/seed_recovery_instance.py`, o mesmo script que
+`tests/test_disposable_recovery.py` executa na CI: uma mudança de esquema que o
+quebre aparece lá.
+
 O smoke test de release exige Docker Compose. Ele deve recusar uma árvore Git
 com mudanças staged, unstaged ou arquivos não rastreados, porque constrói a
 versão registrada em `HEAD`.
