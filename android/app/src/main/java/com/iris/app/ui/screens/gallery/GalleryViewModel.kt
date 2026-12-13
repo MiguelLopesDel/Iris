@@ -17,13 +17,16 @@ import com.iris.app.data.model.TimelineResponse
 import com.iris.app.data.remote.security.ConnectionMessages
 import com.iris.app.data.remote.security.ConnectionProblem
 import com.iris.app.data.remote.security.ServerOrigin
-import com.iris.app.data.repository.IrisRepository
+import com.iris.app.data.repository.GalleryAccountSource
 import com.iris.app.data.repository.GalleryDataSource
+import com.iris.app.data.repository.IrisGalleryAccountSource
+import com.iris.app.data.repository.IrisRepository
 import com.iris.app.data.repository.ServerSettingsRepository
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
 import com.iris.app.ui.state.isUnreadableResponse
 import com.iris.app.ui.text.appString
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -132,20 +135,31 @@ data class GalleryLanding(
 )
 
 class GalleryViewModel(
-    private val repository: IrisRepository,
+    private val accountSource: GalleryAccountSource,
     val performanceMonitor: PerformanceMonitor,
     private val galleryDataSource: GalleryDataSource,
     private val settingsRepository: ServerSettingsRepository? = null,
     /** MediaStore changes ([com.iris.app.data.local.DeviceMediaChanges]); none in tests by default. */
     deviceMediaChanges: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
+    private val mergeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : ViewModel() {
 
+    constructor(
+        repository: IrisRepository,
+        performanceMonitor: PerformanceMonitor,
+        galleryDataSource: GalleryDataSource,
+        settingsRepository: ServerSettingsRepository? = null,
+        deviceMediaChanges: kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow(),
+    ) : this(
+        IrisGalleryAccountSource(repository),
+        performanceMonitor,
+        galleryDataSource,
+        settingsRepository,
+        deviceMediaChanges,
+    )
+
     /** What the user can check when the server did not answer; null when the failure says nothing useful. */
-    private fun offlineReason(failure: Throwable?): String? {
-        val origin = ServerOrigin.of(repository.apiClient.baseUrl) ?: return null
-        val problem = failure?.let { ConnectionProblem.from(it, origin, repository.apiClient.connectionSecurity) }
-        return problem?.let(ConnectionMessages::describe)
-    }
+    private fun offlineReason(failure: Throwable?): String? = accountSource.offlineReason(failure)
 
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
@@ -164,6 +178,9 @@ class GalleryViewModel(
     private var queueOrigins: MediaOriginIndex = MediaOriginIndex.EMPTY
     private var serverTotalRecords: Int = 0
     private var deviceTotalRecords: Int = 0
+    /** Incremented on every change to serverRecords, deviceRecords or queueOrigins so stale merges never win. */
+    private var mergeVersion: Long = 0L
+    private var appliedMergeVersion: Long = 0L
 
     // After a jump to a month, the grid shows this instead of the pages above,
     // which stay at the first one for the way back.
@@ -198,7 +215,7 @@ class GalleryViewModel(
             LibraryChanges.version.drop(1).collect { checkServerAndLoad() }
         }
         viewModelScope.launch {
-            repository.credentialsStore.serverReplaced.collect { replaced ->
+            accountSource.serverReplaced.collect { replaced ->
                 _uiState.update { it.copy(serverReplaced = replaced) }
             }
         }
@@ -211,7 +228,7 @@ class GalleryViewModel(
         }
         settingsRepository?.let { settings ->
             viewModelScope.launch {
-                repository.credentialsStore.accountIdentity.collectLatest { accountKey ->
+                accountSource.accountIdentity.collectLatest { accountKey ->
                     if (accountKey == null) {
                         _uiState.update { it.copy(backupPolicy = null) }
                         return@collectLatest
@@ -222,7 +239,7 @@ class GalleryViewModel(
                 }
             }
             viewModelScope.launch {
-                repository.credentialsStore.accountIdentity.collectLatest { accountKey ->
+                accountSource.accountIdentity.collectLatest { accountKey ->
                     var previousSuccessfulSyncAt: Long? = null
                     settings.cloudSyncStatusForAccount(accountKey).collect { status ->
                         val syncCompletedInBackground = previousSuccessfulSyncAt != null &&
@@ -254,7 +271,7 @@ class GalleryViewModel(
         // rebuildable mirror; a new session starts with a fresh server read.
         viewModelScope.launch {
             var previousSessionKey = initialSessionKey
-            repository.credentialsStore.sessionIdentity.collect { sessionIdentity ->
+            accountSource.sessionIdentity.collect { sessionIdentity ->
                 if (sessionIdentity == previousSessionKey) return@collect
                 previousSessionKey = sessionIdentity
                 if (sessionIdentity != null) {
@@ -282,30 +299,23 @@ class GalleryViewModel(
         }
         viewModelScope.launch {
             val (jobs, recognized) = try {
-                repository.getUploadQueue() to repository.getRecognizedMedia()
+                accountSource.getUploadQueue() to accountSource.getRecognizedMedia()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 return@launch
             }
             if (currentSessionKey() != requestedSessionKey) return@launch
-            val originIndex = withContext(Dispatchers.Default) { MediaOriginIndex.from(jobs, recognized) }
+            val originIndex = withContext(mergeDispatcher) { MediaOriginIndex.from(jobs, recognized) }
             if (currentSessionKey() != requestedSessionKey) return@launch
             queueOrigins = originIndex
-            // A file changed since it was hashed keeps no hash: it stays visible
-            // as a local item ("checking") instead of merging into the old copy.
-            val updatedDevice = withContext(Dispatchers.Default) {
-                deviceRecords.map { record ->
-                    record.copy(contentHash = originIndex.verifiedHashOf(record)?.ifBlank { null })
-                }
-            }
-            val merged = withContext(Dispatchers.Default) { recordMerger.merge(serverRecords, updatedDevice) }
+            mergeVersion++
+            val (version, merged) = mergeLatestRecords()
             if (currentSessionKey() != requestedSessionKey) return@launch
-            deviceRecords = updatedDevice
             _uiState.update {
                 it.copy(
                     origins = originIndex,
-                    records = it.recordsOr(merged),
+                    records = it.withMergedIfCurrent(version, merged),
                     totalRecords = totalRecordEstimate(originIndex)
                 )
             }
@@ -345,8 +355,10 @@ class GalleryViewModel(
                 else {
                     serverRecords = cached
                     serverTotalRecords = cachedTotal
+                    mergeVersion++
+                    appliedMergeVersion = mergeVersion
                     current.copy(
-                        records = recordMerger.merge(serverRecords, deviceRecords),
+                        records = recordMerger.merge(serverRecords, applyQueueHashes(deviceRecords, queueOrigins)),
                         totalRecords = totalRecordEstimate(),
                         totalPages = maxOf(current.deviceTotalPages, pagesFor(cachedTotal))
                     )
@@ -356,9 +368,41 @@ class GalleryViewModel(
     }
 
     /** Reads a small MediaStore page independently from account/server state. */
-    private fun withQueueHashes(records: List<MediaRecord>): List<MediaRecord> = records.map { record ->
-        val hash = queueOrigins.verifiedHashOf(record)
-        if (hash != null) record.copy(contentHash = hash) else record
+    private fun withQueueHashes(records: List<MediaRecord>): List<MediaRecord> =
+        applyQueueHashes(records, queueOrigins)
+
+    /**
+     * Applies verified queue hashes to device items. A file changed since it was
+     * hashed keeps no hash so it stays visible as a local item instead of merging
+     * into an outdated server copy.
+     */
+    private fun applyQueueHashes(records: List<MediaRecord>, origins: MediaOriginIndex): List<MediaRecord> =
+        records.map { record ->
+            record.copy(contentHash = origins.verifiedHashOf(record)?.ifBlank { null })
+        }
+
+    /**
+     * Merges the latest [serverRecords], [deviceRecords] and [queueOrigins] off
+     * the main thread. If any input changes while merging, the merge is redone
+     * so an older background merge can never overwrite a newer list (#323).
+     */
+    private suspend fun mergeLatestRecords(): Pair<Long, List<MediaRecord>> {
+        while (true) {
+            val version = mergeVersion
+            val serverSnapshot = serverRecords
+            val deviceSnapshot = deviceRecords
+            val originsSnapshot = queueOrigins
+            val merged = withContext(mergeDispatcher) {
+                recordMerger.merge(serverSnapshot, applyQueueHashes(deviceSnapshot, originsSnapshot))
+            }
+            if (mergeVersion == version) return version to merged
+        }
+    }
+
+    private fun GalleryUiState.withMergedIfCurrent(version: Long, merged: List<MediaRecord>): List<MediaRecord> {
+        if (version < appliedMergeVersion) return records
+        appliedMergeVersion = version
+        return recordsOr(merged)
     }
 
     /**
@@ -381,24 +425,18 @@ class GalleryViewModel(
                 galleryDataSource.devicePage(1, targetPages * PAGE_SIZE, mediaType)
             }.getOrNull() ?: return@run
             if (!result.permissionGranted || _uiState.value.mediaType != mediaType) return@run
-            val originsSnapshot = queueOrigins
-            val (nextDevice, merged) = withContext(Dispatchers.Default) {
-                val hashed = result.records.map { record ->
-                    val hash = originsSnapshot.verifiedHashOf(record)
-                    if (hash != null) record.copy(contentHash = hash) else record
-                }.distinctBy { it.deviceUri }
-                hashed to recordMerger.merge(serverRecords, hashed)
-            }
+            deviceRecords = result.records.distinctBy { it.deviceUri }
+            deviceTotalRecords = result.total
+            mergeVersion++
+            val (version, merged) = mergeLatestRecords()
             // Read for the filter current when it started. If the user switched
             // filters meanwhile (Todas -> Vídeos), these records belong to the
             // old one; setMediaType already loaded the new one, so drop them.
             if (_uiState.value.mediaType != mediaType) return@run
-            deviceRecords = nextDevice
-            deviceTotalRecords = result.total
             val devicePages = ((result.total + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
             _uiState.update { current ->
                 current.copy(
-                    records = current.recordsOr(merged),
+                    records = current.withMergedIfCurrent(version, merged),
                     deviceTotalRecords = result.total,
                     deviceTotalPages = devicePages,
                     totalPages = maxOf(current.serverTotalPages, devicePages),
@@ -415,23 +453,27 @@ class GalleryViewModel(
         reloadWindow()
     }
 
-    fun refreshDeviceMedia(page: Int = 1) {
+    fun refreshDeviceMedia(page: Int = 1, keepLoadedPages: Boolean = false) {
         devicePageLoadJob?.cancel()
         devicePageLoadJob = viewModelScope.launch {
             val mediaType = _uiState.value.mediaType
+            val targetPages = if (page == 1 && keepLoadedPages) _uiState.value.devicePage.coerceAtLeast(1) else 1
+            val requestSize = if (page == 1 && keepLoadedPages) targetPages * PAGE_SIZE else PAGE_SIZE
             val knownTotal = if (page > 1 && deviceTotalRecords > 0) deviceTotalRecords else null
             val devicePage = runCatching {
-                galleryDataSource.devicePage(page, PAGE_SIZE, mediaType, knownTotal)
+                galleryDataSource.devicePage(page, requestSize, mediaType, knownTotal)
             }.getOrNull() ?: return@launch
             if (_uiState.value.mediaType != mediaType) return@launch
             if (!devicePage.permissionGranted) {
                 if (page == 1) {
                     deviceRecords = emptyList()
                     deviceTotalRecords = 0
-                    val merged = withContext(Dispatchers.Default) { recordMerger.merge(serverRecords, emptyList()) }
+                    mergeVersion++
+                    val (version, merged) = mergeLatestRecords()
+                    if (_uiState.value.mediaType != mediaType) return@launch
                     _uiState.update {
                         it.copy(
-                            records = it.recordsOr(merged),
+                            records = it.withMergedIfCurrent(version, merged),
                             deviceMediaPermissionGranted = false,
                             deviceTotalRecords = 0,
                             deviceTotalPages = 1,
@@ -442,32 +484,34 @@ class GalleryViewModel(
                 }
                 return@launch
             }
-            // A fresh page carries no hashes; reapply the queue's. Otherwise a
-            // page arriving after refreshOrigins undid it, and media the server
-            // already holds showed twice (its server copy and the device one).
-            val originsSnapshot = queueOrigins
-            val existingDevice = deviceRecords
-            val serverSnapshot = serverRecords
-            val (nextDevice, merged) = withContext(Dispatchers.Default) {
-                val hashed = devicePage.records.map { record ->
-                    val hash = originsSnapshot.verifiedHashOf(record)
-                    if (hash != null) record.copy(contentHash = hash) else record
-                }
-                val combined = if (page == 1) hashed else (existingDevice + hashed).distinctBy { it.deviceUri }
-                combined to recordMerger.merge(serverSnapshot, combined)
+            val nextDevice = if (page == 1) {
+                devicePage.records.distinctBy { it.deviceUri }
+            } else {
+                (deviceRecords + devicePage.records).distinctBy { it.deviceUri }
             }
-            if (_uiState.value.mediaType != mediaType) return@launch
             deviceRecords = nextDevice
             deviceTotalRecords = devicePage.total
+            mergeVersion++
+            val (version, merged) = mergeLatestRecords()
+            if (_uiState.value.mediaType != mediaType) return@launch
             _uiState.update { current ->
-                val devicePages = devicePage.totalPages.coerceAtLeast(1)
+                val devicePages = pagesFor(devicePage.total)
+                val nextDevicePage = if (page == 1 && keepLoadedPages) {
+                    targetPages.coerceAtMost(devicePages)
+                } else {
+                    DevicePaging.devicePageAfter(current.devicePage, page)
+                }
                 current.copy(
-                    records = current.recordsOr(merged),
+                    records = current.withMergedIfCurrent(version, merged),
                     deviceMediaPermissionGranted = true,
                     deviceTotalRecords = devicePage.total,
                     deviceTotalPages = devicePages,
-                    devicePage = DevicePaging.devicePageAfter(current.devicePage, page),
-                    page = DevicePaging.pageAfter(current.page, page, hasServerRecords = serverRecords.isNotEmpty()),
+                    devicePage = nextDevicePage,
+                    page = if (page == 1 && keepLoadedPages && serverRecords.isEmpty()) {
+                        nextDevicePage.coerceAtLeast(1)
+                    } else {
+                        DevicePaging.pageAfter(current.page, page, hasServerRecords = serverRecords.isNotEmpty())
+                    },
                     totalPages = maxOf(current.serverTotalPages, devicePages),
                     totalRecords = totalRecordEstimate()
                 )
@@ -481,7 +525,7 @@ class GalleryViewModel(
      */
     fun recheckServerSetup() {
         viewModelScope.launch {
-            repository.checkServerHealth().onSuccess { health ->
+            accountSource.checkServerHealth().onSuccess { health ->
                 _uiState.update { it.copy(serverNeedsSetup = health.status == SETUP_REQUIRED) }
             }
         }
@@ -489,7 +533,7 @@ class GalleryViewModel(
 
     fun checkServerAndLoad() {
         val requestedSessionKey = currentSessionKey()
-        val requestedAccountKey = repository.credentialsStore.accountIdentity.value
+        val requestedAccountKey = accountSource.accountIdentity.value
         if (requestedSessionKey == null) clearPrivateRecords()
         if (_uiState.value.records.isEmpty()) {
             firstContentFinish = performanceMonitor.begin(Metric.GalleryFirstContent)
@@ -499,7 +543,7 @@ class GalleryViewModel(
             _uiState.update { it.copy(isServerChecking = true) }
 
             // 1. Probe server with unauthenticated /healthz
-            val healthResult = repository.checkServerHealth()
+            val healthResult = accountSource.checkServerHealth()
             if (currentSessionKey() != requestedSessionKey) {
                 if (currentSessionKey() == null) {
                     requireLoginAndClearCatalog()
@@ -543,7 +587,7 @@ class GalleryViewModel(
 
             // 3. User is authenticated -> load library stats and records
             viewModelScope.launch {
-                repository.getServerInfo().onSuccess { info ->
+                accountSource.getServerInfo().onSuccess { info ->
                     _uiState.update { it.copy(serverInfo = info) }
                 }.onFailure {
                     _uiState.update { it.copy(serverInfo = null) }
@@ -551,7 +595,7 @@ class GalleryViewModel(
             }
 
             loadMemories(requestedSessionKey)
-            loadPage(page = 1, isRefresh = false)
+            loadPage(page = 1, isRefresh = _uiState.value.isRefreshing, keepLoadedPages = true)
             reloadWindow()
         }
     }
@@ -560,7 +604,7 @@ class GalleryViewModel(
         memoriesJob?.cancel()
         memoriesJob = viewModelScope.launch {
             // Decoration: a failure keeps what was shown and never reaches the error state.
-            repository.getOnThisDay(java.time.LocalDate.now()).onSuccess { response ->
+            accountSource.getOnThisDay(java.time.LocalDate.now()).onSuccess { response ->
                 if (currentSessionKey() == sessionKey) {
                     _uiState.update { it.copy(memories = response.years.filter { year -> year.records.isNotEmpty() }) }
                 }
@@ -572,7 +616,7 @@ class GalleryViewModel(
         // Uploads progress while the grid is open, so the badges are only
         // truthful if they are re-read whenever the user asks for fresh data.
         refreshOrigins()
-        refreshDeviceMedia()
+        refreshDeviceMedia(page = 1, keepLoadedPages = true)
         _uiState.update { it.copy(isRefreshing = true) }
         checkServerAndLoad()
     }
@@ -583,11 +627,12 @@ class GalleryViewModel(
             deviceRecords = emptyList()
             serverTotalRecords = 0
             deviceTotalRecords = 0
+            mergeVersion++
             closeWindow()
             forgetTimeline()
-            _uiState.update { it.copy(mediaType = type) }
+            _uiState.update { it.copy(mediaType = type, page = 1, devicePage = 0) }
             refreshDeviceMedia()
-            loadPage(page = 1, isRefresh = false)
+            loadPage(page = 1, isRefresh = false, keepLoadedPages = false)
         }
     }
 
@@ -600,13 +645,23 @@ class GalleryViewModel(
         loadPage(page = current.page + 1, isRefresh = false)
     }
 
-    private fun loadPage(page: Int, isRefresh: Boolean) {
+    private fun loadPage(page: Int, isRefresh: Boolean, keepLoadedPages: Boolean = false) {
+        val requestedMediaType = _uiState.value.mediaType
         val requestedSessionKey = currentSessionKey() ?: run {
-            if (page == 1 || page <= _uiState.value.deviceTotalPages) refreshDeviceMedia(page)
+            if (page == 1 || page <= _uiState.value.deviceTotalPages) {
+                refreshDeviceMedia(page, keepLoadedPages = page == 1 && keepLoadedPages)
+            }
             return
         }
-        if (page == 1 || page <= _uiState.value.deviceTotalPages) refreshDeviceMedia(page)
+        if (page == 1 || page <= _uiState.value.deviceTotalPages) {
+            refreshDeviceMedia(page, keepLoadedPages = page == 1 && keepLoadedPages)
+        }
         if (page > 1 && page > _uiState.value.serverTotalPages) return
+        val targetPages = if (page == 1 && keepLoadedPages && serverRecords.isNotEmpty()) {
+            _uiState.value.page.coerceAtLeast(1)
+        } else {
+            1
+        }
         val finishPage = performanceMonitor.begin(
             if (page == 1) Metric.GalleryFirstPage else Metric.GalleryPage
         )
@@ -617,7 +672,7 @@ class GalleryViewModel(
         val job = viewModelScope.launch {
             _uiState.update { it.loadingPage(page, isRefresh) }
 
-            galleryDataSource.serverPage(
+            val firstResult = galleryDataSource.serverPage(
                 page = page,
                 // A home server has noticeable request latency. One useful batch
                 // plus look-ahead avoids making the user wait at every short scroll.
@@ -625,50 +680,85 @@ class GalleryViewModel(
                 // Newest-first by capture date, like Google Photos — the gallery
                 // groups pages into date headers and that only stays coherent if
                 // pages arrive in date order.
-                mediaType = _uiState.value.mediaType
-            ).onSuccess { response ->
+                mediaType = requestedMediaType
+            )
+            firstResult.onSuccess { firstResponse ->
                 finishPage()
                 if (currentSessionKey() != requestedSessionKey) {
                     if (currentSessionKey() == null) requireLoginAndClearCatalog()
                     return@onSuccess
                 }
+                if (_uiState.value.mediaType != requestedMediaType) return@onSuccess
+
+                var lastResponse = firstResponse
+                var accumulated = firstResponse.records
+                if (page == 1 && targetPages > 1 && firstResponse.totalPages > 1) {
+                    val lastWanted = targetPages.coerceAtMost(firstResponse.totalPages)
+                    for (nextPage in 2..lastWanted) {
+                        val pageResult = galleryDataSource.serverPage(
+                            page = nextPage,
+                            pageSize = PAGE_SIZE,
+                            mediaType = requestedMediaType
+                        )
+                        val extra = pageResult.getOrElse {
+                            _uiState.update { it.copy(isLoading = false, isRefreshing = false) }
+                            return@onSuccess
+                        }
+                        if (currentSessionKey() != requestedSessionKey) {
+                            if (currentSessionKey() == null) requireLoginAndClearCatalog()
+                            return@onSuccess
+                        }
+                        if (_uiState.value.mediaType != requestedMediaType) return@onSuccess
+                        accumulated = withContext(mergeDispatcher) {
+                            recordMerger.joined(accumulated, extra.records)
+                        }
+                        lastResponse = extra
+                    }
+                }
+
                 // One transaction per page, so ordinary scrolling warms the
                 // mirror for the next cold start.
                 launch {
                     if (currentSessionKey() == requestedSessionKey) {
                         runCatching {
-                            galleryDataSource.remember(response.records, requestedSessionKey) {
+                            galleryDataSource.remember(accumulated, requestedSessionKey) {
                                 currentSessionKey() == requestedSessionKey
                             }
                         }
                     }
                 }
-                val existingServer = serverRecords
-                val deviceSnapshot = deviceRecords
-                val (nextServer, merged) = withContext(Dispatchers.Default) {
-                    val combined = if (page == 1) {
-                        response.records
-                    } else {
-                        recordMerger.joined(existingServer, response.records)
+                val nextServer = if (page == 1) {
+                    accumulated
+                } else {
+                    withContext(mergeDispatcher) {
+                        recordMerger.joined(serverRecords, accumulated)
                     }
-                    combined to recordMerger.merge(combined, deviceSnapshot)
                 }
                 if (currentSessionKey() != requestedSessionKey) {
                     if (currentSessionKey() == null) requireLoginAndClearCatalog()
                     return@onSuccess
                 }
+                if (_uiState.value.mediaType != requestedMediaType) return@onSuccess
                 serverRecords = nextServer
-                serverTotalRecords = response.total
+                serverTotalRecords = lastResponse.total
+                mergeVersion++
+                val (version, merged) = mergeLatestRecords()
+                if (currentSessionKey() != requestedSessionKey) {
+                    if (currentSessionKey() == null) requireLoginAndClearCatalog()
+                    return@onSuccess
+                }
+                if (_uiState.value.mediaType != requestedMediaType) return@onSuccess
                 _uiState.update { current ->
+                    val serverPages = lastResponse.totalPages.coerceAtLeast(1)
                     current.copy(
-                        records = current.recordsOr(merged),
+                        records = current.withMergedIfCurrent(version, merged),
                         isLoading = false,
                         isRefreshing = false,
-                        page = response.page,
-                        serverTotalPages = response.totalPages.coerceAtLeast(1),
-                        totalPages = maxOf(response.totalPages.coerceAtLeast(1), current.deviceTotalPages),
+                        page = lastResponse.page.coerceAtLeast(1),
+                        serverTotalPages = serverPages,
+                        totalPages = maxOf(serverPages, current.deviceTotalPages),
                         totalRecords = totalRecordEstimate(),
-                        typeCounts = response.typeCounts.ifEmpty { current.typeCounts },
+                        typeCounts = firstResponse.typeCounts.ifEmpty { current.typeCounts },
                         error = null
                     )
                 }
@@ -725,12 +815,15 @@ class GalleryViewModel(
     private fun clearPrivateRecords() {
         serverRecords = emptyList()
         serverTotalRecords = 0
+        queueOrigins = MediaOriginIndex.EMPTY
+        mergeVersion++
+        appliedMergeVersion = mergeVersion
         closeWindow()
         forgetTimeline()
         memoriesJob?.cancel()
         _uiState.update {
             it.copy(
-                records = deviceRecords,
+                records = applyQueueHashes(deviceRecords, MediaOriginIndex.EMPTY),
                 memories = emptyList(),
                 origins = MediaOriginIndex.EMPTY,
                 isLoading = false,
@@ -792,7 +885,9 @@ class GalleryViewModel(
         if (window == null && _uiState.value.jumpingTo == null) return
         closeWindow()
         keepFirstPageOnly()
-        val merged = recordMerger.merge(serverRecords, deviceRecords)
+        mergeVersion++
+        appliedMergeVersion = mergeVersion
+        val merged = recordMerger.merge(serverRecords, applyQueueHashes(deviceRecords, queueOrigins))
         _uiState.update { it.copy(records = merged, landing = GalleryLanding(key = null, exact = true)) }
     }
 
@@ -947,6 +1042,7 @@ class GalleryViewModel(
         nextPageLoadJob?.cancel()
         serverRecords = serverRecords.take(PAGE_SIZE)
         deviceRecords = deviceRecords.take(PAGE_SIZE)
+        mergeVersion++
         _uiState.update { it.copy(page = 1, devicePage = minOf(it.devicePage, 1)) }
     }
 
@@ -963,12 +1059,13 @@ class GalleryViewModel(
 
     /** A response or mirror read belongs only to the session that started it. */
     private fun currentSessionKey(): String? {
-        return repository.credentialsStore.sessionIdentity.value
-            ?.takeIf { repository.credentialsStore.hasValidCredentials() }
+        return accountSource.sessionIdentity.value
+            ?.takeIf { accountSource.hasValidCredentials() }
     }
 
-    private fun totalRecordEstimate(origins: MediaOriginIndex = _uiState.value.origins): Int {
-        val knownCopies = deviceRecords.mapNotNull { it.contentHash }
+    private fun totalRecordEstimate(origins: MediaOriginIndex = queueOrigins): Int {
+        val knownCopies = deviceRecords
+            .mapNotNull { origins.verifiedHashOf(it)?.ifBlank { null } ?: it.contentHash }
             .distinct()
             .count(origins::hasServerCopy)
         return (serverTotalRecords + deviceTotalRecords - knownCopies)

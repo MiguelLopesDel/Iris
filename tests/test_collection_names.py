@@ -127,3 +127,37 @@ def test_another_broken_constraint_is_not_a_taken_name(db_path):
     with pytest.raises(sqlite3.IntegrityError, match="refused"):
         db.rename_collection(album, "Pets")
     assert not conn.in_transaction
+
+
+@pytest.mark.parametrize(("blank", "status"), [("", 422), ("   ", 400), ("\t\n", 400)])
+def test_blank_album_name_is_rejected_on_create_and_rename(app, db_path, blank, status):
+    assert _post(app, "/api/collections", name=blank).status_code == status
+    assert _names(db_path) == []
+
+    album = _post(app, "/api/collections", name="Trip").json()["collection_id"]
+    assert _post(app, f"/api/collections/{album}/rename", name=blank).status_code == status
+    assert _names(db_path) == ["Trip"]
+
+
+def test_renaming_or_deleting_a_missing_album_is_not_found(app, db_path):
+    assert _post(app, "/api/collections/999/rename", name="Trip").status_code == 404
+    assert _post(app, "/api/collections/999/delete").status_code == 404
+
+    album = _post(app, "/api/collections", name="Trip").json()["collection_id"]
+    assert _post(app, f"/api/collections/{album}/delete").status_code == 200
+    assert _post(app, f"/api/collections/{album}/delete").status_code == 404
+    assert _post(app, f"/api/collections/{album}/rename", name="New").status_code == 404
+
+
+def test_db_manager_rejects_blank_names_and_reports_missing_albums(db_path):
+    db = DatabaseManager(db_path)
+    with pytest.raises(ValueError):
+        db.create_collection("   ")
+    album = db.create_collection("Trip")
+    with pytest.raises(ValueError):
+        db.rename_collection(album, "  ")
+    assert db.rename_collection(999, "Ghost") is False
+    assert db.delete_collection(999) is False
+    assert db.rename_collection(album, "Vacation") is True
+    assert db.delete_collection(album) is True
+    assert db.delete_collection(album) is False

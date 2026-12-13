@@ -22,8 +22,9 @@ sealed class NavRoute(val route: String) {
     object SmartAlbum : NavRoute("smart_album/{key}?name={name}") {
         fun createRoute(key: String, name: String): String = "smart_album/$key?name=${routeArgument(name)}"
     }
-    object Detail : NavRoute("detail/{recordIndex}") {
-        fun createRoute(recordIndex: Int): String = "detail/$recordIndex"
+    object Detail : NavRoute("detail/{recordIndex}?dbId={dbId}") {
+        fun createRoute(recordIndex: Int, dbId: Int? = null): String =
+            if (dbId != null && dbId > 0) "detail/$recordIndex?dbId=$dbId" else "detail/$recordIndex"
     }
     object LocalMediaDetail : NavRoute("local_media/{mediaUri}") {
         fun createRoute(mediaUri: String): String = "local_media/${Uri.encode(mediaUri)}"

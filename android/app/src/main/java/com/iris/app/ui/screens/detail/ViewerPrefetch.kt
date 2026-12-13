@@ -64,19 +64,20 @@ internal object ViewerPrefetch {
 internal fun PrefetchNextPage(
     pagerState: PagerState,
     sequence: List<ViewerItem>,
-    viewModelFor: (Int) -> MediaDetailViewModel,
+    viewModelFor: (ViewerItem.Server) -> MediaDetailViewModel,
 ) {
     val context = LocalContext.current
     val apiClient = (context.applicationContext as IrisApplication).apiClient
     val prefetcher = rememberImagePrefetcher(atOnce = 1)
 
     suspend fun addressOf(item: ViewerItem): String? {
-        val record = (item as? ViewerItem.Server)?.let { ViewerSequence.record(it.index) } ?: return null
+        val server = item as? ViewerItem.Server ?: return null
+        val record = ViewerSequence.record(server) ?: return null
         return when (ViewerPrefetch.kindOf(record, isActiveNetworkMetered(context))) {
             ViewerPrefetch.Kind.NOTHING -> null
             ViewerPrefetch.Kind.THUMBNAIL -> apiClient.resolveThumbnailUrl(record.thumbnailUrl)
             // A grid's list does not say where the file is; the item itself does.
-            ViewerPrefetch.Kind.ORIGINAL -> viewModelFor(record.index).uiState
+            ViewerPrefetch.Kind.ORIGINAL -> viewModelFor(server).uiState
                 .first { it.record != null || !it.isLoading }
                 .record?.let { apiClient.resolveMediaUrl(it.resolvedPath ?: it.caminho) }
         }

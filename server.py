@@ -26,7 +26,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -253,8 +253,37 @@ def _search_worker_count() -> int:
     return max(1, min(configured, os.cpu_count() or 1))
 
 
-_search_executor = ThreadPoolExecutor(
-    max_workers=_search_worker_count(), thread_name_prefix="iris-search"
+class _LazyThreadPoolExecutor(Executor):
+    """ThreadPoolExecutor created on first submit and safely reusable after shutdown.
+
+    ``lifespan()`` shuts down ``_search_executor`` when the app stops so threads do
+    not outlive the server. Re-creating the pool lazily on the next submit keeps
+    the same ``Executor`` handle working if the app object serves again in-process
+    (for example across tests in the same worker).
+    """
+
+    def __init__(self, factory: Callable[[], ThreadPoolExecutor]) -> None:
+        self._factory = factory
+        self._lock = threading.Lock()
+        self._pool: ThreadPoolExecutor | None = None
+
+    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
+        with self._lock:
+            if self._pool is None:
+                self._pool = self._factory()
+            return self._pool.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+_search_executor = _LazyThreadPoolExecutor(
+    lambda: ThreadPoolExecutor(
+        max_workers=_search_worker_count(), thread_name_prefix="iris-search"
+    )
 )
 # Searches by words read the full-text index and a page of items: mostly
 # waits for the disk, so several at once cost the machine little.

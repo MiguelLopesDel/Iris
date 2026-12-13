@@ -383,7 +383,7 @@ const DIMENSION_LABELS = {
   date: 'system.dim_date', source_app: 'system.dim_app', location: 'detail.md_place', device: 'detail.md_device',
 };
 
-function showSuggestionModal(suggestions) {
+export function showSuggestionModal(suggestions) {
   const overlay = document.createElement('div');
   overlay.className = 'suggest-modal';
   overlay.innerHTML = `
@@ -421,6 +421,7 @@ function showSuggestionModal(suggestions) {
     btn.disabled = true;
     const statusEl = overlay.querySelector('.suggest-status');
     let created = 0;
+    const failures = [];
     for (let i = 0; i < suggestions.length; i++) {
       const check = overlay.querySelector(`.suggest-check[data-i="${i}"]`);
       if (!check.checked) continue;
@@ -430,9 +431,15 @@ function showSuggestionModal(suggestions) {
       try {
         await createCollectionFromSuggestion(name, suggestions[i].db_ids);
         created += 1;
+        check.checked = false;
       } catch (err) {
-        statusEl.textContent = t('system.create_failed', { name, message: err.message });
+        failures.push(t('system.create_failed', { name, message: err.message }));
       }
+    }
+    if (failures.length) {
+      statusEl.textContent = failures.join(' · ');
+      btn.disabled = false;
+      return;
     }
     statusEl.textContent = tn('system.albums_created', created);
     setTimeout(close, 700);
