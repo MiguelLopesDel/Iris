@@ -1475,14 +1475,18 @@ class IrisEngine:
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:top_k]
 
-    def prefetch_records(self, positions: Iterable[int | None], *, text: bool = True) -> None:
+    def prefetch_records(
+        self, positions: Iterable[int | None], *, text: bool = True, files: bool | None = None
+    ) -> None:
         """Read what showing these items needs from disk together (record_catalog.prefetch_page).
 
-        ``text=False``: the items are shown without their text, which is left unread.
+        ``text=False``: the items are shown without their text, which is left
+        unread, and without their path, so their files are not looked for
+        unless ``files`` is true.
         """
         positions = [p for p in positions if p is not None]
         if isinstance(self.records, RecordCatalog):
-            prefetch_page(self.records, positions, text=text)
+            prefetch_page(self.records, positions, text=text, files=files)
         elif text:
             self._prefetch_text(positions)
 
@@ -1499,7 +1503,7 @@ class IrisEngine:
             # The walk ranks by the text it scores, not by the detail column
             # (visual_json, half the text bytes): the response reads that, and
             # only when it shows it.
-            self.prefetch_records(positions, text=False)
+            self.prefetch_records(positions, text=False, files=True)
             self._prefetch_text(positions)
             yield from batch
 

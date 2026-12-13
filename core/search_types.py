@@ -24,6 +24,10 @@ _NORMALIZATION_TRANSLATION.update(
 )
 
 
+# A record's path not looked up yet (see IndexRecord.resolved_path).
+_UNREAD = object()
+
+
 @dataclass
 class SearchOptions:
     top_k: int = 50
@@ -60,13 +64,19 @@ class IndexRecord:
     A record built without a store (a detached one, from a search result) keeps
     whatever text it was given, so nothing that constructs one by hand needs to
     know a store exists.
+
+    ``resolved_path`` is looked for on disk only when it is read: given
+    ``paths`` (the catalogue's resolved paths, by position) instead of a value,
+    a record answers it from there. A grid page reads no path, so listing it
+    stats no original.
     """
 
     __slots__ = (
         "index",
         "arquivo",
         "caminho",
-        "resolved_path",
+        "_resolved_path",
+        "_paths",
         "embedding",
         "desc_embedding",
         "relative_path",
@@ -118,11 +128,13 @@ class IndexRecord:
         audio_embedding: np.ndarray | None = None,
         perceptual_hash: str = "",
         thumb_hash: str = "",
+        paths: Sequence[str | None] | None = None,
     ):
         self.index = index
         self.arquivo = arquivo
         self.caminho = caminho
-        self.resolved_path = resolved_path
+        self._resolved_path = _UNREAD if paths is not None and resolved_path is None else resolved_path
+        self._paths = paths
         self.embedding = embedding
         self.desc_embedding = desc_embedding
         self.relative_path = relative_path
@@ -160,6 +172,17 @@ class IndexRecord:
             None if lazy and visual_json is None else (visual_json or "")
         )
         self._normal: tuple[tuple[str, ...], str] | None = None
+
+    @property
+    def resolved_path(self) -> str | None:
+        value = self._resolved_path
+        if value is _UNREAD:
+            value = self._resolved_path = self._paths[self.index]
+        return value
+
+    @resolved_path.setter
+    def resolved_path(self, value: str | None) -> None:
+        self._resolved_path = value
 
     def _text_values(self) -> tuple[str, ...]:
         values = self._text

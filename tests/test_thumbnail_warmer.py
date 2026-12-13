@@ -14,7 +14,9 @@ class Record:
     file_mtime: float | None
 
 
-def _key(path: str) -> str:
+def _key(original) -> str:
+    # The warmer hands over an Original; the tests name items by their path.
+    path = getattr(original, "path", original)
     return hashlib.md5(path.encode()).hexdigest()
 
 
@@ -120,7 +122,7 @@ def test_an_original_without_a_thumbnail_is_read_once_not_on_every_restart(tmp_p
     assert read == ["/library/drawing.svg"]
 
     # The key follows the content: an edited file gets another chance.
-    restart(key=lambda path: _key(path + " edited"))
+    restart(key=lambda original: _key(original.path + " edited"))
     assert len(read) == 2
 
 
@@ -152,7 +154,7 @@ def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path
     conn.close()
 
     originals = StoredOriginals(db, stored_path_resolver(db, media), page=2)
-    assert list(originals.newest_first()) == [
+    assert [original.path for original in originals.newest_first()] == [
         "/photos/new.jpg",
         str(library_root.resolve() / "2026/stored.jpg"),
         "/photos/tie-b.jpg",

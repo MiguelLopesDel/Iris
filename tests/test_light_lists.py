@@ -19,7 +19,7 @@ from core.backend import create_backend
 from core.indexer_db import init_db
 
 TEXT = ("texto_extraido", "descricao_ia", "tags", "visual_json", "objects", "style", "source_work", "humor", "context")
-GRID = ("index", "db_id", "arquivo", "resolved_path", "media_type", "thumbnail_url", "thumb_hash",
+GRID = ("index", "db_id", "arquivo", "media_type", "thumbnail_url", "thumb_hash",
         "file_size", "file_mtime", "favorite")
 
 
@@ -91,6 +91,7 @@ def test_a_light_list_reads_no_text_and_carries_the_grid(library, path, params, 
     assert _read_text(statements) == []
     for item in items:
         assert all(item[name] is None for name in TEXT)
+        assert item["resolved_path"] is None  # no file looked for (tests/test_thumbnail_keys.py)
         assert item["persons"] == []
         assert {name for name in GRID if item.get(name) is None} <= {"thumbnail_url"}
     assert items[0]["thumb_hash"] == "hash"

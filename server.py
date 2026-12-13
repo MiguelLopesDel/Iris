@@ -1159,7 +1159,7 @@ async def lifespan(app: FastAPI):
                     )
 
             app.state.thumbnail_warmer = ThumbnailWarmer(
-                warmup_libraries, _thumbnail_key, _generate_thumbnail, gate=PressureGate()
+                warmup_libraries, _original_thumbnail_key, _warm_thumbnail, gate=PressureGate()
             )
             app.state.thumbnail_warmer.start(
                 startup_delay=float(os.environ.get("IRIS_THUMBNAIL_WARMUP_DELAY", "60"))
@@ -1698,19 +1698,22 @@ _RECORD_TEXT_FIELDS = (
 def _record_to_json(r: IndexRecord, *, light: bool = False) -> dict[str, Any]:
     """IndexRecord → JSON, excluding heavy numpy arrays.
 
-    ``light``: without the text fields (left null), so the item's row is not read.
+    ``light``: without the text fields (left null), so the item's row is not
+    read, and without the path (null), so its file is not looked for on disk:
+    a grid shows neither, and the viewer asks for the item when it opens it.
     """
     text = {} if light else {name: getattr(r, name) for name in _RECORD_TEXT_FIELDS}
     return {
         "index": r.index,
         "db_id": r.db_id,
         "arquivo": r.arquivo,
-        "resolved_path": r.resolved_path,
+        "resolved_path": None if light else r.resolved_path,
         **text,
         "content_hash": r.content_hash,
         "file_size": r.file_size,
         "file_mtime": r.file_mtime,
-        "media_type": media_kind(r.resolved_path or r.caminho),
+        # The kind is the extension's, the same in every place the file may be.
+        "media_type": media_kind(r.caminho or r.arquivo if light else r.resolved_path or r.caminho),
         "thumbnail_url": _thumbnail_url(r),
         # Inline placeholder so a client can paint the cell before the
         # thumbnail request finishes. See core/thumb_hash.py.
@@ -1794,7 +1797,7 @@ _thumb_url_cache: dict[str, tuple[float, str]] = {}
 
 
 def _thumbnail_url(r: IndexRecord) -> str:
-    """Return the thumbnail URL without decoding anything.
+    """Return the thumbnail URL without decoding anything, nor looking at the file.
 
     Building this URL used to generate the thumbnail on a cache miss, inside
     the metadata request. Opening a collection whose previews were never built
@@ -1809,35 +1812,59 @@ def _thumbnail_url(r: IndexRecord) -> str:
     for the items they really display. The record index makes the source file
     recoverable from the URL alone; the key still identifies the content, so a
     stale index cannot serve the wrong image.
+
+    The key is made of the catalogue's row (:func:`_record_thumbnail_key`), so
+    a page of URLs reads no file: it used to stat each original, a disk seek
+    per item on a cold hard disk.
     """
     # An audio has no picture: no URL, so clients show their audio icon instead
     # of requesting a preview that cannot exist.
-    if media_kind(r.resolved_path or r.arquivo or "") == "audio":
+    if media_kind(getattr(r, "arquivo", "") or getattr(r, "caminho", "") or "") == "audio":
         return ""
-    key = _thumbnail_key(r.resolved_path)
-    if not key:
-        return ""
-    if r.index is None:
+    if getattr(r, "index", None) is None:
         # No index to resolve later (import review, synthetic records): keep the
         # old eager path so the URL is still serviceable.
         return _thumbnail_url_from_path(r.resolved_path)
+    key = _record_thumbnail_key(r)
+    if not key:
+        return ""
     return f"/thumbs/{r.index}/{key}.jpg"
 
 
 def _thumbnail_url_for_item(index: int, resolved_path: str, arquivo: str) -> str:
-    """Lazy /thumbs/{index}/{key}.jpg URL without decoding pixels during listing."""
-    if media_kind(resolved_path or arquivo or "") == "audio":
+    """Lazy /thumbs/{index}/{key}.jpg URL of the item at ``index``, without decoding pixels."""
+    record = _get_backend().get_record(index)
+    if record is None:
         return ""
-    key = _thumbnail_key(resolved_path)
-    if not key:
-        return ""
-    return f"/thumbs/{index}/{key}.jpg"
+    return _thumbnail_url(record)
+
+
+def _record_thumbnail_key(r: IndexRecord) -> str:
+    """An item's thumbnail key, from its catalogue row: the bytes it was indexed from.
+
+    The content hash and size change only when the item does: a file changed
+    on disk is indexed again as a new item with its new hash, and a rename
+    keeps its thumbnail. An item without a hash (catalogued before hashing)
+    falls back to the key of its file on disk, which costs a stat.
+    """
+    content_hash = getattr(r, "content_hash", None)
+    if content_hash:
+        return _content_thumbnail_key(content_hash, getattr(r, "file_size", None))
+    return _thumbnail_key(r.resolved_path)
+
+
+def _content_thumbnail_key(content_hash: str, file_size: int | None) -> str:
+    # An unknown size is 0 however it is spelled (None, or -1 in the catalogue's columns).
+    size = max(int(file_size or 0), 0)
+    return hashlib.md5(f"content:{content_hash}:{size}".encode()).hexdigest()
 
 
 def _thumbnail_key(fp: str) -> str:
-    """Content key for a source file: md5(path:mtime:size), or "" if unreadable.
+    """Key of a file on disk: md5(path:mtime:size), or "" if unreadable.
 
-    Survives a rename, invalidates when the bytes change.
+    The key of items without a content hash, and the name every thumbnail
+    was saved under before keys came from the catalogue (see
+    :func:`_adopt_older_thumbnail`). Invalidates when the bytes change.
     """
     if not fp:
         return ""
@@ -1846,6 +1873,25 @@ def _thumbnail_key(fp: str) -> str:
     except OSError:
         return ""
     return hashlib.md5(f"{fp}:{stat.st_mtime}:{stat.st_size}".encode()).hexdigest()
+
+
+def _adopt_older_thumbnail(source_path: str, target: Path) -> bool:
+    """Give a thumbnail saved under its file's key the catalogue key it now has.
+
+    Thumbnails were named after their original's path, mtime and size. With
+    keys from the catalogue each one is renamed the first time it is wanted,
+    by its request or by the warm-up, which costs a stat of the original
+    instead of reading and decoding it again: no burst of regeneration after
+    the upgrade.
+    """
+    older = _thumbnail_key(source_path)
+    if not older or older == target.stem:
+        return False
+    try:
+        os.replace(target.with_name(f"{older}.jpg"), target)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _thumbnail_url_from_path(fp: str) -> str:
@@ -1889,6 +1935,28 @@ def _compute_thumbnail_url(fp: str) -> str:
         # failure visible instead of swallowing it silently.
         logger.warning("thumbnail generation failed for %s: %s", fp, exc)
         return ""
+
+
+def _original_thumbnail_key(original) -> str:
+    """The warm-up's key of an item: as :func:`_record_thumbnail_key`, from its row."""
+    if original.content_hash:
+        return _content_thumbnail_key(original.content_hash, original.file_size)
+    return _thumbnail_key(original.path)
+
+
+def _warm_thumbnail(source_path: str, thumb_path: Path) -> None:
+    """The warm-up's build: an older thumbnail (or no-thumbnail marker) renamed, else a new one."""
+    if _adopt_older_thumbnail(source_path, thumb_path):
+        return
+    older = _thumbnail_key(source_path)
+    if older and older != thumb_path.stem:
+        try:
+            # Known to have no picture under its older name: keep the answer.
+            os.replace(thumb_path.with_name(f"{older}.none"), thumb_path.with_suffix(".none"))
+            return
+        except FileNotFoundError:
+            pass
+    _generate_thumbnail(source_path, thumb_path)
 
 
 def _generate_video_thumbnail(video_path: str, thumb_path: Path) -> None:
@@ -3292,13 +3360,16 @@ def serve_record_thumbnail(request: Request, index: int, filename: str):
 
     if not thumb_path.exists():
         record = _get_backend().get_record(index)
-        source_path = record.resolved_path if record else ""
         # The key is derived from the source bytes, so a stale index (the
         # catalog changed since the URL was built) fails this check instead of
         # quietly serving a different photo.
-        if not source_path or f"{_thumbnail_key(source_path)}.jpg" != filename:
+        if record is None or f"{_record_thumbnail_key(record)}.jpg" != filename:
             raise HTTPException(404, "Thumbnail not found")
-        _generate_thumbnail(source_path, thumb_path)
+        source_path = record.resolved_path
+        if not source_path:
+            raise HTTPException(404, "Thumbnail not found")
+        if not _adopt_older_thumbnail(source_path, thumb_path):
+            _generate_thumbnail(source_path, thumb_path)
         if not thumb_path.exists():
             raise HTTPException(404, "Thumbnail not found")
 

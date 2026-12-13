@@ -172,17 +172,34 @@ function renderStage(r) {
   stageMedia.appendChild(img);
 }
 
+function preloadOriginal(r) {
+  const img = new Image();
+  img.src = mediaUrl(r.resolved_path);
+}
+
 function schedulePreloadNeighbors(token) {
   if (state.preloadTimer) clearTimeout(state.preloadTimer);
   state.preloadTimer = setTimeout(() => {
     state.preloadTimer = null;
     if (!state.open || token !== state.token) return;
     for (const delta of [1, -1]) {
-      const r = state.records[state.pos + delta];
-      if (r && hasFile(r) && r.media_type === 'image') {
-        const img = new Image();
-        img.src = mediaUrl(r.resolved_path);
+      const at = state.pos + delta;
+      const r = state.records[at];
+      if (!r || r.media_type !== 'image') continue;
+      if (hasFile(r)) {
+        preloadOriginal(r);
+        continue;
       }
+      // A list item has no path: ask for the item, keep it for when it opens.
+      fetch('/api/records/' + r.index)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((full) => {
+          if (!full || token !== state.token || state.records[at] !== r) return;
+          if (r.db_id && full.db_id && full.db_id !== r.db_id) return;
+          state.records[at] = Object.assign({}, r, full);
+          if (hasFile(full)) preloadOriginal(full);
+        })
+        .catch(() => {});
     }
   }, 250);
 }
@@ -228,7 +245,9 @@ async function render() {
 
   // Merge so stage/nav can reuse the full record from now on.
   state.records[state.pos] = Object.assign({}, stub, r);
-  if (!stub.media_type) renderStage(r);
+  // A list item has no path (lists do not look for files): the stage showed
+  // its thumbnail, and now gets the original.
+  if (!stub.media_type || (!hasFile(stub) && hasFile(r))) renderStage(r);
   renderAside(r, token, signal);
   schedulePreloadNeighbors(token);
 }

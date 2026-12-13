@@ -9,6 +9,9 @@ low priority and with a pause between images, so requests still come first.
 An original that yields no thumbnail (an SVG, a video with no usable frame)
 leaves an empty ``<key>.none`` marker, so a restart does not read it again. The
 key changes with the file, and a request for the thumbnail still tries.
+
+Keys come from each item's catalogue row (its content hash and size), handed
+over as an :class:`Original`, so finding what is missing stats no original.
 """
 from __future__ import annotations
 
@@ -39,6 +42,15 @@ class Library:
     records: Callable[[], Any]
 
 
+@dataclass(frozen=True)
+class Original:
+    """One item to warm: where its file is and what its thumbnail key is made of."""
+
+    path: str
+    content_hash: str | None = None
+    file_size: int | None = None
+
+
 class StoredOriginals:
     """An account's originals read from its database, a page at a time.
 
@@ -53,8 +65,11 @@ class StoredOriginals:
         self.resolve = resolve
         self.page = page
 
-    def newest_first(self) -> Iterator[str | None]:
-        select = "SELECT id, file_mtime, caminho, relative_path, storage_path, library_id FROM media"
+    def newest_first(self) -> Iterator[Original | None]:
+        select = (
+            "SELECT id, file_mtime, caminho, relative_path, storage_path, library_id,"
+            " content_hash, file_size FROM media"
+        )
         # A row-value bound walks the (file_mtime, id) index from where the last
         # page stopped; the same bound written with OR made SQLite sort the
         # whole table for every page (seconds each on a large library).
@@ -79,19 +94,21 @@ class StoredOriginals:
         finally:
             conn.close()
 
-    def _paths(self, rows: list[tuple]) -> Iterator[str | None]:
-        for _id, _mtime, caminho, relative_path, storage_path, library_id in rows:
-            yield self.resolve(
+    def _paths(self, rows: list[tuple]) -> Iterator[Original | None]:
+        for row in rows:
+            _id, _mtime, caminho, relative_path, storage_path, library_id, content_hash, size = row
+            path = self.resolve(
                 caminho or "", relative_path,
                 storage_path=storage_path, library_id=library_id,
             )
+            yield Original(path, content_hash, size) if path else None
 
 
 def _no_thumbnail_marker(target: Path) -> Path:
     return target.with_suffix(".none")
 
 
-def _originals_newest_first(records: Any) -> Iterator[str | None]:
+def _originals_newest_first(records: Any) -> Iterator[Original | None]:
     """Each record's original, newest first and undated last, one at a time.
 
     A catalogue is ordered from its columns and its paths are looked up
@@ -107,15 +124,31 @@ def _originals_newest_first(records: Any) -> Iterator[str | None]:
         mtimes = np.asarray(columns.file_mtime, dtype=np.float64)
         paths = columns.resolved_path
         path_at = getattr(paths, "peek", paths.__getitem__)
+        hashes = getattr(columns, "content_hash", None)
+        sizes = getattr(columns, "file_size", None)
+
+        def original_at(position: int) -> Original | None:
+            path = path_at(position)
+            if not path:
+                return None
+            return Original(
+                path,
+                hashes[position] if hashes is not None else None,
+                int(sizes[position]) if sizes is not None else None,
+            )
     else:
         mtimes = np.array([_mtime(record) for record in records], dtype=np.float64)
 
-        def path_at(position: int) -> str | None:
-            return getattr(records[position], "resolved_path", None)
+        def original_at(position: int) -> Original | None:
+            record = records[position]
+            path = getattr(record, "resolved_path", None)
+            if not path:
+                return None
+            return Original(path, getattr(record, "content_hash", None), getattr(record, "file_size", None))
 
     newest_first = np.where(np.isnan(mtimes), np.inf, -mtimes)
     for position in np.argsort(newest_first, kind="stable"):
-        yield path_at(int(position))
+        yield original_at(int(position))
 
 
 def _mtime(record: Any) -> float:
@@ -124,7 +157,7 @@ def _mtime(record: Any) -> float:
 
 
 def missing_thumbnails(
-    records: Any, thumb_dir: Path, key: Callable[[str], str]
+    records: Any, thumb_dir: Path, key: Callable[[Original], str]
 ) -> Iterator[tuple[str, Path]]:
     """(source, thumbnail) pairs still to build, newest first, found as they are asked for.
 
@@ -133,21 +166,21 @@ def missing_thumbnails(
     catalogue holds twice is offered again only if its thumbnail is still
     missing when the second copy comes up.
     """
-    for source in _originals_newest_first(records):
-        name = key(source) if source else ""
+    for original in _originals_newest_first(records):
+        name = key(original) if original else ""
         if not name:
             continue  # no file to read: the gallery shows it as missing anyway
         target = thumb_dir / f"{name}.jpg"
         if target.exists() or _no_thumbnail_marker(target).exists():
             continue
-        yield source, target
+        yield original.path, target
 
 
 class ThumbnailWarmer:
     def __init__(
         self,
         libraries: Callable[[], Iterable[Library]],
-        key: Callable[[str], str],
+        key: Callable[[Original], str],
         generate: Callable[[str, Path], None],
         *,
         pause: float = 0.05,

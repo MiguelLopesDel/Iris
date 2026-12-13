@@ -20,6 +20,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from core.search_types import IndexRecord
+
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
@@ -690,6 +692,11 @@ def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
     )
     backend = MagicMock()
     backend.find_duplicate_groups.return_value = [group]
+    backend.get_record.return_value = IndexRecord(
+        index=7, db_id=1, arquivo=media_path.name, caminho=str(media_path),
+        resolved_path=str(media_path), embedding=None, desc_embedding=None,
+        content_hash="c" * 64, file_size=media_path.stat().st_size,
+    )
     monkeypatch.setattr(server, "_backend", backend)
     monkeypatch.setattr(server, "_THUMB_DIR", tmp_path / "thumbs")
 
@@ -705,7 +712,9 @@ def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
     )
 
     thumbnail_url = payload["groups"][0]["items"][0]["thumbnail_url"]
-    assert thumbnail_url == f"/thumbs/7/{server._thumbnail_key(str(media_path))}.jpg"
+    # Named from the catalogue's row (tests/test_thumbnail_keys.py).
+    key = server._content_thumbnail_key("c" * 64, media_path.stat().st_size)
+    assert thumbnail_url == f"/thumbs/7/{key}.jpg"
     assert not list((tmp_path / "thumbs").glob("*.jpg"))
 
 
