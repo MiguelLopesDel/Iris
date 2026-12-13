@@ -14,8 +14,16 @@ then is its index row committed. A row pointing past the end of the file, or
 at a record whose length, key or crc does not match, is not served: the
 caller falls back to a thumbnail file or builds the thumbnail again, and the
 new record replaces the row. Bytes of records nobody points at any more (a
-thumbnail built again, a trashed item) stay in the file until the pack is
-laid out again.
+thumbnail built again, a deleted item) stay in the file until the pack is
+laid out again (core/thumbnail_relay.py).
+
+Laying it out again writes a new file and swaps to it: which file the offsets
+are in is the index's ``user_version`` (0: ``pack.bin``; n: ``pack.n.bin``),
+changed in the same transaction as the rows. A reader takes both in one
+statement, so it never reads an offset of one file in another; when the record
+is not there any more it looks again, in case of a swap since the lookup.
+A writer checks, once it holds the lock of the file it appends to, that it is
+still the current one.
 
 A row of length 0 says the item has no thumbnail at all (an SVG, a video
 without a usable frame), so the warm-up does not read the original again.
@@ -33,6 +41,7 @@ import threading
 import zlib
 from collections import OrderedDict
 from pathlib import Path
+from typing import NamedTuple
 
 HEADER = struct.Struct("<II16s")
 PACK_FILE = "pack.bin"
@@ -62,64 +71,125 @@ def key_bytes(key: str) -> bytes | None:
         return None
 
 
+def pack_file(directory: Path, generation: int) -> Path:
+    """The file of this generation of the pack (see the module's docstring)."""
+    return Path(directory) / (f"pack.{generation}.bin" if generation else PACK_FILE)
+
+
+class Held(NamedTuple):
+    """An item's row: its key, and where its record is in which file."""
+
+    key: bytes
+    offset: int
+    length: int
+    generation: int
+
+
+class PackFile:
+    """An open file of the pack, closed when nobody uses it any more.
+
+    Not closed by whoever replaces it: another thread may be reading from it,
+    and the number of a closed descriptor is given to the next file opened.
+    """
+
+    def __init__(self, path: Path, flags: int, generation: int):
+        self.fd = -1
+        self.generation = generation
+        self.fd = os.open(path, flags | os.O_CLOEXEC, 0o600)
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    __del__ = close
+
+
+def read_record(fd: int, offset: int, length: int, key: bytes) -> bytes | None:
+    """The JPEG of a record, or None when what is there is not that record."""
+    record = os.pread(fd, HEADER.size + length, offset)
+    if len(record) != HEADER.size + length:
+        return None  # past the end: an append that never reached the disk
+    stored_length, crc, stored_key = HEADER.unpack_from(record)
+    data = record[HEADER.size:]
+    if stored_length != length or stored_key != key or zlib.crc32(data) != crc:
+        return None
+    return data
+
+
+def pack_record(key: bytes, data: bytes) -> bytes:
+    return HEADER.pack(len(data), zlib.crc32(data), key) + data
+
+
 class ThumbnailPack:
     """The pack of one thumbnail folder. Thread-safe; see :func:`open_pack`."""
 
     def __init__(self, directory: Path, *, min_free_bytes: int = MIN_FREE_BYTES):
         self.directory = Path(directory)
-        self.pack_path = self.directory / PACK_FILE
         self.index_path = self.directory / INDEX_FILE
         self.min_free_bytes = min_free_bytes
         self._write_lock = threading.Lock()
         self._read_lock = threading.Lock()
         self._reader: sqlite3.Connection | None = None
         self._writer: sqlite3.Connection | None = None
-        self._read_fd: int | None = None
-        self._append_fd: int | None = None
+        self._read_file: PackFile | None = None
+        self._append_file: PackFile | None = None
 
     # -- reading ---------------------------------------------------------
 
-    def lookup(self, media_id: int) -> tuple[bytes, int, int] | None:
-        """``(key, offset, length)`` of the item's row, or None."""
+    @property
+    def pack_path(self) -> Path:
+        """The file the records are in now."""
+        return pack_file(self.directory, self._generation())
+
+    def _generation(self) -> int:
+        with self._read_lock:
+            reader = self._reading()
+            return int(reader.execute("PRAGMA user_version").fetchone()[0]) if reader else 0
+
+    def lookup(self, media_id: int) -> Held | None:
+        """The item's row, with the file its offset is in, or None."""
         with self._read_lock:
             reader = self._reading()
             if reader is None:
                 return None
             try:
                 row = reader.execute(
-                    "SELECT key, offset, length FROM thumbnails WHERE media_id = ?", (int(media_id),)
+                    "SELECT key, offset, length, user_version"
+                    " FROM thumbnails, pragma_user_version WHERE media_id = ?",
+                    (int(media_id),),
                 ).fetchone()
             except sqlite3.Error:
                 return None  # being created by another process, or unreadable: not held
-        return (bytes(row[0]), int(row[1]), int(row[2])) if row else None
+        return Held(bytes(row[0]), int(row[1]), int(row[2]), int(row[3])) if row else None
 
     def knows(self, media_id: int, key: bytes) -> bool:
         """Whether the item has a row for this key: a thumbnail, or the answer that it has none."""
         found = self.lookup(media_id)
-        return found is not None and found[0] == key
+        return found is not None and found.key == key
 
     def get(self, media_id: int, key: bytes) -> bytes | None:
         """The item's thumbnail for this key; b"" if it has none; None if not held here."""
-        found = self.lookup(media_id)
-        if found is None or found[0] != key:
-            return None
-        _key, offset, length = found
-        if length == 0:
-            return b""
-        fd = self._reading_fd()
-        if fd is None:
-            return None
-        try:
-            record = os.pread(fd, HEADER.size + length, offset)
-        except OSError:
-            return None
-        if len(record) != HEADER.size + length:
-            return None  # past the end: an append that never reached the disk
-        stored_length, crc, stored_key = HEADER.unpack_from(record)
-        data = record[HEADER.size:]
-        if stored_length != length or stored_key != key or zlib.crc32(data) != crc:
-            return None
-        return data
+        tried: Held | None = None
+        while True:
+            found = self.lookup(media_id)
+            if found is None or found.key != key or found == tried:
+                return None
+            if found.length == 0:
+                return b""
+            try:
+                file = self._reading_file(found.generation)
+                data = read_record(file.fd, found.offset, found.length, key)
+            except FileNotFoundError:
+                data = None
+            except OSError:
+                return None
+            if data is not None:
+                return data
+            # Not there: unless the pack was laid out again since the lookup
+            # (the row says another place now), the record is not held.
+            tried = found
 
     def _reading(self) -> sqlite3.Connection | None:
         if self._reader is None:
@@ -128,15 +198,13 @@ class ThumbnailPack:
             self._reader = self._connect()
         return self._reader
 
-    def _reading_fd(self) -> int | None:
-        if self._read_fd is None:
-            with self._read_lock:
-                if self._read_fd is None:
-                    try:
-                        self._read_fd = os.open(self.pack_path, os.O_RDONLY | os.O_CLOEXEC)
-                    except FileNotFoundError:
-                        return None
-        return self._read_fd
+    def _reading_file(self, generation: int) -> PackFile:
+        with self._read_lock:
+            if self._read_file is None or self._read_file.generation != generation:
+                self._read_file = PackFile(
+                    pack_file(self.directory, generation), os.O_RDONLY, generation
+                )
+            return self._read_file
 
     # -- writing ---------------------------------------------------------
 
@@ -150,14 +218,14 @@ class ThumbnailPack:
             raise ValueError("a thumbnail key is 16 bytes")
         with self._write_lock:
             try:
-                fd = self._appending_fd()
+                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
                 if data and not self._room_for(len(data)):
                     return False
-                fcntl.flock(fd, fcntl.LOCK_EX)  # another process appending to the same pack
+                fd = self._locked_for_append().fd
                 try:
                     offset = os.fstat(fd).st_size if data else 0
                     if data:
-                        record = HEADER.pack(len(data), zlib.crc32(data), key) + data
+                        record = pack_record(key, data)
                         try:
                             written = os.pwrite(fd, record, offset)
                             if written != len(record):
@@ -185,13 +253,25 @@ class ThumbnailPack:
         stats = os.statvfs(self.directory)
         return stats.f_bavail * stats.f_frsize - size >= self.min_free_bytes
 
-    def _appending_fd(self) -> int:
-        if self._append_fd is None:
-            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._append_fd = os.open(
-                self.pack_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600
-            )
-        return self._append_fd
+    def _locked_for_append(self) -> PackFile:
+        """The current file, locked against another process appending to it or replacing it."""
+        while True:
+            generation = self._generation()
+            if self._append_file is None or self._append_file.generation != generation:
+                self._append_file = PackFile(
+                    pack_file(self.directory, generation), os.O_RDWR | os.O_CREAT, generation
+                )
+            file = self._append_file
+            fcntl.flock(file.fd, fcntl.LOCK_EX)
+            try:
+                current = self._generation()
+            except BaseException:
+                fcntl.flock(file.fd, fcntl.LOCK_UN)
+                raise
+            if current == generation:
+                return file
+            # Laid out again while this waited for the lock: append to the new file.
+            fcntl.flock(file.fd, fcntl.LOCK_UN)
 
     def _writing(self) -> sqlite3.Connection:
         if self._writer is None:
@@ -218,12 +298,13 @@ class ThumbnailPack:
             for conn in (self._reader, self._writer):
                 if conn is not None:
                     conn.close()
-            for fd in (self._read_fd, self._append_fd):
-                if fd is not None:
-                    with contextlib.suppress(OSError):
-                        os.close(fd)
             self._reader = self._writer = None
-            self._read_fd = self._append_fd = None
+            self._read_file = self._append_file = None
+
+    def release_files(self) -> None:
+        """Let go of the open files: a replaced one takes up space while it is open."""
+        with self._write_lock, self._read_lock:
+            self._read_file = self._append_file = None
 
 
 _packs: OrderedDict[Path, ThumbnailPack] = OrderedDict()

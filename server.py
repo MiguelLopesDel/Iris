@@ -74,6 +74,7 @@ from core import (
     server_identity,
     session_cookie,
     space_catalog,
+    thumbnail_relay,
 )
 from core import backup as backup_mod
 from core.api_models import (
@@ -121,7 +122,7 @@ from core.search_engine import (
 from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
-from core.thumbnail_pack import HEADER, ThumbnailPack, key_bytes, open_pack
+from core.thumbnail_pack import HEADER, ThumbnailPack, key_bytes, open_pack, pack_file
 from core.updates import AppReleaseChecker, UpdateChecker
 from core.upload_processing_workers import UploadProcessingWorkers
 from core.users_db import (
@@ -1273,6 +1274,9 @@ async def lifespan(app: FastAPI):
             logger.warning("upload_processing_shutdown_timeout")
         app.state.backup_service.stop()
         app.state.update_checker.stop()
+        _relay_stop.set()
+        if _relay_thread is not None:
+            _relay_thread.join(timeout=10)
         thumbnail_warmer = getattr(app.state, "thumbnail_warmer", None)
         if thumbnail_warmer is not None:
             thumbnail_warmer.stop()
@@ -3320,7 +3324,10 @@ def _hourly_upkeep() -> None:
     try:
         _sweep_trash()
     finally:
-        _rewrite_idle_catalogues()
+        try:
+            _rewrite_idle_catalogues()
+        finally:
+            _relay_idle_thumbnails()
 
 
 def _rewrite_idle_catalogues() -> None:
@@ -3339,6 +3346,54 @@ def _rewrite_idle_catalogues() -> None:
         if outcome.rewritten:
             print(f"[iris] catálogo reorganizado em {outcome.seconds:.0f} s "
                   f"({outcome.bytes_before >> 20} → {outcome.bytes_after >> 20} MB)")
+
+
+# The thread laying thumbnail packs out again, while there is one (core/thumbnail_relay.py).
+_relay_thread: threading.Thread | None = None
+_relay_stop = threading.Event()
+_relay_gate = PressureGate()
+
+
+def _may_relay() -> bool:
+    """Whether the re-lay goes on: waits while the machine is busy, stops for a visitor or a backup."""
+    while _idle() and not app.state.backup_service.running and not _relay_stop.is_set():
+        if not _relay_gate.busy():
+            return True
+        _relay_stop.wait(5)
+    return False
+
+
+def _relay_idle_thumbnails() -> None:
+    """Lay each private library's thumbnail pack out again when it is worth it.
+
+    As the catalogues, under the same setting, but in a thread of its own: it
+    reads and writes at the lowest priority and may take hours on a hard disk,
+    which must not hold up the backup scheduler's loop. Stopped, it goes on
+    from where it was the next hour the server is idle.
+    """
+    global _relay_thread
+    if not _idle() or (_relay_thread is not None and _relay_thread.is_alive()):
+        return
+
+    def run() -> None:
+        make_current_thread_polite()
+        try:
+            every = int(instance_settings.resolve_all(_USERS_DB)["catalog_rewrite_every_days"].value)
+            for user in list_users(_USERS_DB):
+                if not _may_relay():
+                    return
+                thumbs = user.db_path.parent / "thumbnails"
+                outcome = thumbnail_relay.relay(thumbs, user.db_path, every_days=every, proceed=_may_relay)
+                if outcome.relaid:
+                    open_pack(thumbs).release_files()  # the replaced file takes up space while open
+                    print(f"[iris] miniaturas reorganizadas em {outcome.seconds:.0f} s "
+                          f"({outcome.bytes_before >> 20} → {outcome.bytes_after >> 20} MB)")
+        except Exception:
+            logger.exception("thumbnail re-lay stopped")
+
+    _relay_stop.clear()
+    _relay_thread = threading.Thread(target=run, name="iris-thumbnail-relay", daemon=True)
+    _relay_thread.start()
 
 
 def _sweep_trash() -> None:
@@ -3517,9 +3572,11 @@ def _read_ahead_thumbnail(record: IndexRecord, thumb_dir: Path) -> read_ahead.Re
     pack = open_pack(thumb_dir)
     held = pack.lookup(record.db_id) if record.db_id else None
     if held is not None:
-        _, offset, length = held
+        if not held.length:
+            return None
         # The row points at the record's header; the JPEG follows it.
-        return read_ahead.Read(str(pack.pack_path), offset, HEADER.size + length) if length else None
+        path = pack_file(thumb_dir, held.generation)
+        return read_ahead.Read(str(path), held.offset, HEADER.size + held.length)
     key = _record_thumbnail_key(record)
     return read_ahead.Read(str(thumb_dir / f"{key}.jpg")) if key else None
 

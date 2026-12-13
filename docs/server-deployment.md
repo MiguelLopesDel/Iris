@@ -387,6 +387,19 @@ disco rígido troca dezenas de buscas da cabeça por poucas. Miniaturas salvas
 como arquivos por versões anteriores são lidas para o pacote na primeira vez
 que são pedidas, sem refazer a imagem, e os arquivos ficam onde estavam.
 
+O pacote só cresce: miniaturas de itens apagados ou refeitas continuam nele. Com
+o servidor há 15 minutos sem uso, e no máximo uma vez por intervalo de
+"Reorganizar o catálogo no disco", o Iris confere pelo índice se vale a pena
+regravá-lo: quando um quarto dos bytes (e ao menos 64 MB) não é de ninguém, ou
+quando uma página da galeria custa em média 8 buscas da cabeça ou mais. Nesse
+caso grava `thumbnails/pack.1.bin` (depois `pack.2.bin`, e assim por diante) na
+ordem da galeria, só com os itens que existem, os da lixeira do Iris incluídos, e
+apaga o arquivo antigo. Precisa de espaço livre para duas cópias das miniaturas
+em uso, roda com a menor prioridade, para quando alguém usa o Iris, quando um
+backup começa ou enquanto o disco está ocupado, e continua depois de onde parou.
+Uma versão do Iris anterior a esta não lê o arquivo regravado: voltando a ela, as
+miniaturas são refeitas conforme são pedidas.
+
 O Iris só publica o backup depois de conferir os arquivos, a integridade dos
 bancos e os originais referenciados pelos catálogos. A execução aparece como
 **falha** no painel, e não aciona a retenção, quando:
