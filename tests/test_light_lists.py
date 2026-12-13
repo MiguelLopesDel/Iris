@@ -73,7 +73,7 @@ def library(tmp_path, monkeypatch):
 
 
 def _read_text(statements: list[str], columns=TEXT) -> list[str]:
-    return [s for s in statements if "FROM media" in s and any(name in s for name in columns)]
+    return [s for s in statements if "FROM media " in s and any(name in s for name in columns)]
 
 
 LISTS = [
@@ -121,3 +121,26 @@ def test_a_light_word_search_does_not_read_the_detail_column(library):
     statements.clear()
     full = _get("/api/search/words", q="praia", top_k=10)["results"]
     assert full[0]["visual_json"] == '{"colors": ["blue"]}'
+
+
+def test_a_light_word_search_ranks_without_reading_any_text(library):
+    """The index ranks the hits and says which words each holds: no row of the items is read for it."""
+    _album, statements = library
+    _get("/api/search/words", q="aquecer", light=1)  # the first search indexes the items' text
+    statements.clear()
+
+    found = _get("/api/search/words", q="praia beach neve", top_k=20, light=1)
+
+    assert found["total"] == 20
+    assert _read_text(statements) == []
+    for item in found["results"]:
+        assert item["score"] == pytest.approx(2 / 3, abs=1e-3)
+        assert item["score_details"]["matched"] == 2
+        assert all(item[name] is None for name in TEXT)
+
+    full = _get("/api/search/words", q="praia beach neve", top_k=20)
+    assert full["results"][0]["descricao_ia"] == "Visual: a beach"
+    grid = ("index", "score", "score_details")
+    assert [[item[name] for name in grid] for item in full["results"]] == [
+        [item[name] for name in grid] for item in found["results"]
+    ]

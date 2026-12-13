@@ -348,6 +348,24 @@ def held(
     return found
 
 
+def holders(conn: sqlite3.Connection, ids: Sequence[int], word: str) -> set[int]:
+    """The items among ``ids`` that hold ``word`` in any column, as :func:`search` takes a word.
+
+    Like :func:`held`, without telling the columns apart: the index's list of
+    the word is read once, in order, and ``ids`` only filter the answer.
+    """
+    found: set[int] = set()
+    for start in range(0, len(ids), _IDS):
+        chunk = list(ids[start:start + _IDS])
+        rows = conn.execute(
+            f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?"  # noqa: S608
+            f" AND +rowid IN ({', '.join('?' * len(chunk))})",
+            (_term(word), *chunk),
+        )
+        found.update(int(row[0]) for row in rows)
+    return found
+
+
 def search(
     conn: sqlite3.Connection, words: list[str], fields: str = ALL, excluded: list[str] | None = None
 ) -> Iterator[tuple[int, float]]:
@@ -360,9 +378,10 @@ def search(
         return
     weights = ", ".join(str(w) for w in _WEIGHTS)
     cursor = conn.execute(
-        f"SELECT rowid, -bm25({TABLE}, {weights}) FROM {TABLE}"  # noqa: S608
-        f" WHERE {TABLE} MATCH ? ORDER BY bm25({TABLE}, {weights})",
+        # Sorted by the value it returns: spelled twice, bm25 was worked out twice per hit.
+        f"SELECT rowid, bm25({TABLE}, {weights}) AS relevance FROM {TABLE}"  # noqa: S608
+        f" WHERE {TABLE} MATCH ? ORDER BY relevance",
         (match_expression(words, fields, excluded),),
     )
     for row in cursor:
-        yield int(row[0]), float(row[1])
+        yield int(row[0]), -float(row[1])

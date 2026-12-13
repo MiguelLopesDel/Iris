@@ -66,6 +66,25 @@ class WordSearchTests(unittest.TestCase):
         results = self.engine.search_words("homem mar ocean", SearchOptions())
         self.assertAlmostEqual(results[0].score, 2 / 3)
 
+    def test_the_share_counts_the_words_as_the_index_has_them(self) -> None:
+        """Every word the search matched an item by counts, though no text is read for it."""
+        self.engine.search_words("mar")  # the first search creates the index
+        conn = self.engine.db.get_connection()
+        with conn:
+            conn.execute("UPDATE media SET texto_extraido = 'guarda-chuva azul' WHERE arquivo = 'cafe.jpg'")
+            item = conn.execute("SELECT id FROM media WHERE arquivo = 'praia_2024.mp4'").fetchone()[0]
+            conn.execute(
+                f"INSERT INTO {text_index.TRANSLATIONS} (media_id, language, descricao) VALUES (?, 'pt', 'ondas')",
+                (item,),
+            )
+            text_index.reindex(conn, [item])
+
+        def scores(query: str) -> dict[str, float]:
+            return {r.arquivo: r.score for r in self.engine.search_words(query, SearchOptions())}
+
+        self.assertEqual(scores("chuva"), {"cafe.jpg": 1.0})           # after a hyphen
+        self.assertEqual(scores("ondas mar"), {"praia_2024.mp4": 0.5, "meme.png": 0.5})  # only translated
+
     def test_written_text_leaves_out_the_annotations(self) -> None:
         self.assertEqual(self._names("ocean", fields="written"), [])
         self.assertEqual(self._names("homem", fields="written"), ["meme.png"])
