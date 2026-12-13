@@ -222,40 +222,45 @@ class GalleryViewModelTest {
 
     @Test
     fun `refreshing while scrolled down keeps all loaded pages instead of shrinking to page 1`() = runTest(mainDispatcher) {
+        val pageSize = GalleryViewModel.PAGE_SIZE
         val account = FakeAccountSource()
         val data = FakeGalleryDataSource().apply {
-            serverItems = (1..72).map { serverRecord(it) }
+            serverItems = (1..(pageSize * 3)).map { serverRecord(it) }
             deviceItems = emptyList()
         }
 
         val vm = createViewModel(account, data)
         advanceUntilIdle()
-        assertEquals(24, vm.uiState.value.records.size)
+        assertEquals(pageSize, vm.uiState.value.records.size)
         assertEquals(1, vm.uiState.value.page)
+        assertEquals(pageSize, vm.uiState.value.sections.sumOf { it.records.size })
+        assertEquals(pageSize, vm.uiState.value.recordPositions.size)
 
-        // Scroll down to page 2 and page 3 (72 items loaded).
+        // Scroll down to page 2 and page 3 (3 pages loaded).
         vm.loadNextPage()
         advanceUntilIdle()
         vm.loadNextPage()
         advanceUntilIdle()
-        assertEquals(72, vm.uiState.value.records.size)
+        assertEquals(pageSize * 3, vm.uiState.value.records.size)
         assertEquals(3, vm.uiState.value.page)
 
-        // Refresh while scrolled down: must reload pages 1..3 atomically and keep all 72 items.
+        // Refresh while scrolled down: must reload pages 1..3 atomically and keep all items.
         data.requestedServerPages.clear()
         vm.refresh()
         advanceUntilIdle()
 
         assertEquals(listOf(1 to "all", 2 to "all", 3 to "all"), data.requestedServerPages)
-        assertEquals(72, vm.uiState.value.records.size)
+        assertEquals(pageSize * 3, vm.uiState.value.records.size)
         assertEquals(3, vm.uiState.value.page)
+        assertEquals(pageSize * 3, vm.uiState.value.sections.sumOf { it.records.size })
     }
 
     @Test
     fun `switching media type resets loaded pages back to page 1`() = runTest(mainDispatcher) {
+        val pageSize = GalleryViewModel.PAGE_SIZE
         val account = FakeAccountSource()
         val data = FakeGalleryDataSource().apply {
-            serverItems = (1..60).map { serverRecord(it).copy(mediaType = if (it % 2 == 0) "video" else "image") }
+            serverItems = (1..(pageSize * 3)).map { serverRecord(it).copy(mediaType = if (it % 2 == 0) "video" else "image") }
         }
 
         val vm = createViewModel(account, data)
@@ -270,7 +275,8 @@ class GalleryViewModelTest {
 
         assertEquals(listOf(1 to "video"), data.requestedServerPages)
         assertEquals(1, vm.uiState.value.page)
-        assertEquals(24, vm.uiState.value.records.size)
+        assertEquals(pageSize, vm.uiState.value.records.size)
         assertTrue(vm.uiState.value.records.all { it.mediaType == "video" })
+        assertEquals(pageSize, vm.uiState.value.recordPositions.size)
     }
 }

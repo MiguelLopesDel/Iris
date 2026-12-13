@@ -60,7 +60,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -108,11 +107,6 @@ import com.iris.app.ui.theme.IrisOnAccent
 import com.iris.app.ui.theme.IrisAccent
 import com.iris.app.ui.theme.IrisBackground
 import com.iris.app.ui.theme.IrisSurface
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -192,18 +186,48 @@ fun GalleryScreen(
     }
 
     // The thumbnails of about one screen below the last one shown, fetched
-    // into the disk cache so a scroll draws them at once, after those on
-    // screen; cancelled when the grid moves elsewhere (GridPrefetch, ImagePrefetcher).
+    // into the disk cache once a scroll settles so fast flings dedicate the
+    // UI thread and Coil workers solely to what is on screen (GridPrefetch, ImagePrefetcher).
     val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.THUMBNAILS_AT_ONCE)
     val prefetchClient = (galleryContext.applicationContext as IrisApplication).apiClient
-    val loadedRecords = uiState.records
     val jumping = uiState.jumpingTo != null
-    val recordPositions = remember(loadedRecords) {
-        HashMap<Any, Int>(loadedRecords.size).apply { loadedRecords.forEachIndexed { i, r -> put(r.gridKey, i) } }
-    }
+    val latestRecords by rememberUpdatedState(uiState.records)
+    val latestPositions by rememberUpdatedState(uiState.recordPositions)
+    val latestPlace by rememberUpdatedState(uiState.place)
     var firstShown by remember { mutableStateOf<Double?>(null) }
-    LaunchedEffect(gridState, loadedRecords, jumping) {
-        // Leaving for another month: nothing more for this place.
+
+    // Track the top item lightly (O(1) on index changes, without allocating full visible lists on every frame).
+    LaunchedEffect(gridState, jumping) {
+        if (jumping) return@LaunchedEffect
+        snapshotFlow {
+            Triple(gridState.firstVisibleItemIndex, latestRecords.size, latestRecords.firstOrNull()?.gridKey)
+        }
+            .distinctUntilChanged()
+            .collect { (top, _, _) ->
+                val records = latestRecords
+                val positions = latestPositions
+                val visible = gridState.layoutInfo.visibleItemsInfo
+                var topKey: Any? = null
+                var topRecordIndex: Int? = null
+                for (i in visible.indices) {
+                    val info = visible[i]
+                    if (info.index < top) continue
+                    if (topKey == null) topKey = info.key
+                    val pos = positions[info.key]
+                    if (pos != null) {
+                        topRecordIndex = pos
+                        break
+                    }
+                }
+                if (topRecordIndex != null && topKey != null && topRecordIndex < records.size) {
+                    viewModel.onTopItem(records[topRecordIndex], topKey)
+                }
+            }
+    }
+
+    // Update disk-cache prefetching only when the grid is settled (not mid-fling),
+    // avoiding per-frame Coil cancellation and ImageRequest allocation churn.
+    LaunchedEffect(gridState, jumping) {
         if (jumping) {
             firstShown = null
             return@LaunchedEffect thumbnailPrefetcher.clear()
@@ -212,27 +236,41 @@ fun GalleryScreen(
             record.thumbnailUrl
                 ?.takeIf { it.isNotBlank() && record.deviceUri == null && record.localCopyUri == null }
                 ?.let(prefetchClient::resolveThumbnailUrl)
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.map { it.key } }
+        snapshotFlow {
+            if (gridState.isScrollInProgress) {
+                null
+            } else {
+                listOf(
+                    gridState.firstVisibleItemIndex,
+                    gridState.layoutInfo.visibleItemsInfo.size,
+                    latestRecords.size,
+                    latestRecords.firstOrNull()?.gridKey,
+                )
+            }
+        }
             .distinctUntilChanged()
-            .collect { shownKeys ->
-                val positions = shownKeys.mapNotNull { recordPositions[it] }
-                // None: the grid still shows what was there before a jump.
-                if (positions.isEmpty()) return@collect thumbnailPrefetcher.clear()
-                val first = positions.min()
-                // Not a row of which only the edge shows, under the grid's top padding.
-                val top = gridState.firstVisibleItemIndex
-                val fromTop = gridState.layoutInfo.visibleItemsInfo.filter { it.index >= top }
-                fromTop.firstNotNullOfOrNull { recordPositions[it.key] }
-                    ?.let { viewModel.onTopItem(loadedRecords[it], fromTop.first().key) }
+            .collect { settled ->
+                if (settled == null) return@collect
+                val records = latestRecords
+                val positions = latestPositions
+                val visible = gridState.layoutInfo.visibleItemsInfo
+                val shownPositions = ArrayList<Int>(visible.size)
+                for (i in visible.indices) {
+                    positions[visible[i].key]?.let(shownPositions::add)
+                }
+                if (shownPositions.isEmpty()) return@collect thumbnailPrefetcher.clear()
+                val first = shownPositions.min()
+                val last = shownPositions.max()
+                if (last >= records.size) return@collect
                 // Upwards is towards later dates; before a jump, all of that was already seen.
-                val date = loadedRecords[first].galleryDate
-                val movingUp = uiState.place != null && firstShown.let { it != null && date > it }
+                val date = records[first].galleryDate
+                val movingUp = latestPlace != null && firstShown.let { it != null && date > it }
                 firstShown = date
                 val ahead = (
-                    if (movingUp) GridPrefetch.thumbnailsAbove(first, positions.size)
-                    else GridPrefetch.thumbnailsAhead(positions.max(), positions.size, loadedRecords.size)
-                ).mapNotNull { thumbnail(loadedRecords[it]) }
-                thumbnailPrefetcher.update(ahead, keep = positions.mapNotNull { thumbnail(loadedRecords[it]) })
+                    if (movingUp) GridPrefetch.thumbnailsAbove(first, shownPositions.size)
+                    else GridPrefetch.thumbnailsAhead(last, shownPositions.size, records.size)
+                ).mapNotNull { thumbnail(records[it]) }
+                thumbnailPrefetcher.update(ahead, keep = shownPositions.mapNotNull { thumbnail(records[it]) })
             }
     }
 
@@ -266,7 +304,7 @@ fun GalleryScreen(
     val showCompat = atStart && (compat.appTooOld != null || compat.serverTooOld)
     val showUpdate = atStart && appUpdate != null
     val showMemories = atStart && uiState.memories.isNotEmpty() && uiState.mediaType == "all"
-    val sections = remember(uiState.records, atStart) { groupByDate(uiState.records, startsHere = atStart) }
+    val sections = uiState.sections
     uiState.landing?.let { landing ->
         // With the new list, before it is measured: the grid never draws the place it leaves.
         SideEffect {
@@ -544,11 +582,6 @@ fun GalleryScreen(
                                                 { selected = GallerySelection.toggled(selected, record.gridKey) }
                                             } else null,
                                             selected = if (selected.isNotEmpty() && selectable) record.gridKey in selected else null,
-                                            // Animates position/size when the pinch
-                                            // gesture changes columnCount instead of
-                                            // the grid reflowing in a single abrupt
-                                            // frame.
-                                            modifier = Modifier.animateItem()
                                         )
                                     }
                                 }
@@ -716,66 +749,6 @@ private fun DateSectionHeader(label: String) {
         color = MaterialTheme.colorScheme.onBackground,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
     )
-}
-
-private val dateSectionZone: ZoneId = ZoneId.systemDefault()
-private val dateFormatterCache = java.util.concurrent.ConcurrentHashMap<Pair<Locale, Int>, DateTimeFormatter>()
-
-private fun dateSectionFormatter(@StringRes pattern: Int, locale: Locale): DateTimeFormatter =
-    dateFormatterCache.computeIfAbsent(locale to pattern) {
-        DateTimeFormatter.ofPattern(appString(pattern), locale)
-    }
-
-/**
- * Buckets records into Google-Photos-style date sections. Relies on records
- * already arriving newest-first (server sort_by=data) — this only groups
- * consecutive same-day items, it does not re-sort them. [startsHere] is false
- * when the gallery goes on above [records], so their first day may be cut.
- */
-private fun groupByDate(records: List<MediaRecord>, startsHere: Boolean): List<DateSection> {
-    if (records.isEmpty()) return emptyList()
-    val today = LocalDate.now(dateSectionZone)
-    val yesterday = today.minusDays(1)
-    val locale = Locale.getDefault()
-    val sameYearFormatter = dateSectionFormatter(R.string.gallery_date_same_year_pattern, locale)
-    val otherYearFormatter = dateSectionFormatter(R.string.gallery_date_other_year_pattern, locale)
-    val unknownDate = appString(R.string.common_unknown_date)
-    val todayLabel = appString(R.string.common_today)
-    val yesterdayLabel = appString(R.string.common_yesterday)
-    val formattedDays = HashMap<LocalDate, String>()
-
-    fun labelFor(record: MediaRecord): String {
-        val mtime = record.fileMtime ?: return unknownDate
-        val day = Instant.ofEpochSecond(mtime.toLong()).atZone(dateSectionZone).toLocalDate()
-        return when (day) {
-            today -> todayLabel
-            yesterday -> yesterdayLabel
-            else -> formattedDays.getOrPut(day) {
-                if (day.year == today.year) day.format(sameYearFormatter)
-                else day.format(otherYearFormatter)
-            }
-        }
-    }
-
-    val sections = mutableListOf<DateSection>()
-    var currentLabel: String? = null
-    var currentBucket = mutableListOf<MediaRecord>()
-    for (record in records) {
-        val label = labelFor(record)
-        if (label != currentLabel) {
-            if (currentBucket.isNotEmpty()) {
-                sections += DateSection(currentLabel!!, currentBucket)
-            }
-            currentLabel = label
-            currentBucket = mutableListOf()
-        }
-        currentBucket += record
-    }
-    if (currentBucket.isNotEmpty()) {
-        sections += DateSection(currentLabel!!, currentBucket)
-    }
-    if (!startsHere && sections.isNotEmpty()) sections[0] = sections[0].copy(headed = false)
-    return sections
 }
 
 /**
