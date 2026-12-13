@@ -24,6 +24,7 @@ import com.iris.app.IrisApplication
 import com.iris.app.data.model.MediaScanPolicy
 import com.iris.app.data.model.SyncRunOutcome
 import com.iris.app.data.model.SyncRunTrigger
+import com.iris.app.data.net.isActiveNetworkMetered
 import com.iris.app.data.repository.ServerSettingsRepository.AccountSyncSettings
 import com.iris.app.performance.Metric
 import kotlinx.coroutines.flow.Flow
@@ -328,9 +329,6 @@ class MediaSyncWorker(
         val capabilities = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
         return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
-
-    private fun isActiveNetworkMetered(context: Context): Boolean =
-        context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
 
     private fun isCharging(context: Context): Boolean =
         context.getSystemService(BatteryManager::class.java)?.isCharging == true

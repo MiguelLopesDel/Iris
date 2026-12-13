@@ -183,9 +183,9 @@ fun GalleryScreen(
     }
 
     // The thumbnails of about one screen below the last one shown, fetched
-    // into the disk cache so a scroll draws them at once; cancelled when the
-    // grid moves elsewhere (GridPrefetch, ImagePrefetcher).
-    val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.MAX_THUMBNAILS)
+    // into the disk cache so a scroll draws them at once, after those on
+    // screen; cancelled when the grid moves elsewhere (GridPrefetch, ImagePrefetcher).
+    val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.THUMBNAILS_AT_ONCE)
     val prefetchClient = (galleryContext.applicationContext as IrisApplication).apiClient
     val loadedRecords = uiState.records
     val recordPositions = remember(loadedRecords) {

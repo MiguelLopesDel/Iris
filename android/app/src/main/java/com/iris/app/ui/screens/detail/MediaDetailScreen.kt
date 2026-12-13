@@ -44,7 +44,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import com.iris.app.ui.components.rememberImagePrefetcher
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -124,7 +123,7 @@ internal fun visibleDeviceBackupState(
 @Composable
 internal fun MediaDetailScreen(
     start: ViewerItem,
-    viewModelFor: @Composable (Int) -> MediaDetailViewModel,
+    viewModelFor: (Int) -> MediaDetailViewModel,
     onBack: () -> Unit,
     onMediaClick: (Int) -> Unit,
     onPersonClick: (Int, String) -> Unit,
@@ -147,27 +146,7 @@ internal fun MediaDetailScreen(
             sequence.getOrNull(page)?.let { currentKey = it.key }
         }
     }
-    // Beyond the pages the pager builds (one on each side), the next one in
-    // the direction of travel: its file, or a video's thumbnail, into the disk
-    // cache, so a second swipe does not wait. Cancelled when the direction
-    // changes or the viewer closes (ViewerPrefetch, ImagePrefetcher).
-    val viewerPrefetcher = rememberImagePrefetcher(limit = 2)
-    LaunchedEffect(pagerState, sequence) {
-        var previous: Int? = null
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            val urls = ViewerPrefetch.targets(page, previous, sequence.size).mapNotNull { target ->
-                val item = sequence[target] as? ViewerItem.Server
-                val preview = item?.takeIf { it.localUri == null }?.let { ViewerSequence.preview(it.index) }
-                when {
-                    preview == null || preview.isAudio -> null
-                    preview.isVideo -> preview.thumbnailUrl?.takeIf { it.isNotBlank() }?.let(apiClient::resolveThumbnailUrl)
-                    else -> preview.path?.takeIf { it.isNotBlank() }?.let(apiClient::resolveMediaUrl)
-                }
-            }
-            viewerPrefetcher.update(urls)
-            previous = page
-        }
-    }
+    PrefetchNextPage(pagerState, sequence, viewModelFor)
 
     var chromeVisible by remember { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }

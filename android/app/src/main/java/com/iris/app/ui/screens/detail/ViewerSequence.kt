@@ -35,26 +35,22 @@ internal object ViewerSequence {
     @Volatile
     private var items: List<ViewerItem> = emptyList()
 
+    /** The grid's own list, not a copy of it. */
     @Volatile
-    private var previews: Map<Int, Preview> = emptyMap()
-
-    /** What the viewer fetches of an Iris item before showing it: its file, or for a video its thumbnail. */
-    data class Preview(val path: String?, val thumbnailUrl: String?, val isVideo: Boolean, val isAudio: Boolean)
+    private var records: List<MediaRecord> = emptyList()
 
     fun set(items: List<ViewerItem>) {
         this.items = items.distinctBy { it.key }
-        previews = emptyMap()
+        records = emptyList()
     }
 
     fun setRecords(records: List<MediaRecord>) {
         set(records.map(ViewerItem::of))
-        previews = records.asSequence()
-            .filter { it.deviceUri == null && it.localCopyUri == null }
-            .associate { it.index to Preview(it.resolvedPath ?: it.caminho, it.thumbnailUrl, it.isVideo, it.isAudio) }
+        this.records = records
     }
 
     /** The grid's record of an Iris item, for fetching it ahead; null when it is not known. */
-    fun preview(index: Int): Preview? = previews[index]
+    fun record(index: Int): MediaRecord? = records.firstOrNull { it.index == index }
 
     /**
      * The sequence to page through, always containing [start]. Items are

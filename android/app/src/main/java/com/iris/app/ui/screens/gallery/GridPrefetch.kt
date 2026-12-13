@@ -15,6 +15,9 @@ internal object GridPrefetch {
     /** Thumbnails fetched ahead at most, whatever the screen holds. */
     const val MAX_THUMBNAILS = 30
 
+    /** How many of them at the same time; the rest wait their turn. */
+    const val THUMBNAILS_AT_ONCE = 4
+
     /**
      * Whether to ask for the next page: when fewer than [screens] screens of
      * items (and at least [MIN_AHEAD]) are left below the last one shown.
