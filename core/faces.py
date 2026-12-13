@@ -130,6 +130,11 @@ def set_detector(detector: FaceDetector | None) -> None:
     _detector = detector
 
 
+def detector_loaded() -> bool:
+    """Whether the default detector model is currently held in memory."""
+    return isinstance(_detector, InsightFaceDetector)
+
+
 def release_detector() -> None:
     """Let the default detector's model go (its GPU memory with it); a fake one injected stays."""
     global _detector

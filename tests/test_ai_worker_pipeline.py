@@ -736,3 +736,67 @@ def test_the_worker_service_rests_while_paused_and_works_again_when_resumed(monk
         service.join(timeout=10)
     assert not service.is_alive()
     assert local.status()["running"] is False
+
+
+def test_pipeline_loaded_reports_faces_detector_and_unloads_it(monkeypatch):
+    from core import faces
+    from core.ai_pipeline import Pipeline
+
+    pipeline = Pipeline()
+    assert not pipeline.loaded
+
+    # A test fake injected via set_detector is left alone and not treated as a GPU model.
+    monkeypatch.setattr(faces, "_detector", object())
+    assert not pipeline.loaded
+
+    real_detector = faces.InsightFaceDetector.__new__(faces.InsightFaceDetector)
+    monkeypatch.setattr(faces, "_detector", real_detector)
+    assert pipeline.loaded
+
+    pipeline.unload()
+    assert faces._detector is None
+    assert not pipeline.loaded
+
+
+def test_the_worker_service_unloads_models_before_long_polling_an_empty_queue(monkeypatch):
+    class Models:
+        loaded, load_seconds, unloads = False, 30.0, 0
+
+        def unload(self):
+            self.loaded, self.unloads = False, self.unloads + 1
+
+    class QuietDispatchingServer(DispatchingServer):
+        def request(self, method, path, json_body=None):
+            status, body = super().request(method, path, json_body)
+            if path.startswith("/api/ai-jobs/claim"):
+                body["incoming"] = 0
+            return status, body
+
+    server, models = QuietDispatchingServer(0), Models()
+
+    def run_models(files, _model, _workdir, **_kw):
+        models.loaded = True
+        return {f.name: {"model_name": "m"} for f in files}
+
+    monkeypatch.setattr(iris_sync, "LOCAL_POLL", 0.02)
+    monkeypatch.setattr(iris_sync, "LIVE_GAP", 0.0)
+    monkeypatch.setattr(iris_ai_worker, "_client", lambda: server)
+    monkeypatch.setattr(iris_ai_worker, "_pipeline", models)
+    work = iris_ai_worker.work_once
+    monkeypatch.setattr(iris_ai_worker, "work_once", lambda *a, **kw: work(*a, process=run_models, **kw))
+    handlers: dict = {}
+    monkeypatch.setattr(iris_ai_worker.signal, "signal", handlers.__setitem__)
+    server.pending.append("1.0")
+
+    service = threading.Thread(target=iris_ai_worker.main, args=(["run", "--interval", "600"],), daemon=True)
+    service.start()
+    try:
+        _wait(lambda: server.done == ["1.0"])
+        assert server.holding.wait(5)
+        # Models were released before entering the long-poll wait, even with a 30s reload cost.
+        assert not models.loaded and models.unloads == 1
+    finally:
+        server.work_arrives.set()
+        handlers[iris_ai_worker.signal.SIGTERM]()
+        service.join(timeout=10)
+    assert not service.is_alive()
