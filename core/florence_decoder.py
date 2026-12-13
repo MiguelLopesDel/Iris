@@ -5,7 +5,10 @@ bookkeeping, not the model: ``generate`` grows two tensors per layer at every to
 reorders them one by one. :class:`FlorenceDecoder` runs the same weights and the same beam
 search (the rules come from the model's generation config) with one preallocated cache for
 every layer, and an image whose text is done leaves the batch instead of waiting for the
-longest. In full precision it writes the tokens ``generate`` writes.
+longest. In full precision it writes the tokens ``generate`` writes, but for ties: beams
+whose scores are the same float32, when there is room for one of them. Nothing defines which
+one ``generate`` keeps (it ranks its candidates twice with ``torch.topk``, whose order among
+equals is unspecified); the loop ranks them once and keeps that order.
 
 What is left of a step is mostly reading memory, so nothing is read twice: the beams of an
 image share one copy of what the encoder made of it (``generate`` keeps one per beam), and
