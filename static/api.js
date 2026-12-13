@@ -287,7 +287,7 @@ export async function setFavorite(idx, favorite) {
 
 /** Earlier years' media from this date; `date` is the viewer's own day (YYYY-MM-DD). */
 export async function fetchOnThisDay(date, perYear = 12) {
-  return apiGet('/api/records/on-this-day', { date, per_year: perYear });
+  return apiGet('/api/records/on-this-day', { date, per_year: perYear, ...GRID });
 }
 
 // Lists and searches ask for what a grid shows only (``light``): the items'

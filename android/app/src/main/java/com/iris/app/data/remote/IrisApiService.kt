@@ -161,7 +161,8 @@ interface IrisApiService {
     @GET("api/records/on-this-day")
     suspend fun getOnThisDay(
         @Query("date") date: String,
-        @Query("per_year") perYear: Int = 12
+        @Query("per_year") perYear: Int = 12,
+        @Query("light") light: Boolean = true
     ): com.iris.app.data.model.OnThisDayResponse
 
     @GET("api/records/{idx}")
@@ -214,7 +215,8 @@ interface IrisApiService {
     @GET("api/favorites")
     suspend fun getFavorites(
         @Query("page") page: Int = 1,
-        @Query("per_page") perPage: Int = 60
+        @Query("per_page") perPage: Int = 60,
+        @Query("light") light: Boolean = true
     ): RecordsResponse
 
     @GET("api/documents")
@@ -224,7 +226,8 @@ interface IrisApiService {
     suspend fun getDocuments(
         @Path("kind") kind: String,
         @Query("page") page: Int = 1,
-        @Query("per_page") perPage: Int = 60
+        @Query("per_page") perPage: Int = 60,
+        @Query("light") light: Boolean = true
     ): RecordsResponse
 
     @GET("api/trash/items")

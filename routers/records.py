@@ -77,6 +77,12 @@ def _page_of(backend, indices: Sequence[int], *, text: bool = True) -> list[Any]
     return [record for index in indices if (record := backend.get_record(index)) is not None]
 
 
+def _listed(operations, records: Sequence[Any], *, light: bool) -> list[dict[str, Any]]:
+    """Records as a list answers them: with their persons, or only what a grid shows (``light``)."""
+    shown = [operations.record_to_json(record, light=light) for record in records]
+    return shown if light else operations.attach_persons(shown)
+
+
 def _type_counts(operations, backend) -> dict[str, int]:
     """How many images, videos and audio files the library holds.
 
@@ -301,7 +307,9 @@ async def get_smart_albums(request: Request):
             albums.append({
                 "key": key,
                 "count": count,
-                "cover_url": operations.record_to_json(cover)["thumbnail_url"] if cover is not None else "",
+                "cover_url": (
+                    operations.record_to_json(cover, light=True)["thumbnail_url"] if cover is not None else ""
+                ),
             })
         return albums
 
@@ -362,9 +370,7 @@ def get_records(
         page = min(page, total_pages)
         start = (page - 1) * per_page
         page_records = _page_of(backend, record_indices[start : start + per_page], text=not light)
-        records = [operations.record_to_json(record, light=light) for record in page_records]
-        if not light:
-            records = operations.attach_persons(records)
+        records = _listed(operations, page_records, light=light)
         operations.read_ahead_list(record_indices, start, start + per_page, paged=True, text=not light)
         return {
             "page": page,
@@ -640,6 +646,7 @@ async def get_documents_of_kind(
     kind: str,
     page: int = Query(1, ge=1),
     per_page: int = Query(60, ge=12, le=500),
+    light: bool = Query(False, description=LIGHT_HELP),
 ):
     if kind not in dict(documents.kind_titles()):
         raise HTTPException(404, "Tipo de documento desconhecido")
@@ -653,16 +660,14 @@ async def get_documents_of_kind(
             total_pages = max(1, (total + per_page - 1) // per_page)
             current = min(page, total_pages)
             start = (current - 1) * per_page
-            shown = _page_of(backend, ordered[start : start + per_page])
-            operations.read_ahead_list(ordered, start, start + per_page, paged=True, text=True)
+            shown = _page_of(backend, ordered[start : start + per_page], text=not light)
+            operations.read_ahead_list(ordered, start, start + per_page, paged=True, text=not light)
             return {
                 "page": current,
                 "per_page": per_page,
                 "total": total,
                 "total_pages": total_pages,
-                "records": operations.attach_persons(
-                    [operations.record_to_json(r) for r in shown]
-                ),
+                "records": _listed(operations, shown, light=light),
             }
 
         return await run_in_threadpool(build)
@@ -737,6 +742,7 @@ async def get_records_on_this_day(
     request: Request,
     date: str = Query("", description="YYYY-MM-DD; o dia local de quem pede. Padrão: hoje no servidor."),
     per_year: int = Query(30, ge=1, le=200),
+    light: bool = Query(False, description=LIGHT_HELP),
 ):
     """Media taken on this month and day in earlier years, newest year first."""
     if date:
@@ -758,14 +764,12 @@ async def get_records_on_this_day(
             dated = ((index, mtime_of(index)) for index in candidates)
             years = []
             for year, indices in on_this_day(dated, today):
-                shown = _page_of(backend, indices[:per_year])
+                shown = _page_of(backend, indices[:per_year], text=not light)
                 years.append({
                     "year": year,
                     "years_ago": today.year - year,
                     "total": len(indices),
-                    "records": operations.attach_persons(
-                        [operations.record_to_json(record) for record in shown]
-                    ),
+                    "records": _listed(operations, shown, light=light),
                 })
             return years
 
@@ -860,6 +864,7 @@ def get_favorites(
     request: Request,
     page: int = Query(1, ge=1),
     per_page: int = Query(60, ge=12, le=500),
+    light: bool = Query(False, description=LIGHT_HELP),
 ):
     """The favourites, newest photo first, paged like the gallery."""
     operations = _operations(request)
@@ -872,9 +877,9 @@ def get_favorites(
         total_pages = max(1, (total + per_page - 1) // per_page)
         page = min(page, total_pages)
         start = (page - 1) * per_page
-        shown = _page_of(backend, record_indices[start : start + per_page])
-        records = operations.attach_persons([operations.record_to_json(r) for r in shown])
-        operations.read_ahead_list(record_indices, start, start + per_page, paged=True, text=True)
+        shown = _page_of(backend, record_indices[start : start + per_page], text=not light)
+        records = _listed(operations, shown, light=light)
+        operations.read_ahead_list(record_indices, start, start + per_page, paged=True, text=not light)
         return {
             "page": page,
             "per_page": per_page,

@@ -102,9 +102,9 @@ async def person_media(
 ):
     backend = ops.get_backend()
     with trace("api.persons.media"):
-        results = backend.get_person_media(person_id)
+        results = await run_in_threadpool(backend.get_person_media, person_id, light=light)
         try:
-            name = backend.person_name(person_id)
+            name = await run_in_threadpool(backend.person_name, person_id)
         except Exception:
             name = None
         return {

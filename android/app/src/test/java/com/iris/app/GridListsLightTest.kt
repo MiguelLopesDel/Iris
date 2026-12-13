@@ -45,6 +45,9 @@ class GridListsLightTest {
         assertEquals("true", lightOf(search) { api.searchFilename("IMG") })
         assertEquals("true", lightOf(search) { api.searchSimilar(1) })
         assertEquals("true", lightOf(search) { api.searchRandom() })
+        assertEquals("true", lightOf("""{"records":[]}""") { api.getFavorites() })
+        assertEquals("true", lightOf("""{"records":[]}""") { api.getDocuments("notas") })
+        assertEquals("true", lightOf("""{"date":"2026-01-01"}""") { api.getOnThisDay("2026-01-01") })
     }
 
     @Test

@@ -105,8 +105,8 @@ class LocalBackend(SearchBackend):
     def search_audio_text(self, query: str, top_k: int) -> list[SearchResult]:
         return self.engine.search_audio_text(query, top_k)
 
-    def random_results(self, n: int) -> list[SearchResult]:
-        return self.engine.random_results(n)
+    def random_results(self, n: int, *, light: bool = False) -> list[SearchResult]:
+        return self.engine.random_results(n, light=light)
 
     def find_duplicate_groups(self, threshold: float, max_neighbors: int) -> list[DuplicateGroup]:
         return find_duplicate_groups(self.engine, threshold=threshold, max_neighbors=max_neighbors)
@@ -222,18 +222,22 @@ class LocalBackend(SearchBackend):
     def has_face_tables(self) -> bool:
         return self.engine._has_face_tables()
 
-    def search_face(self, image: Image.Image, top_k: int = 50) -> list[SearchResult] | None:
+    def search_face(
+        self, image: Image.Image, top_k: int = 50, *, light: bool = False
+    ) -> list[SearchResult] | None:
         import core.faces as faces
         embedding = faces.embed_query_face(image, device=self.engine.device)
         if embedding is None:
             return None
-        return self.engine.search_face(embedding, top_k=top_k)
+        return self.engine.search_face(embedding, top_k=top_k, light=light)
 
-    def search_face_by_record(self, idx: int, top_k: int = 50) -> list[SearchResult] | None:
-        return self.engine.search_face_by_record(idx, top_k=top_k)
+    def search_face_by_record(
+        self, idx: int, top_k: int = 50, *, light: bool = False
+    ) -> list[SearchResult] | None:
+        return self.engine.search_face_by_record(idx, top_k=top_k, light=light)
 
-    def search_face_by_face(self, face_id: int, top_k: int = 50) -> list[SearchResult]:
-        return self.engine.search_face_by_face(face_id, top_k=top_k)
+    def search_face_by_face(self, face_id: int, top_k: int = 50, *, light: bool = False) -> list[SearchResult]:
+        return self.engine.search_face_by_face(face_id, top_k=top_k, light=light)
 
     def list_persons(self, include_single: bool = True) -> list[dict]:
         conn = self.engine.db.get_connection()
@@ -249,8 +253,8 @@ class LocalBackend(SearchBackend):
         ).fetchone()
         return None if row is None else (row[0] or "")
 
-    def get_person_media(self, person_id: int) -> list[SearchResult]:
-        return self.engine.get_person_media(person_id)
+    def get_person_media(self, person_id: int, *, light: bool = False) -> list[SearchResult]:
+        return self.engine.get_person_media(person_id, light=light)
 
     def rename_person(self, person_id: int, name: str) -> None:
         conn = self.engine.db.get_connection()

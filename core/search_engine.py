@@ -1502,7 +1502,33 @@ class IrisEngine:
         elif text:
             self._prefetch_text(positions)
 
-    def _in_batches(self, hits: Iterable[tuple[int, Any]], size: int) -> Iterator[tuple[int, Any]]:
+    def _result(
+        self,
+        position: int,
+        score: float,
+        details: dict[str, float | str],
+        *,
+        light: bool = False,
+        record: IndexRecord | None = None,
+    ) -> SearchResult:
+        """The result showing the item at ``position``; ``light`` as in :class:`SearchOptions`."""
+        record = self.records[position] if record is None else record
+        return SearchResult(
+            score=score,
+            index=position,
+            arquivo=record.arquivo,
+            caminho=record.caminho,
+            resolved_path=None if light else record.resolved_path,
+            texto_extraido="" if light else record.texto_extraido,
+            descricao_ia="" if light else record.descricao_ia,
+            tags="" if light else record.tags,
+            embedding=record.embedding,
+            score_details=details,
+        )
+
+    def _in_batches(
+        self, hits: Iterable[tuple[int, Any]], size: int, *, text: bool = True, files: bool = True
+    ) -> Iterator[tuple[int, Any]]:
         """``(position, value)`` pairs of ``hits``, each batch's items read from disk together.
 
         A search that walks its hits one by one read each one's row and text on
@@ -1515,8 +1541,9 @@ class IrisEngine:
             # The walk ranks by the text it scores, not by the detail column
             # (visual_json, half the text bytes): the response reads that, and
             # only when it shows it.
-            self.prefetch_records(positions, text=False, files=True)
-            self._prefetch_text(positions)
+            self.prefetch_records(positions, text=False, files=files)
+            if text:
+                self._prefetch_text(positions)
             yield from batch
 
     def ids_storing_path(self, path: str) -> list[int]:
@@ -1820,23 +1847,12 @@ class IrisEngine:
         self._face_ids = np.concatenate([self._face_ids, np.asarray(found_ids, dtype=np.int64)])
         self._face_meme_ids = list(self._face_meme_ids) + meme_ids
 
-    def _face_result(self, meme_id: int, score: float, db_id_to_idx: dict[int, int]) -> SearchResult | None:
-        idx = db_id_to_idx.get(meme_id)
-        if idx is None:
-            return None
-        rec = self.records[idx]
-        return SearchResult(
-            score=score,
-            index=idx,
-            arquivo=rec.arquivo,
-            caminho=rec.caminho,
-            resolved_path=rec.resolved_path,
-            texto_extraido=rec.texto_extraido,
-            descricao_ia=rec.descricao_ia,
-            tags=rec.tags,
-            embedding=rec.embedding,
-            score_details={"face_score": score},
-        )
+    def _face_results(self, ranked: list[tuple[int, float]], *, light: bool) -> list[SearchResult]:
+        """The results of (media id, face score) pairs, in that order; media not in the catalogue left out."""
+        db_id_to_idx = self._db_id_to_idx()
+        found = [(idx, score) for meme_id, score in ranked if (idx := db_id_to_idx.get(meme_id)) is not None]
+        self.prefetch_records([idx for idx, _ in found], text=not light)
+        return [self._result(idx, score, {"face_score": score}, light=light) for idx, score in found]
 
     # ArcFace cosine floor below which two faces are almost certainly different
     # people. Kept low to favour recall ("find every photo of X"); clearly
@@ -1844,7 +1860,7 @@ class IrisEngine:
     FACE_MATCH_MIN_SCORE = 0.20
 
     def search_face(
-        self, query_embedding: np.ndarray, top_k: int = 50, min_score: float | None = None
+        self, query_embedding: np.ndarray, top_k: int = 50, min_score: float | None = None, *, light: bool = False
     ) -> list[SearchResult]:
         """Find media containing the person in ``query_embedding`` (best face per media)."""
         self._ensure_face_index()
@@ -1864,17 +1880,9 @@ class IrisEngine:
                 meme_id = self._face_meme_ids[int(fi)]
                 if score > best.get(meme_id, -1.0):
                     best[meme_id] = float(score)
-        db_id_to_idx = self._db_id_to_idx()
-        ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)
-        self.prefetch_records([db_id_to_idx.get(meme_id) for meme_id, _ in ranked[:top_k]])
-        results: list[SearchResult] = []
-        for meme_id, score in ranked:
-            res = self._face_result(meme_id, score, db_id_to_idx)
-            if res is not None:
-                results.append(res)
-            if len(results) >= top_k:
-                break
-        return results
+        known = self._db_id_to_idx()
+        ranked = [kv for kv in sorted(best.items(), key=lambda kv: kv[1], reverse=True) if kv[0] in known]
+        return self._face_results(ranked[:top_k], light=light)
 
     def _face_embedding_by_id(self, face_id: int) -> np.ndarray | None:
         conn = self.db.get_connection()
@@ -1898,14 +1906,16 @@ class IrisEngine:
             return None
         return np.frombuffer(row["embedding"], dtype=np.float32)
 
-    def search_face_by_face(self, face_id: int, top_k: int = 50) -> list[SearchResult]:
+    def search_face_by_face(self, face_id: int, top_k: int = 50, *, light: bool = False) -> list[SearchResult]:
         """Find media containing the person of a specific detected face (gallery reference)."""
         emb = self._face_embedding_by_id(face_id)
         if emb is None:
             return []
-        return self.search_face(emb, top_k=top_k)
+        return self.search_face(emb, top_k=top_k, light=light)
 
-    def search_face_by_record(self, record_index: int, top_k: int = 50) -> list[SearchResult] | None:
+    def search_face_by_record(
+        self, record_index: int, top_k: int = 50, *, light: bool = False
+    ) -> list[SearchResult] | None:
         """Find media with the person in an already-indexed item (its strongest face).
 
         Returns ``None`` when the item has no detected face, so callers can tell
@@ -1914,9 +1924,9 @@ class IrisEngine:
         emb = self._best_face_embedding_for_record(record_index)
         if emb is None:
             return None
-        return self.search_face(emb, top_k=top_k)
+        return self.search_face(emb, top_k=top_k, light=light)
 
-    def get_person_media(self, person_id: int, top_k: int = 500) -> list[SearchResult]:
+    def get_person_media(self, person_id: int, top_k: int = 500, *, light: bool = False) -> list[SearchResult]:
         """All media of a person, ranked by similarity to the person's face centroid."""
         if not self._has_face_tables():
             return []
@@ -1944,13 +1954,8 @@ class IrisEngine:
                 best.setdefault(int(meme_id), 1.0)
         if not best:
             return []
-        db_id_to_idx = self._db_id_to_idx()
-        results: list[SearchResult] = []
-        for meme_id, score in sorted(best.items(), key=lambda kv: kv[1], reverse=True)[:top_k]:
-            res = self._face_result(meme_id, score, db_id_to_idx)
-            if res is not None:
-                results.append(res)
-        return results
+        ranked = sorted(best.items(), key=lambda kv: kv[1], reverse=True)
+        return self._face_results(ranked[:top_k], light=light)
 
     @staticmethod
     def _record_to_dict(record: IndexRecord) -> dict[str, Any]:
@@ -2108,26 +2113,15 @@ class IrisEngine:
         self.prefetch_records(shown, text=False, files=not light)
         if not light:
             self._prefetch_text(shown)  # not the detail column: the response reads it if it shows it
-        results: list[SearchResult] = []
-        for db_id, position, relevance in page:
-            record = self.records[position]
-            results.append(
-                SearchResult(
-                    score=matched[db_id] / len(words),
-                    index=position,
-                    arquivo=record.arquivo,
-                    caminho=record.caminho,
-                    resolved_path=None if light else record.resolved_path,
-                    texto_extraido="" if light else record.texto_extraido,
-                    descricao_ia="" if light else record.descricao_ia,
-                    tags="" if light else record.tags,
-                    embedding=record.embedding,
-                    score_details={
-                        "kind": "words", "fields": fields, "matched": matched[db_id], "relevance": relevance,
-                    },
-                )
+        return [
+            self._result(
+                position,
+                matched[db_id] / len(words),
+                {"kind": "words", "fields": fields, "matched": matched[db_id], "relevance": relevance},
+                light=light,
             )
-        return results
+            for db_id, position, relevance in page
+        ]
 
     def search_phrases(
         self, query: str, vector: np.ndarray, options: SearchOptions | None = None, floor: float = phrase_index.CLOSE
@@ -2150,24 +2144,13 @@ class IrisEngine:
             for db_id, closeness in phrase_index.search(self.db.get_connection(), vector, floor)
             if (position := positions.get(db_id)) is not None and keep(position)
         )
-        for position, closeness in self._in_batches(hits, options.top_k):
+        light = options.light
+        read_text = bool(negative) or not light
+        for position, closeness in self._in_batches(hits, options.top_k, text=read_text, files=not light):
             record = self.records[position]
             if negative and self._matches_negative(record, negative):
                 continue
-            results.append(
-                SearchResult(
-                    score=closeness,
-                    index=position,
-                    arquivo=record.arquivo,
-                    caminho=record.caminho,
-                    resolved_path=record.resolved_path,
-                    texto_extraido=record.texto_extraido,
-                    descricao_ia=record.descricao_ia,
-                    tags=record.tags,
-                    embedding=record.embedding,
-                    score_details={"kind": "phrases"},
-                )
-            )
+            results.append(self._result(position, closeness, {"kind": "phrases"}, light=light, record=record))
             if len(results) >= options.top_k:
                 break
         return results
@@ -2356,31 +2339,19 @@ class IrisEngine:
             if len(kept) >= options.top_k:
                 break
         # What is returned, read in one batch rather than a read per result.
-        self.prefetch_records([idx for idx, _ in kept])
+        light = options.light
+        self.prefetch_records([idx for idx, _ in kept], text=not light)
 
         results: list[SearchResult] = []
         for idx, score in kept:
-            record = self.records[idx]
             detail = details.get(idx)
-            if detail is not None:
+            record = self.records[idx]
+            if detail is not None and not light:
                 detail.update(
                     style=record.style, source_work=record.source_work,
                     context=record.context, humor=record.humor,
                 )
-            results.append(
-                SearchResult(
-                    score=float(score),
-                    index=idx,
-                    arquivo=record.arquivo,
-                    caminho=record.caminho,
-                    resolved_path=record.resolved_path,
-                    texto_extraido=record.texto_extraido,
-                    descricao_ia=record.descricao_ia,
-                    tags=record.tags,
-                    embedding=record.embedding,
-                    score_details=details.get(idx, {}),
-                )
-            )
+            results.append(self._result(idx, float(score), detail or {}, light=light, record=record))
         return results
 
     def _validate_dimension(self, query_embedding: np.ndarray) -> None:
@@ -2801,27 +2772,10 @@ class IrisEngine:
                 words.append(word)
         return words
 
-    def random_results(self, top_k: int) -> list[SearchResult]:
-        indices = np.random.permutation(len(self.records))[:top_k]
-        self.prefetch_records(indices.tolist())
-        results: list[SearchResult] = []
-        for idx in indices:
-            record = self.records[int(idx)]
-            results.append(
-                SearchResult(
-                    score=1.0,
-                    index=record.index,
-                    arquivo=record.arquivo,
-                    caminho=record.caminho,
-                    resolved_path=record.resolved_path,
-                    texto_extraido=record.texto_extraido,
-                    descricao_ia=record.descricao_ia,
-                    tags=record.tags,
-                    embedding=record.embedding,
-                    score_details={"mode": "random"},
-                )
-            )
-        return results
+    def random_results(self, top_k: int, *, light: bool = False) -> list[SearchResult]:
+        indices = np.random.permutation(len(self.records))[:top_k].tolist()
+        self.prefetch_records(indices, text=not light)
+        return [self._result(idx, 1.0, {"mode": "random"}, light=light) for idx in indices]
 
     def buscar(
         self,
