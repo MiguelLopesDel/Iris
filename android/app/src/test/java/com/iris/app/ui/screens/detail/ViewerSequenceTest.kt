@@ -70,4 +70,16 @@ class ViewerSequenceTest {
         assertEquals(2, ViewerSequence.pageOf(sequence, savedKey = ViewerItem.Server(9).key, start = start))
         assertEquals(1, ViewerSequence.pageOf(sequence, savedKey = start.key, start = start))
     }
+
+    @Test
+    fun `server items carry their stable database id and look up by it`() {
+        val first = MediaRecord(index = 5, dbId = 42, arquivo = "IMG_0042.jpg")
+        val second = MediaRecord(index = 6, dbId = 43, arquivo = "IMG_0043.jpg")
+        ViewerSequence.setRecords(listOf(first, second))
+
+        val item = ViewerItem.of(first) as ViewerItem.Server
+        assertEquals(42, item.dbId)
+        assertEquals("server:id:42", item.key)
+        assertEquals(first, ViewerSequence.record(ViewerItem.Server(index = 999, dbId = 42)))
+    }
 }

@@ -262,8 +262,8 @@ class IrisRepository(
     suspend fun getSmartAlbumPage(key: String, page: Int = 1, perPage: Int = 60): Result<RecordsResponse> =
         getRecords(page = page, perPage = perPage, sortBy = "data", album = key)
 
-    suspend fun getRecordDetail(idx: Int): Result<MediaRecord> = runCatchingCancellable {
-        apiClient.apiService.getRecordDetail(idx)
+    suspend fun getRecordDetail(idx: Int, dbId: Int? = null): Result<MediaRecord> = runCatchingCancellable {
+        apiClient.apiService.getRecordDetail(idx, dbId)
     }
 
     /** Earlier years' media from [date], the phone's own day (the server's may differ). */

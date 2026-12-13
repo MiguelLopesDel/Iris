@@ -978,16 +978,55 @@ async def get_records_on_this_day(
         return {"date": today.isoformat(), "years": years}
 
 
-@router.get("/api/records/{idx}", response_model=RecordDetailOut)
-def get_record_detail(request: Request, idx: int):
+def _position_for_db_id(backend, db_id: int) -> int | None:
+    """Resolve a stable database id to its current catalogue position, or None if absent."""
+    records = backend.get_all_records()
+    positions = getattr(records, "id_positions", None)
+    if positions is not None:
+        return positions.get(db_id)
+    for position, record in enumerate(records):
+        if getattr(record, "db_id", None) == db_id:
+            return position
+    return None
+
+
+@router.get("/api/records/by-id/{db_id}", response_model=RecordDetailOut)
+def get_record_detail_by_id(request: Request, db_id: int):
+    """Fetch a record by its stable database id rather than a positional catalogue index."""
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_detail"):
-        result = _record_detail(operations, backend, idx)
+        position = _position_for_db_id(backend, db_id)
+        if position is None:
+            raise HTTPException(404, "Record not found")
+        result = _record_detail(operations, backend, position)
+        if result is None:
+            raise HTTPException(404, "Record not found")
+        operations.read_ahead_open(position, lambda pos: _record_detail(operations, backend, pos))
+        return result
+
+
+@router.get("/api/records/{idx}", response_model=RecordDetailOut)
+def get_record_detail(
+    request: Request,
+    idx: int,
+    db_id: int | None = Query(
+        None,
+        ge=1,
+        description="Resolve by stable database id instead of catalogue position when set.",
+    ),
+):
+    operations = _operations(request)
+    backend = operations.get_backend()
+    with trace("api.record_detail"):
+        position = _position_for_db_id(backend, db_id) if db_id is not None else idx
+        if position is None:
+            raise HTTPException(404, "Record not found")
+        result = _record_detail(operations, backend, position)
         if result is None:
             raise HTTPException(404, "Record not found")
         # The neighbours are warmed by building their answers the same way.
-        operations.read_ahead_open(idx, lambda position: _record_detail(operations, backend, position))
+        operations.read_ahead_open(position, lambda pos: _record_detail(operations, backend, pos))
         return result
 
 
