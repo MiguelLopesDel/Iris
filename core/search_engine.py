@@ -1703,16 +1703,17 @@ class IrisEngine:
         try:
             import torch
 
-            if self._clap_model is None:
-                from transformers import ClapModel, ClapProcessor
-                self._clap_model = ClapModel.from_pretrained(
-                    "laion/clap-htsat-unfused", torch_dtype=torch.float32
-                ).to(self.device).eval()
-                self._clap_processor = ClapProcessor.from_pretrained("laion/clap-htsat-unfused")
-            inputs = self._clap_processor(text=[query], return_tensors="pt", padding=True).to(self.device)
-            with torch.no_grad():
-                text_emb = self._clap_model.get_text_features(**inputs)
-                text_emb = text_emb / text_emb.norm(dim=-1, keepdim=True)
+            if self._clap_model is not None:
+                inputs = self._clap_processor(text=[query], return_tensors="pt", padding=True).to(self.device)
+                with torch.no_grad():
+                    text_emb = self._clap_model.get_text_features(**inputs)
+                    text_emb = text_emb / text_emb.norm(dim=-1, keepdim=True)
+            else:
+                with model_host.clap_host(self.device).acquire() as (processor, model):
+                    inputs = processor(text=[query], return_tensors="pt", padding=True).to(self.device)
+                    with torch.no_grad():
+                        text_emb = model.get_text_features(**inputs)
+                        text_emb = text_emb / text_emb.norm(dim=-1, keepdim=True)
             text_vec = text_emb.cpu().float().numpy().reshape(1, -1)
             k = min(top_k, len(self.audio_record_indices))
             scores, indices = self.audio_index.search(text_vec, k)
@@ -1736,6 +1737,8 @@ class IrisEngine:
                     score_details={"clap_score": float(score)},
                 ))
             return results
+        except model_host.ModelUnavailable:
+            raise
         except Exception:
             # Falha ao codificar/buscar com CLAP (modelo ausente, índice vazio,
             # erro de runtime): degrada para "sem resultados", mas registra para

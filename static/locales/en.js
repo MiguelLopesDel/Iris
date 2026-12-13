@@ -828,6 +828,8 @@
   "page.search_model_unload": "Free the memory now",
   "ai.search_model_text": "text half",
   "ai.search_model_image": "image half",
+  "ai.search_model_audio": "audio search",
+  "ai.search_model_translator": "query translator",
   "ai.search_model_loaded": "In memory now: {parts}.",
   "ai.search_model_none": "No part of the search model is in memory now.",
   "ai.search_model_short": "The server is short of memory: the model is let go as soon as it is idle.",
