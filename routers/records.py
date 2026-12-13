@@ -6,6 +6,8 @@ import datetime as dt
 import json
 import logging
 import os
+import sqlite3
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -15,7 +17,7 @@ import numpy as np
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from core import catalog_views, documents, favorites, search_filters, smart_albums
+from core import catalog_changes, catalog_views, documents, favorites, search_filters, smart_albums
 from core.api_models import (
     LIGHT_HELP,
     DocumentKindsOut,
@@ -502,15 +504,210 @@ def _month_buckets(backend) -> list[dict[str, Any]] | None:
 # ── Documents ────────────────────────────────────────────────────────────────
 
 _PROMPTS: dict[str, documents.PromptMatrix] = {}
+_DOCUMENT_DELTA_LIMIT = 16384
+
+
+def _document_model_key(engine, prompts: documents.PromptMatrix | None) -> str:
+    """Identifier of the classification mode persisted alongside document_kinds."""
+    if prompts is None:
+        return ""
+    return f"visual:{getattr(engine, 'model_name', '') or ''}"
+
+
+def _labels_from_id_map(records, id_kinds: dict[int, str]) -> catalog_views.PositionLabels:
+    """Materialise ``PositionLabels`` from persisted ``media_id -> kind`` rows."""
+    vocabulary = catalog_views.Vocabulary()
+    codes = np.full(len(records), -1, dtype=np.int32)
+    counts: Counter[str] = Counter()
+    positions = getattr(records, "id_positions", None)
+    if positions is None:
+        positions = {
+            int(record.db_id or 0): idx
+            for idx, record in enumerate(records)
+            if getattr(record, "db_id", 0)
+        }
+    matched_positions: list[int] = []
+    matched_kinds: list[str] = []
+    for media_id, kind in id_kinds.items():
+        pos = positions.get(media_id)
+        if pos is not None:
+            matched_positions.append(pos)
+            matched_kinds.append(kind)
+            counts[kind] += 1
+    if matched_positions:
+        codes[np.asarray(matched_positions, dtype=np.int64)] = vocabulary.encode(matched_kinds)
+    return catalog_views.PositionLabels(codes, vocabulary, counts)
+
+
+def _id_map_from_labels(records, labels: catalog_views.PositionLabels) -> dict[int, str]:
+    """Extract ``media_id -> kind`` for every labelled position in ``records``."""
+    labelled = labels.labelled()
+    if not len(labelled):
+        return {}
+    columns = getattr(records, "columns", None)
+    out: dict[int, str] = {}
+    for pos in labelled.tolist():
+        db_id = int(columns.db_id[pos]) if columns is not None else int(getattr(records[pos], "db_id", 0) or 0)
+        kind = labels.label_at(pos)
+        if db_id and kind:
+            out[db_id] = str(kind)
+    return out
+
+
+class _PositionSlice:
+    """Lazy view of ``vectors`` at ``positions`` so ``documents.classify`` only gathers candidates."""
+
+    def __init__(self, vectors: Any, positions: np.ndarray) -> None:
+        self._vectors = vectors
+        self._positions = np.asarray(positions, dtype=np.int64)
+
+    def __len__(self) -> int:
+        return len(self._positions)
+
+    def gather(self, indices: np.ndarray) -> np.ndarray:
+        wanted = self._positions[np.asarray(indices, dtype=np.int64)]
+        if hasattr(self._vectors, "gather"):
+            return self._vectors.gather(wanted)
+        return np.asarray(self._vectors[wanted], dtype=np.float32)
+
+    def norms(self) -> np.ndarray | None:
+        norms_fn = getattr(self._vectors, "norms", None)
+        if norms_fn is None:
+            return None
+        return np.asarray(norms_fn(), dtype=np.float32)[self._positions]
+
+
+def _build_document_kinds(records, engine, prompts) -> catalog_views.PositionLabels:
+    """Load persisted document kinds, catching up only what changed since the last run."""
+    conn = engine.db.get_connection()
+    version = getattr(records, "version", None)
+    wanted_key = _document_model_key(engine, prompts)
+    visual_key = f"visual:{getattr(engine, 'model_name', '') or ''}"
+
+    if version is not None:
+        state = documents.read_state(conn)
+        compatible_model = state is not None and (
+            state.model_key == wanted_key
+            or (wanted_key == "" and state.model_key == visual_key)
+        )
+        if (
+            state is not None
+            and compatible_model
+            and state.rules_version == documents.RULES_VERSION
+            and state.seq <= version
+            and catalog_changes.can_follow(conn, state.seq)
+        ):
+            stored = documents.load_all(conn)
+            if state.seq == version:
+                return _labels_from_id_map(records, stored)
+            changes = catalog_changes.since(conn, state.seq, limit=_DOCUMENT_DELTA_LIMIT)
+            if changes is not None:
+                for removed_id in changes.removed:
+                    stored.pop(removed_id, None)
+                positions = getattr(records, "id_positions", None)
+                if positions is None:
+                    positions = {
+                        int(record.db_id or 0): idx
+                        for idx, record in enumerate(records)
+                        if getattr(record, "db_id", 0)
+                    }
+                changed_pairs = [
+                    (media_id, pos)
+                    for media_id in changes.changed
+                    if (pos := positions.get(media_id)) is not None
+                ]
+                updated: dict[int, str | None] = {}
+                if changed_pairs:
+                    pos_arr = np.asarray([pos for _, pos in changed_pairs], dtype=np.int64)
+                    fresh = _kind_labels(records, pos_arr, engine, prompts)
+                    for (media_id, _), kind in zip(changed_pairs, fresh, strict=True):
+                        updated[media_id] = kind
+                        if kind is None:
+                            stored.pop(media_id, None)
+                        else:
+                            stored[media_id] = kind
+                # Persist only when the persisted mode matches and the snapshot is exact;
+                # never downgrade a visual classification to OCR-only on a lazy restart.
+                if state.model_key == wanted_key and changes.seq == version:
+                    try:
+                        documents.apply_delta(
+                            conn,
+                            updated=updated,
+                            removed=changes.removed,
+                            seq=version,
+                            model_key=wanted_key,
+                        )
+                    except sqlite3.OperationalError as exc:
+                        logger.debug("document_kinds delta persist skipped: %s", exc)
+                return _labels_from_id_map(records, stored)
+
+    labels = catalog_views.PositionLabels.build(records, _kind_labels, engine, prompts, chunk=16384)
+    if version is not None:
+        try:
+            documents.replace_all(
+                conn,
+                _id_map_from_labels(records, labels),
+                seq=version,
+                model_key=wanted_key,
+            )
+        except sqlite3.OperationalError as exc:
+            logger.debug("document_kinds persist skipped: %s", exc)
+    return labels
+
+
+def _advance_document_kinds(
+    previous: catalog_views.PositionLabels,
+    step: catalog_views.CatalogStep,
+    records,
+    engine,
+    prompts,
+) -> catalog_views.PositionLabels:
+    """Carry document kinds across an in-memory catalogue step and persist the delta."""
+    labels = previous.advance(step, records, _kind_labels, engine, prompts)
+    conn = engine.db.get_connection()
+    wanted_key = _document_model_key(engine, prompts)
+    state = documents.read_state(conn)
+    if (
+        state is not None
+        and state.seq == step.base_version
+        and state.model_key == wanted_key
+        and state.rules_version == documents.RULES_VERSION
+    ):
+        columns = getattr(records, "columns", None)
+        updated: dict[int, str | None] = {}
+        for pos in step.entered.tolist():
+            db_id = int(columns.db_id[pos]) if columns is not None else int(getattr(records[pos], "db_id", 0) or 0)
+            if db_id:
+                updated[db_id] = labels.label_at(pos)
+        removed: list[int] = []
+        if len(step.left):
+            removed = [
+                int(row[0])
+                for row in conn.execute(
+                    "SELECT r.media_id FROM catalog_removed r WHERE r.seq > ? AND r.seq <= ?"
+                    " AND NOT EXISTS (SELECT 1 FROM media m WHERE m.id = r.media_id)",
+                    (step.base_version, step.version),
+                )
+            ]
+        try:
+            documents.apply_delta(
+                conn,
+                updated=updated,
+                removed=removed,
+                seq=step.version,
+                model_key=wanted_key,
+            )
+        except sqlite3.OperationalError as exc:
+            logger.debug("document_kinds advance persist skipped: %s", exc)
+    return labels
 
 
 def _document_kinds(backend) -> catalog_views.PositionLabels | None:
     """Each catalogue position's document kind (None: not a document), following the catalogue.
 
-    Classifying reads every item's text and compares every picture with the
-    prompts; after a catch-up only the items that came in or changed are
-    classified (core/catalog_views). Kept on the backend object, so it never
-    outlives the catalogue it describes.
+    Results are persisted in SQLite (``document_kinds``) alongside the catalogue's
+    change number so a server restart only reads the small table of documents and
+    classifies items changed since the last run.
     """
     engine = getattr(backend, "engine", None)
     if engine is None:
@@ -519,8 +716,7 @@ def _document_kinds(backend) -> catalog_views.PositionLabels | None:
     prompts = _prompts(engine)
     followed = getattr(backend, "_iris_document_kinds", None)
     if followed is None:
-        # Classifying a run gathers its vectors: a small run keeps that copy small.
-        followed = catalog_views.followed_labels(_kind_labels, chunk=16384)
+        followed = catalog_views.FollowedValue(_build_document_kinds, _advance_document_kinds)
         try:
             backend._iris_document_kinds = followed
         except AttributeError:
@@ -587,7 +783,7 @@ def _kind_labels(records, positions: np.ndarray, engine, prompts) -> list[str | 
         vectors = None  # no model to compare pictures with: the text decides alone
     if not whole:
         if vectors is not None:
-            vectors = vectors.gather(positions) if hasattr(vectors, "gather") else np.asarray(vectors)[positions]
+            vectors = _PositionSlice(vectors, positions)
         if present is not None:
             present = np.asarray(present)[positions]
     kinds = documents.classify(vectors, present, prompts, texts)
@@ -609,7 +805,10 @@ def _documents_newest_first(operations, backend, kind: str | None) -> list[int]:
 
 
 @router.get("/api/documents", response_model=DocumentKindsOut)
-async def get_document_kinds(request: Request):
+async def get_document_kinds(
+    request: Request,
+    light: bool = Query(False, description=LIGHT_HELP),
+):
     """How many photos of each kind of document there are, with a cover each."""
     operations = _operations(request)
     backend = operations.get_backend()
@@ -624,6 +823,8 @@ async def get_document_kinds(request: Request):
                 kind = kinds.label_at(index)
                 counts[kind] = counts.get(kind, 0) + 1
                 covers.setdefault(kind, index)
+            if covers:
+                backend.prefetch_records(list(covers.values()), text=not light)
             listed = []
             for key, title in documents.kind_titles():
                 if not counts.get(key):
@@ -633,7 +834,7 @@ async def get_document_kinds(request: Request):
                     "key": key,
                     "title": title,
                     "count": counts[key],
-                    "cover": operations.record_to_json(record) if record else None,
+                    "cover": operations.record_to_json(record, light=light) if record else None,
                 })
             return {"total": len(ordered), "kinds": listed}
 

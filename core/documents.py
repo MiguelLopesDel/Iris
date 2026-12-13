@@ -14,12 +14,19 @@ meme has text too.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import sqlite3
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
+
+TABLE = "document_kinds"
+STATE = "document_kinds_state"
+_SQL_CHUNK = 500
 
 
 @dataclass(frozen=True)
@@ -152,6 +159,134 @@ _BY_KEY = {kind.key: kind for kind in KINDS}
 _COMPILED = [(kind.key, [re.compile(p) for p in kind.patterns]) for kind in KINDS]
 
 
+def _rules_version() -> str:
+    payload = json.dumps(
+        {
+            "kinds": [(k.key, k.prompts, k.patterns) for k in KINDS],
+            "contrast": CONTRAST_PROMPTS,
+            "min_score": MIN_SCORE,
+            "margin": MARGIN,
+            "min_text": MIN_TEXT,
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+RULES_VERSION = _rules_version()
+
+
+@dataclass(frozen=True)
+class DocumentKindsState:
+    """Catalogue change number and classification settings persisted in SQLite."""
+
+    seq: int
+    model_key: str
+    rules_version: str
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone()
+        is not None
+    )
+
+
+def ensure_tables(conn: sqlite3.Connection) -> None:
+    """Create the persisted document-kind tables if absent. Idempotent."""
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {TABLE} ("
+        " media_id INTEGER PRIMARY KEY,"
+        " kind TEXT NOT NULL"
+        ")"
+    )
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {STATE} ("
+        " id INTEGER PRIMARY KEY CHECK (id = 1),"
+        " seq INTEGER NOT NULL,"
+        " model_key TEXT NOT NULL DEFAULT '',"
+        " rules_version TEXT NOT NULL DEFAULT ''"
+        ")"
+    )
+
+
+def read_state(conn: sqlite3.Connection) -> DocumentKindsState | None:
+    """Persisted classification state, or None when absent (read-only)."""
+    if not (_has_table(conn, TABLE) and _has_table(conn, STATE)):
+        return None
+    row = conn.execute(f"SELECT seq, model_key, rules_version FROM {STATE} WHERE id = 1").fetchone()
+    if row is None:
+        return None
+    return DocumentKindsState(seq=int(row[0]), model_key=str(row[1]), rules_version=str(row[2]))
+
+
+def load_all(conn: sqlite3.Connection) -> dict[int, str]:
+    """Read all persisted (media_id -> document kind) rows."""
+    return {int(row[0]): str(row[1]) for row in conn.execute(f"SELECT media_id, kind FROM {TABLE}")}
+
+
+def replace_all(
+    conn: sqlite3.Connection,
+    kinds: dict[int, str],
+    *,
+    seq: int,
+    model_key: str,
+    rules_version: str = RULES_VERSION,
+) -> None:
+    """Atomically replace all persisted document kinds and record ``seq``."""
+    ensure_tables(conn)
+    try:
+        conn.execute(f"DELETE FROM {TABLE}")
+        if kinds:
+            conn.executemany(
+                f"INSERT INTO {TABLE} (media_id, kind) VALUES (?, ?)",
+                ((int(media_id), kind) for media_id, kind in kinds.items()),
+            )
+        conn.execute(
+            f"INSERT OR REPLACE INTO {STATE} (id, seq, model_key, rules_version) VALUES (1, ?, ?, ?)",
+            (int(seq), model_key, rules_version),
+        )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+
+
+def apply_delta(
+    conn: sqlite3.Connection,
+    *,
+    updated: dict[int, str | None],
+    removed: Iterable[int],
+    seq: int,
+    model_key: str,
+    rules_version: str = RULES_VERSION,
+) -> None:
+    """Persist incremental document-kind updates and removals, advancing ``seq``."""
+    ensure_tables(conn)
+    to_delete = sorted({int(i) for i in removed} | {int(i) for i, kind in updated.items() if kind is None})
+    to_upsert = [(int(i), kind) for i, kind in updated.items() if kind is not None]
+    try:
+        for start in range(0, len(to_delete), _SQL_CHUNK):
+            chunk = to_delete[start : start + _SQL_CHUNK]
+            marks = ",".join("?" * len(chunk))
+            conn.execute(f"DELETE FROM {TABLE} WHERE media_id IN ({marks})", chunk)  # noqa: S608
+        if to_upsert:
+            conn.executemany(
+                f"INSERT OR REPLACE INTO {TABLE} (media_id, kind) VALUES (?, ?)",
+                to_upsert,
+            )
+        conn.execute(
+            f"INSERT OR REPLACE INTO {STATE} (id, seq, model_key, rules_version) VALUES (1, ?, ?, ?)",
+            (int(seq), model_key, rules_version),
+        )
+        conn.commit()
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+
+
 def kind_titles() -> list[tuple[str, str]]:
     return [(kind.key, kind.title) for kind in KINDS]
 
@@ -219,29 +354,41 @@ def classify(
             result[position] = kind
     if image_matrix is None or prompts is None or not len(image_matrix):
         return result
+    # Only items with enough readable OCR text, an image vector, and no kind
+    # already settled by text cues need visual scoring: skip reading every
+    # other photo's embedding from disk.
+    limit = len(image_matrix)
+    candidates = sorted(
+        position
+        for position, text in texts.items()
+        if position not in result
+        and 0 <= position < limit
+        and len(text.strip()) >= MIN_TEXT
+        and (present is None or bool(present[position]))
+    )
+    if not candidates:
+        return result
+    indices = np.asarray(candidates, dtype=np.int64)
+    sample = (
+        image_matrix.gather(indices)
+        if hasattr(image_matrix, "gather")
+        else np.asarray(image_matrix[indices], dtype=np.float32)
+    )
+    norms_fn = getattr(image_matrix, "norms", None)
+    all_norms = None if norms_fn is None else norms_fn()
+    if all_norms is not None:
+        norms = np.asarray(all_norms, dtype=np.float32)[indices].copy()
+    else:
+        norms = np.linalg.norm(sample, axis=1)
+    norms[norms == 0] = 1.0
+    scores = (sample @ prompts.vectors.T) / norms[:, None]
     owners = np.array([o if o is not None else "" for o in prompts.owners])
     is_doc = owners != ""
-    # Cosine without a normalised copy of the catalogue: divide by row norms.
-    # The catalogue's vectors know theirs (from the sidecar), which spares a
-    # dense copy of the whole matrix just to measure it.
-    if hasattr(image_matrix, "norms"):
-        norms = image_matrix.norms()
-    else:
-        norms = np.linalg.norm(image_matrix, axis=1)
-    norms[norms == 0] = 1.0
-    scores = (image_matrix @ prompts.vectors.T) / norms[:, None]
     doc_scores = np.where(is_doc, scores, -np.inf)
     best_doc = doc_scores.max(axis=1)
     best_contrast = np.where(is_doc, -np.inf, scores).max(axis=1)
     mask = (best_doc >= MIN_SCORE) & (best_doc - best_contrast >= MARGIN)
-    if present is not None:
-        mask &= present
-    readable = np.zeros(len(mask), dtype=bool)
-    for position, text in texts.items():
-        if 0 <= position < len(readable) and len(text.strip()) >= MIN_TEXT:
-            readable[position] = True
-    mask &= readable
     closest = doc_scores.argmax(axis=1)
-    for position in np.flatnonzero(mask).tolist():
-        result.setdefault(position, str(owners[closest[position]]))
+    for offset in np.flatnonzero(mask).tolist():
+        result[candidates[offset]] = str(owners[closest[offset]])
     return result
