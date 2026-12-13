@@ -9,10 +9,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -71,27 +76,46 @@ fun GalleryTitle(typeCounts: Map<String, Int>, totalItems: Int) {
     }
 }
 
-/** Tudo · Fotos · Vídeos · Áudios: which kind of media the grid shows. */
+/**
+ * Tudo · Fotos · Vídeos · Áudios: which kind of media the grid shows, and at
+ * the end of the row the way to a month ([GalleryMonthsSheet]); null hides it.
+ */
 @Composable
-fun GalleryTypeChips(selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .testTag(GALLERY_TYPE_CHIPS_TAG)
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        GalleryMediaType.entries.forEach { type ->
-            FilterChip(
-                selected = selected == type.value,
-                onClick = { onSelect(type.value) },
-                label = { Text(stringResource(type.label)) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = IrisAccent,
-                    selectedLabelColor = IrisOnAccent,
-                ),
-            )
+fun GalleryTypeChips(
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onJumpToMonth: (() -> Unit)? = null,
+) {
+    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .testTag(GALLERY_TYPE_CHIPS_TAG)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GalleryMediaType.entries.forEach { type ->
+                FilterChip(
+                    selected = selected == type.value,
+                    onClick = { onSelect(type.value) },
+                    label = { Text(stringResource(type.label)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = IrisAccent,
+                        selectedLabelColor = IrisOnAccent,
+                    ),
+                )
+            }
+        }
+        if (onJumpToMonth != null) {
+            IconButton(onClick = onJumpToMonth, modifier = Modifier.padding(end = 4.dp)) {
+                Icon(
+                    Icons.Outlined.CalendarMonth,
+                    contentDescription = stringResource(R.string.gallery_jump_title),
+                    tint = IrisTextSoft,
+                )
+            }
         }
     }
 }

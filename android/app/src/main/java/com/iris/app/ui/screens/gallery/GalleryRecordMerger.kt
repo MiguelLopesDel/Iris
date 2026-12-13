@@ -6,6 +6,16 @@ import com.iris.app.data.model.MediaRecord
 class GalleryRecordMerger {
 
     /**
+     * The server's items [loaded] so far, continued by [page], read after them.
+     * When the library changed in between, an item may come again, with another
+     * index: the later answer is kept, its index being the valid one.
+     */
+    fun joined(loaded: List<MediaRecord>, page: List<MediaRecord>): List<MediaRecord> {
+        val again = page.mapTo(HashSet()) { it.gridKey }
+        return loaded.filterNot { it.gridKey in again } + page
+    }
+
+    /**
      * Keeps local-only records visible until their matching server row has
      * actually been loaded, then orders both sources by their media timestamp.
      * A server row whose file is also on the phone carries the phone's copy
@@ -15,6 +25,9 @@ class GalleryRecordMerger {
      * hashed yet (recognition has not reached it) is matched provisionally by
      * name and size, so it does not show twice meanwhile; once hashed, only
      * the hash counts, and a file that only shares its name shows on its own.
+     *
+     * Each item comes once, whatever was passed: the grid cannot show two with
+     * the same [gridKey].
      */
     fun merge(serverRecords: List<MediaRecord>, deviceRecords: List<MediaRecord>): List<MediaRecord> {
         val localByHash = deviceRecords
@@ -50,6 +63,7 @@ class GalleryRecordMerger {
         }
 
         return (withLocalCopies + localOnlyRecords)
+            .distinctBy { it.gridKey }
             .sortedByDescending { it.fileMtime ?: 0.0 }
     }
 

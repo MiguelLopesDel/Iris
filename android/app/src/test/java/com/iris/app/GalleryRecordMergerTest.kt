@@ -20,6 +20,40 @@ class GalleryRecordMergerTest {
     }
 
     @Test
+    fun `an item repeated by the next page is shown once, with its new index`() {
+        // Between the two pages an older item was deleted and a new one uploaded:
+        // the page's edge moved by one, and so did the catalogue positions.
+        val first = listOf(onServer(id = 12, index = 11, mtime = 12.0), onServer(id = 11, index = 10, mtime = 11.0))
+        val second = listOf(onServer(id = 11, index = 9, mtime = 11.0), onServer(id = 10, index = 8, mtime = 10.0))
+
+        val loaded = merger.joined(first, second)
+
+        assertEquals(listOf(12 to 11, 11 to 9, 10 to 8), loaded.map { it.dbId to it.index })
+        assertEquals(loaded, merger.merge(loaded, emptyList()))
+    }
+
+    @Test
+    fun `another item at an index already loaded is not left out`() {
+        val first = listOf(onServer(id = 12, index = 10, mtime = 12.0))
+        val second = listOf(onServer(id = 11, index = 10, mtime = 11.0))
+
+        assertEquals(listOf(12, 11), merger.joined(first, second).map { it.dbId })
+    }
+
+    @Test
+    fun `the grid never gets the same item twice`() {
+        val repeated = listOf(onServer(id = 5, index = 4, mtime = 5.0), onServer(id = 5, index = 3, mtime = 5.0))
+        val phone = record(index = -7, hash = null, mtime = 9.0, deviceUri = "content://local/7")
+
+        val shown = merger.merge(repeated, listOf(phone, phone))
+
+        assertEquals(listOf(null, 5), shown.map { it.dbId })
+    }
+
+    private fun onServer(id: Int, index: Int, mtime: Double) =
+        record(index = index, hash = "hash-$id", mtime = mtime).copy(dbId = id)
+
+    @Test
     fun `an item on the phone and in Iris keeps the phone's file to show`() {
         // Drawn from the phone, it shows at once and without the server; Iris's record keeps its features.
         val remote = record(index = 1, hash = "ab12", mtime = 10.0)

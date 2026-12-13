@@ -8,6 +8,7 @@ deixa a mídia inalcançável. Estes testes existem para travar esse contrato.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import sqlite3
 from pathlib import Path
 
@@ -112,6 +113,20 @@ def test_timeline_offsets_line_up_with_the_gallery(client):
     for bucket in timeline["buckets"]:
         registro = pagina["records"][bucket["offset"]]
         assert registro["file_mtime"], "registro sem data no offset anunciado"
+
+
+@pytest.mark.parametrize("media_type", ["all", "image", "video"])
+def test_each_month_starts_exactly_at_its_offset(client, media_type):
+    """The app jumps to a month by its offset: the item there opens the month, the one before closes the next."""
+    timeline = client.get(f"/api/records/timeline?media_type={media_type}").json()
+    page = client.get(f"/api/records?page=1&per_page=100&sort_by=data&light=1&media_type={media_type}").json()
+    months = [dt.datetime.fromtimestamp(r["file_mtime"]).strftime("%Y-%m") for r in page["records"]]
+
+    assert timeline["total"] == page["total"] == len(months) > 0
+    for bucket in timeline["buckets"]:
+        start, end = bucket["offset"], bucket["offset"] + bucket["count"]
+        assert set(months[start:end]) == {bucket["month"]}
+        assert bucket["month"] not in months[:start] + months[end:]
 
 
 def test_timeline_respects_the_media_type_filter(client):
