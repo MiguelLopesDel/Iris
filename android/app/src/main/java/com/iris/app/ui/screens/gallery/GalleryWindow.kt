@@ -125,8 +125,9 @@ internal data class GalleryWindow(
     private fun follows(newerPart: List<MediaRecord>, olderPart: List<MediaRecord>): Boolean {
         if (newerPart.isEmpty() || olderPart.isEmpty()) return true
         if (newerPart.last().galleryDate < olderPart.first().galleryDate) return false
-        val near = newerPart.takeLast(GalleryWindowLoader.PAGE).mapTo(HashSet()) { it.gridKey }
-        return olderPart.take(GalleryWindowLoader.PAGE).none { it.gridKey in near }
+        // Anywhere, not only at the join: an item may have moved far when its date changed.
+        val loaded = newerPart.mapTo(HashSet()) { it.gridKey }
+        return olderPart.none { it.gridKey in loaded }
     }
 
     companion object {
@@ -272,11 +273,15 @@ internal class GalleryWindowLoader(
         val start = page * BLOCK
         val total = response.total
         val records = response.records.toMutableList()
+        val keys = records.mapTo(HashSet()) { it.gridKey }
         while ((page + 1) * BLOCK < minOf(total, offset + BELOW)) {
             page++
             response = source.serverPage(page + 1, BLOCK)
-            if (response.total != total) return Stretch(start, records, total) to false
+            // As many items as before may still not be the same ones: one added, one removed.
+            val changed = response.total != total || response.records.any { it.gridKey in keys }
+            if (changed) return Stretch(start, records, total) to false
             records += response.records
+            response.records.mapTo(keys) { it.gridKey }
         }
         return Stretch(start, records, total) to true
     }

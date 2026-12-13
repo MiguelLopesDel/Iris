@@ -649,7 +649,7 @@ class GalleryViewModel(
                     val combined = if (page == 1) {
                         response.records
                     } else {
-                        (existingServer + response.records).distinctBy { it.index }
+                        recordMerger.joined(existingServer, response.records)
                     }
                     combined to recordMerger.merge(combined, deviceSnapshot)
                 }

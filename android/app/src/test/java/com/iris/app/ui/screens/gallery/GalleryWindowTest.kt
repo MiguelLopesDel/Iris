@@ -103,6 +103,38 @@ class GalleryWindowTest {
     }
 
     @Test
+    fun `an item come back far from the join is not added twice`() = runTest {
+        val library = Library(bigServer())
+        val window = loaderOf(library).jump("2021-06", library.answer())!!.window
+        val inside = window.server[window.server.size / 2]
+        val piece = loaderOf(library).next(window, newer = false)!!
+        val repeated = GalleryWindow.Piece(piece.side, false, piece.start, piece.records.dropLast(1) + inside.copy(index = 1), piece.total)
+
+        assertNotNull(window.plus(piece))
+        assertNull(window.plus(repeated))
+    }
+
+    @Test
+    fun `a window read while one item is deleted and another added has none twice`() = runTest {
+        val library = Library(bigServer())
+        val known = library.answer()
+        library.beforePage = { lib ->
+            // Before the second block: the same count, everything one place further.
+            if (lib.pages.size == 1) {
+                lib.server = newestFirst(lib.server.dropLast(1) + onServer(90_000, at("2024-12", 31, 23)))
+            }
+        }
+        // Close enough to a block's end for two blocks to be read.
+        val month = known.buckets.first { it.offset % GalleryWindowLoader.BLOCK > GalleryWindowLoader.BLOCK / 2 && it.offset > 200 }.month
+        val window = loaderOf(library).jump(month, known)!!.window
+
+        assertEquals(true, library.pages.size > 2)
+        assertEquals(window.server.size, window.server.distinctBy { it.gridKey }.size)
+        val start = window.serverStart
+        assertEquals(library.server.subList(start, window.serverEnd), window.server)
+    }
+
+    @Test
     fun `a jump shows the month without reading what comes before it`() = runTest {
         val library = Library(bigServer())
         val jump = loaderOf(library).jump("2021-06", library.answer())!!

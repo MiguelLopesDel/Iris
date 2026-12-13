@@ -242,7 +242,7 @@ fun GalleryScreen(
     // pagination stops for good until the user scrolls back up. Re-keying on
     // the page means each landed page re-evaluates whether to fetch the next.
     val place = uiState.place
-    var selected by remember { mutableStateOf(emptySet<Int>()) }
+    var selected by remember { mutableStateOf(emptySet<Any>()) }
     LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping) {
         if (shouldLoadMore) {
             viewModel.loadNextPage(keepAll = selected.isNotEmpty())
@@ -307,10 +307,10 @@ fun GalleryScreen(
         }
     }
 
-    // Several items chosen by a long press; their gallery indexes. Only Iris
+    // Several items chosen by a long press; their grid keys. Only Iris
     // items take part: one only on this phone has nothing to trash or fetch.
     val selectedRecords = remember(selected, uiState.records) {
-        uiState.records.filter { it.index in selected && it.deviceUri == null && it.dbId != null }
+        uiState.records.filter { it.gridKey in selected && it.deviceUri == null && it.dbId != null }
     }
 
     // Which of the phone's photos Iris already holds, apart from the backup:
@@ -534,16 +534,16 @@ fun GalleryScreen(
                                                 val localUri = record.deviceUri
                                                 when {
                                                     selected.isNotEmpty() -> if (selectable) {
-                                                        selected = GallerySelection.toggled(selected, record.index)
+                                                        selected = GallerySelection.toggled(selected, record.gridKey)
                                                     }
                                                     localUri != null -> onDeviceMediaClick(localUri)
                                                     else -> onMediaClick(record.index)
                                                 }
                                             },
                                             onLongClick = if (selectable) {
-                                                { selected = GallerySelection.toggled(selected, record.index) }
+                                                { selected = GallerySelection.toggled(selected, record.gridKey) }
                                             } else null,
-                                            selected = if (selected.isNotEmpty() && selectable) record.index in selected else null,
+                                            selected = if (selected.isNotEmpty() && selectable) record.gridKey in selected else null,
                                             // Animates position/size when the pinch
                                             // gesture changes columnCount instead of
                                             // the grid reflowing in a single abrupt

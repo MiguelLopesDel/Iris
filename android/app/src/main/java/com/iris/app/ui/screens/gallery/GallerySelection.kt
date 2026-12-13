@@ -6,8 +6,9 @@ import com.iris.app.ui.text.appString
 
 /** Choosing several gallery items: a long press starts, each tap adds or removes. */
 object GallerySelection {
-    fun toggled(selected: Set<Int>, index: Int): Set<Int> =
-        if (index in selected) selected - index else selected + index
+    /** By the items' [gridKey]: an index may come to mean another item while some are selected. */
+    fun toggled(selected: Set<Any>, key: Any): Set<Any> =
+        if (key in selected) selected - key else selected + key
 
     /** What sending several items to a group did, in one sentence. */
     fun addedSummary(spaceName: String, created: Int, already: Int, failed: Int): String {
