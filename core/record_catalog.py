@@ -19,10 +19,13 @@ import mmap
 import os
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 from typing import Any, overload
 
 import numpy as np
@@ -627,6 +630,58 @@ class ColdStore:
                 self._cache.move_to_end(db_id)
             while len(self._cache) > max(_COLD_CACHE, len(db_ids)):
                 self._cache.popitem(last=False)
+
+
+# A library's short columns are read through once when it opens: those of the
+# newest items, up to this many (about 60 MB of index) ...
+_READ_THROUGH_ITEMS = 250_000
+# ... and for this much reading at most: a large catalogue whose pages lie all
+# over the file (never rewritten in order) would keep a hard disk seeking.
+_READ_THROUGH_SECONDS = 10.0
+# One piece: about 100 pages (400 KB), so a request arriving waits behind little.
+_READ_THROUGH_STEP = 2000
+
+
+def short_column_reads(
+    db_path: Path | str,
+    *,
+    items: int = _READ_THROUGH_ITEMS,
+    step: int = _READ_THROUGH_STEP,
+    seconds: float = _READ_THROUGH_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[Callable[[], object]]:
+    """Pieces of work that bring the short columns' index into the kernel's page cache.
+
+    An album, a search, the favourites or a person's photos show items that
+    are not neighbours by id, and each lies on its own page of the index: a
+    disk seek per item, whatever the shape of the index, for a few hundred
+    bytes. Read in order, the whole index costs about as much as one such
+    album (one long run after core.catalog_layout's rewrite), and every list
+    after it finds its pages in memory. Nothing is kept in the process.
+
+    Newest items first: each piece walks the index entries of ``step`` ids,
+    counted and not returned. Ids are handed out in order, so deleted items
+    only make a piece smaller.
+    """
+    # mode=rw: a library deleted meanwhile is not created again, empty.
+    address = f"{Path(db_path).absolute().as_uri()}?mode=rw"
+    with contextlib.closing(sqlite3.connect(address, uri=True, timeout=5, check_same_thread=False)) as conn:
+        newest = int(conn.execute("SELECT MAX(id) FROM media").fetchone()[0] or 0)
+        spent = 0.0
+
+        def read(last: int) -> None:
+            nonlocal spent
+            started = clock()
+            conn.execute(
+                f"SELECT COUNT(*) FROM media INDEXED BY {COLD_INDEX} WHERE id > ? AND id <= ?",
+                (last - step, last),
+            ).fetchone()
+            spent += clock() - started
+
+        for last in range(newest, max(newest - items, 0), -step):
+            if spent >= seconds:
+                return
+            yield partial(read, last)
 
 
 class ColdView(Sequence[Any]):

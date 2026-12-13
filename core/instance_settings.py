@@ -154,7 +154,8 @@ SETTINGS: dict[str, Setting] = {
         # Rewrite each idle catalogue in order this often (core/catalog_layout.py); 0: never.
         Setting("catalog_rewrite_every_days", "IRIS_CATALOG_REWRITE_EVERY_DAYS", 7, _count(_MAX_KEEP)),
         # Read ahead, while the disk is idle, what a person opens next: the next
-        # page of a grid, the neighbours of an opened item (core/read_ahead.py).
+        # page of a grid, the neighbours of an opened item, the index every list
+        # of a library reads once it opens (core/read_ahead.py).
         Setting("read_ahead", "IRIS_READ_AHEAD", "on", _choice("on", "off")),
         # Use an NVIDIA GPU when the installation can see one (core.compute_device).
         Setting("gpu", "IRIS_GPU", "on", _choice("on", "off")),
