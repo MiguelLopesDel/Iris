@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import re
 import sqlite3
 import time
 
@@ -11,12 +12,15 @@ import httpx
 import pytest
 
 import server
-from core import read_ahead
+from core import read_ahead, record_catalog
 from core.backend import create_backend
+from core.backend_registry import BackendRegistry
 from core.indexer_db import init_db
 from core.polite import Foreground
 from core.read_ahead import Call, Read, ReadAhead, SetWindows
+from core.record_catalog import short_column_reads
 from core.thumbnail_pack import HEADER, key_bytes, open_pack
+from core.users_db import create_user
 
 
 def _file(tmp_path, name: str, size: int) -> str:
@@ -137,6 +141,47 @@ def test_the_queue_is_bounded(tmp_path):
         ahead.schedule(session, lambda: [], budget=1)
     assert ahead.run_pending() == 3
     assert ahead.stats.dropped_full == 7
+
+
+def test_a_patient_read_ahead_is_kept_until_done_and_lets_the_others_go_first(tmp_path):
+    """Not a guess about the next click: neither age, a busy machine nor a full queue drops it."""
+    path = _file(tmp_path, "a.jpg", 1000)
+    now = [0.0]
+    ahead = _ahead(machine_busy=lambda: True, clock=lambda: now[0], max_age_s=5, max_pending=1)
+    done: list[object] = []
+
+    def piece(number: int) -> Call:
+        def run() -> None:
+            done.append(number)
+            if number == 0:  # someone opens a page meanwhile
+                ahead._machine_busy = lambda: False
+                ahead.schedule("person", lambda: [Call(lambda: done.append("page")), Read(path)], budget=10**9)
+
+        return Call(run)
+
+    ahead.schedule("library", lambda: map(piece, range(3)), budget=1, patient=True)
+    ahead.schedule("a", lambda: [Read(path)], budget=10**9)
+    ahead.schedule("b", lambda: [Read(path)], budget=10**9)
+    assert ahead.stats.dropped_full == 1  # a guess, not the older patient one
+    now[0] = 60.0
+    ahead.run_pending()
+
+    assert done == [0, "page", 1, 2]
+    assert ahead.stats.dropped_old == 1  # the other guess
+
+
+def test_a_patient_read_ahead_waits_for_requests():
+    busy = [True, True, True, False]
+    done: list[int] = []
+
+    class Requests:
+        def busy(self):
+            return busy.pop(0) if busy else False
+
+    ahead = _ahead(Requests(), poll_s=0.001, max_age_s=0)
+    ahead.schedule("library", lambda: [Call(lambda: done.append(len(busy)))], budget=1, patient=True)
+    ahead.run_pending()
+    assert done == [0]
 
 
 def test_the_plan_runs_in_the_scheduling_context():
@@ -266,6 +311,71 @@ def test_opening_an_item_warms_its_neighbours_in_the_set(library):
     near = {page["records"][i]["resolved_path"] for i in (3, 4, 6, 7)}
     assert near <= _read(ahead)
     assert opened["resolved_path"] not in _read(ahead)
+
+
+def _traced_reads(db, monkeypatch, **kwargs) -> list[str]:
+    """The statements ``short_column_reads`` runs, its pieces all done."""
+    statements: list[str] = []
+    real = sqlite3.connect
+
+    def connect(*args, **options):
+        conn = real(*args, **options)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(record_catalog.sqlite3, "connect", connect)
+        for read in short_column_reads(db, **kwargs):
+            read()
+    return [s for s in statements if "COUNT(*)" in s]
+
+
+def test_the_short_columns_are_read_through_newest_first(library, monkeypatch):
+    """Scattered items cost a disk seek each on this index; in order it is one run."""
+    db = library[0].engine.db_path
+    reads = _traced_reads(db, monkeypatch, step=15)
+    assert [tuple(map(int, re.findall(r"id > (-?\d+) AND id <= (\d+)", s)[0])) for s in reads] == [
+        (25, 40), (10, 25), (-5, 10),
+    ]
+    with sqlite3.connect(db) as conn:
+        for statement in reads:
+            plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {statement}"))
+            assert "USING COVERING INDEX idx_media_cold" in plan
+
+
+def test_reading_the_short_columns_is_bounded(library, tmp_path, monkeypatch):
+    db = library[0].engine.db_path
+    assert len(_traced_reads(db, monkeypatch, step=10, items=20)) == 2
+    ticks = iter(range(100))  # each piece takes a second
+    assert len(_traced_reads(db, monkeypatch, step=10, seconds=3, clock=lambda: next(ticks))) == 3
+    empty = tmp_path / "empty.db"
+    init_db(empty).close()
+    assert _traced_reads(empty, monkeypatch) == []
+
+
+def test_opening_a_library_reads_its_short_columns(library, tmp_path, monkeypatch):
+    """Once per backend built, in the background; none when read-ahead is off."""
+    _, ahead, _ = library
+    users_db = tmp_path / "users.db"
+    user = create_user(users_db, tmp_path, username="alice", password_hash="hash")
+    read: list[str] = []
+    monkeypatch.setattr(
+        server, "short_column_reads", lambda db_path: [lambda: read.append(str(db_path))] * 2
+    )
+    monkeypatch.setattr(ahead, "_enabled", server._read_ahead_enabled)  # as the server makes it
+    registry = BackendRegistry(users_db, load_model=False, on_new_backend=server._library_opened)
+
+    registry.get(user.id)
+    assert read == []  # not on the request that opens it
+    ahead.run_pending()
+    assert read == [str(user.db_path)] * 2
+    registry.get(user.id)
+    assert ahead.run_pending() == 0
+
+    monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), False])
+    registry.invalidate(user.id)
+    registry.get(user.id)
+    assert ahead.run_pending() == 0
 
 
 def test_read_ahead_off_schedules_nothing(library, monkeypatch):

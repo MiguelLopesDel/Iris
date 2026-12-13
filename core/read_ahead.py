@@ -24,6 +24,11 @@ gaps between real requests:
 * **Dropped, not delayed.** A read-ahead that could not start within
   ``max_age_s`` is no longer about what the person looks at: it is dropped, as
   is any while the machine is already under disk or CPU pressure.
+* **Except what every list reads.** A ``patient`` read-ahead is not a guess
+  about one person's next click but a small index all of a library's lists
+  share (record_catalog.short_column_reads), read once when the library opens.
+  It also waits for quiet moments, but is kept until it is done, and between
+  its pieces the guesses waiting go first.
 * **Off** with the ``read_ahead`` instance setting.
 
 ``posix_fadvise(WILLNEED)`` is not used for the files: it queues the whole
@@ -89,6 +94,8 @@ class Job:
     number: int
     # The scheduling request's context: the plan reads the library it was for.
     context: contextvars.Context
+    # Kept until done, whatever its age or the machine's pressure; others go first.
+    patient: bool = False
     spent: int = 0
 
 
@@ -145,24 +152,27 @@ class ReadAhead:
 
     # ── Scheduling (request threads) ─────────────────────────────────────────
 
-    def schedule(self, session: Hashable, plan: Plan, *, budget: int) -> bool:
+    def schedule(self, session: Hashable, plan: Plan, *, budget: int, patient: bool = False) -> bool:
         """Queue ``plan`` for ``session``, replacing that session's earlier one.
 
         Cheap and never blocking: the plan runs on the worker, so it may stat
         and read; here nothing is touched but the queue. The plan runs in a
         copy of the caller's context (the request's user and library).
+        ``patient``: wait for quiet as long as it takes instead of being dropped.
         """
         if budget <= 0 or not self._enabled():
             return False
         with self._lock:
-            job = Job(session, plan, budget, self._clock(), next(self._numbers), contextvars.copy_context())
+            job = Job(
+                session, plan, budget, self._clock(), next(self._numbers), contextvars.copy_context(), patient
+            )
             if self._pending.pop(session, None) is not None or session in self._latest:
                 self.stats.replaced += 1
             self._latest[session] = job.number
             self._pending[session] = job
-            while len(self._pending) > self._max_pending:
-                _, oldest = self._pending.popitem(last=False)
-                self._forget(oldest)
+            guesses = [key for key, waiting in self._pending.items() if not waiting.patient]
+            for oldest in guesses[: max(len(guesses) - self._max_pending, 0)]:
+                self._forget(self._pending.pop(oldest))
                 self.stats.dropped_full += 1
             self.stats.scheduled += 1
             self._lock.notify()
@@ -200,15 +210,18 @@ class ReadAhead:
             ran += 1
         return ran
 
-    def _take(self, *, wait: bool) -> Job | None:
+    def _take(self, *, wait: bool, patient: bool = True) -> Job | None:
+        """The next job to run; without ``patient``, only one that is not."""
         with self._lock:
             while not self._pending:
                 if not wait or self._stopping.is_set():
                     return None
                 self._lock.wait(1.0)
             # Newest first: the last thing someone asked for is the likeliest next.
-            _, job = self._pending.popitem(last=True)
-            return job
+            newest = next((key for key in reversed(self._pending) if not self._pending[key].patient), None)
+            if newest is not None:
+                return self._pending.pop(newest)
+            return self._pending.popitem(last=True)[1] if patient else None
 
     def _forget(self, job: Job) -> None:
         if self._latest.get(job.session) == job.number:
@@ -229,21 +242,23 @@ class ReadAhead:
                 return False
             if not self._requests.busy():
                 return True
-            if self._clock() - job.created > self.max_age_s:
+            if not job.patient and self._clock() - job.created > self.max_age_s:
                 self.stats.dropped_old += 1
                 return False
             self._stopping.wait(self._poll_s)
 
     def _run(self, job: Job) -> None:
         try:
-            if self._clock() - job.created > self.max_age_s:
+            if not job.patient and self._clock() - job.created > self.max_age_s:
                 self.stats.dropped_old += 1
                 return
-            if self._machine_busy():
+            if not job.patient and self._machine_busy():
                 self.stats.dropped_busy += 1
                 return
             pieces: Iterator[Piece] = job.context.run(lambda: iter(job.plan()))
             while job.spent < job.budget:
+                while job.patient and (guess := self._take(wait=False, patient=False)) is not None:
+                    self._run(guess)
                 if not self._turn(job):
                     return
                 piece = job.context.run(next, pieces, None)

@@ -102,7 +102,13 @@ from core.instance_backup import iris_version
 from core.observability import client_kind, configure_logging, request_path
 from core.perf import dump, trace
 from core.polite import PressureGate, make_current_thread_polite
-from core.record_catalog import IdPositions, RecordCatalog, prefetch_page, records_by_ids
+from core.record_catalog import (
+    IdPositions,
+    RecordCatalog,
+    prefetch_page,
+    records_by_ids,
+    short_column_reads,
+)
 from core.search_backend import SearchBackend
 from core.search_engine import (
     DEFAULT_MODEL,
@@ -355,6 +361,21 @@ def _invalidate_view_caches_for(db_path: Path | str) -> None:
         _record_sequence_cache.pop(key, None)
     for view in _FOLLOWED_VIEWS:
         view.drop(of_library)
+
+
+def _library_opened(db_path: Path | str) -> None:
+    """A backend was built for this library: drop what the last one computed, read its short index.
+
+    The index every list reads a page per item of (paths and hashes) is brought
+    into the page cache in order, once, in the gaps between requests.
+    """
+    _invalidate_view_caches_for(db_path)
+    _read_ahead.schedule(
+        ("short columns", str(db_path)),
+        lambda: map(read_ahead.Call, short_column_reads(db_path)),
+        budget=1,  # its pieces are not counted in bytes: it bounds itself
+        patient=True,
+    )
 
 
 _backend_generations = itertools.count(1)
@@ -1357,7 +1378,7 @@ if app.state.multiuser_enabled:
         _USERS_DB,
         cache_size=engine_cache_size,
         load_model=_LOAD_MODEL,
-        on_new_backend=_invalidate_view_caches_for,
+        on_new_backend=_library_opened,
         on_refresh=lambda _user_id: app.state.ai_dispatch.notify(),
     )
     # Shared-space storage policy: the administrator's choice in the interface,
