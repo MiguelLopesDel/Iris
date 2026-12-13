@@ -421,9 +421,33 @@ outro valor. Proteja o destino do backup como protegeria as fotos e senhas.
 O `.env` e os arquivos Compose do host não entram no snapshot; guarde uma cópia
 separada dessas configurações para reconstruir a instalação após perda do host.
 
-Cada backup é uma pasta completa, que dá para abrir sem o Iris, com um
-`manifest.json` que registra o hash de cada arquivo e a versão do Iris que o
-gravou. Uma foto que não mudou desde o backup anterior vira um hard link para
+Cada backup é uma pasta completa, que dá para abrir sem o Iris. Ela contém:
+
+- `data/` e `media/`: os arquivos, nas mesmas pastas da instalação;
+- `files.jsonl.gz`: a lista de todos eles, um objeto JSON por linha comprimido
+  com gzip (raiz, caminho, tamanho, data e SHA-256);
+- `manifest.json`: data, versão do Iris que gravou, origem das raízes e o
+  SHA-256 da lista. Uma lista danificada ou incompleta é recusada na verificação
+  e na restauração;
+- `summary.json`: o resumo usado para listar os backups.
+
+A lista está inteira em cada backup: nenhum depende da lista de outro. Para
+conferir os arquivos à mão, sem o Iris, dentro da pasta do backup:
+
+```bash
+sha256sum files.jsonl.gz   # compare com o valor em manifest.json
+zcat files.jsonl.gz | jq -r 'select(.pages | not) | "\(.sha256)  \(.root)/\(.path)"' \
+  | sha256sum --check --quiet
+```
+
+Até a versão 0.22.1 a lista ficava dentro do próprio `manifest.json`, sem
+compressão. Esses backups continuam sendo listados, verificados, restaurados e
+reaproveitados pelos seguintes. O contrário não vale: um Iris 0.22.1 ou anterior
+recusa os backups novos com "formato de backup desconhecido: 3", sem alterar
+nada, e não os mostra na lista. Para restaurar um deles, use a versão que o
+gravou ou uma mais nova.
+
+Uma foto que não mudou desde o backup anterior vira um hard link para
 ele: ocupa o disco uma vez só. O reaproveitamento é pelo conteúdo, não só pelo
 caminho: uma foto que mudou de pasta (uma biblioteca anexada a uma conta, por
 exemplo) ou que duplica outra também vira hard link. Em discos sem hard link
@@ -434,7 +458,7 @@ Os bancos também não são gravados inteiros a cada backup. Num disco com refli
 blocos que não mudaram. Nos outros (ext4, NTFS, exFAT) os bancos ficam fora das
 pastas dos backups, em `iris-db-pages/` no destino: uma cópia completa e, a cada
 backup, só as páginas que mudaram desde o anterior (editar algumas legendas
-grava dezenas de KB, não o catálogo de novo). O `manifest.json` de cada backup
+grava dezenas de KB, não o catálogo de novo). O `files.jsonl.gz` de cada backup
 lista a cadeia de que ele precisa; a verificação e a restauração remontam o banco
 a partir dela e conferem o hash e a integridade antes de usar. A cadeia recomeça
 com uma cópia completa a cada 14 backups, num backup completo, ou quando as

@@ -346,10 +346,9 @@ def test_refresh_data_rebuilds_the_databases_a_backup_keeps_as_pages(refreshable
     result = run("refresh-data", "--from", str(paged))
 
     assert result.returncode == 0, result.stderr
-    entry = next(e for e in json.loads((paged / "manifest.json").read_text())["files"]
-                 if e["path"] == "users.db")
+    entry = next(e for e in instance_backup.Manifest.load(paged).files if e.path == "users.db")
     users_db = live / "data" / "users.db"
-    assert hashlib.sha256(users_db.read_bytes()).hexdigest() == entry["sha256"]
+    assert hashlib.sha256(users_db.read_bytes()).hexdigest() == entry.sha256
     assert os.access(users_db, os.W_OK)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -88,7 +89,29 @@ def _roots(instance: dict[str, Path]) -> dict[str, Path]:
 
 
 def _manifest(snapshot: Path) -> dict:
-    return json.loads((snapshot / "manifest.json").read_text())
+    """The manifest with its entries, read as a person would: JSON and gzip, no Iris."""
+    manifest = json.loads((snapshot / "manifest.json").read_text())
+    if manifest["format"] >= 3:
+        with gzip.open(snapshot / "files.jsonl.gz", "rt") as lines:
+            manifest["files"] = [json.loads(line) for line in lines]
+    return manifest
+
+
+def _as_before_format_3(snapshot: Path) -> Path:
+    """Rewrite ``snapshot``'s manifest the way Iris wrote it up to v0.22.1 (and, with pages, after)."""
+    manifest = _manifest(snapshot)
+    for entry in manifest["files"]:
+        for name in ("source_ctime_ns", "source_inode", "source_device"):
+            entry.setdefault(name, None)
+    manifest["format"] = 2 if any("pages" in entry for entry in manifest["files"]) else 1
+    path = snapshot / "manifest.json"
+    os.chmod(path, 0o644)
+    path.write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    (snapshot / "files.jsonl.gz").unlink()
+    summary = snapshot / "summary.json"
+    os.chmod(summary, 0o644)
+    summary.write_text(json.dumps(json.loads(summary.read_text()) | {"format": manifest["format"]}))
+    return snapshot
 
 
 def _downgrade_space_catalogue_to_v2(root: Path) -> None:
@@ -660,14 +683,11 @@ def test_verify_rejects_manifest_that_omits_a_catalogued_photo(
     instance: dict[str, Path], tmp_path: Path
 ) -> None:
     snapshot = instance_backup.create(_roots(instance), tmp_path / "backups", now=T0).snapshot
-    manifest_path = snapshot / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["files"] = [
-        entry for entry in manifest["files"]
-        if entry["path"] != "users/1/media/alice.jpg"
-    ]
-    os.chmod(manifest_path, 0o644)
-    manifest_path.write_text(json.dumps(manifest))
+    manifest = instance_backup.Manifest.load(snapshot)
+    manifest.files = [entry for entry in manifest.files if entry.path != "users/1/media/alice.jpg"]
+    for name in ("manifest.json", "files.jsonl.gz"):
+        os.chmod(snapshot / name, 0o644)
+    manifest.dump(snapshot)
     assert any("alice.jpg" in problem for problem in instance_backup.verify(snapshot))
 
 
@@ -945,6 +965,139 @@ def test_a_changed_catalogue_shares_its_unchanged_blocks_on_a_reflink_disk(
     assert instance_backup.verify(second.snapshot) == []
 
 
+# -- the manifest and its file list ------------------------------------------------
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_a_backup_does_not_write_the_list_of_files_as_text_again(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    """Issue #299: a file that did not change cost over 300 bytes in every backup."""
+    many = 2000
+    folder = instance["media"] / "many"
+    folder.mkdir()
+    for n in range(many):
+        (folder / f"IMG_{n:04}.jpg").write_bytes(b"%d" % n)
+    dest = tmp_path / "backups"
+    instance_backup.create(_roots(instance), dest, now=T0)
+    again = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1)).snapshot
+    written = sum(p.stat().st_size for p in again.iterdir() if p.is_file())
+    assert written / many < 110  # the sha256 alone is 32 bytes that do not compress
+    # The list is whole: no backup depends on another's.
+    assert len(_manifest(again)["files"]) == instance_backup.snapshots(dest)[-1].files >= many
+
+
+def test_the_list_of_files_survives_any_name(tmp_path: Path) -> None:
+    names = ["a\nb.jpg", "café.jpg", os.fsdecode(b"latin-\xe9.jpg"), 'quote".jpg']
+    entries = [
+        instance_backup.Entry("media", name, 1, 2, "0" * 64, "file", 3, 4, None) for name in names
+    ] + [instance_backup.Entry("data", "users.db", 1, 2, "0" * 64, "sqlite", pages=["full", "delta"])]
+    manifest = instance_backup.Manifest(
+        instance_backup.FORMAT_VERSION, T0.isoformat(), {"data": "/srv/data"}, entries, retention="policy"
+    )
+    manifest.dump(tmp_path)
+    assert instance_backup.Manifest.load(tmp_path) == manifest
+
+
+@pytest.mark.parametrize("damage", [
+    "flipped byte", "cut short", "shorter but well formed", "missing", "unfinished", "foreign files value",
+])
+def test_a_damaged_list_of_files_is_refused_and_harms_no_other_backup(
+    instance: dict[str, Path], tmp_path: Path, no_reflink: None, damage: str
+) -> None:
+    dest = tmp_path / "backups"
+    first = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=1)).snapshot
+    listing, header = second / "files.jsonl.gz", second / "manifest.json"
+    os.chmod(listing, 0o644)
+    os.chmod(header, 0o644)
+    raw = listing.read_bytes()
+    if damage == "flipped byte":
+        listing.write_bytes(raw[:40] + bytes([raw[40] ^ 1]) + raw[41:])
+    elif damage == "cut short":
+        listing.write_bytes(raw[: len(raw) // 2])
+    elif damage == "shorter but well formed":
+        listing.write_bytes(gzip.compress(b"".join(gzip.decompress(raw).splitlines(True)[:-1])))
+    elif damage == "missing":
+        listing.unlink()
+    elif damage == "unfinished":  # the list is written before the manifest that vouches for it
+        header.unlink()
+    else:
+        header.write_text(json.dumps(json.loads(header.read_text()) | {"files": []}))
+
+    live = _tree(instance["data"])
+    around = sorted(p.name for p in tmp_path.iterdir())
+    assert instance_backup.verify(second) != []
+    with pytest.raises(BackupError, match="nada foi alterado"):
+        instance_backup.restore(second, _roots(instance))
+    assert _tree(instance["data"]) == live
+    assert sorted(p.name for p in tmp_path.iterdir()) == around
+
+    # The others stand on their own, and the next backup starts from the last sound one.
+    assert instance_backup.verify(first) == []
+    third = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=2))
+    assert instance_backup.verify(third.snapshot) == []
+    assert (third.snapshot / "media/old/legacy.jpg").samefile(first / "media/old/legacy.jpg")
+
+
+def test_a_backup_interrupted_while_writing_its_manifest_is_not_a_backup(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dest = tmp_path / "backups"
+    real, seen = instance_backup.Manifest.dump, []
+
+    def stopped(manifest, snapshot: Path) -> None:
+        real(manifest, snapshot)
+        seen.append(snapshot.name)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(instance_backup.Manifest, "dump", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        instance_backup.create(_roots(instance), dest, now=T0)
+    assert seen == [".incomplete-20260923T120000Z"]  # never written under the final name
+    assert instance_backup.snapshots(dest) == []
+    assert [p.name for p in dest.iterdir()] == [instance_backup.LOCK_NAME]
+
+
+@pytest.mark.parametrize("reflink", [True, False])
+def test_backups_from_before_the_compressed_list_stay_in_use(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reflink: bool
+) -> None:
+    monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: reflink)
+    if not reflink:
+        monkeypatch.setattr(instance_backup, "_clone", lambda source, destination: False)
+    catalogue = _pad(instance, rows=300)
+    dest = tmp_path / "backups"
+    old = _as_before_format_3(instance_backup.create(_roots(instance), dest, now=T0).snapshot)
+    assert json.loads((old / "manifest.json").read_text())["format"] == (1 if reflink else 2)
+    assert instance_backup.verify(old) == []
+
+    # The first new backup builds on the old one, and both restore.
+    _edit(catalogue)
+    new = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=1))
+    assert (new.snapshot / "media/old/legacy.jpg").samefile(old / "media/old/legacy.jpg")
+    if not reflink:
+        assert _entry(new.snapshot)["pages"][:-1] == _entry(old)["pages"]
+    listed = instance_backup.snapshots(dest)
+    assert [info.path for info in listed] == [old, new.snapshot]
+    assert listed[0].files == listed[1].files
+
+    for snapshot in (old, new.snapshot):
+        target = tmp_path / f"restored-{snapshot.name}"
+        instance_backup.restore(snapshot, {"data": target / "data", "media": target / "media"})
+        for entry in _manifest(snapshot)["files"]:
+            restored = (target / entry["root"] / entry["path"]).read_bytes()
+            assert (len(restored), hashlib.sha256(restored).hexdigest()) == (entry["size"], entry["sha256"])
+        assert len(_tree(target)) == len(_manifest(snapshot)["files"])
+
+    # Retention counts both kinds, and the new one keeps what it needs of the old chain.
+    assert instance_backup.prune(dest, instance_backup.RetentionPolicy(1, 0, 0)) == [old]
+    assert instance_backup.verify(new.snapshot) == []
+
+
 # -- databases kept as pages, on a disk without reflink (ext4, NTFS, exFAT) --------
 
 CATALOGUE = "data/users/1/iris.db"
@@ -1018,7 +1171,6 @@ def test_without_reflink_a_small_change_stores_only_the_pages_it_changed(
     # Not in the tree, and an unchanged database reuses its chain: nothing written.
     assert not (second / CATALOGUE).exists()
     assert _entry(second, "data/users.db")["pages"] == _entry(first, "data/users.db")["pages"]
-    assert _manifest(second)["format"] == instance_backup.FORMAT_PAGES
     assert _pages_dir(dest).stat().st_mode & 0o777 == 0o700  # account databases inside
     assert instance_backup.verify(first) == [] and instance_backup.verify(second) == []
 
@@ -1134,16 +1286,15 @@ def test_a_chain_is_cut_by_a_rewrite_of_the_whole_catalogue_and_by_its_length(
     assert lengths == [2, 3, 1]
 
 
-def test_snapshots_of_a_reflink_disk_or_an_older_iris_stay_plain_and_readable(
+def test_a_chain_goes_on_from_a_snapshot_of_a_reflink_disk(
     instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     catalogue = _pad(instance)
     dest = tmp_path / "backups"
-    # As written before pages existed, or on a disk that can reflink.
     monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: True)
     plain = instance_backup.create(_roots(instance), dest, now=T0).snapshot
     manifest = _manifest(plain)
-    assert manifest["format"] == 1 and not any("pages" in e for e in manifest["files"])
+    assert not any("pages" in e for e in manifest["files"])
     assert (plain / CATALOGUE).is_file()
 
     monkeypatch.setattr(instance_backup, "_can_reflink", lambda directory: False)
