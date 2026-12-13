@@ -2,6 +2,7 @@ package com.iris.app.ui.screens.detail
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -44,8 +45,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.iris.app.R
+import com.iris.app.data.model.MediaRecord
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -55,6 +59,12 @@ internal data class MediaContent(
     val key: String,
     /** What Coil loads: an URL for Iris's items, a content URI for the phone's. */
     val image: Any?,
+    /**
+     * What the grid drew for this item, shown until [image] is there: a smaller
+     * file for Iris's photos, [image] itself where the grid draws the same one.
+     */
+    val preview: String? = null,
+    /** Shown until there is a preview; a few pixels, stretched. */
     val placeholder: ImageBitmap? = null,
     val isVideo: Boolean = false,
     /** Played like a video, with a music icon where a video has its still. */
@@ -62,6 +72,37 @@ internal data class MediaContent(
     val description: String = "",
 ) {
     val isPlayable: Boolean get() = isVideo || isAudio
+
+    companion object {
+        /**
+         * What a page shows of an item of Iris. [details] are the item as the
+         * server answers when it is opened, with the address of its file;
+         * until they come, [listed], the grid's own record, is enough for the
+         * preview. Null when neither says what to draw.
+         */
+        fun of(
+            key: String,
+            details: MediaRecord?,
+            listed: MediaRecord?,
+            thumbnailUrl: (String?) -> String,
+            mediaUrl: (String?) -> String,
+        ): MediaContent? {
+            val record = details ?: listed?.takeUnless { it.thumbnailUrl.isNullOrBlank() } ?: return null
+            val thumbnail = record.thumbnailUrl?.takeIf(String::isNotBlank)?.let(thumbnailUrl)
+            return MediaContent(
+                key = key,
+                image = when {
+                    record.isAudio -> null
+                    record.isVideo -> thumbnail
+                    else -> details?.let { mediaUrl(it.resolvedPath ?: it.caminho) }
+                },
+                preview = thumbnail.takeUnless { record.isAudio },
+                isVideo = record.isVideo,
+                isAudio = record.isAudio,
+                description = record.cleanFilename,
+            )
+        }
+    }
 }
 
 /**
@@ -90,7 +131,6 @@ internal fun ZoomableMedia(
     text: PhotoTextState? = null,
     video: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 96.dp.toPx() }
@@ -317,7 +357,7 @@ internal fun ZoomableMedia(
                     AudioIcon(content.description)
                 } else {
                     AsyncImage(
-                        model = content.image,
+                        model = imageRequest(content.image, content.preview, crossfade = false),
                         contentDescription = content.description,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -350,23 +390,65 @@ internal fun ZoomableMedia(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                content.placeholder?.let {
-                    androidx.compose.foundation.Image(
-                        bitmap = it,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(content.image).crossfade(true).build(),
-                    contentDescription = content.description,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
+                PhotoLayers(content)
                 textLayer?.let { PhotoTextLayer(it, scale) }
             }
         }
+    }
+}
+
+/**
+ * The photo, sharpening in place: the preview stays under the original until
+ * that one is drawn, and both fill the same rectangle, so nothing moves and
+ * nothing goes dark in between. Afterwards only the original is left, or a
+ * transparent one would show the preview through it.
+ */
+@Composable
+private fun PhotoLayers(content: MediaContent) {
+    val cache = LocalContext.current.imageLoader.memoryCache
+    var originalDrawn by remember(content.key, content.image) { mutableStateOf(false) }
+    // Drawn by the grid a moment ago, so it is there from the first frame.
+    var previewDrawn by remember(content.key, content.preview) {
+        mutableStateOf(content.preview != null && cache?.get(MemoryCache.Key(content.preview)) != null)
+    }
+    val ownPreview = content.preview?.takeIf { it != content.image?.toString() }
+    if (!originalDrawn) {
+        // Square whatever the photo's shape, so it must not stand out behind the preview.
+        content.placeholder?.takeIf { !previewDrawn }?.let {
+            Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        }
+        if (ownPreview != null) {
+            AsyncImage(
+                model = imageRequest(ownPreview, ownPreview, crossfade = false),
+                contentDescription = content.description.takeIf { content.image == null },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+                onSuccess = { previewDrawn = true },
+            )
+        }
+    }
+    if (content.image != null) {
+        val fadeIn = remember(content.key, content.image) { content.placeholder == null && content.preview == null }
+        AsyncImage(
+            model = imageRequest(content.image, content.preview, crossfade = fadeIn),
+            contentDescription = content.description,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+            onSuccess = { originalDrawn = true },
+        )
+    }
+}
+
+/** Loads [data]; where the grid drew the same file, its smaller copy is shown from memory meanwhile. */
+@Composable
+private fun imageRequest(data: Any?, preview: String?, crossfade: Boolean): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, data, preview, crossfade) {
+        ImageRequest.Builder(context)
+            .data(data)
+            .crossfade(crossfade)
+            .apply { if (preview != null && preview == data?.toString()) placeholderMemoryCacheKey(preview) }
+            .build()
     }
 }
 

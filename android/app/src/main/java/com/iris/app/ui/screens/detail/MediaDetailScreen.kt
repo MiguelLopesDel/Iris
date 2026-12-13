@@ -457,12 +457,20 @@ private fun ServerPage(
     val localUri = remember(item.localUri) { item.localUri?.let(Uri::parse) }
     val localIsVideo = remember(item.localUri) { localUri?.let { isVideo(context, it) } }
     val localIsAudio = remember(item.localUri) { localUri?.let { isAudio(context, it) } }
+    // What the grid knows of the item shows its preview before the server answers.
+    val listed = remember(item.index) { ViewerSequence.record(item.index) }
+    val content = remember(record, listed, state.isLoading) {
+        MediaContent.of(
+            item.key, record, listed.takeIf { state.isLoading }, apiClient::resolveThumbnailUrl, apiClient::resolveMediaUrl,
+        )?.copy(placeholder = decodeThumbHash((record ?: listed)?.thumbHash))
+    }
     when {
         // The phone's own copy: shown at once, also before or without the server.
         localUri != null -> ZoomableMedia(
             content = MediaContent(
                 key = item.key,
                 image = localUri,
+                preview = item.localUri,
                 isVideo = record?.isVideo ?: localIsVideo ?: false,
                 isAudio = record?.isAudio ?: localIsAudio ?: false,
                 description = record?.cleanFilename ?: stringResource(R.string.viewer_device_media),
@@ -475,38 +483,28 @@ private fun ServerPage(
             text = text,
             video = { LocalVideoPlayer(localUri, audio = record?.isAudio ?: localIsAudio ?: false, onControlsShown = gestures.onPlayerControls) },
         )
-        record != null -> {
-            val mediaUrl = apiClient.resolveMediaUrl(record.resolvedPath ?: record.caminho)
-            val placeholder = remember(record.thumbHash) { decodeThumbHash(record.thumbHash) }
-            ZoomableMedia(
-                content = MediaContent(
-                    key = item.key,
-                    image = when {
-                        record.isVideo -> apiClient.resolveThumbnailUrl(record.thumbnailUrl)
-                        record.isAudio -> null
-                        else -> mediaUrl
-                    },
-                    placeholder = placeholder,
-                    isVideo = record.isVideo,
-                    isAudio = record.isAudio,
-                    description = record.cleanFilename,
-                ),
-                isCurrent = isCurrent,
-                onTap = gestures.onTap,
-                onZoomChanged = gestures.onZoomChanged,
-                onSwipe = gestures.onSwipe,
-                onTurnPage = gestures.onTurnPage,
-                text = text,
-                video = {
+        content != null -> ZoomableMedia(
+            content = content,
+            isCurrent = isCurrent,
+            onTap = gestures.onTap,
+            onZoomChanged = gestures.onZoomChanged,
+            onSwipe = gestures.onSwipe,
+            onTurnPage = gestures.onTurnPage,
+            text = text,
+            video = {
+                if (record != null) {
                     VideoStage(
-                        mediaUrl = mediaUrl,
+                        mediaUrl = apiClient.resolveMediaUrl(record.resolvedPath ?: record.caminho),
                         okHttpClient = apiClient.authenticatedOkHttpClient,
                         audio = record.isAudio,
                         onControlsShown = gestures.onPlayerControls,
                     )
-                },
-            )
-        }
+                } else {
+                    // Played before the server said where the file is.
+                    CircularProgressIndicator(color = IrisAccent)
+                }
+            },
+        )
         state.error != null -> EmptyState(
             title = stringResource(R.string.viewer_error_load),
             message = state.error,
@@ -528,7 +526,7 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
     val audio = remember(item.uri) { isAudio(context, uri) }
     ZoomableMedia(
         // Coil draws a video's frame from its content URI.
-        content = MediaContent(key = item.key, image = uri, isVideo = video, isAudio = audio, description = stringResource(R.string.viewer_device_media)),
+        content = MediaContent(key = item.key, image = uri, preview = item.uri, isVideo = video, isAudio = audio, description = stringResource(R.string.viewer_device_media)),
         isCurrent = isCurrent,
         onTap = gestures.onTap,
         onZoomChanged = gestures.onZoomChanged,
