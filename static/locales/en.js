@@ -1268,7 +1268,7 @@
   "page.full_backup_reflink": "Share what did not change (reflink)",
   "page.full_backup_copy": "Copy everything again",
   "page.rewrite_catalogue_every_days": "Rewrite the catalogue on disk every (days)",
-  "page.rewrite_catalogue_hint": "Rewrites the database in order once the server has been idle for 15 minutes, so a hard disk reads it in sequence. Only when something changed. Zero: never.",
+  "page.rewrite_catalogue_hint": "Rewrites the database in order once the server has been idle for 15 minutes, so a hard disk reads it in sequence, and the thumbnails when they are scattered or keep many of deleted items. Only when something changed. Zero: never.",
   "page.read_ahead": "Read ahead what comes next",
   "page.read_ahead_on": "Yes, while the disk is free",
   "page.read_ahead_off": "No",

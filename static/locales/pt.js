@@ -1268,7 +1268,7 @@
   "page.full_backup_reflink": "Compartilhar o que não mudou (reflink)",
   "page.full_backup_copy": "Copiar tudo de novo",
   "page.rewrite_catalogue_every_days": "Reorganizar o catálogo no disco a cada (dias)",
-  "page.rewrite_catalogue_hint": "Regrava o banco em ordem quando o servidor fica 15 minutos sem uso, para um HD ler em sequência. Só quando algo mudou. Zero: nunca.",
+  "page.rewrite_catalogue_hint": "Regrava o banco em ordem quando o servidor fica 15 minutos sem uso, para um HD ler em sequência, e as miniaturas quando estão espalhadas ou guardam muitas de itens apagados. Só quando algo mudou. Zero: nunca.",
   "page.read_ahead": "Ler à frente o que vem a seguir",
   "page.read_ahead_on": "Sim, com o disco livre",
   "page.read_ahead_off": "Não",
