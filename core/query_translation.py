@@ -18,13 +18,18 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from functools import lru_cache
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
 MODEL = "Helsinki-NLP/opus-mt-ROMANCE-en"
 _logger = logging.getLogger("iris")
 _lock = threading.Lock()
 _loaded: tuple | None = None
 _failed = False
+_model_provider: Callable[[], AbstractContextManager[tuple | None]] | None = None
+_LOCAL_CACHE_SIZE = 512
+_local_cache_lock = threading.Lock()
+_local_cache: OrderedDict[str, str] = OrderedDict()
 
 _ONLINE_TIMEOUT_SECONDS = 5.0
 _ONLINE_CACHE_SIZE = 1024
@@ -154,42 +159,94 @@ def enabled() -> bool:
     return os.environ.get("IRIS_LOCAL_QUERY_TRANSLATION", "1").strip().lower() not in {"0", "false", "no"}
 
 
+def set_model_provider(
+    provider: Callable[[], AbstractContextManager[tuple | None]] | None,
+) -> None:
+    """Let an external host (core/model_host) own the local translator's lifecycle."""
+    global _model_provider
+    _model_provider = provider
+
+
+def load_local_model() -> tuple:
+    """Load the local MarianMT tokenizer and model (local cache first, then Hub)."""
+    from transformers import MarianMTModel, MarianTokenizer
+
+    try:
+        tokenizer = MarianTokenizer.from_pretrained(MODEL, local_files_only=True)
+        model = MarianMTModel.from_pretrained(MODEL, local_files_only=True).eval()
+    except OSError:
+        tokenizer = MarianTokenizer.from_pretrained(MODEL)
+        model = MarianMTModel.from_pretrained(MODEL).eval()
+    return tokenizer, model
+
+
+def unload() -> bool:
+    """Drop a standalone local model loaded without an external host."""
+    global _loaded
+    with _lock:
+        if _loaded is None:
+            return False
+        _loaded = None
+        return True
+
+
 def _model():
     global _loaded, _failed
     with _lock:
         if _loaded is None and not _failed:
             try:
-                from transformers import MarianMTModel, MarianTokenizer
-
-                try:
-                    tokenizer = MarianTokenizer.from_pretrained(MODEL, local_files_only=True)
-                    model = MarianMTModel.from_pretrained(MODEL, local_files_only=True).eval()
-                except OSError:
-                    tokenizer = MarianTokenizer.from_pretrained(MODEL)
-                    model = MarianMTModel.from_pretrained(MODEL).eval()
-                _loaded = (tokenizer, model)
+                _loaded = load_local_model()
             except Exception as exc:  # offline, missing sentencepiece, no weights
                 _failed = True
                 _logger.warning("local query translation unavailable: %s", type(exc).__name__)
         return _loaded
 
 
-@lru_cache(maxsize=512)
+def _clear_local_cache() -> None:
+    with _local_cache_lock:
+        _local_cache.clear()
+
+
 def to_english(text: str) -> str:
     """English rendering of ``text``, or "" if none is available."""
     text = text.strip()
     if not text or not enabled():
         return ""
-    loaded = _model()
-    if loaded is None:
-        return ""
-    tokenizer, model = loaded
-    import torch
+    with _local_cache_lock:
+        cached = _local_cache.get(text)
+        if cached is not None:
+            _local_cache.move_to_end(text)
+            return cached
+    provider = _model_provider
+    session = provider() if provider is not None else nullcontext(_model())
+    with session as loaded:
+        if loaded is None:
+            return ""
+        tokenizer, model = loaded
+        import torch
 
-    with _lock, torch.inference_mode():
-        batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
-        output = model.generate(**batch, max_new_tokens=48, num_beams=4)
-    return tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+        if provider is not None:
+            with torch.inference_mode():
+                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
+                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
+            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+        else:
+            with _lock, torch.inference_mode():
+                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
+                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
+            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+    # Only cache real translations: a temporary memory refusal or "off" policy
+    # must not poison the cache once the model can load again.
+    if result:
+        with _local_cache_lock:
+            _local_cache[text] = result
+            _local_cache.move_to_end(text)
+            while len(_local_cache) > _LOCAL_CACHE_SIZE:
+                _local_cache.popitem(last=False)
+    return result
+
+
+to_english.cache_clear = _clear_local_cache  # type: ignore[attr-defined]
 
 
 def _unit(vector):

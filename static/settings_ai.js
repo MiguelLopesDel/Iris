@@ -485,9 +485,15 @@ function renderSearchModel(state) {
     button.hidden = true;
     return;
   }
+  const towerKeys = {
+    image: 'ai.search_model_image',
+    text: 'ai.search_model_text',
+    audio: 'ai.search_model_audio',
+    translator: 'ai.search_model_translator',
+  };
   const parts = state.loaded.map((part) => {
     const size = part.bytes ? ` (≈${number(Math.round(part.bytes / 2 ** 20))} MB)` : '';
-    return `${t(part.tower === 'image' ? 'ai.search_model_image' : 'ai.search_model_text')}${size}`;
+    return `${t(towerKeys[part.tower] || 'ai.search_model_text')}${size}`;
   });
   line.textContent = (parts.length ? t('ai.search_model_loaded', { parts: parts.join(', ') }) : t('ai.search_model_none'))
     + (state.memory_short ? ` ${t('ai.search_model_short')}` : '');

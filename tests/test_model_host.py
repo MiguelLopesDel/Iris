@@ -35,6 +35,8 @@ def world(monkeypatch):
     host = ModelHost("m", "cpu", loader=loader, size_of={TEXT: 500 * MB, IMAGE: 1200 * MB}.get,
                      split=True, clock=clock)
     monkeypatch.setattr(model_host, "_hosts", {("m", "cpu"): host})
+    monkeypatch.setattr(model_host, "_aux_hosts", {})
+    monkeypatch.setattr(model_host, "_translator_error_until", 0.0)
     return host, clock, loads, state
 
 
@@ -184,3 +186,222 @@ def test_swap_the_process_already_has_is_not_short_memory_only_swap_growing_is(m
 
     clock["now"] += model_host.SWAP_WINDOW_SECONDS + 1  # and then it stopped
     assert not model_host.memory_is_short()
+
+
+def test_auxiliary_models_follow_idle_pressure_off_and_unload_all(world):
+    host, clock, _loads, state = world
+    aux_loads: list[str] = []
+    clap = model_host.AuxiliaryHost(
+        model_host.CLAP_MODEL,
+        "cpu",
+        model_host.AUDIO,
+        loader=lambda: aux_loads.append("clap") or ("proc", "clap"),
+        size_of=lambda: 600 * MB,
+        clock=clock,
+    )
+    translator = model_host.AuxiliaryHost(
+        "Helsinki-NLP/opus-mt-ROMANCE-en",
+        "cpu",
+        model_host.TRANSLATOR,
+        loader=lambda: aux_loads.append("translator") or ("tok", "marian"),
+        size_of=lambda: 300 * MB,
+        clock=clock,
+    )
+    model_host._aux_hosts[(model_host.AUDIO, clap.model_name, "cpu")] = clap
+    model_host._aux_hosts[(model_host.TRANSLATOR, translator.model_name, "cpu")] = translator
+
+    # "always" keeps the text tower ready, but never pre-loads CLAP or translator.
+    state["policy"] = Policy("always", 600.0)
+    model_host.reap()
+    assert aux_loads == []
+
+    # Loaded on demand and reported in status().
+    assert clap.get() == ("proc", "clap")
+    assert translator.get() == ("tok", "marian")
+    towers = {entry["tower"]: entry["bytes"] for entry in model_host.status()}
+    assert towers[model_host.AUDIO] == 600 * MB
+    assert towers[model_host.TRANSLATOR] == 300 * MB
+
+    # Dropped after idle minutes even in "always" mode.
+    clock.now += 601
+    model_host.reap()
+    assert clap.loaded() == {} and translator.loaded() == {}
+    assert model_host.TEXT in host.loaded()
+
+    # Dropped under short memory once idle for PRESSURE_IDLE_SECONDS.
+    clap.get()
+    state["short"] = True
+    clock.now += 10
+    model_host.reap()
+    assert model_host.AUDIO in clap.loaded()
+    clock.now += model_host.PRESSURE_IDLE_SECONDS
+    model_host.reap()
+    assert clap.loaded() == {}
+    state["short"] = False
+
+    # Included in unload_all() ("Free the memory now").
+    clap.get()
+    translator.get()
+    dropped = model_host.unload_all()
+    assert f"{clap.model_name}: {model_host.AUDIO}" in dropped
+    assert f"{translator.model_name}: {model_host.TRANSLATOR}" in dropped
+    assert model_host.status() == []
+
+    # Refused when search model policy is "off".
+    state["policy"] = Policy("off", 600.0)
+    with pytest.raises(ModelUnavailable) as refused:
+        clap.get()
+    assert refused.value.reason == "off"
+
+
+def test_auxiliary_model_checks_memory_and_evicts_idle_towers_before_loading(world, monkeypatch):
+    host, clock, _loads, state = world
+    host.get(TEXT)
+    clock.now += 60
+
+    clap = model_host.AuxiliaryHost(
+        model_host.CLAP_MODEL,
+        "cpu",
+        model_host.AUDIO,
+        loader=lambda: ("proc", "clap"),
+        size_of=lambda: 600 * MB,
+        clock=clock,
+    )
+    model_host._aux_hosts[(model_host.AUDIO, clap.model_name, "cpu")] = clap
+
+    needed = int(600 * MB * model_host.LOAD_FACTOR) + model_host.RESERVE_BYTES
+    readings = iter([needed - 1, needed])
+    monkeypatch.setattr(model_host, "available_bytes", lambda: next(readings))
+    assert clap.get() == ("proc", "clap")
+    assert host.loaded() == {}
+
+    # Still too little memory -> refused before loading.
+    clap.unload()
+    monkeypatch.setattr(model_host, "available_bytes", lambda: 200 * MB)
+    with pytest.raises(ModelUnavailable) as refused:
+        clap.get()
+    assert refused.value.reason == "memory"
+
+
+def test_query_translation_uses_model_host_and_does_not_poison_cache_when_memory_short(world):
+    from core import query_translation
+
+    _host, clock, _loads, state = world
+    loaded_count = 0
+
+    class _FakeTokenizer:
+        def __call__(self, texts, **_kw):
+            return {"input_ids": texts}
+
+        def batch_decode(self, outputs, **_kw):
+            return [f"en:{item}" for item in outputs]
+
+    class _FakeModel:
+        def generate(self, **batch):
+            return batch["input_ids"]
+
+    def fake_loader():
+        nonlocal loaded_count
+        loaded_count += 1
+        return _FakeTokenizer(), _FakeModel()
+
+    translator = model_host.AuxiliaryHost(
+        query_translation.MODEL,
+        "cpu",
+        model_host.TRANSLATOR,
+        loader=fake_loader,
+        size_of=lambda: 300 * MB,
+        clock=clock,
+    )
+    model_host._aux_hosts[(model_host.TRANSLATOR, query_translation.MODEL, "cpu")] = translator
+    query_translation.to_english.cache_clear()
+
+    # Short memory refuses load without caching an empty string.
+    state["available"] = 100 * MB
+    assert query_translation.to_english("cachorro") == ""
+    assert loaded_count == 0
+
+    # Once memory is available, the same query translates and loads on demand.
+    state["available"] = 8 * 1024 * MB
+    assert query_translation.to_english("cachorro") == "en:cachorro"
+    assert loaded_count == 1
+    assert model_host.TRANSLATOR in translator.loaded()
+
+    # Unload frees it; a new query reloads on demand.
+    model_host.unload_all()
+    assert translator.loaded() == {}
+    assert query_translation.to_english("gato") == "en:gato"
+    assert loaded_count == 2
+
+
+def test_audio_search_uses_clap_host_and_propagates_memory_refusal(world):
+    import numpy as np
+    import torch
+
+    from core import search_engine
+    from core.search_types import IndexRecord
+
+    _host, clock, _loads, state = world
+
+    class _FakeInputs(dict):
+        def to(self, _device):
+            return self
+
+    class _FakeProcessor:
+        def __call__(self, text, **_kw):
+            return _FakeInputs(text=text)
+
+    class _FakeClap:
+        def get_text_features(self, **_inputs):
+            return torch.tensor([[1.0, 0.0]])
+
+    class _FakeAudioIndex:
+        def search(self, _vec, _k):
+            return np.array([[0.9]], dtype=np.float32), np.array([[0]], dtype=np.int64)
+
+    clap = model_host.AuxiliaryHost(
+        model_host.CLAP_MODEL,
+        "cpu",
+        model_host.AUDIO,
+        loader=lambda: (_FakeProcessor(), _FakeClap()),
+        size_of=lambda: 600 * MB,
+        clock=clock,
+    )
+    model_host._aux_hosts[(model_host.AUDIO, model_host.CLAP_MODEL, "cpu")] = clap
+
+    from types import SimpleNamespace
+
+    class _FakeRecords(list):
+        audio = SimpleNamespace(index=_FakeAudioIndex(), positions=[0])
+
+    engine = search_engine.IrisEngine.__new__(search_engine.IrisEngine)
+    engine.device = "cpu"
+    engine._clap_model = None
+    engine.records = _FakeRecords(
+        [
+            IndexRecord(
+                index=0,
+                arquivo="song.mp3",
+                caminho="song.mp3",
+                resolved_path="song.mp3",
+                embedding=np.zeros(2, dtype=np.float32),
+                desc_embedding=None,
+            )
+        ]
+    )
+    engine.prefetch_records = lambda _indices: None
+
+    # Refused when memory is short.
+    state["available"] = 100 * MB
+    with pytest.raises(ModelUnavailable) as refused:
+        engine.search_audio_text("guitar")
+    assert refused.value.reason == "memory"
+
+    # Works when memory is available, and is released by unload_all().
+    state["available"] = 8 * 1024 * MB
+    results = engine.search_audio_text("guitar")
+    assert len(results) == 1 and results[0].arquivo == "song.mp3"
+    assert model_host.AUDIO in clap.loaded()
+
+    model_host.unload_all()
+    assert clap.loaded() == {}

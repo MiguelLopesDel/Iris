@@ -828,6 +828,8 @@
   "page.search_model_unload": "Liberar a memória agora",
   "ai.search_model_text": "parte de texto",
   "ai.search_model_image": "parte de imagem",
+  "ai.search_model_audio": "busca de áudio",
+  "ai.search_model_translator": "tradutor de busca",
   "ai.search_model_loaded": "Na memória agora: {parts}.",
   "ai.search_model_none": "Nenhuma parte do modelo de busca está na memória agora.",
   "ai.search_model_short": "A memória do servidor está apertada: o modelo é liberado assim que fica parado.",
