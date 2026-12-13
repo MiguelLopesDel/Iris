@@ -35,6 +35,13 @@ back to a connected physical phone. The UI test uses a local synthetic API
 fixture and temporary media; it must not contact a configured home server or
 use personal media.
 
+Read expected labels from the resources, or add `PortugueseUiRule` to a class that
+finds views by their Portuguese text, as `InterfaceSmokeTest` does. The rule
+sets the app's own language while the class runs, so the emulator may stay in
+English; below API 33 that setting does not exist and the emulator itself has to
+be in Portuguese. Find a scrolling container by its test tag (the gallery grid
+is `GALLERY_GRID_TAG`), since a screen can have more than one.
+
 `./scripts/test.sh compose-smoke` runs the isolated `DeviceMediaSourcePickerTest`
 against a dedicated test activity in the lab variant. It drives filters, search,
 selection, loading/empty/error states, and completion through Compose semantics.
