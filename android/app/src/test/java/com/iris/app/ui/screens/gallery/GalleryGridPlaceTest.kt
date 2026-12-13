@@ -2,9 +2,13 @@ package com.iris.app.ui.screens.gallery
 
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.TimelineBucket
+import java.time.LocalDate
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GalleryGridPlaceTest {
@@ -89,5 +93,45 @@ class GalleryGridPlaceTest {
         assertEquals(listOf(2024, 2023, null), years.map { it.year })
         assertEquals(listOf(5, 4, 1), years.map { it.count })
         assertEquals(listOf("2024-02", "2024-01"), years.first().months.map { it.month })
+    }
+
+    @Test
+    fun `groupByDate buckets consecutive days and drops the top heading when cut`() {
+        val today = LocalDate.of(2026, 6, 15)
+        fun at(day: LocalDate, hour: Int, id: Int) = MediaRecord(
+            index = id,
+            dbId = id,
+            fileMtime = day.atTime(hour, 0).toEpochSecond(ZoneOffset.UTC).toDouble(),
+        )
+        val records = listOf(
+            at(today, 14, 1),
+            at(today, 9, 2),
+            at(today.minusDays(1), 18, 3),
+            MediaRecord(index = 4, dbId = 4, fileMtime = null),
+        )
+
+        val fromTop = groupByDate(records, startsHere = true, zone = ZoneOffset.UTC, today = today)
+        assertEquals(3, fromTop.size)
+        assertTrue(fromTop[0].headed)
+        assertEquals(listOf(1, 2), fromTop[0].records.map { it.dbId })
+        assertEquals(listOf(3), fromTop[1].records.map { it.dbId })
+        assertEquals(listOf(4), fromTop[2].records.map { it.dbId })
+
+        val midWindow = groupByDate(records, startsHere = false, zone = ZoneOffset.UTC, today = today)
+        assertFalse(midWindow[0].headed)
+        assertTrue(midWindow[1].headed)
+    }
+
+    @Test
+    fun `indexPositions maps each record gridKey to its flat index`() {
+        val records = listOf(
+            MediaRecord(index = 10, dbId = 42),
+            MediaRecord(index = -3, deviceUri = "content://media/3"),
+            MediaRecord(index = 11, dbId = 43),
+        )
+        assertEquals(
+            mapOf<Any, Int>("media-42" to 0, -3 to 1, "media-43" to 2),
+            indexPositions(records),
+        )
     }
 }

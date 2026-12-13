@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.iris.app.IrisApplication
 import com.iris.app.R
@@ -68,23 +70,33 @@ fun MediaCard(
     val context = LocalContext.current
     val apiClient = (context.applicationContext as IrisApplication).apiClient
 
-    val imageRequest = remember(record.index, record.deviceUri, record.localCopyUri, record.thumbnailUrl, record.resolvedPath, record.caminho) {
+    val resolvedThumbUrl = remember(record.index, record.deviceUri, record.localCopyUri, record.thumbnailUrl, record.resolvedPath, record.caminho) {
         // A file on this phone is drawn from the phone: at once, and without the server.
-        val resolvedThumbUrl = record.deviceUri ?: record.localCopyUri ?: if (!record.thumbnailUrl.isNullOrBlank()) {
+        record.deviceUri ?: record.localCopyUri ?: if (!record.thumbnailUrl.isNullOrBlank()) {
             apiClient.resolveThumbnailUrl(record.thumbnailUrl)
         } else {
             apiClient.resolveMediaUrl(record.resolvedPath ?: record.caminho)
         }
+    }
+    val imageRequest = remember(resolvedThumbUrl) {
         ImageRequest.Builder(context)
             .data(resolvedThumbUrl)
+            .memoryCacheKey(resolvedThumbUrl)
             .crossfade(false)
             .build()
     }
-    val finishPreview = remember(record.index, record.deviceUri, record.thumbnailUrl, record.resolvedPath, record.caminho) {
+    val inMemoryCache = remember(resolvedThumbUrl) {
+        context.imageLoader.memoryCache?.get(MemoryCache.Key(resolvedThumbUrl)) != null
+    }
+    val finishPreview = remember(resolvedThumbUrl, record.isVideo) {
         performanceMonitor?.begin(if (record.isVideo) Metric.PreviewVideo else Metric.PreviewImage)
     }
-    var previewState by remember(record.index, record.deviceUri) { mutableStateOf(PreviewState.Loading) }
-    val placeholder = remember(record.thumbHash) { decodeThumbHash(record.thumbHash) }
+    var previewState by remember(resolvedThumbUrl) {
+        mutableStateOf(if (inMemoryCache) PreviewState.Ready else PreviewState.Loading)
+    }
+    val placeholder = remember(record.thumbHash, previewState == PreviewState.Loading) {
+        if (previewState == PreviewState.Loading) decodeThumbHash(record.thumbHash) else null
+    }
 
     Box(
         modifier = modifier

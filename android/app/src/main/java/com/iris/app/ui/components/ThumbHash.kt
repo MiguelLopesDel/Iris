@@ -6,6 +6,21 @@ import androidx.compose.ui.graphics.asImageBitmap
 import java.util.Base64
 import kotlin.math.sqrt
 
+// Each 6x6 ARGB_8888 bitmap is ~144 bytes, so 512 entries use ~72 KB while
+// keeping fast-scroll revisits off Bitmap.createBitmap on the UI thread.
+// Uses LinkedHashMap rather than android.util.LruCache so loading this file
+// in pure JVM unit tests (e.g. decodeThumbGrid) never touches Android stubs.
+private const val THUMB_HASH_CACHE_MAX_ENTRIES = 512
+private val thumbHashCache = object : LinkedHashMap<String, ImageBitmap>(
+    64,
+    0.75f,
+    true,
+) {
+    override fun removeEldestEntry(
+        eldest: MutableMap.MutableEntry<String, ImageBitmap>,
+    ): Boolean = size > THUMB_HASH_CACHE_MAX_ENTRIES
+}
+
 /** A decoded inline preview: a square grid of ARGB pixels. */
 data class ThumbGrid(val side: Int, val pixels: IntArray) {
     override fun equals(other: Any?): Boolean =
@@ -48,10 +63,15 @@ fun decodeThumbGrid(encoded: String?): ThumbGrid? {
 
 /** The grid as a bitmap the gallery can paint before the real thumbnail lands. */
 fun decodeThumbHash(encoded: String?): ImageBitmap? {
+    if (encoded.isNullOrBlank()) return null
+    synchronized(thumbHashCache) { thumbHashCache[encoded] }?.let { return it }
     val grid = decodeThumbGrid(encoded) ?: return null
     return try {
         Bitmap.createBitmap(grid.pixels, grid.side, grid.side, Bitmap.Config.ARGB_8888)
             .asImageBitmap()
+            .also { decoded ->
+                synchronized(thumbHashCache) { thumbHashCache[encoded] = decoded }
+            }
     } catch (_: Exception) {
         null
     }

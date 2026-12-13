@@ -1,6 +1,15 @@
 package com.iris.app.ui.screens.gallery
 
+import androidx.annotation.StringRes
+import com.iris.app.R
 import com.iris.app.data.model.MediaRecord
+import com.iris.app.ui.text.appString
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -8,10 +17,83 @@ import kotlin.math.abs
  * above it: more of that day may come, and a heading already on screen would
  * hold the grid in place while they are inserted under it.
  */
-internal data class DateSection(val label: String, val records: List<MediaRecord>, val headed: Boolean = true) {
+data class DateSection(val label: String, val records: List<MediaRecord>, val headed: Boolean = true) {
     val headerKey: String get() = "header-$label"
     val size: Int get() = records.size + if (headed) 1 else 0
 }
+
+private val dateFormatterCache = ConcurrentHashMap<Pair<Locale, Int>, DateTimeFormatter>()
+
+private fun dateSectionFormatter(@StringRes patternRes: Int, fallback: String, locale: Locale): DateTimeFormatter =
+    dateFormatterCache.computeIfAbsent(locale to patternRes) {
+        val pattern = appString(patternRes).ifBlank { fallback }
+        DateTimeFormatter.ofPattern(pattern, locale)
+    }
+
+/**
+ * Buckets records into Google-Photos-style date sections. Relies on records
+ * already arriving newest-first (server sort_by=data) — this only groups
+ * consecutive same-day items, it does not re-sort them. [startsHere] is false
+ * when the gallery goes on above [records], so their first day may be cut.
+ *
+ * Run off the UI thread so fast scrolling through large libraries never blocks
+ * composition on O(N) date conversions.
+ */
+internal fun groupByDate(
+    records: List<MediaRecord>,
+    startsHere: Boolean,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+): List<DateSection> {
+    if (records.isEmpty()) return emptyList()
+    val yesterday = today.minusDays(1)
+    val locale = Locale.getDefault()
+    val sameYearFormatter = dateSectionFormatter(R.string.gallery_date_same_year_pattern, "d MMM", locale)
+    val otherYearFormatter = dateSectionFormatter(R.string.gallery_date_other_year_pattern, "d MMM yyyy", locale)
+    val unknownDate = appString(R.string.common_unknown_date).ifBlank { "Unknown" }
+    val todayLabel = appString(R.string.common_today).ifBlank { "Today" }
+    val yesterdayLabel = appString(R.string.common_yesterday).ifBlank { "Yesterday" }
+    val formattedDays = HashMap<LocalDate, String>()
+
+    fun labelFor(record: MediaRecord): String {
+        val mtime = record.fileMtime ?: return unknownDate
+        val day = Instant.ofEpochSecond(mtime.toLong()).atZone(zone).toLocalDate()
+        return when (day) {
+            today -> todayLabel
+            yesterday -> yesterdayLabel
+            else -> formattedDays.getOrPut(day) {
+                if (day.year == today.year) day.format(sameYearFormatter)
+                else day.format(otherYearFormatter)
+            }
+        }
+    }
+
+    val sections = mutableListOf<DateSection>()
+    var currentLabel: String? = null
+    var currentBucket = mutableListOf<MediaRecord>()
+    for (record in records) {
+        val label = labelFor(record)
+        if (label != currentLabel) {
+            if (currentBucket.isNotEmpty()) {
+                sections += DateSection(currentLabel!!, currentBucket)
+            }
+            currentLabel = label
+            currentBucket = mutableListOf()
+        }
+        currentBucket += record
+    }
+    if (currentBucket.isNotEmpty()) {
+        sections += DateSection(currentLabel!!, currentBucket)
+    }
+    if (!startsHere && sections.isNotEmpty()) sections[0] = sections[0].copy(headed = false)
+    return sections
+}
+
+/** Lookup table from [MediaRecord.gridKey] to its position in [records]. */
+internal fun indexPositions(records: List<MediaRecord>): Map<Any, Int> =
+    HashMap<Any, Int>(records.size).apply {
+        records.forEachIndexed { i, r -> put(r.gridKey, i) }
+    }
 
 /** The grid's first item and how far it is scrolled past its top. */
 internal data class GridScroll(val index: Int, val offset: Int)
