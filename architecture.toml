@@ -42,6 +42,7 @@ util = [
     "core.query_translation", # translating a query, pooled and cached
     "core.text_reader",       # the text printed in a picture (RapidOCR on ONNX Runtime)
     "core.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
+    "core.thumbnail_pack",    # a library's thumbnails in one append-only file, found by media id
 ]
 
 [cycles]

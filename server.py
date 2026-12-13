@@ -9,6 +9,7 @@ import asyncio
 import contextvars
 import datetime as dt
 import hashlib
+import io
 import itertools
 import json
 import logging
@@ -112,6 +113,7 @@ from core.search_engine import (
 from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
+from core.thumbnail_pack import ThumbnailPack, key_bytes, open_pack
 from core.updates import AppReleaseChecker, UpdateChecker
 from core.upload_processing_workers import UploadProcessingWorkers
 from core.users_db import (
@@ -1159,7 +1161,7 @@ async def lifespan(app: FastAPI):
                     )
 
             app.state.thumbnail_warmer = ThumbnailWarmer(
-                warmup_libraries, _original_thumbnail_key, _warm_thumbnail, gate=PressureGate()
+                warmup_libraries, _warm_has, _warm_build, gate=PressureGate()
             )
             app.state.thumbnail_warmer.start(
                 startup_delay=float(os.environ.get("IRIS_THUMBNAIL_WARMUP_DELAY", "60"))
@@ -1864,7 +1866,7 @@ def _thumbnail_key(fp: str) -> str:
 
     The key of items without a content hash, and the name every thumbnail
     was saved under before keys came from the catalogue (see
-    :func:`_adopt_older_thumbnail`). Invalidates when the bytes change.
+    :func:`_thumbnail_file`). Invalidates when the bytes change.
     """
     if not fp:
         return ""
@@ -1875,23 +1877,61 @@ def _thumbnail_key(fp: str) -> str:
     return hashlib.md5(f"{fp}:{stat.st_mtime}:{stat.st_size}".encode()).hexdigest()
 
 
-def _adopt_older_thumbnail(source_path: str, target: Path) -> bool:
-    """Give a thumbnail saved under its file's key the catalogue key it now has.
+def _thumbnail_file(thumb_dir: Path, key: str, source_path: str) -> bytes | None:
+    """A thumbnail saved as its own file: under its key, or under its file's older key.
 
-    Thumbnails were named after their original's path, mtime and size. With
-    keys from the catalogue each one is renamed the first time it is wanted,
-    by its request or by the warm-up, which costs a stat of the original
-    instead of reading and decoding it again: no burst of regeneration after
-    the upgrade.
+    Thumbnails were files named after their original's path, mtime and size.
+    Each one is read into the pack the first time it is wanted, by its request
+    or by the warm-up, which costs a stat of the original instead of reading
+    and decoding it again: no burst of regeneration after the upgrade. The
+    files are left where they are, as a fallback.
     """
-    older = _thumbnail_key(source_path)
-    if not older or older == target.stem:
-        return False
-    try:
-        os.replace(target.with_name(f"{older}.jpg"), target)
-    except FileNotFoundError:
-        return False
-    return True
+    for name in dict.fromkeys((key, _thumbnail_key(source_path))):
+        if not name:
+            continue
+        try:
+            return (thumb_dir / f"{name}.jpg").read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            continue
+    return None
+
+
+def _known_without_thumbnail(thumb_dir: Path, key: str, source_path: str) -> bool:
+    """Whether the warm-up, when thumbnails were files, left a no-thumbnail marker for it."""
+    return any(
+        (thumb_dir / f"{name}.none").exists()
+        for name in dict.fromkeys((key, _thumbnail_key(source_path)))
+        if name
+    )
+
+
+def _library_thumbnail(
+    pack: ThumbnailPack, media_id: int, key: str, source_path: str, *, remember_none: bool = False
+) -> bytes:
+    """An item's thumbnail from its library's pack, put there first if it is not yet.
+
+    From the pack; else from a thumbnail file of before the pack; else built
+    from the original. Built once however many callers want it at the same
+    time. b"" when the item has no picture; with ``remember_none`` (the
+    warm-up) that answer is kept so the original is not read again, while a
+    request still tries.
+    """
+    wanted = key_bytes(key)
+    if wanted is None:
+        return b""
+    with _one_build(("pack", pack.directory, media_id)):
+        held = pack.get(media_id, wanted)
+        if held or (held == b"" and remember_none):
+            return held
+        data = _thumbnail_file(pack.directory, key, source_path)
+        if data is None:
+            if remember_none and _known_without_thumbnail(pack.directory, key, source_path):
+                data = b""
+            else:
+                data = _thumbnail_bytes(source_path) or b""
+        if data or remember_none:
+            pack.put(media_id, wanted, data)
+        return data
 
 
 def _thumbnail_url_from_path(fp: str) -> str:
@@ -1944,22 +1984,19 @@ def _original_thumbnail_key(original) -> str:
     return _thumbnail_key(original.path)
 
 
-def _warm_thumbnail(source_path: str, thumb_path: Path) -> None:
-    """The warm-up's build: an older thumbnail (or no-thumbnail marker) renamed, else a new one."""
-    if _adopt_older_thumbnail(source_path, thumb_path):
-        return
-    older = _thumbnail_key(source_path)
-    if older and older != thumb_path.stem:
-        try:
-            # Known to have no picture under its older name: keep the answer.
-            os.replace(thumb_path.with_name(f"{older}.none"), thumb_path.with_suffix(".none"))
-            return
-        except FileNotFoundError:
-            pass
-    _generate_thumbnail(source_path, thumb_path)
+def _warm_has(thumb_dir: Path, original) -> bool:
+    """Whether the warm-up has nothing to do for this item: its pack holds it, or knows it has none."""
+    wanted = key_bytes(_original_thumbnail_key(original))
+    return wanted is None or open_pack(thumb_dir).knows(original.media_id, wanted)
 
 
-def _generate_video_thumbnail(video_path: str, thumb_path: Path) -> None:
+def _warm_build(thumb_dir: Path, original) -> bool:
+    """The warm-up's build of one item into its pack; False when it has no picture."""
+    key = _original_thumbnail_key(original)
+    return bool(_library_thumbnail(open_pack(thumb_dir), original.media_id, key, original.path, remember_none=True))
+
+
+def _generate_video_thumbnail(video_path: str, thumb_path: Path | io.BytesIO) -> None:
     """Extract a non-blank frame from video_path and save as JPEG thumbnail.
 
     Tries frames at start, 1/4, and 1/2 positions. Skips blank/solid-color frames
@@ -1990,38 +2027,72 @@ def _generate_video_thumbnail(video_path: str, thumb_path: Path) -> None:
 
         img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         img.thumbnail(_THUMB_SIZE, Image.LANCZOS)
-        img.save(str(thumb_path), format="JPEG", quality=_THUMB_QUALITY, optimize=True)
+        img.save(thumb_path, format="JPEG", quality=_THUMB_QUALITY, optimize=True)
     finally:
         cap.release()
 
 
 # One lock per thumbnail being built, held only while it is.
-_thumbnail_builds: dict[Path, tuple[threading.Lock, int]] = {}
+_thumbnail_builds: dict[Any, tuple[threading.Lock, int]] = {}
 _thumbnail_builds_lock = threading.Lock()
 
 
-def _generate_thumbnail(source_path: str, thumb_path: Path) -> None:
-    """Generate a thumbnail once, however many callers want it at the same time.
+@contextmanager
+def _one_build(key: Any) -> Iterator[None]:
+    """Held by one builder of ``key`` at a time; the others wait, then find its result.
 
     Requests for a missing thumbnail arrive together: a card loaded twice, two
     devices, or the warm-up and the gallery. Each used to decode and resize the
-    original itself. The first one builds it now; the others wait for it and
-    serve its file.
+    original itself.
     """
     with _thumbnail_builds_lock:
-        lock, waiting = _thumbnail_builds.get(thumb_path, (threading.Lock(), 0))
-        _thumbnail_builds[thumb_path] = (lock, waiting + 1)
+        lock, waiting = _thumbnail_builds.get(key, (threading.Lock(), 0))
+        _thumbnail_builds[key] = (lock, waiting + 1)
     try:
         with lock:
-            if not thumb_path.exists():
-                _build_thumbnail(source_path, thumb_path)
+            yield
     finally:
         with _thumbnail_builds_lock:
-            lock, waiting = _thumbnail_builds[thumb_path]
+            lock, waiting = _thumbnail_builds[key]
             if waiting == 1:
-                del _thumbnail_builds[thumb_path]
+                del _thumbnail_builds[key]
             else:
-                _thumbnail_builds[thumb_path] = (lock, waiting - 1)
+                _thumbnail_builds[key] = (lock, waiting - 1)
+
+
+def _generate_thumbnail(source_path: str, thumb_path: Path) -> None:
+    """Generate a thumbnail file once, however many callers want it at the same time.
+
+    For the thumbnails kept as files (shared spaces, the trash, items without
+    a catalogue index); a library's live in its pack (:func:`_library_thumbnail`).
+    """
+    with _one_build(thumb_path):
+        if not thumb_path.exists():
+            _build_thumbnail(source_path, thumb_path)
+
+
+def _render_thumbnail(source_path: str, out: Path | io.BytesIO) -> None:
+    """Draw the thumbnail of ``source_path`` into ``out``; nothing when it has no picture."""
+    ext = os.path.splitext(source_path)[1].lower()
+    if media_kind(source_path) == "audio":
+        # Nothing to draw: the caller answers "no thumbnail" (404), not 500.
+        return
+    if ext in VIDEO_EXTENSIONS:
+        _generate_video_thumbnail(source_path, out)
+        return
+    try:
+        _generate_image_thumbnail(source_path, out)
+    except (OSError, ValueError) as exc:
+        # An unreadable or unsupported file has no thumbnail; it is
+        # not a server error (Pillow raises OSError subclasses).
+        logger.info("thumbnail_skipped path_kind=%s error=%s", ext, type(exc).__name__)
+
+
+def _thumbnail_bytes(source_path: str) -> bytes:
+    """The thumbnail of ``source_path`` as JPEG bytes; b"" when it has no picture."""
+    out = io.BytesIO()
+    _render_thumbnail(source_path, out)
+    return out.getvalue()
 
 
 def _build_thumbnail(source_path: str, thumb_path: Path) -> None:
@@ -2033,33 +2104,20 @@ def _build_thumbnail(source_path: str, thumb_path: Path) -> None:
     thumb_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = thumb_path.with_name(f".{thumb_path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        ext = os.path.splitext(source_path)[1].lower()
-        if media_kind(source_path) == "audio":
-            # Nothing to draw: the caller answers "no thumbnail" (404), not 500.
-            return
-        if ext in VIDEO_EXTENSIONS:
-            _generate_video_thumbnail(source_path, temporary)
-        else:
-            try:
-                _generate_image_thumbnail(source_path, temporary)
-            except (OSError, ValueError) as exc:
-                # An unreadable or unsupported file has no thumbnail; it is
-                # not a server error (Pillow raises OSError subclasses).
-                logger.info("thumbnail_skipped path_kind=%s error=%s", ext, type(exc).__name__)
-                return
+        _render_thumbnail(source_path, temporary)
         if temporary.exists():
             os.replace(temporary, thumb_path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def _generate_image_thumbnail(image_path: str, thumb_path: Path) -> None:
-    """Resize an image file and save as JPEG thumbnail."""
+def _generate_image_thumbnail(image_path: str, thumb_path: Path | io.BytesIO) -> None:
+    """Resize an image file and save as JPEG thumbnail (a file, or bytes in memory)."""
     from PIL import Image
 
     img = Image.open(image_path).convert("RGB")
     img.thumbnail(_THUMB_SIZE, Image.LANCZOS)
-    img.save(str(thumb_path), format="JPEG", quality=_THUMB_QUALITY, optimize=True)
+    img.save(thumb_path, format="JPEG", quality=_THUMB_QUALITY, optimize=True)
 
 
 def _is_blank_frame(frame) -> bool:
@@ -3343,41 +3401,61 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
 # ── Static media ──────────────────────────────────────────────────────────────
 
 
+_THUMBNAIL_CACHE_CONTROL = "private, max-age=86400, immutable"
+
+
+def _thumbnail_pack() -> ThumbnailPack:
+    """The pack of the current library's thumbnails (each account has its own folder)."""
+    return open_pack(_thumbnail_dir())
+
+
+def _db_id_at(index: int) -> int | None:
+    """The media id at a catalogue position, from the resident column: no row is read."""
+    backend = _get_backend()
+    records = _catalogue(backend)
+    if isinstance(records, RecordCatalog):
+        return int(records.columns.db_id[index]) if 0 <= index < len(records) else None
+    record = backend.get_record(index)
+    return int(record.db_id) if record is not None and record.db_id else None
+
+
 @app.get("/thumbs/{index}/{filename}")
 def serve_record_thumbnail(request: Request, index: int, filename: str):
-    """Serve a record's thumbnail, generating it on this request if missing.
+    """Serve a record's thumbnail from its library's pack, putting it there if missing.
 
     This is where the decode-and-resize moved to (see ``_thumbnail_url``). The
     cost is the same per image, but it is now paid concurrently by the requests
     that display the pixels, instead of serially inside the metadata response.
+
+    A thumbnail held by the pack costs an index lookup and one read of its
+    record, neighbours of the page's other records when they were stored
+    together (see core/thumbnail_pack.py): a file per thumbnail cost a name
+    lookup and a seek each. The ETag is the key, which names the content.
     """
-    from core.http_cache import cached_file_response
+    from core.http_cache import cached_bytes_response
 
-    thumb_dir = _thumbnail_dir()
-    thumb_path = (thumb_dir / filename).resolve()
-    if not thumb_path.is_relative_to(thumb_dir.resolve()) or not filename.endswith(".jpg"):
+    key = filename[:-4] if filename.endswith(".jpg") else ""
+    wanted = key_bytes(key)
+    if wanted is None:
         raise HTTPException(404, "Thumbnail not found")
-
-    if not thumb_path.exists():
+    db_id = _db_id_at(index)
+    if db_id is None:
+        raise HTTPException(404, "Thumbnail not found")
+    pack = _thumbnail_pack()
+    data = pack.get(db_id, wanted)
+    if not data:
         record = _get_backend().get_record(index)
         # The key is derived from the source bytes, so a stale index (the
         # catalog changed since the URL was built) fails this check instead of
         # quietly serving a different photo.
-        if record is None or f"{_record_thumbnail_key(record)}.jpg" != filename:
+        if record is None or _record_thumbnail_key(record) != key or not record.resolved_path:
             raise HTTPException(404, "Thumbnail not found")
-        source_path = record.resolved_path
-        if not source_path:
+        data = _library_thumbnail(pack, db_id, key, record.resolved_path)
+        if not data:
             raise HTTPException(404, "Thumbnail not found")
-        if not _adopt_older_thumbnail(source_path, thumb_path):
-            _generate_thumbnail(source_path, thumb_path)
-        if not thumb_path.exists():
-            raise HTTPException(404, "Thumbnail not found")
-
-    return cached_file_response(
-        request,
-        thumb_path,
-        media_type="image/jpeg",
-        cache_control="private, max-age=86400, immutable",
+    return cached_bytes_response(
+        request, data, media_type="image/jpeg", cache_control=_THUMBNAIL_CACHE_CONTROL,
+        etag=f'"{key}"',
     )
 
 

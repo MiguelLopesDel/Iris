@@ -5,7 +5,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.thumbnail_warmer import Library, ThumbnailWarmer, missing_thumbnails
+from core.thumbnail_warmer import Library, Original, ThumbnailWarmer, missing_thumbnails
 
 
 @dataclass
@@ -15,16 +15,35 @@ class Record:
 
 
 def _key(original) -> str:
-    # The warmer hands over an Original; the tests name items by their path.
-    path = getattr(original, "path", original)
-    return hashlib.md5(path.encode()).hexdigest()
+    return hashlib.md5(original.path.encode()).hexdigest()
 
 
-def _generate(made: list[str]):
-    def generate(source: str, target: Path) -> None:
-        made.append(Path(source).name)
-        target.write_bytes(b"jpeg")
-    return generate
+class Store:
+    """Thumbnails held in memory by (folder, key), as the server holds them in a pack."""
+
+    def __init__(self, key=_key, draws=lambda source: True, fails=()):
+        self.key = key
+        self.draws = draws
+        self.fails = fails
+        self.held: dict[tuple[Path, str], bool] = {}
+        self.made: list[str] = []
+
+    def has(self, thumb_dir: Path, original) -> bool:
+        return (thumb_dir, self.key(original)) in self.held
+
+    def build(self, thumb_dir: Path, original) -> bool:
+        if original.path in self.fails:
+            raise OSError("cannot decode")
+        self.made.append(Path(original.path).name)
+        drawn = self.draws(original.path)
+        self.held[(thumb_dir, self.key(original))] = drawn  # "has none" is remembered too
+        return drawn
+
+
+def _warmer(store: Store, thumbs: Path, records, **kwargs) -> ThumbnailWarmer:
+    return ThumbnailWarmer(
+        lambda: [Library("ana", thumbs, lambda: records)], store.has, store.build, pause=0, **kwargs
+    )
 
 
 def test_missing_thumbnails_are_built_newest_first_and_only_once(tmp_path: Path) -> None:
@@ -37,50 +56,42 @@ def test_missing_thumbnails_are_built_newest_first_and_only_once(tmp_path: Path)
         Record(None, 400.0),                # no original to read
         Record("/library/undated.jpg", float("nan")),
     ]
-    made: list[str] = []
-    warmer = ThumbnailWarmer(lambda: [Library("ana", thumbs, lambda: records)], _key, _generate(made), pause=0)
+    store = Store()
 
-    assert warmer.run_once() == 4
-    assert made == ["new.jpg", "middle.jpg", "old.jpg", "undated.jpg"]
+    assert _warmer(store, thumbs, records).run_once() == 4
+    assert store.made == ["new.jpg", "middle.jpg", "old.jpg", "undated.jpg"]
 
 
 def test_existing_thumbnails_are_left_alone(tmp_path: Path) -> None:
     thumbs = tmp_path / "thumbnails"
-    thumbs.mkdir()
-    (thumbs / f"{_key('/library/a.jpg')}.jpg").write_bytes(b"already there")
+    store = Store()
+    store.held[(thumbs, _key(Original("/library/a.jpg")))] = True
     records = [Record("/library/a.jpg", 1.0), Record("/library/b.jpg", 2.0)]
 
-    assert [source for source, _ in missing_thumbnails(records, thumbs, _key)] == ["/library/b.jpg"]
+    assert [o.path for o in missing_thumbnails(records, thumbs, store.has)] == ["/library/b.jpg"]
 
 
 def test_one_unreadable_original_does_not_stop_the_rest(tmp_path: Path) -> None:
-    made: list[str] = []
-    good = _generate(made)
-
-    def flaky(source: str, target: Path) -> None:
-        if source.endswith("broken.jpg"):
-            raise OSError("cannot decode")
-        good(source, target)
-
+    store = Store(fails={"/library/broken.jpg"})
     records = [Record("/library/broken.jpg", 2.0), Record("/library/fine.jpg", 1.0)]
-    warmer = ThumbnailWarmer(lambda: [Library("ana", tmp_path / "t", lambda: records)], _key, flaky, pause=0)
 
-    assert warmer.run_once() == 1
-    assert made == ["fine.jpg"]
+    assert _warmer(store, tmp_path / "t", records).run_once() == 1
+    assert store.made == ["fine.jpg"]
 
 
 def test_stopping_ends_the_run(tmp_path: Path) -> None:
-    made: list[str] = []
+    store = Store()
     warmer: ThumbnailWarmer
+    build = store.build
 
-    def generate_then_stop(source: str, target: Path) -> None:
-        _generate(made)(source, target)
+    def build_then_stop(thumb_dir, original) -> bool:
+        built = build(thumb_dir, original)
         warmer.stop(timeout=0)
+        return built
 
+    store.build = build_then_stop
     records = [Record(f"/library/{n}.jpg", float(n)) for n in range(5)]
-    warmer = ThumbnailWarmer(
-        lambda: [Library("ana", tmp_path / "t", lambda: records)], _key, generate_then_stop, pause=0
-    )
+    warmer = _warmer(store, tmp_path / "t", records)
 
     assert warmer.run_once() == 1
 
@@ -97,33 +108,24 @@ def test_each_thumbnail_waits_for_a_calm_machine(tmp_path: Path) -> None:
             return 0.0
 
     records = [Record("/library/a.jpg", 1.0), Record("/library/b.jpg", 2.0)]
-    made: list[str] = []
-    warmer = ThumbnailWarmer(
-        lambda: [Library("ana", tmp_path / "t", lambda: records)], _key, _generate(made), pause=0, gate=Gate()
-    )
 
-    assert warmer.run_once() == 2
+    assert _warmer(Store(), tmp_path / "t", records, gate=Gate()).run_once() == 2
     assert Gate.calls == 2
 
 
 def test_an_original_without_a_thumbnail_is_read_once_not_on_every_restart(tmp_path: Path) -> None:
+    """``build`` remembers the answer; the server's keeps it in the pack (tests/test_thumbnail_pack.py)."""
     records = [Record("/library/drawing.svg", 100.0)]
-    read: list[str] = []
+    store = Store(draws=lambda source: False)
 
-    def yields_nothing(source: str, target: Path) -> None:
-        read.append(source)
-
-    def restart(key=_key) -> None:
-        library = Library("ana", tmp_path / "thumbnails", lambda: records)
-        ThumbnailWarmer(lambda: [library], key, yields_nothing, pause=0).run_once()
-
-    restart()
-    restart()
-    assert read == ["/library/drawing.svg"]
+    assert _warmer(store, tmp_path / "t", records).run_once() == 0
+    assert _warmer(store, tmp_path / "t", records).run_once() == 0
+    assert store.made == ["drawing.svg"]
 
     # The key follows the content: an edited file gets another chance.
-    restart(key=lambda original: _key(original.path + " edited"))
-    assert len(read) == 2
+    store.key = lambda original: _key(original) + " edited"
+    _warmer(store, tmp_path / "t", records).run_once()
+    assert len(store.made) == 2
 
 
 def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path: Path) -> None:
@@ -163,8 +165,4 @@ def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path
         "/photos/undated-1.jpg",
         "/photos/undated-2.jpg",
     ]
-    made: list[str] = []
-    warmer = ThumbnailWarmer(
-        lambda: [Library("ana", tmp_path / "t", lambda: originals)], _key, _generate(made), pause=0
-    )
-    assert warmer.run_once() == 7
+    assert _warmer(Store(), tmp_path / "t", originals).run_once() == 7

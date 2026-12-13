@@ -6,12 +6,16 @@ imported without them, that means every gallery page waits for the server
 to decode originals. This worker builds the missing ones ahead of time, at
 low priority and with a pause between images, so requests still come first.
 
-An original that yields no thumbnail (an SVG, a video with no usable frame)
-leaves an empty ``<key>.none`` marker, so a restart does not read it again. The
-key changes with the file, and a request for the thumbnail still tries.
+Where thumbnails are kept is the caller's: it says whether an item needs
+nothing (``has``) and builds one (``build``). An original that yields no
+thumbnail (an SVG, a video with no usable frame) is remembered by ``build``,
+so a restart does not read it again; the answer is tied to the item's key, so
+a changed file gets another chance, and a request for the thumbnail still
+tries.
 
-Keys come from each item's catalogue row (its content hash and size), handed
-over as an :class:`Original`, so finding what is missing stats no original.
+Each item is handed over as an :class:`Original`, with what its key is made
+of from the catalogue row (its content hash and size), so finding what is
+missing stats no original.
 """
 from __future__ import annotations
 
@@ -49,6 +53,7 @@ class Original:
     path: str
     content_hash: str | None = None
     file_size: int | None = None
+    media_id: int = 0
 
 
 class StoredOriginals:
@@ -101,11 +106,7 @@ class StoredOriginals:
                 caminho or "", relative_path,
                 storage_path=storage_path, library_id=library_id,
             )
-            yield Original(path, content_hash, size) if path else None
-
-
-def _no_thumbnail_marker(target: Path) -> Path:
-    return target.with_suffix(".none")
+            yield Original(path, content_hash, size, int(_id)) if path else None
 
 
 def _originals_newest_first(records: Any) -> Iterator[Original | None]:
@@ -126,6 +127,7 @@ def _originals_newest_first(records: Any) -> Iterator[Original | None]:
         path_at = getattr(paths, "peek", paths.__getitem__)
         hashes = getattr(columns, "content_hash", None)
         sizes = getattr(columns, "file_size", None)
+        ids = getattr(columns, "db_id", None)
 
         def original_at(position: int) -> Original | None:
             path = path_at(position)
@@ -135,6 +137,7 @@ def _originals_newest_first(records: Any) -> Iterator[Original | None]:
                 path,
                 hashes[position] if hashes is not None else None,
                 int(sizes[position]) if sizes is not None else None,
+                int(ids[position]) if ids is not None else 0,
             )
     else:
         mtimes = np.array([_mtime(record) for record in records], dtype=np.float64)
@@ -144,7 +147,10 @@ def _originals_newest_first(records: Any) -> Iterator[Original | None]:
             path = getattr(record, "resolved_path", None)
             if not path:
                 return None
-            return Original(path, getattr(record, "content_hash", None), getattr(record, "file_size", None))
+            return Original(
+                path, getattr(record, "content_hash", None), getattr(record, "file_size", None),
+                int(getattr(record, "db_id", 0) or 0),
+            )
 
     newest_first = np.where(np.isnan(mtimes), np.inf, -mtimes)
     for position in np.argsort(newest_first, kind="stable"):
@@ -157,39 +163,38 @@ def _mtime(record: Any) -> float:
 
 
 def missing_thumbnails(
-    records: Any, thumb_dir: Path, key: Callable[[Original], str]
-) -> Iterator[tuple[str, Path]]:
-    """(source, thumbnail) pairs still to build, newest first, found as they are asked for.
+    records: Any, thumb_dir: Path, has: Callable[[Path, Original], bool]
+) -> Iterator[Original]:
+    """The items still to build, newest first, found as they are asked for.
 
     Lazy, so the list of what is missing is never held whole: a library
-    without thumbnails would otherwise keep a path pair per item. A file the
-    catalogue holds twice is offered again only if its thumbnail is still
-    missing when the second copy comes up.
+    without thumbnails would otherwise keep an entry per item. An item the
+    catalogue holds twice is offered again only if it still needs a thumbnail
+    when the second copy comes up.
     """
     for original in _originals_newest_first(records):
-        name = key(original) if original else ""
-        if not name:
+        if original is None:
             continue  # no file to read: the gallery shows it as missing anyway
-        target = thumb_dir / f"{name}.jpg"
-        if target.exists() or _no_thumbnail_marker(target).exists():
+        if has(thumb_dir, original):
             continue
-        yield original.path, target
+        yield original
 
 
 class ThumbnailWarmer:
     def __init__(
         self,
         libraries: Callable[[], Iterable[Library]],
-        key: Callable[[Original], str],
-        generate: Callable[[str, Path], None],
+        has: Callable[[Path, Original], bool],
+        build: Callable[[Path, Original], bool],
         *,
         pause: float = 0.05,
         gate: PressureGate | None = None,
     ):
+        """``has(thumb_dir, original)``: nothing to do for it; ``build(...)``: True if it got one."""
         self._gate = gate
         self._libraries = libraries
-        self._key = key
-        self._generate = generate
+        self._has = has
+        self._build = build
         self._pause = pause
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -200,30 +205,26 @@ class ThumbnailWarmer:
         for library in self._libraries():
             if self._stop.is_set():
                 break
-            pending = missing_thumbnails(library.records(), library.thumb_dir, self._key)
+            pending = missing_thumbnails(library.records(), library.thumb_dir, self._has)
             first = next(pending, None)
             if first is None:
                 continue
-            library.thumb_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             logger.info("thumbnail_warmup_started", extra={"event": "thumbnail_warmup_started"})
             done = 0
-            for source, target in itertools.chain([first], pending):
+            for original in itertools.chain([first], pending):
                 if self._stop.wait(self._pause):
                     break
                 if self._gate is not None:
                     self._gate.wait_until_calm(self._stop)
-                if target.exists():  # a request built it meanwhile
+                if self._has(library.thumb_dir, original):  # a request built it meanwhile
                     continue
                 try:
-                    self._generate(source, target)
+                    if self._build(library.thumb_dir, original):
+                        done += 1
                 except Exception as exc:
                     # One unreadable original must not stop the others.
                     logger.warning("thumbnail warm-up failed for one item: %s", type(exc).__name__)
                     continue
-                if target.exists():
-                    done += 1
-                else:
-                    _no_thumbnail_marker(target).touch()
             built += done
             logger.info(
                 "thumbnail_warmup_finished",
