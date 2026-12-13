@@ -22,19 +22,19 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=69';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=71';
-import { openDetail } from './detail.js?v=29';
-import { initCollections } from './collections.js?v=50';
-import { initConcepts } from './concepts.js?v=48';
-import { initDuplicates } from './duplicates.js?v=48';
-import { initSystem, uploadDroppedFiles } from './system.js?v=94';
-import { choosePersonToMark, initPersons } from './persons.js?v=21';
-import { initImportReview } from './import-review.js?v=21';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=19';
-import { initTrash } from './trash.js?v=16';
-import { confirmModal, toast } from './ui.js?v=16';
-import { announceUpdate } from './updates.js?v=15';
+} from './api.js?v=70';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=72';
+import { openDetail } from './detail.js?v=30';
+import { albumNameError, initCollections } from './collections.js?v=51';
+import { initConcepts } from './concepts.js?v=49';
+import { initDuplicates } from './duplicates.js?v=49';
+import { initSystem, uploadDroppedFiles } from './system.js?v=95';
+import { choosePersonToMark, initPersons } from './persons.js?v=22';
+import { initImportReview } from './import-review.js?v=22';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=20';
+import { initTrash } from './trash.js?v=17';
+import { confirmModal, toast } from './ui.js?v=17';
+import { announceUpdate } from './updates.js?v=16';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -746,8 +746,8 @@ document.getElementById('collection-modal-create-form').addEventListener('submit
     collectionModalState.busy = false;
     await addSelectionToCollection(collectionId, name);
   } catch (err) {
-    setCollectionModalStatus(t('common.error', { message: err.message }), 'error');
-    toast(t('common.error', { message: err.message }), 'error');
+    setCollectionModalStatus(albumNameError(err, name), 'error');
+    toast(albumNameError(err, name), 'error');
     collectionModalState.busy = false;
   }
 });

@@ -317,6 +317,43 @@ def test_albums_show_their_cover_and_open_as_a_grid_of_photos(server) -> None:
         browser.close()
 
 
+def test_a_taken_album_name_is_explained_where_it_was_typed(server) -> None:
+    base, _media = server
+    taken = "Já existe um álbum chamado “Praia”."
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        for name in ("Praia", "Campo"):
+            page.request.post(base + "/api/collections", multipart={"name": name})
+        toasts = page.locator("#toast-container .toast")
+
+        # A new album for the selection.
+        page.locator("#gallery-grid .media-checkbox").first.check()
+        page.locator("#btn-collection-selected").click()
+        sync_api.expect(page.locator("#collection-modal-list .collection-choice")).to_have_count(2)
+        page.fill("#collection-modal-name", "Praia")
+        page.locator("#collection-modal-create-form button").click()
+        sync_api.expect(page.locator("#collection-modal-status")).to_have_text(taken)
+        page.locator("#collection-modal-close").click()
+        sync_api.expect(toasts).to_have_count(0)
+
+        # "Novo álbum" on the albums page.
+        page.evaluate("window.location.hash = 'collections'")
+        page.locator("#btn-new-collection").click()
+        page.locator(".app-modal input").fill("Praia")
+        page.locator(".app-modal input").press("Enter")
+        sync_api.expect(toasts).to_have_text([taken])
+        sync_api.expect(toasts).to_have_count(0)
+
+        # Renaming an open album.
+        page.locator(".album-card", has_text="Campo").click()
+        page.locator("[data-album-rename]").click()
+        page.locator(".app-modal input").fill("Praia")
+        page.locator(".app-modal input").press("Enter")
+        sync_api.expect(toasts).to_have_text([taken])
+        sync_api.expect(page.locator(".album-head h2")).to_have_text("Campo")
+        browser.close()
+
+
 def test_shift_click_selects_a_range_and_escape_lets_go(server) -> None:
     base, _media = server
     with sync_api.sync_playwright() as playwright:

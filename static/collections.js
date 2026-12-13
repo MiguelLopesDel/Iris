@@ -2,10 +2,10 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=69';
-import { albumLabel, setFilters } from './gallery_filters.js?v=4';
-import { openDetail } from './detail.js?v=29';
-import { confirmModal, promptModal, toast } from './ui.js?v=16';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=70';
+import { albumLabel, setFilters } from './gallery_filters.js?v=5';
+import { openDetail } from './detail.js?v=30';
+import { confirmModal, promptModal, toast } from './ui.js?v=17';
 const { t, tn } = window.irisI18n;
 
 let openAlbum = null;  // { id, name, records } while an album is open
@@ -16,10 +16,20 @@ export function initCollections() {
   else loadCollections();
 }
 
+// What to tell the person when an album could not be created or renamed.
+export function albumNameError(err, name) {
+  return err.status === 409 ? t('albums.name_taken', { name }) : t('common.error', { message: err.message });
+}
+
 async function createAlbum() {
   const name = await promptModal({ kicker: t('albums.kicker'), title: t('albums.new'), label: t('albums.name'), placeholder: t('albums.name_example') });
   if (!name || !name.trim()) return;
-  await createCollection(name.trim());
+  try {
+    await createCollection(name.trim());
+  } catch (err) {
+    toast(albumNameError(err, name.trim()), 'error');
+    return;
+  }
   toast(t('albums.created'), 'success');
   loadCollections();
 }
@@ -142,7 +152,12 @@ function renderAlbum() {
 async function renameAlbum() {
   const name = await promptModal({ kicker: t('albums.kicker'), title: t('albums.rename'), label: t('common.new_name'), value: openAlbum.name });
   if (!name || !name.trim()) return;
-  await renameCollection(openAlbum.id, name.trim());
+  try {
+    await renameCollection(openAlbum.id, name.trim());
+  } catch (err) {
+    toast(albumNameError(err, name.trim()), 'error');
+    return;
+  }
   toast(t('albums.renamed'), 'success');
   openAlbum.name = name.trim();
   renderAlbum();

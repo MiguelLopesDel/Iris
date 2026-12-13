@@ -91,6 +91,7 @@ from core.auth import load_or_create_secret
 from core.backend import create_backend
 from core.backend_registry import BackendRegistry
 from core.backup_scheduler import BackupService
+from core.db_manager import CollectionNameTaken
 from core.device_tokens import read_access_token
 from core.embedding_models import is_siglip, resolve_embedding_model
 from core.file_durability import FileDurabilityService
@@ -1305,6 +1306,11 @@ async def _search_model_unavailable(_request: Request, exc: model_host.ModelUnav
     # Turned off is a choice (409); short of memory or failing to load, a state
     # that passes (503): the message says which.
     return JSONResponse({"detail": str(exc)}, status_code=409 if exc.reason == "off" else 503)
+
+
+@app.exception_handler(CollectionNameTaken)
+async def _collection_name_taken(_request: Request, exc: CollectionNameTaken):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 _server_mode = os.environ.get("IRIS_SERVER_MODE", "legacy").lower()
