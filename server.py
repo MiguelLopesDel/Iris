@@ -1191,10 +1191,30 @@ async def lifespan(app: FastAPI):
                         str(account.id),
                         account.db_path.parent / "thumbnails",
                         lambda account=account: _warmup_records(registry, account),
+                        db_path=account.db_path,
                     )
 
+            def _warm_repair(library, stop, gate):
+                from core.thumb_hash import encode_thumb_hash
+                from core.thumbnail_warmer import repair_rotated_library
+
+                return repair_rotated_library(
+                    library,
+                    pack=open_pack(library.thumb_dir),
+                    key_for=_original_thumbnail_key,
+                    legacy_key_for=_thumbnail_key,
+                    is_image=lambda path: media_kind(path) == "image",
+                    thumb_size=_THUMB_SIZE,
+                    thumb_quality=_THUMB_QUALITY,
+                    encode_hash=encode_thumb_hash,
+                    stop=stop,
+                    gate=gate,
+                    pause=0.02,
+                    write_registry=write_registry,
+                )
+
             app.state.thumbnail_warmer = ThumbnailWarmer(
-                warmup_libraries, _warm_has, _warm_build, gate=PressureGate()
+                warmup_libraries, _warm_has, _warm_build, gate=PressureGate(), repair=_warm_repair
             )
             app.state.thumbnail_warmer.start(
                 startup_delay=float(os.environ.get("IRIS_THUMBNAIL_WARMUP_DELAY", "60"))
@@ -1903,7 +1923,19 @@ def _thumbnail_url(r: IndexRecord) -> str:
     key = _record_thumbnail_key(r)
     if not key:
         return ""
-    return f"/thumbs/{r.index}/{key}.jpg"
+    rev = _thumbnail_revision(getattr(r, "db_id", None))
+    suffix = f"?v={rev}" if rev > 1 else ""
+    return f"/thumbs/{r.index}/{key}.jpg{suffix}"
+
+
+def _thumbnail_revision(db_id: int | None) -> int:
+    """Cache-busting revision for items whose stored thumbnail was rebuilt (0: original)."""
+    if not db_id:
+        return 0
+    try:
+        return _thumbnail_pack().revision_of(int(db_id))
+    except Exception:
+        return 0
 
 
 def _thumbnail_url_for_item(index: int, resolved_path: str, arquivo: str) -> str:
@@ -1997,6 +2029,13 @@ def _library_thumbnail(
         if held or (held == b"" and remember_none):
             return held
         data = _thumbnail_file(pack.directory, key, source_path)
+        if data is not None and media_kind(source_path) == "image":
+            from core.image_orientation import exif_orientation, needs_transpose
+
+            if needs_transpose(exif_orientation(source_path)):
+                # A pre-pack thumbnail file may have been built before EXIF
+                # orientation was applied; rebuild upright instead of copying it.
+                data = None
         if data is None:
             if remember_none and _known_without_thumbnail(pack.directory, key, source_path):
                 data = b""
@@ -2185,10 +2224,13 @@ def _build_thumbnail(source_path: str, thumb_path: Path) -> None:
 
 
 def _generate_image_thumbnail(image_path: str, thumb_path: Path | io.BytesIO) -> None:
-    """Resize an image file and save as JPEG thumbnail (a file, or bytes in memory)."""
+    """Resize an image file in its display orientation and save as JPEG thumbnail."""
     from PIL import Image
 
-    img = Image.open(image_path).convert("RGB")
+    from core.image_orientation import apply_exif_orientation
+
+    with Image.open(image_path) as opened:
+        img = apply_exif_orientation(opened).convert("RGB")
     img.thumbnail(_THUMB_SIZE, Image.LANCZOS)
     img.save(thumb_path, format="JPEG", quality=_THUMB_QUALITY, optimize=True)
 
@@ -3670,7 +3712,7 @@ def _db_id_at(index: int) -> int | None:
 
 
 @app.get("/thumbs/{index}/{filename}")
-def serve_record_thumbnail(request: Request, index: int, filename: str):
+def serve_record_thumbnail(request: Request, index: int, filename: str, v: int = 0):
     """Serve a record's thumbnail from its library's pack, putting it there if missing.
 
     This is where the decode-and-resize moved to (see ``_thumbnail_url``). The
@@ -3703,9 +3745,10 @@ def serve_record_thumbnail(request: Request, index: int, filename: str):
         data = _library_thumbnail(pack, db_id, key, record.resolved_path)
         if not data:
             raise HTTPException(404, "Thumbnail not found")
+    etag = f'"{key}-v{v}"' if v > 1 else f'"{key}"'
     return cached_bytes_response(
         request, data, media_type="image/jpeg", cache_control=_THUMBNAIL_CACHE_CONTROL,
-        etag=f'"{key}"',
+        etag=etag,
     )
 
 

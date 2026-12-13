@@ -29,7 +29,11 @@ def _phash_str(path: str) -> str | None:
     try:
         import imagehash
         from PIL import Image
-        return str(imagehash.phash(Image.open(path).convert("RGB")))
+
+        from core.image_orientation import apply_exif_orientation
+
+        with Image.open(path) as opened:
+            return str(imagehash.phash(apply_exif_orientation(opened).convert("RGB")))
     except Exception:
         return None
 

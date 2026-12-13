@@ -1035,7 +1035,10 @@ def process_images(
                             and source_path.suffix.lower() in _PHASH_IMAGE_EXTS
                         ):
                             try:
-                                _probe_img = Image.open(source_path).convert("RGB")
+                                from core.image_orientation import apply_exif_orientation
+
+                                with Image.open(source_path) as _opened:
+                                    _probe_img = apply_exif_orientation(_opened).convert("RGB")
                             except Exception:
                                 _probe_img = None
                             if _probe_img is not None:
@@ -1842,10 +1845,12 @@ def load_media_preview(
 
     # Imagens estáticas e GIFs — abre apenas o frame 0
     try:
-        img = Image.open(path)
-        if hasattr(img, "n_frames") and img.n_frames > 1:
-            img.seek(0)
-        img = img.convert("RGB")
+        from core.image_orientation import apply_exif_orientation
+
+        with Image.open(path) as opened:
+            if hasattr(opened, "n_frames") and opened.n_frames > 1:
+                opened.seek(0)
+            img = apply_exif_orientation(opened).convert("RGB")
     except Exception:
         # Fallback: alguns WebP/GIF com codificação incomum abrem via cv2
         frame = cv2.imread(str(path), cv2.IMREAD_COLOR)

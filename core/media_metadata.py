@@ -151,13 +151,16 @@ def _full_image_metadata(path: Path) -> dict:
     from PIL import Image
     from PIL.ExifTags import GPSTAGS, TAGS
 
+    from core.image_orientation import display_size
+
     with Image.open(path) as img:
+        width, height = display_size(img)
         info: dict = {
             "kind": "image",
             "format": img.format or "",
             "mode": img.mode,
-            "width": img.width,
-            "height": img.height,
+            "width": width,
+            "height": height,
         }
         exif = img.getexif()
 
