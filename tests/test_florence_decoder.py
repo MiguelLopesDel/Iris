@@ -4,7 +4,8 @@ The loop reads the insides of transformers' classes, so an update of the library
 it. These tests run the library that is installed on a tiny Florence-2 with random weights
 (no download, CPU), in every precision Iris may use:
 
-- full precision (float64, float32): the same tokens, one by one;
+- full precision (float64, float32): the same tokens, one by one, once both settle ties the
+  same way (see ``ties_in_order``);
 - half precision (float16, bfloat16): rounding may pick another of two nearly tied words, so
   both score the same text, token by token, and the scores must agree;
 - a loop that fails or writes something else is replaced by ``generate``.
@@ -15,6 +16,7 @@ when there is one.
 from __future__ import annotations
 
 import os
+from collections import namedtuple
 
 import pytest
 import torch
@@ -35,11 +37,11 @@ FULL = [torch.float64, torch.float32]
 HALF = [torch.float16, torch.bfloat16]
 
 
-def tiny_model(seed: int = 0, dtype: torch.dtype = torch.float32, **rules):
+def tiny_model(seed: int = 0, dtype: torch.dtype = torch.float32, eos_scale: float = 1, **rules):
     """Florence-2 with the checkpoint's generation rules and random weights.
 
     The weights are larger than a fresh model's and the end token is made likelier: each image
-    gets a text of its own, of its own length.
+    gets a text of its own, of its own length. A larger ``eos_scale`` ends most texts early.
     """
     torch.manual_seed(seed)
     text = BartConfig(
@@ -56,6 +58,8 @@ def tiny_model(seed: int = 0, dtype: torch.dtype = torch.float32, **rules):
         text_config=text.to_dict(), vision_config=vision, image_token_id=IMAGE_TOKEN
     )
     model = Florence2ForConditionalGeneration(config).eval().to(dtype)
+    with torch.no_grad():
+        model.get_input_embeddings().weight[EOS] *= eos_scale
     model.generation_config = GenerationConfig(**{
         "bos_token_id": 0, "eos_token_id": EOS, "pad_token_id": PAD,
         "decoder_start_token_id": 2, "forced_bos_token_id": 0, "forced_eos_token_id": EOS,
@@ -102,14 +106,31 @@ def test_full_precision_writes_the_same_tokens(dtype, beams, seed):
     assert alone == expected
 
 
-@pytest.mark.parametrize(("seed", "images"), [
-    pytest.param(seed, images, marks=pytest.mark.xfail(
-        strict=True,
-        reason="the loop ends one image on another finished beam than generate (#291)",
-    )) if (seed, images) == (5, 8) else (seed, images)
-    for seed in range(4, 12) for images in (2, 8)
-])
-def test_full_precision_writes_the_same_tokens_whichever_images_end_first(seed, images):
+Ranked = namedtuple("Ranked", "values indices")
+
+
+@pytest.fixture
+def ties_in_order(monkeypatch):
+    """Both searches keep the first of equal scores, so that they can be compared exactly.
+
+    Scores are float32 sums whatever the model's precision, so two beams can tie. Which one
+    ``torch.topk`` returns first is unspecified, and ``generate`` calls it a second time, on
+    its first answer, to choose the beams that go on: it may swap two that tied and keep the
+    later. Neither choice is the right one. With one order for both, nothing may differ.
+    """
+    def topk(scores, k, dim=-1):
+        values, indices = scores.sort(dim=dim, descending=True, stable=True)
+        return Ranked(values.narrow(dim, 0, k), indices.narrow(dim, 0, k))
+
+    monkeypatch.setattr(torch, "topk", topk)  # generate's
+    monkeypatch.setattr(torch.Tensor, "topk", topk)  # the loop's
+
+
+@pytest.mark.parametrize("images", [2, 8])
+@pytest.mark.parametrize("seed", range(4, 12))
+def test_full_precision_writes_the_same_tokens_whichever_images_end_first(
+    seed, images, ties_in_order
+):
     """Beams that swap rows, and images that end first, in the middle or last of a batch.
 
     In double precision, so rounding is not what could tell the two apart.
@@ -118,6 +139,50 @@ def test_full_precision_writes_the_same_tokens_whichever_images_end_first(seed, 
     ids, pixels = tiny_inputs(model, images=images, seed=seed)
     expected = texts(library(model, ids, pixels, 3, 150))
     assert texts(FlorenceDecoder(model).generate(ids, pixels, 150, 3)) == expected
+
+
+@pytest.mark.parametrize("seed", range(5, 9))
+def test_beams_that_tie_go_on_in_the_order_they_were_ranked(seed, ties_in_order, monkeypatch):
+    """Issue #291: a tie for the last place is the only thing that told the two apart.
+
+    That one was an accident of rounding (with other CPU kernels it does not happen). Here
+    the logits are coarse, as half precision makes them, and beams tie all the time.
+    """
+    model = tiny_model(seed, torch.float64)
+    model.lm_head.register_forward_hook(lambda _module, _args, logits: (2 * logits).round() / 2)
+    ids, pixels = tiny_inputs(model, images=8, seed=seed)
+    ties, ranked = [], torch.topk
+
+    def topk(scores, k, **kwargs):
+        if scores.shape == (8, 6):  # generate choosing the 3 beams that go on
+            best = scores.sort(dim=1, descending=True).values
+            ties.append(int((best[:, 2] == best[:, 3]).sum()))
+        return ranked(scores, k, **kwargs)
+
+    monkeypatch.setattr(torch, "topk", topk)
+    expected = texts(library(model, ids, pixels, 3, 100))
+    assert sum(ties) > 20
+    assert texts(FlorenceDecoder(model).generate(ids, pixels, 100, 3)) == expected
+
+
+# (images, beams, most tokens): one, two and eight images; a text cut at once, before, at and
+# after the cache grows.
+SEARCHES = [(1, 3, 70), (2, 2, 64), (8, 3, 100), (2, 5, 65), (8, 1, 40), (8, 4, 17), (1, 3, 1),
+            (2, 3, 2)]
+
+
+@pytest.mark.parametrize("dtype", FULL, ids=str)
+@pytest.mark.parametrize("seed", range(20, 28))
+def test_every_shape_of_search_writes_the_same_tokens(dtype, seed, ties_in_order):
+    penalty = (1.0, 2.0, 0.0, -1.0)[seed % 4]
+    model = tiny_model(seed, dtype, eos_scale=1 + seed % 3, length_penalty=penalty)
+    decoder = FlorenceDecoder(model)
+    for images, beams, limit in SEARCHES:
+        ids, pixels = tiny_inputs(model, images=images, seed=seed)
+        expected = texts(library(model, ids, pixels, beams, limit))
+        assert texts(decoder.generate(ids, pixels, limit, beams)) == expected, (
+            images, beams, limit
+        )
 
 
 @pytest.mark.parametrize("dtype", FULL, ids=str)
