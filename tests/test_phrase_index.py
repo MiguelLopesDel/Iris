@@ -253,3 +253,98 @@ def test_the_invented_searches_name_real_annotations():
     for search in phrases.searches():
         assert set(search.expected) <= set(phrases.ANNOTATIONS), search.text
         assert bool(search.expected) != (search.kind == phrases.NOTHING), search.text
+
+
+def test_sidecar_search_avoids_sqlite_table_scans_and_matches_exact_pca_results(tmp_path: Path):
+    rng = np.random.default_rng(7)
+    n, width = 1600, 384
+    basis = rng.standard_normal((32, width)).astype(np.float32)
+    basis /= np.linalg.norm(basis, axis=1, keepdims=True)
+    coeffs = rng.standard_normal((n, 32)).astype(np.float32) * np.geomspace(2.0, 0.3, 32).astype(np.float32)
+    vectors = coeffs @ basis + rng.standard_normal((n, width)).astype(np.float32) * 0.15
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+
+    db = tmp_path / "large.db"
+    conn = init_db(db)
+    try:
+        phrase_index.ensure(conn, MODEL)
+        conn.executemany(
+            f"INSERT INTO {phrase_index.TABLE} VALUES (?, ?)",
+            [(i + 1, phrase_index.to_bytes(v)) for i, v in enumerate(vectors)],
+        )
+        conn.commit()
+
+        query = vectors[42]
+        expected_close = phrase_index._search_sqlite(conn, query, phrase_index.CLOSE)
+        expected_about = phrase_index._search_sqlite(conn, query, phrase_index.ABOUT)
+
+        # First search builds the sidecar with PCA-48 summary.
+        got_close = phrase_index.search(conn, query, phrase_index.CLOSE)
+        sidecar = phrase_index.sidecar_path(db)
+        assert sidecar.is_file()
+        header = phrase_index._read_header(sidecar)
+        assert header is not None and int(header["summary_dims"]) == 48
+        assert [i for i, _ in got_close] == [i for i, _ in expected_close]
+        assert all(abs(a - b) < 1e-5 for (_, a), (_, b) in zip(got_close, expected_close, strict=True))
+
+        # Second search does not read annotation_phrases from SQLite at all.
+        queries: list[str] = []
+        conn.set_trace_callback(queries.append)
+        try:
+            got_about = phrase_index.search(conn, query, phrase_index.ABOUT)
+        finally:
+            conn.set_trace_callback(None)
+        assert [i for i, _ in got_about] == [i for i, _ in expected_about]
+        assert not any(phrase_index.TABLE in sql for sql in queries), queries
+
+        # In-place incremental update: insert, update, delete keep the same sidecar file (same inode).
+        inode_before = sidecar.stat().st_ino
+        conn.execute(
+            f"INSERT INTO {phrase_index.TABLE} VALUES (?, ?)",
+            (n + 10, phrase_index.to_bytes(query)),
+        )
+        conn.execute(
+            f"UPDATE {phrase_index.TABLE} SET vector = ? WHERE media_id = ?",
+            (phrase_index.to_bytes(-query), 43),
+        )
+        conn.execute(f"DELETE FROM {phrase_index.TABLE} WHERE media_id = ?", (1,))
+        conn.commit()
+
+        after_delta = phrase_index.search(conn, query, phrase_index.CLOSE)
+        expected_after = phrase_index._search_sqlite(conn, query, phrase_index.CLOSE)
+        assert sidecar.stat().st_ino == inode_before
+        assert [i for i, _ in after_delta] == [i for i, _ in expected_after]
+        assert after_delta[0][0] == n + 10
+        assert all(mid != 43 for mid, _ in after_delta)
+
+        # Corrupting the sidecar transparently rebuilds it from SQLite.
+        sidecar.write_bytes(b"corrupted")
+        rebuilt = phrase_index.search(conn, query, phrase_index.CLOSE)
+        assert [i for i, _ in rebuilt] == [i for i, _ in expected_after]
+    finally:
+        conn.close()
+
+
+def test_legacy_phrase_table_upgrades_delta_tracking_without_reencoding(tmp_path: Path):
+    db = tmp_path / "legacy.db"
+    conn = init_db(db)
+    try:
+        # Simulate a catalogue indexed before phrase_deltas and phrase_state.token existed.
+        conn.execute(f"CREATE TABLE {phrase_index.TABLE} (media_id INTEGER PRIMARY KEY, vector BLOB NOT NULL)")
+        conn.execute(f"CREATE TABLE {phrase_index.QUEUE} (media_id INTEGER PRIMARY KEY)")
+        conn.execute(f"CREATE TABLE {phrase_index.STATE} (model TEXT NOT NULL, filled INTEGER NOT NULL DEFAULT 0)")
+        conn.execute(f"INSERT INTO {phrase_index.STATE} (model, filled) VALUES (?, 1)", (MODEL,))
+        for name, (event, body) in phrase_index._TRIGGERS.items():
+            conn.execute(f"CREATE TRIGGER {name} {event} BEGIN {body} END")
+        conn.execute(
+            f"INSERT INTO {phrase_index.TABLE} VALUES (?, ?)",
+            (1, phrase_index.to_bytes(encode(["smiley"])[0])),
+        )
+        conn.commit()
+
+        phrase_index.ensure(conn, MODEL)
+        assert phrase_index.progress(conn) == (1, 0)
+        assert _found(conn, "carinha sorrindo") == [1]
+        assert phrase_index.sidecar_path(db).is_file()
+    finally:
+        conn.close()
