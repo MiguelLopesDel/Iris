@@ -892,6 +892,7 @@ def cmd_run(args) -> None:
     local.start(checkin.status.snapshot)
     translations = Translations(client, paused=local.paused)
     translating = False
+    just_worked = False
 
     def release() -> None:
         translations.unload()
@@ -915,9 +916,7 @@ def cmd_run(args) -> None:
 
     def rest() -> None:
         """Paused on this computer: free the GPU, and say so to the page and to `status`."""
-        # A batch of faces alone loads a detector the pipeline does not count as its own.
-        faces = sys.modules.get("core.faces")
-        if _pipeline.loaded or translations.loaded or getattr(faces, "_detector", None) is not None:
+        if _pipeline.loaded or translations.loaded:
             release()
         told, fields = checkin.status.snapshot(), iris_sync.paused_fields(local.pause_state()[1])
         if any(told.get(key) != value for key, value in fields.items()):
@@ -944,9 +943,14 @@ def cmd_run(args) -> None:
             try:
                 # A dispatching server answers a held claim as soon as work arrives
                 # (ADR 0003): ask again at once. An older one is asked every interval.
-                # With annotations still to translate, the claim is not held: the
-                # photos are looked at, and the translation goes on.
-                hold = float(_dispatch.get("long_poll", 0)) if _dispatch and not translating else 0.0
+                # Right after finishing work (or while translating), do not hold the
+                # next claim open so translations and idle unloading run before the
+                # worker blocks waiting for new uploads.
+                hold = (
+                    float(_dispatch.get("long_poll", 0))
+                    if _dispatch and not translating and not just_worked
+                    else 0.0
+                )
                 asked = time.monotonic()
                 totals = work_once(client, batch=args.batch, progress=checkin.update, wait=hold, signals=signals,
                                    paused=local.paused, on_pause=rest)
@@ -956,23 +960,26 @@ def cmd_run(args) -> None:
                 checkin.update(error="")
                 translating = False
                 if local.paused():
+                    just_worked = False
                     continue
                 if totals["done"] or totals["failed"]:
                     # The photos just done may have queued annotations to translate:
-                    # nothing is decided until a round finds no work at all.
+                    # re-check immediately without holding before translating or unloading.
                     models.worked()
-                else:
-                    translated = translations.run() if not _paused else 0
-                    translating = translated > 0
-                    if translated:
-                        models.worked()
-                        print(f"{translated} anotações traduzidas", flush=True)
-                        continue
-                    decide()
+                    just_worked = True
+                    continue
+                just_worked = False
+                translated = translations.run() if not _paused else 0
+                translating = translated > 0
+                if translated:
+                    models.worked()
+                    print(f"{translated} anotações traduzidas", flush=True)
+                    continue
+                decide()
                 if _dispatch and _dispatch.get("long_poll") and not _paused:
                     # Safety rail: a held claim that came back at once with nothing
                     # must not turn into a busy loop of claims.
-                    if not (totals["done"] or totals["failed"]) and time.monotonic() - asked < 1:
+                    if hold > 0 and time.monotonic() - asked < 1:
                         time.sleep(1)
                     continue
             except SyncError as exc:

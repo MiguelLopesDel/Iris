@@ -86,7 +86,11 @@ class Pipeline:
 
     @property
     def loaded(self) -> bool:
-        return bool(self._models)
+        if self._models:
+            return True
+        # A faces-only pass loads core.faces._detector outside self._models.
+        faces = sys.modules.get("core.faces")
+        return bool(faces is not None and faces.detector_loaded())
 
     def unload(self) -> None:
         """Free the models' memory (the server's fallback, once idle; a worker with nothing ahead)."""
