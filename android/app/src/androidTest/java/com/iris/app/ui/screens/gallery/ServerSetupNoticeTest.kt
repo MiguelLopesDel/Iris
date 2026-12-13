@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.iris.app.IrisApplication
+import com.iris.app.PortugueseUiRule
 import com.iris.app.allowCleartext
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.ui.screens.sync.PickerTestActivity
@@ -15,6 +16,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Before
+import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +28,12 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ServerSetupNoticeTest {
+
+    companion object {
+        @get:ClassRule
+        @JvmStatic
+        val portugueseUi = PortugueseUiRule()
+    }
 
     @get:Rule
     val compose = createAndroidComposeRule<PickerTestActivity>()

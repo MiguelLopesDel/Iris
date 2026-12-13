@@ -32,11 +32,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.swipeDown
 import com.iris.app.ui.screens.gallery.BACKUP_STATUS_TAG
+import com.iris.app.ui.screens.gallery.GALLERY_GRID_TAG
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasScrollAction
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.data.local.DeviceGalleryReader
 import kotlinx.coroutines.flow.first
@@ -51,6 +51,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -201,7 +202,7 @@ class InterfaceSmokeTest {
 
         // A fresh Iris server can have no uploaded items. The phone's gallery
         // still needs to render its local media instead of an empty server list.
-        val galleryGrid = compose.onNode(hasScrollAction())
+        val galleryGrid = compose.onNodeWithTag(GALLERY_GRID_TAG)
         // The generated photo has the newest capture date and therefore sorts
         // at the beginning. Prior attempts to page toward it with repeated
         // swipes could leave the lazy grid parked at the end.
@@ -293,7 +294,7 @@ class InterfaceSmokeTest {
         // Device sync and server settings: backup opens from the gallery's
         // status icon, settings from the backup screen.
         scenario?.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.onNodeWithContentDescription("Galeria").performClick()
+        compose.onNodeWithText("Galeria").performClick()
         compose.onNodeWithTag(BACKUP_STATUS_TAG).performClick()
         waitForText("Backup")
         waitForText("ui-teste")
@@ -667,9 +668,13 @@ class InterfaceSmokeTest {
         private val spaceItems = """{"items":[{"id":1,"name":"foto-familia.jpg","media_type":"image","added_by_username":"ana","added_at":"2026-09-23T00:00:00Z","can_remove":false,"thumbnail_url":null,"original_url":null}],"next_before":null}"""
     }
 
-    private companion object {
+    companion object {
+        @get:ClassRule
+        @JvmStatic
+        val portugueseUi = PortugueseUiRule()
+
         // Small generated clip: keeps video preview/playback transport hermetic.
-        val videoFixtureBytes: ByteArray by lazy {
+        private val videoFixtureBytes: ByteArray by lazy {
             Base64.getMimeDecoder().decode(
                 """
                 AAAAIGZ0eXBpc29tAAACAGlzb21pc282aXNvMm1wNDEAAAMsbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAAAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAi90cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAHLbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAAABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABdm1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAATZzdGJsAAAA6nN0c2QAAAAAAAAAAQAAANptcDR2AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAQABIAAAASAAAAAAAAAABE0xhdmM2MS4xOS4xMDEgbXBlZzQAAAAAAAAAAAAAAAAAGP//AAAAYGVzZHMAAAAAA4CAgE8AAQAEgICAQSARAAAAAAMNQAADDUAFgICALwAAAbABAAABtYkTAAABAAAAASAAxI2IAFUCBAgUQwAAAbJMYXZjNjEuMTkuMTAxBoCAgAECAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAADDUAAAw1AAAAAEHN0dHMAAAAAAAAAAAAAABBzdHNjAAAAAAAAAAAAAAAUc3RzegAAAAAAAAAAAAAAAAAAABBzdGNvAAAAAAAAAAAAAAAobXZleAAAACB0cmV4AAAAAAAAAAEAAAABAAAAAAAAAAAAAAAAAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAHxtb29mAAAAEG1maGQAAAAAAAAAAQAAAGR0cmFmAAAAJHRmaGQAAAA5AAAAAQAAAAAAAANMAAAEAAAAAFIBAQAAAAAAFHRmZHQBAAAAAAAAAAAAAAAAAAAkdHJ1bgAAAgUAAAADAAAAhAIAAAAAAABSAAAAVwAAAFcAAAEIbWRhdAAAAbMAEAcAAAG2EMIjFDbCEDajbb+Ntv422/cAAKIRihthCBtRtt/G238bbfsAAMIRihthCBtRtt/G238bbfsAAOIRihthCBtRtt/G238bbfsAAAG2UeEEMYobYQgbQY22/DG234Y22/cAAKIBjFDbCEDaDG234Y22/DG2378AAMIBjFDbCEDaDG234Y22/DG2378AAOIBjFDbCEDaDG234Y22/DG2378AAAG2UsEEMYobYQgbQY22/DG234Y22/cAAKIBjFDbCEDaDG234Y22/DG2378AAMIBjFDbCEDaDG234Y22/DG2378AAOIBjFDbCEDaDG234Y22/DG2378AAABDbWZyYQAAACt0ZnJhAQAAAAAAAAEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAA0wBAQEAAAAQbWZybwAAAAAAAABD
@@ -734,7 +739,7 @@ class InterfaceSmokeTest {
 
     /** The gallery reloads by pulling it down; it has no refresh button. */
     private fun pullToRefresh() {
-        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.onNodeWithTag(GALLERY_GRID_TAG).performTouchInput { swipeDown() }
         compose.waitForIdle()
     }
 }

@@ -62,15 +62,17 @@ class DeviceMediaSourcePickerTest {
         }
 
         // Familiar places by their own names; the rest folded away.
-        compose.onNodeWithText("Câmera").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.folder_camera)).assertIsDisplayed()
         compose.onNodeWithText("WhatsApp").assertIsDisplayed()
         assertTrue(compose.onAllNodesWithText("Movies").fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithText("Outra pasta (1)").performClick()
+        val others = InstrumentationRegistry.getInstrumentation().targetContext.resources
+            .getQuantityString(R.plurals.sync_folders_others, 1, 1)
+        compose.onNodeWithText(others).performClick()
         compose.onNodeWithText("Movies").assertIsDisplayed()
 
         compose.onNode(hasSetTextAction()).performTextInput("whats")
         compose.onNodeWithText("WhatsApp").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("Câmera").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText(text(R.string.folder_camera)).fetchSemanticsNodes().isEmpty())
 
         compose.onNodeWithContentDescription(text(R.string.sync_source_picker_clear_search)).performClick()
         compose.onNodeWithText(text(R.string.sync_source_picker_clear)).performClick()

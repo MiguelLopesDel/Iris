@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import com.iris.app.ui.text.appString
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
@@ -104,6 +105,8 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+const val GALLERY_GRID_TAG = "gallery-grid"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -371,6 +374,7 @@ fun GalleryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
+                                    .testTag(GALLERY_GRID_TAG)
                                     .fillMaxSize()
                                     .pinchToZoomColumns(
                                         columnCount = columnCount,
