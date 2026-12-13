@@ -16,6 +16,41 @@ usage() {
     echo "  benchmark-sync  Run the live-server photo/video benchmark on one emulator only." >&2
 }
 
+check_instrument_output() {
+    local log_file="$1"
+    local clean
+    clean="$(tr -d '\r' < "$log_file")"
+
+    if printf '%s\n' "$clean" | grep -Eq '^(FAILURES!!!|INSTRUMENTATION_FAILED:|INSTRUMENTATION_RESULT: shortMsg=|Error: )'; then
+        return 1
+    fi
+    if printf '%s\n' "$clean" | grep -Eq '^Tests run: [0-9]+,[[:space:]]*Failures: [1-9][0-9]*'; then
+        return 1
+    fi
+    if printf '%s\n' "$clean" | grep -Eq '^INSTRUMENTATION_STATUS_CODE: -(1|2)$'; then
+        return 1
+    fi
+    if printf '%s\n' "$clean" | grep -Eq '^INSTRUMENTATION_CODE: 0$'; then
+        return 1
+    fi
+    if ! printf '%s\n' "$clean" | grep -Eq '^OK \([1-9][0-9]* tests?\)$'; then
+        return 1
+    fi
+    return 0
+}
+
+run_instrument() {
+    local log_file status=0
+    log_file="$(mktemp)"
+    if ! "$adb_command" -s "$emulator_serial" shell am instrument -w -r "$@" | tee "$log_file"; then
+        status=1
+    elif ! check_instrument_output "$log_file"; then
+        status=1
+    fi
+    rm -f "$log_file"
+    return "$status"
+}
+
 case "${1:-fast}" in
     fast)
         ./gradlew testDebugUnitTest
@@ -37,7 +72,7 @@ case "${1:-fast}" in
         ./gradlew assembleLab assembleLabAndroidTest
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
-        "$adb_command" -s "$emulator_serial" shell am instrument -w -r \
+        run_instrument \
             -e class com.iris.app.AuthenticatedMediaTransportTest,com.iris.app.MediaDownloaderTest,com.iris.app.InterfaceSmokeTest,com.iris.app.GalleryJumpTest,com.iris.app.AccountScopedUploadQueueTest,com.iris.app.AccountScopedSyncSettingsTest,com.iris.app.CloudSyncStatusRepositoryTest,com.iris.app.SyncRunHistoryTest \
             com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
         ;;
@@ -55,7 +90,7 @@ case "${1:-fast}" in
         ./gradlew assembleLab assembleLabAndroidTest
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
-        "$adb_command" -s "$emulator_serial" shell am instrument -w -r \
+        run_instrument \
             -e class com.iris.app.InterfaceSmokeTest \
             com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
         ;;
@@ -73,7 +108,7 @@ case "${1:-fast}" in
         ./gradlew assembleLab assembleLabAndroidTest
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
-        "$adb_command" -s "$emulator_serial" shell am instrument -w -r \
+        run_instrument \
             -e class com.iris.app.ui.screens.sync.DeviceMediaSourcePickerTest \
             com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
         ;;
@@ -124,15 +159,17 @@ case "${1:-fast}" in
         ./gradlew assembleLab assembleLabAndroidTest
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
-        "$adb_command" -s "$emulator_serial" shell am instrument -w -r \
+        bench_status=0
+        run_instrument \
             -e class com.iris.app.AccountScopedUploadQueueTest#isolated_real_server_upload_benchmark_measures_end_to_end_photo_video_payload_path,com.iris.app.BackgroundSyncServiceTest \
             -e irisBenchBaseUrl http://10.0.2.2:8851 \
             -e irisBenchUsername "$IRIS_BENCH_USERNAME" \
             -e irisBenchPassword "$IRIS_BENCH_PASSWORD" \
-            com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
+            com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner || bench_status=$?
         # These runs log the lab app into a real server and change its settings
         # and catalog; reset it so the next suite starts from a clean app.
         "$adb_command" -s "$emulator_serial" shell pm clear com.iris.app.lab
+        exit "$bench_status"
         ;;
     *)
         usage
