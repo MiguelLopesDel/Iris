@@ -493,6 +493,18 @@ def _follow_audio(
     return AudioVectors(matrix, positions.tolist(), index)
 
 
+# The different model names of a catalogue, each found by one search of their
+# index from the one before: DISTINCT walks an entry of every item.
+_MODEL_NAMES_SQL = """
+WITH RECURSIVE names(name) AS (
+    SELECT MIN(model_name) FROM media WHERE model_name > ''
+    UNION ALL
+    SELECT (SELECT MIN(model_name) FROM media WHERE model_name > names.name) FROM names WHERE names.name IS NOT NULL
+)
+SELECT name FROM names WHERE name IS NOT NULL
+"""
+
+
 class IrisEngine:
     # Defaults for an engine made without __init__ (tests build bare ones):
     # no model being read, no device chosen yet.
@@ -2390,12 +2402,7 @@ class IrisEngine:
         # to answer the first search after a start.
         try:
             conn = self.db.get_connection()
-            named = [
-                row[0]
-                for row in conn.execute(
-                    "SELECT DISTINCT model_name FROM media WHERE model_name IS NOT NULL AND model_name != ''"
-                )
-            ]
+            named = [row[0] for row in conn.execute(_MODEL_NAMES_SQL)]
             catalog_models = {self.model_name} & set(named)
             for model in named:
                 if model != self.model_name and conn.execute(

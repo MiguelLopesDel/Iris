@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 import server
-from core import read_ahead, record_catalog
+from core import catalog_changes, read_ahead, record_catalog, text_index
 from core.backend import create_backend
 from core.backend_registry import BackendRegistry
 from core.indexer_db import init_db
@@ -313,8 +313,8 @@ def test_opening_an_item_warms_its_neighbours_in_the_set(library):
     assert opened["resolved_path"] not in _read(ahead)
 
 
-def _traced_reads(db, monkeypatch, **kwargs) -> list[str]:
-    """The statements ``short_column_reads`` runs, its pieces all done."""
+def _traced_reads(db, monkeypatch, table: str = "media", **kwargs) -> list[str]:
+    """The statements ``short_column_reads`` runs over ``table``, its pieces all done."""
     statements: list[str] = []
     real = sqlite3.connect
 
@@ -327,7 +327,7 @@ def _traced_reads(db, monkeypatch, **kwargs) -> list[str]:
         patch.setattr(record_catalog.sqlite3, "connect", connect)
         for read in short_column_reads(db, **kwargs):
             read()
-    return [s for s in statements if "COUNT(*)" in s]
+    return [s for s in statements if f"COUNT(*) FROM {table} " in s]
 
 
 def test_the_short_columns_are_read_through_newest_first(library, monkeypatch):
@@ -341,6 +341,17 @@ def test_the_short_columns_are_read_through_newest_first(library, monkeypatch):
         for statement in reads:
             plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {statement}"))
             assert "USING COVERING INDEX idx_media_cold" in plan
+
+
+def test_the_word_index_sizes_are_read_with_the_short_columns(library, monkeypatch):
+    """Ranking a common word asks for the size of every hit: far-off pages, read in order here."""
+    db = library[0].engine.db_path
+    with sqlite3.connect(db) as conn:  # the items came in after the index was made
+        text_index.follow(conn, catalog_changes.current, catalog_changes.since)
+    sizes = _traced_reads(db, monkeypatch, text_index.SIZES, step=15)
+    assert len(sizes) == 3
+    with sqlite3.connect(db) as conn:
+        assert sum(conn.execute(statement).fetchone()[0] for statement in sizes) == 40
 
 
 def test_reading_the_short_columns_is_bounded(library, tmp_path, monkeypatch):

@@ -154,3 +154,23 @@ def test_opening_a_smart_album_lists_its_files(app, key, names):
 
 def test_an_unknown_album_is_not_found(app):
     assert _get(app, "/api/records?album=nope").status_code == 404
+
+
+def test_a_favourite_that_left_the_library_is_not_listed(app):
+    """A stale row in favorites must not inflate counts or appear in listings."""
+    import sqlite3
+
+    import server
+    from core import favorites
+
+    db_path = server._backend.engine.db_path
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO favorites (meme_id, added_at) VALUES (999999, 'x')")
+    favorites.forget(db_path)
+
+    page = _get(app, "/api/favorites?per_page=12").json()
+    assert page["total"] == 1
+    assert 999999 not in [record["db_id"] for record in page["records"]]
+    assert _get(app, "/api/records?album=favorites&per_page=12").json()["total"] == 1
+    smart = {album["key"]: album["count"] for album in _get(app, "/api/albums/smart").json()["albums"]}
+    assert smart["favorites"] == 1
