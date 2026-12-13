@@ -7,13 +7,19 @@ library, every shared space and the original bytes, captured together.
 A snapshot is a plain directory tree, readable without Iris::
 
     <dest>/iris-backup-20260923T140000Z/
-        manifest.json          every file: root, path, size, mtime, sha256
+        manifest.json          when, by which Iris, and the sha256 of the list below
+        files.jsonl.gz         every file: root, path, size, mtime, sha256
         data/...               the data/ root
         media/...              the media/ root, when there is one
     <dest>/iris-db-pages/      databases of a disk without reflink (below)
 
 ``python3 -m core.instance_backup databases`` writes those databases into a
 copy of the tree.
+
+The list is gzip over one JSON object per line, so ``zcat`` and ``grep`` or
+``jq`` read it, and it is whole in every snapshot: no backup needs another's
+list. Until format 3 it was the ``files`` array of manifest.json, as text;
+those snapshots stay readable.
 
 SQLite files are copied with the online backup API, and a run whose
 databases changed meanwhile (SQLite's ``data_version``) is taken again. On a
@@ -61,7 +67,9 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import gzip
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -73,19 +81,27 @@ import time
 import tomllib
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
 from core import catalog_table, page_delta
 from core.file_digest import FileDigest
 
-FORMAT_VERSION = 1
-# A manifest with databases kept as pages (see Entry.pages). Written only
-# when there is one, so an older Iris refuses exactly those snapshots, by
-# their format, and still reads every other.
-FORMAT_PAGES = 2
-_READABLE_FORMATS = (FORMAT_VERSION, FORMAT_PAGES)
+# The entries in FILE_LIST, compressed, and manifest.json with the rest: what
+# is written now. An older Iris reads manifest.json first and refuses the
+# snapshot by its format.
+FORMAT_VERSION = 3
+# Read only: the entries inside manifest.json, without (1) and with (2)
+# databases kept as pages.
+_INLINE_FORMATS = (1, 2)
+_READABLE_FORMATS = (*_INLINE_FORMATS, FORMAT_VERSION)
+MANIFEST = "manifest.json"
+FILE_LIST = "files.jsonl.gz"
+# Most of the list is hashes, which do not compress: a higher level takes
+# twice the time for a list 8% smaller.
+_LIST_COMPRESSION = 1
+_LIST_BATCH = 1000  # entries turned into text, or back, at a time
 # Beside the snapshots: the full copies and page deltas of the databases of
 # a destination that cannot reflink, shared by every snapshot that needs them.
 PAGES_DIR = "iris-db-pages"
@@ -163,19 +179,52 @@ class Manifest:
     # One of KINDS; None: written before full backups existed.
     kind: str | None = None
 
-    def dump(self, path: Path) -> None:
-        payload = asdict(self)
-        for item in payload["files"]:
-            if item["pages"] is None:
-                del item["pages"]  # an older Iris reads every field of an entry
-        path.write_text(json.dumps(payload, indent=1, sort_keys=True))
+    def dump(self, snapshot: Path) -> None:
+        """Write the file list, then the manifest.json that vouches for it.
+
+        Both reach the disk before this returns, so a snapshot renamed into
+        place after it cannot turn up with half a list. The text goes out in
+        batches: a large library's list is never whole in memory.
+        """
+        listing = snapshot / FILE_LIST
+        encode = json.JSONEncoder(separators=(",", ":")).encode
+        with listing.open("wb") as raw:
+            # No name or time in the header: equal entries give equal bytes.
+            with gzip.GzipFile(
+                filename="", mode="wb", compresslevel=_LIST_COMPRESSION, fileobj=raw, mtime=0
+            ) as packed:
+                for start in range(0, len(self.files), _LIST_BATCH):
+                    packed.write("".join([
+                        encode({k: v for k, v in vars(entry).items() if v is not None}) + "\n"
+                        for entry in self.files[start:start + _LIST_BATCH]
+                    ]).encode("ascii"))
+            raw.flush()
+            os.fsync(raw.fileno())
+        payload = {
+            key: value for key, value in vars(self).items() if key != "files"
+        } | {"files": {FILE_LIST: _sha256(listing)}}
+        with (snapshot / MANIFEST).open("w", encoding="utf-8") as writer:
+            writer.write(json.dumps(payload, indent=1, sort_keys=True) + "\n")
+            writer.flush()
+            os.fsync(writer.fileno())
 
     @classmethod
-    def load(cls, path: Path) -> Manifest:
-        payload = json.loads(path.read_text())
+    def load(cls, snapshot: Path) -> Manifest:
+        payload = json.loads((snapshot / MANIFEST).read_text(encoding="utf-8"))
         if payload.get("format") not in _READABLE_FORMATS:
             raise BackupError(f"formato de backup desconhecido: {payload.get('format')}")
-        payload["files"] = [Entry(**item) for item in payload["files"]]
+        if payload["format"] in _INLINE_FORMATS:
+            payload["files"] = [Entry(**item) for item in payload["files"]]
+        else:
+            listing = snapshot / FILE_LIST
+            if _sha256(listing) != payload["files"][FILE_LIST]:
+                raise BackupError(f"lista de arquivos alterada ou incompleta: {FILE_LIST}")
+            payload["files"] = []
+            with gzip.open(listing, "rb") as lines:
+                while batch := list(itertools.islice(lines, _LIST_BATCH)):
+                    payload["files"] += [
+                        Entry(**item) for item in json.loads(b"[" + b",".join(batch) + b"]")
+                    ]
         known = {name for name in cls.__dataclass_fields__}
         return cls(**{key: value for key, value in payload.items() if key in known})
 
@@ -815,8 +864,8 @@ def _latest(dest: Path) -> tuple[Path, Manifest] | None:
     snapshots = sorted(p for p in dest.glob(f"{SNAPSHOT_PREFIX}*") if p.is_dir())
     for snapshot in reversed(snapshots):
         try:
-            return snapshot, Manifest.load(snapshot / "manifest.json")
-        except (OSError, ValueError, KeyError, BackupError):
+            return snapshot, Manifest.load(snapshot)
+        except (OSError, ValueError, KeyError, TypeError, BackupError):
             continue
     return None
 
@@ -1057,14 +1106,13 @@ def _create(
                 os.chmod(target, 0o444)
             linked += reused
             copied += not reused
-        if any(entry.pages for entry in manifest.files):
-            manifest.format = FORMAT_PAGES
         for source, state in observed.items():
             if _identity(source) != state:
                 raise BackupError(f"arquivo mudou durante o backup: {source}")
 
-        manifest.dump(work / "manifest.json")
-        os.chmod(work / "manifest.json", 0o444)
+        manifest.dump(work)
+        os.chmod(work / FILE_LIST, 0o444)
+        os.chmod(work / MANIFEST, 0o444)
         _write_snapshot_summary(work / "summary.json", manifest)
         os.chmod(work / "summary.json", 0o444)
         problems = _verify_tree(work, manifest, unread=unread, located=located, proven=proven)
@@ -1184,7 +1232,7 @@ def verify(snapshot: Path) -> list[str]:
     if snapshot.name.startswith(INCOMPLETE_PREFIX):
         return ["backup incompleto: foi interrompido antes de terminar"]
     try:
-        manifest = Manifest.load(snapshot / "manifest.json")
+        manifest = Manifest.load(snapshot)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return [f"manifesto ilegível: {exc}"]
     except BackupError as exc:
@@ -1241,7 +1289,7 @@ def _load_snapshot_info(path: Path) -> SnapshotInfo:
                 bytes_total=int(data["bytes_total"]),
                 kind=data.get("kind"),
             )
-    manifest = Manifest.load(path / "manifest.json")
+    manifest = Manifest.load(path)
     return SnapshotInfo(
         path=path,
         created_at=datetime.fromisoformat(manifest.created_at),
@@ -1356,7 +1404,7 @@ def _collect_pages(dest: Path) -> list[Path]:
         if not snapshot.is_dir():
             continue
         try:
-            manifest = Manifest.load(snapshot / "manifest.json")
+            manifest = Manifest.load(snapshot)
         except (OSError, ValueError, KeyError, TypeError, BackupError):
             return []
         for entry in manifest.files:
@@ -1379,7 +1427,7 @@ def restore(snapshot: Path, targets: dict[str, Path], *, now: datetime | None = 
     problems = verify(snapshot)
     if problems:
         raise BackupError("backup com problemas, nada foi alterado:\n" + "\n".join(problems[:20]))
-    manifest = Manifest.load(snapshot / "manifest.json")
+    manifest = Manifest.load(snapshot)
     missing = set(manifest.roots) - set(targets)
     if missing:
         raise BackupError(f"informe o destino para as raízes: {', '.join(sorted(missing))}")
@@ -1432,7 +1480,7 @@ def write_databases(snapshot: Path, targets: dict[str, Path]) -> list[Path]:
     refresh does): those databases are not in it. Each is rebuilt from its
     chain and checked against the manifest; returns the files written.
     """
-    manifest = Manifest.load(snapshot / "manifest.json")
+    manifest = Manifest.load(snapshot)
     written: list[Path] = []
     for entry in manifest.files:
         if entry.pages is None or entry.root not in targets:
