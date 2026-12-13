@@ -104,6 +104,7 @@
   "albums.new": "New album",
   "albums.name": "Name",
   "albums.name_example": "E.g. Trips 2026",
+  "albums.name_taken": "There is already an album called “{name}”.",
   "common.items.one": "{count} item",
   "common.items.other": "{count} items",
   "albums.none": "No albums yet.",

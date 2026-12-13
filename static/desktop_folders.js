@@ -4,8 +4,8 @@
 // shortcuts (Imagens, Vídeos...) or by browsing the computer from here.
 // iris-sync does the work on the computer; it checks in every few seconds and
 // picks up what is chosen here (see core/desktop_agents.py).
-import { escapeHtml, fetchInfo } from './api.js?v=69';
-import { confirmModal, openModal, toast } from './ui.js?v=16';
+import { escapeHtml, fetchInfo } from './api.js?v=70';
+import { confirmModal, openModal, toast } from './ui.js?v=17';
 const { t, tn } = window.irisI18n;
 
 const refreshTimers = new WeakMap();

@@ -1,9 +1,38 @@
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from core.indexer_db import ensure_collection_cover_column
+
+
+class CollectionNameTaken(ValueError):
+    """Another album already has this name; the message is for the user."""
+
+    def __init__(self, name: str):
+        super().__init__(f"Já existe um álbum chamado “{name}”")
+        self.name = name
+
+
+@contextmanager
+def _naming_collection(conn: sqlite3.Connection, name: str) -> Iterator[None]:
+    """Commit the write that gives an album its name, or undo it.
+
+    A refused statement leaves its transaction open on this thread's lasting
+    connection, and with it the write lock: every other writer would wait.
+    """
+    try:
+        with conn:
+            yield
+    except sqlite3.IntegrityError as exc:
+        if (
+            exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            and "collections.name" in str(exc)
+        ):
+            raise CollectionNameTaken(name) from exc
+        raise
 
 
 class DatabaseManager:
@@ -115,20 +144,21 @@ class DatabaseManager:
     def create_collection(self, name: str, description: str = "") -> int:
         import datetime as _dt
         conn = self.get_connection()
-        cursor = conn.execute(
-            "INSERT INTO collections (name, description, created_at) VALUES (?, ?, ?)",
-            (name.strip(), description.strip(), _dt.datetime.now().isoformat()),
-        )
-        conn.commit()
+        name = name.strip()
+        with _naming_collection(conn, name):
+            cursor = conn.execute(
+                "INSERT INTO collections (name, description, created_at) VALUES (?, ?, ?)",
+                (name, description.strip(), _dt.datetime.now().isoformat()),
+            )
         return int(cursor.lastrowid)
 
     def rename_collection(self, collection_id: int, new_name: str) -> None:
         conn = self.get_connection()
-        conn.execute(
-            "UPDATE collections SET name = ? WHERE id = ?",
-            (new_name.strip(), collection_id),
-        )
-        conn.commit()
+        new_name = new_name.strip()
+        with _naming_collection(conn, new_name):
+            conn.execute(
+                "UPDATE collections SET name = ? WHERE id = ?", (new_name, collection_id)
+            )
 
     def delete_collection(self, collection_id: int) -> None:
         conn = self.get_connection()

@@ -22,7 +22,11 @@ async function apiPost(path, body = {}, { signal } = {}) {
   }
   const res = await fetch(path, signal ? { method: 'POST', body: fd, signal } : { method: 'POST', body: fd });
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
+  if (!res.ok) {
+    const error = new Error(`API ${res.status}: ${await res.text()}`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
 }
 
