@@ -407,6 +407,22 @@ def test_a_page_reads_paths_and_hashes_from_the_small_index(library):
         assert "COVERING INDEX idx_media_cold" in plan
 
 
+def test_a_page_looks_for_audio_fingerprints_in_their_index_not_in_every_row(library):
+    """Asked by id, SQLite read each item's table row (its text too) to find the few with one."""
+    fresh = create_backend(db_path=str(library.db), media_root=str(library.root / "media"), load_model=False)
+    conn = fresh.engine.db.get_connection()
+    queries: list[str] = []
+    conn.set_trace_callback(queries.append)
+    fresh.prefetch_records(range(10), text=False)
+    conn.set_trace_callback(None)
+
+    prints = [q for q in queries if "audio_fingerprint" in q and "FROM media" in q]
+    assert prints
+    for query in prints:
+        plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {query}"))
+        assert "INDEX idx_media_audio_fingerprint" in plan, plan
+
+
 def test_an_audio_fingerprint_is_still_read_with_its_item(library):
     with sqlite3.connect(library.db) as conn:
         conn.execute("UPDATE media SET audio_fingerprint = 'AQAAfingerprint' WHERE arquivo = 'IMG_0004.jpg'")

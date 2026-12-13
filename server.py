@@ -1685,22 +1685,28 @@ def _options_from_params(
     )
 
 
-def _record_to_json(r: IndexRecord) -> dict[str, Any]:
-    """IndexRecord → JSON, excluding heavy numpy arrays."""
+# The text an item's JSON carries. A list asked with ``light=1`` (a grid) leaves it
+# out: the rest comes from the catalogue's resident columns and its small index, so
+# the page reads none of the items' rows. The viewer, which shows the text, asks
+# for the item on its own (GET /api/records/{index}).
+_RECORD_TEXT_FIELDS = (
+    "texto_extraido", "descricao_ia", "tags", "visual_json", "objects",
+    "style", "source_work", "humor", "context",
+)
+
+
+def _record_to_json(r: IndexRecord, *, light: bool = False) -> dict[str, Any]:
+    """IndexRecord → JSON, excluding heavy numpy arrays.
+
+    ``light``: without the text fields (left null), so the item's row is not read.
+    """
+    text = {} if light else {name: getattr(r, name) for name in _RECORD_TEXT_FIELDS}
     return {
         "index": r.index,
         "db_id": r.db_id,
         "arquivo": r.arquivo,
         "resolved_path": r.resolved_path,
-        "texto_extraido": r.texto_extraido,
-        "descricao_ia": r.descricao_ia,
-        "tags": r.tags,
-        "visual_json": r.visual_json,
-        "objects": r.objects,
-        "style": r.style,
-        "source_work": r.source_work,
-        "humor": r.humor,
-        "context": r.context,
+        **text,
         "content_hash": r.content_hash,
         "file_size": r.file_size,
         "file_mtime": r.file_mtime,
@@ -1725,8 +1731,8 @@ def _favorite_ids() -> frozenset[int]:
         return frozenset()
 
 
-def _result_to_json(r: SearchResult) -> dict[str, Any]:
-    base = _record_to_json(_get_backend().get_record(r.index) or _empty_record(r))
+def _result_to_json(r: SearchResult, *, light: bool = False) -> dict[str, Any]:
+    base = _record_to_json(_get_backend().get_record(r.index) or _empty_record(r), light=light)
     base["score"] = round(r.score, 4)
     base["score_details"] = r.score_details
     return base
@@ -1748,12 +1754,14 @@ def _attach_persons(dicts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return dicts
 
 
-async def _results_to_json(results: list[SearchResult]) -> list[dict[str, Any]]:
+async def _results_to_json(results: list[SearchResult], *, light: bool = False) -> list[dict[str, Any]]:
+    """Search results as JSON; ``light`` as in :func:`_record_to_json`, and without persons."""
     # Same reasoning as get_records: _result_to_json can decode/resize a source
     # file on a thumbnail-cache miss, which must not run on the event loop.
     def build() -> list[dict[str, Any]]:
-        prefetch_page(_catalogue(_get_backend()), [r.index for r in results])
-        return _attach_persons([_result_to_json(r) for r in results])
+        prefetch_page(_catalogue(_get_backend()), [r.index for r in results], text=not light)
+        shown = [_result_to_json(r, light=light) for r in results]
+        return shown if light else _attach_persons(shown)
 
     return await run_in_threadpool(build)
 

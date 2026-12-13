@@ -1475,12 +1475,15 @@ class IrisEngine:
         results.sort(key=lambda x: x[1], reverse=True)
         return results[:top_k]
 
-    def prefetch_records(self, positions: Iterable[int | None]) -> None:
-        """Read what showing these items needs from disk together (record_catalog.prefetch_page)."""
+    def prefetch_records(self, positions: Iterable[int | None], *, text: bool = True) -> None:
+        """Read what showing these items needs from disk together (record_catalog.prefetch_page).
+
+        ``text=False``: the items are shown without their text, which is left unread.
+        """
         positions = [p for p in positions if p is not None]
         if isinstance(self.records, RecordCatalog):
-            prefetch_page(self.records, positions)
-        else:
+            prefetch_page(self.records, positions, text=text)
+        elif text:
             self._prefetch_text(positions)
 
     def _in_batches(self, hits: Iterable[tuple[int, Any]], size: int) -> Iterator[tuple[int, Any]]:
@@ -1492,7 +1495,12 @@ class IrisEngine:
         """
         hits = iter(hits)
         while batch := list(itertools.islice(hits, max(size, 2))):
-            self.prefetch_records([position for position, _ in batch])
+            positions = [position for position, _ in batch]
+            # The walk ranks by the text it scores, not by the detail column
+            # (visual_json, half the text bytes): the response reads that, and
+            # only when it shows it.
+            self.prefetch_records(positions, text=False)
+            self._prefetch_text(positions)
             yield from batch
 
     def ids_storing_path(self, path: str) -> list[int]:

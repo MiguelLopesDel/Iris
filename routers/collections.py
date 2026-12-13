@@ -6,9 +6,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 
 from core.api_models import (
+    LIGHT_HELP,
     CollectionMembersAddedOut,
     CollectionMembersOut,
     CollectionsOut,
@@ -25,7 +26,8 @@ class CollectionRouteOperations:
 
     get_backend: Callable[[], Any]
     record_for_db_id: Callable[[int], Any]
-    record_to_json: Callable[[Any], dict[str, Any]]
+    # light=True: the grid's fields only, no text read (server._record_to_json).
+    record_to_json: Callable[..., dict[str, Any]]
     thumbnail_url: Callable[[Any], str]
 
 
@@ -84,16 +86,23 @@ async def delete_collection(col_id: int, ops: CollectionRouteOperations = _OPS):
 
 
 @router.get("/api/collections/{col_id}/members", response_model=CollectionMembersOut)
-def get_collection_members(col_id: int, ops: CollectionRouteOperations = _OPS):
+def get_collection_members(
+    col_id: int,
+    light: bool = Query(False, description=LIGHT_HELP),
+    ops: CollectionRouteOperations = _OPS,
+):
     backend = ops.get_backend()
     with trace("api.collections.members"):
         db_ids = backend.get_collection_members(col_id)
 
         # Each member looked up by id, not a pass over the whole library.
         indices = [backend.index_of_db_id(db_id) for db_id in db_ids]
-        backend.prefetch_records([index for index in indices if index is not None])
+        backend.prefetch_records([index for index in indices if index is not None], text=not light)
         found = (ops.record_for_db_id(db_id) for db_id in db_ids)
-        return {"db_ids": db_ids, "records": [ops.record_to_json(r) for r in found if r is not None]}
+        return {
+            "db_ids": db_ids,
+            "records": [ops.record_to_json(r, light=light) for r in found if r is not None],
+        }
 
 
 @router.post("/api/collections/{col_id}/members", response_model=CollectionMembersAddedOut)

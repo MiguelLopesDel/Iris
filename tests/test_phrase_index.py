@@ -195,7 +195,7 @@ def test_the_route_answers_only_when_the_library_is_ready(engine):
 
     from routers import search
 
-    async def as_json(results):
+    async def as_json(results, light=False):
         return [{"index": r.index, "arquivo": r.arquivo, "score": r.score} for r in results]
 
     async def no_filter(*_args):

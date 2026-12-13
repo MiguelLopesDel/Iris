@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core import phrase_index
 from core.api_models import (
+    LIGHT_HELP,
     SearchResponseOut,
     SourceSearchResponseOut,
     UploadSearchResponseOut,
@@ -57,7 +58,8 @@ class SearchRouteOperations:
     max_search_top_k: int
     open_uploaded_image: Callable[[UploadFile], Any]
     options_from_params: Callable[..., SearchOptions]
-    results_to_json: Callable[[list[SearchResult]], Awaitable[list[dict[str, Any]]]]
+    # light=True: the grid's fields only, no text read (server._record_to_json).
+    results_to_json: Callable[..., Awaitable[list[dict[str, Any]]]]
     filter_ids: Callable[..., Awaitable[Any]]
     search_executor: Executor
     # Whether the administrator turned content search off (core/model_host).
@@ -201,6 +203,7 @@ async def search_text(
     location: str = Query(""),
     source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
     person_id: int = Query(0),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
@@ -223,7 +226,7 @@ async def search_text(
         return {
             "query": q,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
             "untranslated": options.untranslated,
         }
 
@@ -241,6 +244,7 @@ async def search_words(
     location: str = Query(""),
     source: str = Query(""),
     person_id: int = Query(0),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     """Search by words in the items' text, with no model: works with the search model off."""
@@ -258,7 +262,7 @@ async def search_words(
         return {
             "query": q,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
@@ -275,6 +279,7 @@ async def search_meaning(
     location: str = Query(""),
     source: str = Query(""),
     person_id: int = Query(0),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     """Search Iris's annotations by what they mean, in any language; works with the search model off."""
@@ -302,7 +307,7 @@ async def search_meaning(
         return {
             "query": q,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
@@ -318,6 +323,7 @@ async def search_filename(
     location: str = Query(""),
     source: str = Query(""),
     person_id: int = Query(0),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
@@ -340,7 +346,7 @@ async def search_filename(
         return {
             "query": q,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
@@ -358,6 +364,7 @@ async def search_image(
     group_results: bool = Form(False),
     group_threshold: float = Form(0.90),
     show_singletons: bool = Form(True),
+    light: bool = Form(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
@@ -378,13 +385,13 @@ async def search_image(
         response = {
             "filename": file.filename,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
         if group_results:
             groups = _group_search_results(ops, results, max(-1.0, min(group_threshold, 1.0)))
             if not show_singletons:
                 groups = [group for group in groups if len(group) > 1]
-            response["groups"] = [await ops.results_to_json(group) for group in groups]
+            response["groups"] = [await ops.results_to_json(group, light=light) for group in groups]
         return response
 
 
@@ -392,6 +399,7 @@ async def search_image(
 async def search_face(
     file: Annotated[UploadFile, File()],
     top_k: int = Form(50),
+    light: bool = Form(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
@@ -408,12 +416,15 @@ async def search_face(
         return {
             "filename": file.filename,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
 @router.get("/api/search/face/by-record/{idx}", response_model=SourceSearchResponseOut)
-async def search_face_by_record(idx: int, top_k: int = Query(50), ops: SearchRouteOperations = _OPS):
+async def search_face_by_record(
+    idx: int, top_k: int = Query(50), light: bool = Query(False, description=LIGHT_HELP),
+    ops: SearchRouteOperations = _OPS,
+):
     _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.face.by_record"):
@@ -425,12 +436,15 @@ async def search_face_by_record(idx: int, top_k: int = Query(50), ops: SearchRou
         return {
             "source_index": idx,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
 @router.get("/api/search/face/by-face/{face_id}", response_model=SourceSearchResponseOut)
-async def search_face_by_face(face_id: int, top_k: int = Query(50), ops: SearchRouteOperations = _OPS):
+async def search_face_by_face(
+    face_id: int, top_k: int = Query(50), light: bool = Query(False, description=LIGHT_HELP),
+    ops: SearchRouteOperations = _OPS,
+):
     _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.face.by_face"):
@@ -440,7 +454,7 @@ async def search_face_by_face(face_id: int, top_k: int = Query(50), ops: SearchR
         return {
             "source_face": face_id,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
@@ -456,6 +470,7 @@ async def search_similar(
     # "first": a quick answer from the regions of the vector summary nearest
     # the item, for a screen to show while the exact one ("full") is asked.
     stage: Literal["first", "full"] = Query("full"),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
@@ -473,18 +488,21 @@ async def search_similar(
         return {
             "source_index": idx,
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 
 @router.get("/api/search/random", response_model=SearchResponseOut)
-async def search_random(n: int = Query(20, ge=1, le=100), ops: SearchRouteOperations = _OPS):
+async def search_random(
+    n: int = Query(20, ge=1, le=100), light: bool = Query(False, description=LIGHT_HELP),
+    ops: SearchRouteOperations = _OPS,
+):
     backend = ops.get_backend()
     with trace("api.search.random"):
         results = backend.random_results(n)
         return {
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 

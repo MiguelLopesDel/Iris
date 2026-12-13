@@ -8,11 +8,11 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core.api_models import OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
+from core.api_models import LIGHT_HELP, OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
 from core.http_cache import cached_bytes_response
 from core.perf import trace
 
@@ -25,7 +25,8 @@ class PersonRouteOperations:
 
     get_backend: Callable[[], Any]
     thumbnail_url: Callable[[Any], str]
-    results_to_json: Callable[[list[Any]], Awaitable[list[dict[str, Any]]]]
+    # light=True: the grid's fields only, no text read (server._record_to_json).
+    results_to_json: Callable[..., Awaitable[list[dict[str, Any]]]]
     import_db: Callable[[], AbstractContextManager[sqlite3.Connection]]
 
 
@@ -94,7 +95,11 @@ def _faces_enabled(ops: PersonRouteOperations) -> bool:
 
 
 @router.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)
-async def person_media(person_id: int, ops: PersonRouteOperations = _OPS):
+async def person_media(
+    person_id: int,
+    light: bool = Query(False, description=LIGHT_HELP),
+    ops: PersonRouteOperations = _OPS,
+):
     backend = ops.get_backend()
     with trace("api.persons.media"):
         results = backend.get_person_media(person_id)
@@ -106,7 +111,7 @@ async def person_media(person_id: int, ops: PersonRouteOperations = _OPS):
             "person_id": person_id,
             "person_name": name or "",
             "total": len(results),
-            "results": await ops.results_to_json(results),
+            "results": await ops.results_to_json(results, light=light),
         }
 
 

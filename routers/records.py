@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core import catalog_views, documents, favorites, search_filters, smart_albums
 from core.api_models import (
+    LIGHT_HELP,
     DocumentKindsOut,
     LibraryVersionOut,
     OkOut,
@@ -51,7 +52,8 @@ class RecordRouteOperations:
     sorted_records: Callable[[Any, str, int], Sequence[int]]
     extension_counts: Callable[[Any], dict[str, int]]
     filter_records: Callable[[list[int], Any, Any], list[int]]
-    record_to_json: Callable[[Any], dict[str, Any]]
+    # light=True: the grid's fields only, no text read (server._record_to_json).
+    record_to_json: Callable[..., dict[str, Any]]
     attach_persons: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
     backend_connection: Callable[[], Any]
     refresh_backend_metadata: Callable[[], None]
@@ -65,10 +67,10 @@ def _operations(request: Request) -> RecordRouteOperations:
 # on the event loop each wait for the disk would hold every other request.
 
 
-def _page_of(backend, indices: Sequence[int]) -> list[Any]:
-    """The records at these positions, what they need from disk read together."""
+def _page_of(backend, indices: Sequence[int], *, text: bool = True) -> list[Any]:
+    """The records at these positions, what they need from disk read together (their text if ``text``)."""
     indices = list(indices)
-    backend.prefetch_records(indices)
+    backend.prefetch_records(indices, text=text)
     return [record for index in indices if (record := backend.get_record(index)) is not None]
 
 
@@ -335,6 +337,7 @@ def get_records(
     location: str = Query(""),
     source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
     person_id: int = Query(0),
+    light: bool = Query(False, description=LIGHT_HELP),
 ):
     operations = _operations(request)
     backend = operations.get_backend()
@@ -355,10 +358,10 @@ def get_records(
         total_pages = max(1, (total + per_page - 1) // per_page)
         page = min(page, total_pages)
         start = (page - 1) * per_page
-        page_records = _page_of(backend, record_indices[start : start + per_page])
-        records = operations.attach_persons(
-            [operations.record_to_json(record) for record in page_records]
-        )
+        page_records = _page_of(backend, record_indices[start : start + per_page], text=not light)
+        records = [operations.record_to_json(record, light=light) for record in page_records]
+        if not light:
+            records = operations.attach_persons(records)
         return {
             "page": page,
             "per_page": per_page,

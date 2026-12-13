@@ -284,6 +284,9 @@ COLD_INDEX_COLUMNS = (
     "caminho", "relative_path", "storage_path", "source_path",
     "content_hash", "perceptual_hash", "thumb_hash",
 )
+# The items that have an audio fingerprint (few: audio only), by id. Named in
+# the query: asked by id, SQLite otherwise goes to the table row of every item.
+AUDIO_FINGERPRINT_INDEX = "idx_media_audio_fingerprint"
 
 # Whether an item's description says something: the description vector of an
 # item without one is not searched, and not counted in its statistics.
