@@ -488,6 +488,27 @@ class TestSearchValidation:
         r = client.post("/api/search/image")
         assert r.status_code == 422
 
+    @pytest.mark.parametrize(
+        ("query", "count"),
+        [
+            ("", 20),
+            ("?n=5", 5),
+            ("?k=30", 30),  # what installed apps send
+            ("?n=5&k=30", 5),
+        ],
+    )
+    def test_random_returns_the_count_asked_for(self, client, query, count):
+        import server
+
+        server._backend.random_results.reset_mock()
+        assert client.get(f"/api/search/random{query}").status_code == 200
+        server._backend.random_results.assert_called_once_with(count)
+
+    @pytest.mark.parametrize("name", ["n", "k"])
+    @pytest.mark.parametrize("count", [0, 101])
+    def test_random_count_has_the_same_limits_under_both_names(self, client, name, count):
+        assert client.get(f"/api/search/random?{name}={count}").status_code == 422
+
     def test_search_filename_matches_file_name(self, client):
         import server
         from core.search_types import IndexRecord

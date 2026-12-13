@@ -113,4 +113,16 @@ class ScreenDataSmokeTest {
 
         assertTrue(concepts.isEmpty())
     }
+
+    @Test
+    fun `surprise me asks for the count under the name the server reads`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"total": 0, "results": []}"""))
+
+        IrisApiClient(server.url("/").toString()).apiService.searchRandom(count = 30)
+
+        val url = checkNotNull(server.takeRequest().requestUrl)
+        assertEquals("/api/search/random", url.encodedPath)
+        assertEquals(setOf("n"), url.queryParameterNames)
+        assertEquals("30", url.queryParameter("n"))
+    }
 }

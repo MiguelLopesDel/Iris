@@ -48,6 +48,9 @@ from core.search_types import (
 router = APIRouter(tags=["search"])
 logger = logging.getLogger("iris")
 
+# Items GET /api/search/random returns when the caller names no count.
+RANDOM_RESULTS_DEFAULT = 20
+
 
 @dataclass(frozen=True)
 class SearchRouteOperations:
@@ -494,12 +497,16 @@ async def search_similar(
 
 @router.get("/api/search/random", response_model=SearchResponseOut)
 async def search_random(
-    n: int = Query(20, ge=1, le=100), light: bool = Query(False, description=LIGHT_HELP),
+    n: int | None = Query(None, ge=1, le=100, description="How many items to return; 20 when absent"),
+    # Android apps up to 0.22.1 send the count under this name.
+    k: int | None = Query(None, ge=1, le=100, deprecated=True, description="Older name of n, which wins"),
+    light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
+    count = next((asked for asked in (n, k) if asked is not None), RANDOM_RESULTS_DEFAULT)
     with trace("api.search.random"):
-        results = backend.random_results(n)
+        results = backend.random_results(count)
         return {
             "total": len(results),
             "results": await ops.results_to_json(results, light=light),

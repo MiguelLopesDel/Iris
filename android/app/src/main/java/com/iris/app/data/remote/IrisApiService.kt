@@ -292,7 +292,7 @@ interface IrisApiService {
 
     @GET("api/search/random")
     suspend fun searchRandom(
-        @Query("k") count: Int = 24
+        @Query("n") count: Int = 24
     ): SearchResponse
 
     @GET("api/persons")
