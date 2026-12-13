@@ -87,6 +87,12 @@ composition is concentrated in `GalleryViewModel`, so check its tests and
 `GalleryRecordMerger` when changing local/remote merging or origin/status
 display.
 
+Jumping to a month (`GalleryMonthsSheet`) does not read the pages before it: the
+grid then shows a `GalleryWindow`, a stretch of the server's list and one of the
+phone's that grow at both ends, read by `GalleryWindowLoader`. The server's
+timeline offsets must therefore follow exactly the order of `/api/records` with
+`sort_by=data`.
+
 ### Android upload to durable server acceptance
 
 ```text

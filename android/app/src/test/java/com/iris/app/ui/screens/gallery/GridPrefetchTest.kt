@@ -28,4 +28,18 @@ class GridPrefetchTest {
         assertTrue(GridPrefetch.thumbnailsAhead(lastShown = 23, visibleCount = 18, loaded = 24).isEmpty())
         assertTrue(GridPrefetch.thumbnailsAhead(lastShown = -1, visibleCount = 18, loaded = 24).isEmpty())
     }
+
+    @Test
+    fun `after a jump, the items above are asked as those below`() {
+        assertTrue(GridPrefetch.shouldLoadNewer(firstVisible = 10, visibleCount = 18))
+        assertFalse(GridPrefetch.shouldLoadNewer(firstVisible = 36, visibleCount = 18))
+        assertTrue(GridPrefetch.shouldLoadNewer(firstVisible = 11, visibleCount = 4))
+    }
+
+    @Test
+    fun `thumbnails above are the nearest first, down to the first item`() {
+        assertEquals(listOf(19, 18, 17), GridPrefetch.thumbnailsAbove(firstShown = 20, visibleCount = 3).toList())
+        assertEquals(listOf(1, 0), GridPrefetch.thumbnailsAbove(firstShown = 2, visibleCount = 18).toList())
+        assertEquals(emptyList<Int>(), GridPrefetch.thumbnailsAbove(firstShown = 0, visibleCount = 18).toList())
+    }
 }

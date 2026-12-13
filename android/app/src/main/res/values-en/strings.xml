@@ -465,6 +465,14 @@
     <string name="gallery_loading_more">Loading more… %1$d of %2$d</string>
     <string name="gallery_date_same_year_pattern">MMMM d</string>
     <string name="gallery_date_other_year_pattern">MMMM d, yyyy</string>
+    <string name="gallery_jump_title">Go to a month</string>
+    <string name="gallery_jump_error">Could not load the months of the library.</string>
+    <string name="gallery_jump_empty">The library has no dated items yet.</string>
+    <string name="gallery_jump_opening">Opening %1$s…</string>
+    <string name="gallery_jump_failed">Could not open that month</string>
+    <string name="gallery_back_to_newest">Newest</string>
+    <string name="gallery_loading">Loading more…</string>
+    <string name="gallery_month_pattern">MMMM yyyy</string>
     <plurals name="gallery_trashed_count"><item quantity="one">%d item moved to the trash</item><item quantity="other">%d items moved to the trash</item></plurals>
     <string name="gallery_error_trash">Could not move to the trash</string>
     <string name="gallery_error_load_library">Error loading media from the library</string>

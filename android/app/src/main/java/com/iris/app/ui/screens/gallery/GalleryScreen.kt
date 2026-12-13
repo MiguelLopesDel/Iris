@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import com.iris.app.IrisApplication
 import com.iris.app.R
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.platform.LocalContext
@@ -45,12 +46,15 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -59,6 +63,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.derivedStateOf
@@ -84,6 +89,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -110,6 +118,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 const val GALLERY_GRID_TAG = "gallery-grid"
+const val GALLERY_BACK_TO_NEWEST_TAG = "gallery-back-to-newest"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,7 +153,7 @@ fun GalleryScreen(
     val mediaPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        viewModel.refreshDeviceMedia()
+        viewModel.onDeviceMediaPermission()
     }
     val requestedMediaPermissions = remember {
         com.iris.app.ui.screens.sync.mediaPermissionsForSdk(Build.VERSION.SDK_INT)
@@ -188,21 +197,41 @@ fun GalleryScreen(
     val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.THUMBNAILS_AT_ONCE)
     val prefetchClient = (galleryContext.applicationContext as IrisApplication).apiClient
     val loadedRecords = uiState.records
+    val jumping = uiState.jumpingTo != null
     val recordPositions = remember(loadedRecords) {
-        HashMap<Int, Int>(loadedRecords.size).apply { loadedRecords.forEachIndexed { i, r -> put(r.index, i) } }
+        HashMap<Any, Int>(loadedRecords.size).apply { loadedRecords.forEachIndexed { i, r -> put(r.gridKey, i) } }
     }
-    LaunchedEffect(gridState, loadedRecords) {
+    var firstShown by remember { mutableStateOf<Double?>(null) }
+    LaunchedEffect(gridState, loadedRecords, jumping) {
+        // Leaving for another month: nothing more for this place.
+        if (jumping) {
+            firstShown = null
+            return@LaunchedEffect thumbnailPrefetcher.clear()
+        }
         fun thumbnail(record: com.iris.app.data.model.MediaRecord): String? =
             record.thumbnailUrl
                 ?.takeIf { it.isNotBlank() && record.deviceUri == null && record.localCopyUri == null }
                 ?.let(prefetchClient::resolveThumbnailUrl)
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int } }
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.map { it.key } }
             .distinctUntilChanged()
             .collect { shownKeys ->
                 val positions = shownKeys.mapNotNull { recordPositions[it] }
-                val last = positions.maxOrNull() ?: return@collect
-                val ahead = GridPrefetch.thumbnailsAhead(last, shownKeys.size, loadedRecords.size)
-                    .mapNotNull { thumbnail(loadedRecords[it]) }
+                // None: the grid still shows what was there before a jump.
+                if (positions.isEmpty()) return@collect thumbnailPrefetcher.clear()
+                val first = positions.min()
+                // Not a row of which only the edge shows, under the grid's top padding.
+                val top = gridState.firstVisibleItemIndex
+                val fromTop = gridState.layoutInfo.visibleItemsInfo.filter { it.index >= top }
+                fromTop.firstNotNullOfOrNull { recordPositions[it.key] }
+                    ?.let { viewModel.onTopItem(loadedRecords[it], fromTop.first().key) }
+                // Upwards is towards later dates; before a jump, all of that was already seen.
+                val date = loadedRecords[first].galleryDate
+                val movingUp = uiState.place != null && firstShown.let { it != null && date > it }
+                firstShown = date
+                val ahead = (
+                    if (movingUp) GridPrefetch.thumbnailsAbove(first, positions.size)
+                    else GridPrefetch.thumbnailsAhead(positions.max(), positions.size, loadedRecords.size)
+                ).mapNotNull { thumbnail(loadedRecords[it]) }
                 thumbnailPrefetcher.update(ahead, keep = positions.mapNotNull { thumbnail(loadedRecords[it]) })
             }
     }
@@ -212,11 +241,52 @@ fun GalleryScreen(
     // never changes again, so an effect keyed only on it never re-runs and
     // pagination stops for good until the user scrolls back up. Re-keying on
     // the page means each landed page re-evaluates whether to fetch the next.
-    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error) {
+    val place = uiState.place
+    var selected by remember { mutableStateOf(emptySet<Int>()) }
+    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping) {
         if (shouldLoadMore) {
-            viewModel.loadNextPage()
+            viewModel.loadNextPage(keepAll = selected.isNotEmpty())
         }
     }
+
+    // After a jump to a month, the items above are loaded as those below are.
+    val shouldLoadNewer by remember {
+        derivedStateOf {
+            GridPrefetch.shouldLoadNewer(gridState.firstVisibleItemIndex, gridState.layoutInfo.visibleItemsInfo.size)
+        }
+    }
+    LaunchedEffect(shouldLoadNewer, place?.version, uiState.isServerOnline, jumping) {
+        if (shouldLoadNewer && place != null) {
+            viewModel.loadNewerItems(keepAll = selected.isNotEmpty())
+        }
+    }
+
+    // What belongs to the start of the gallery waits for the start to be loaded.
+    val atStart = place == null || !place.hasNewer
+    val showCompat = atStart && (compat.appTooOld != null || compat.serverTooOld)
+    val showUpdate = atStart && appUpdate != null
+    val showMemories = atStart && uiState.memories.isNotEmpty() && uiState.mediaType == "all"
+    val sections = remember(uiState.records, atStart) { groupByDate(uiState.records, startsHere = atStart) }
+    uiState.landing?.let { landing ->
+        // With the new list, before it is measured: the grid never draws the place it leaves.
+        SideEffect {
+            val leading = listOfNotNull("compat".takeIf { showCompat }, "app-update".takeIf { showUpdate }, "on-this-day".takeIf { showMemories })
+            val firstKey = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == gridState.firstVisibleItemIndex }?.key
+            val first = GridScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+            GalleryGridPlace(leading, sections).scrollFor(landing, firstKey, first)
+                ?.let { gridState.requestScrollToItem(it.index, it.offset) }
+            viewModel.landed(landing)
+        }
+    }
+
+    val notice = uiState.notice
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            android.widget.Toast.makeText(galleryContext, notice, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.clearNotice()
+        }
+    }
+    var choosingMonth by rememberSaveable { mutableStateOf(false) }
 
     // A filter replaces the dataset; keeping the old offset makes a successful
     // filter change look like it did nothing when the user was deep in the grid.
@@ -239,7 +309,6 @@ fun GalleryScreen(
 
     // Several items chosen by a long press; their gallery indexes. Only Iris
     // items take part: one only on this phone has nothing to trash or fetch.
-    var selected by remember { mutableStateOf(emptySet<Int>()) }
     val selectedRecords = remember(selected, uiState.records) {
         uiState.records.filter { it.index in selected && it.deviceUri == null && it.dbId != null }
     }
@@ -303,7 +372,11 @@ fun GalleryScreen(
         ) {
             // Outside the grid, so an empty kind ("Áudios" with none) still
             // shows the chips to go back.
-            GalleryTypeChips(selected = uiState.mediaType, onSelect = viewModel::setMediaType)
+            GalleryTypeChips(
+                selected = uiState.mediaType,
+                onSelect = viewModel::setMediaType,
+                onJumpToMonth = if (uiState.isDeviceLoggedIn) ({ choosingMonth = true }) else null,
+            )
 
             if (!uiState.deviceMediaPermissionGranted) {
                 TextButton(onClick = { mediaPermissionLauncher.launch(requestedMediaPermissions) }) {
@@ -390,7 +463,6 @@ fun GalleryScreen(
                     }
 
                     else -> {
-                        val sections = remember(uiState.records) { groupByDate(uiState.records) }
                         Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
                                 // Fixed column count driven by pinch-to-zoom (Google
@@ -411,7 +483,7 @@ fun GalleryScreen(
                                     )
                             ) {
                                 // The app or the server too old for the other: said plainly (ServerCompat).
-                                if (compat.appTooOld != null || compat.serverTooOld) {
+                                if (showCompat) {
                                     item(
                                         key = "compat",
                                         contentType = "compat",
@@ -420,7 +492,7 @@ fun GalleryScreen(
                                         CompatBanner(compat)
                                     }
                                 }
-                                appUpdate?.let { release ->
+                                appUpdate?.takeIf { showUpdate }?.let { release ->
                                     item(
                                         key = "app-update",
                                         contentType = "app-update",
@@ -429,7 +501,7 @@ fun GalleryScreen(
                                         AppUpdateBanner(release, appUpdates)
                                     }
                                 }
-                                if (uiState.memories.isNotEmpty() && uiState.mediaType == "all") {
+                                if (showMemories) {
                                     item(
                                         key = "on-this-day",
                                         contentType = "on-this-day",
@@ -439,16 +511,18 @@ fun GalleryScreen(
                                     }
                                 }
                                 sections.forEach { section ->
-                                    item(
-                                        key = "header-${section.label}",
-                                        contentType = "date-header",
-                                        span = { GridItemSpan(maxLineSpan) }
-                                    ) {
-                                        DateSectionHeader(section.label)
+                                    if (section.headed) {
+                                        item(
+                                            key = section.headerKey,
+                                            contentType = "date-header",
+                                            span = { GridItemSpan(maxLineSpan) }
+                                        ) {
+                                            DateSectionHeader(section.label)
+                                        }
                                     }
                                     items(
                                         items = section.records,
-                                        key = { record -> record.index },
+                                        key = { record -> record.gridKey },
                                         contentType = { "media" }
                                     ) { record ->
                                         val selectable = record.deviceUri == null && record.dbId != null
@@ -479,7 +553,8 @@ fun GalleryScreen(
                                     }
                                 }
 
-                                if (uiState.isLoading && uiState.records.isNotEmpty()) {
+                                val loadingBelow = if (place != null) place.isLoadingOlder else uiState.isLoading
+                                if (loadingBelow && uiState.records.isNotEmpty()) {
                                     items(12, contentType = { "placeholder" }) {
                                         GalleryPreviewSkeleton()
                                     }
@@ -489,15 +564,17 @@ fun GalleryScreen(
                                 // like reaching the end of the library: the grid
                                 // simply stopped, with nothing to say more was
                                 // coming. This states it, and says how much.
-                                if (uiState.records.size < uiState.totalRecords) {
+                                if (if (place != null) place.hasOlder else uiState.records.size < uiState.totalRecords) {
                                     item(
                                         key = "loading-more",
                                         contentType = "loading-footer",
                                         span = { GridItemSpan(maxLineSpan) }
                                     ) {
                                         LoadingMoreFooter(
-                                            loaded = uiState.records.size,
-                                            total = uiState.totalRecords
+                                            // After a jump, what is loaded does not start at the
+                                            // first item: a count would say nothing.
+                                            if (place != null) stringResource(R.string.gallery_loading)
+                                            else stringResource(R.string.gallery_loading_more, uiState.records.size, uiState.totalRecords)
                                         )
                                     }
                                 }
@@ -513,10 +590,72 @@ fun GalleryScreen(
                                         .padding(vertical = 8.dp)
                                 )
                             }
+
+                            val atTop by remember { derivedStateOf { gridState.firstVisibleItemIndex == 0 } }
+                            val jumpingTo = uiState.jumpingTo
+                            if (jumpingTo != null) {
+                                LoadingPill(
+                                    stringResource(R.string.gallery_jump_opening, monthLabel(jumpingTo)),
+                                    Modifier.align(Alignment.TopCenter),
+                                )
+                            } else if (place?.isLoadingNewer == true && atTop) {
+                                // Not a row of the grid: at its top, it would hold the grid there.
+                                LoadingPill(stringResource(R.string.gallery_loading), Modifier.align(Alignment.TopCenter))
+                            }
+                            if (place != null && jumpingTo == null && (place.hasNewer || !atTop)) {
+                                BackToNewestButton(viewModel::backToNewest, Modifier.align(Alignment.BottomCenter))
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (choosingMonth) {
+        GalleryMonthsSheet(
+            timeline = uiState.timeline,
+            onLoad = viewModel::loadTimeline,
+            onSelect = { month ->
+                choosingMonth = false
+                selected = emptySet()
+                viewModel.jumpToMonth(month)
+            },
+            onDismiss = { choosingMonth = false },
+        )
+    }
+}
+
+@Composable
+private fun BackToNewestButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    ElevatedButton(
+        onClick = onClick,
+        modifier = modifier.padding(bottom = 12.dp).testTag(GALLERY_BACK_TO_NEWEST_TAG),
+        colors = ButtonDefaults.elevatedButtonColors(containerColor = IrisSurface, contentColor = IrisAccent),
+        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+    ) {
+        Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.gallery_back_to_newest))
+    }
+}
+
+@Composable
+private fun LoadingPill(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.padding(top = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(20.dp),
+        color = IrisSurface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 4.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IrisAccent)
+            Text(text, fontSize = 13.sp)
         }
     }
 }
@@ -546,7 +685,7 @@ private fun GalleryPreviewSkeleton() {
 }
 
 @Composable
-private fun LoadingMoreFooter(loaded: Int, total: Int) {
+private fun LoadingMoreFooter(text: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -561,7 +700,7 @@ private fun LoadingMoreFooter(loaded: Int, total: Int) {
         )
         Spacer(modifier = Modifier.width(10.dp))
         Text(
-            text = stringResource(R.string.gallery_loading_more, loaded, total),
+            text = text,
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -579,8 +718,6 @@ private fun DateSectionHeader(label: String) {
     )
 }
 
-private data class DateSection(val label: String, val records: List<MediaRecord>)
-
 private val dateSectionZone: ZoneId = ZoneId.systemDefault()
 private val dateFormatterCache = java.util.concurrent.ConcurrentHashMap<Pair<Locale, Int>, DateTimeFormatter>()
 
@@ -592,9 +729,10 @@ private fun dateSectionFormatter(@StringRes pattern: Int, locale: Locale): DateT
 /**
  * Buckets records into Google-Photos-style date sections. Relies on records
  * already arriving newest-first (server sort_by=data) — this only groups
- * consecutive same-day items, it does not re-sort them.
+ * consecutive same-day items, it does not re-sort them. [startsHere] is false
+ * when the gallery goes on above [records], so their first day may be cut.
  */
-private fun groupByDate(records: List<MediaRecord>): List<DateSection> {
+private fun groupByDate(records: List<MediaRecord>, startsHere: Boolean): List<DateSection> {
     if (records.isEmpty()) return emptyList()
     val today = LocalDate.now(dateSectionZone)
     val yesterday = today.minusDays(1)
@@ -636,6 +774,7 @@ private fun groupByDate(records: List<MediaRecord>): List<DateSection> {
     if (currentBucket.isNotEmpty()) {
         sections += DateSection(currentLabel!!, currentBucket)
     }
+    if (!startsHere && sections.isNotEmpty()) sections[0] = sections[0].copy(headed = false)
     return sections
 }
 
@@ -658,7 +797,7 @@ private fun FastScrollbar(
     // Mirrors the LazyGridScope item order built above (1 header slot + one
     // grid item per record per section) so a drag fraction maps back to the
     // same date the grid actually laid out at that position.
-    val sectionFlatCounts = remember(sections) { sections.map { 1 + it.records.size } }
+    val sectionFlatCounts = remember(sections) { sections.map { it.size } }
     val totalFlatItems = remember(sectionFlatCounts) { sectionFlatCounts.sum().coerceAtLeast(1) }
 
     var isDragging by remember { mutableStateOf(false) }

@@ -12,6 +12,8 @@ import com.iris.app.data.model.OnThisDayYear
 import com.iris.app.data.model.ServerInfo
 import com.iris.app.data.model.CloudConnectionState
 import com.iris.app.data.model.CloudSyncStatus
+import com.iris.app.data.model.RecordsResponse
+import com.iris.app.data.model.TimelineResponse
 import com.iris.app.data.remote.security.ConnectionMessages
 import com.iris.app.data.remote.security.ConnectionProblem
 import com.iris.app.data.remote.security.ServerOrigin
@@ -64,7 +66,17 @@ data class GalleryUiState(
     val devicePage: Int = 0,
     val serverTotalPages: Int = 1,
     /** "On this day": earlier years' media from today's date, newest year first. */
-    val memories: List<OnThisDayYear> = emptyList()
+    val memories: List<OnThisDayYear> = emptyList(),
+    /** The server's months, for jumping to one; asked when that panel opens. */
+    val timeline: GalleryTimeline = GalleryTimeline(),
+    /** Set while the grid shows a place reached by jumping to a month ([GalleryWindow]). */
+    val place: GalleryPlace? = null,
+    /** Where the grid must be once it has drawn [records]. */
+    val landing: GalleryLanding? = null,
+    /** The month being opened, as the timeline names it ("2024-06"). */
+    val jumpingTo: String? = null,
+    /** Said once, then cleared. */
+    val notice: String? = null,
 ) {
     /**
      * The server did not answer the health probe. Ends a pull-to-refresh too:
@@ -92,6 +104,32 @@ data class GalleryUiState(
         error = if (page == 1) null else error,
     )
 }
+
+data class GalleryTimeline(
+    val isLoading: Boolean = false,
+    val failed: Boolean = false,
+    /** Kept while asked again, and when that fails. */
+    val answer: TimelineResponse? = null,
+)
+
+/** A stretch of the gallery away from its start; its ends are loaded as the grid nears them. */
+data class GalleryPlace(
+    val hasNewer: Boolean,
+    val hasOlder: Boolean,
+    val isLoadingNewer: Boolean = false,
+    val isLoadingOlder: Boolean = false,
+    /** Changes with every stretch loaded, so the grid asks again while it still needs more. */
+    val version: Int = 0,
+)
+
+/** The item the grid must show. [exact]: at its top; otherwise only so as not to lose its place. */
+data class GalleryLanding(
+    /** The item's [gridKey]; null for the top of the gallery. */
+    val key: Any?,
+    val exact: Boolean,
+    /** What was at the very top, an item or a day's heading, for a grid that has just been created again. */
+    val top: Any? = null,
+)
 
 class GalleryViewModel(
     private val repository: IrisRepository,
@@ -126,6 +164,21 @@ class GalleryViewModel(
     private var queueOrigins: MediaOriginIndex = MediaOriginIndex.EMPTY
     private var serverTotalRecords: Int = 0
     private var deviceTotalRecords: Int = 0
+
+    // After a jump to a month, the grid shows this instead of the pages above,
+    // which stay at the first one for the way back.
+    private var window: GalleryWindow? = null
+    /** The item at the top of the grid; the window is read again around it. */
+    private var windowAnchor: MediaRecord? = null
+    private var windowTop: Any? = null
+    private var windowVersion = 0
+    /** The library changed while the window was being read. */
+    private var windowStale = false
+    /** Opens the window or reads it again; the two below only continue it. */
+    private var windowJob: Job? = null
+    private var newerJob: Job? = null
+    private var olderJob: Job? = null
+    private var timelineJob: Job? = null
 
     init {
         val initialSessionKey = currentSessionKey()
@@ -252,10 +305,12 @@ class GalleryViewModel(
             _uiState.update {
                 it.copy(
                     origins = originIndex,
-                    records = merged,
+                    records = it.recordsOr(merged),
                     totalRecords = totalRecordEstimate(originIndex)
                 )
             }
+            // Its phone items take the new hashes too.
+            window?.let { showWindow(it) }
         }
     }
 
@@ -286,7 +341,7 @@ class GalleryViewModel(
             if (currentSessionKey() != sessionKey) return@launch
             _uiState.update { current ->
                 // Never paint over a network result that already arrived.
-                if (currentSessionKey() != sessionKey || serverRecords.isNotEmpty()) current
+                if (currentSessionKey() != sessionKey || serverRecords.isNotEmpty() || window != null) current
                 else {
                     serverRecords = cached
                     serverTotalRecords = cachedTotal
@@ -343,14 +398,21 @@ class GalleryViewModel(
             val devicePages = ((result.total + PAGE_SIZE - 1) / PAGE_SIZE).coerceAtLeast(1)
             _uiState.update { current ->
                 current.copy(
-                    records = merged,
+                    records = current.recordsOr(merged),
                     deviceTotalRecords = result.total,
                     deviceTotalPages = devicePages,
                     totalPages = maxOf(current.serverTotalPages, devicePages),
                     totalRecords = totalRecordEstimate()
                 )
             }
+            reloadWindow(deviceOnly = true)
         }
+    }
+
+    /** The phone's media access was granted or changed. */
+    fun onDeviceMediaPermission() {
+        refreshDeviceMedia()
+        reloadWindow()
     }
 
     fun refreshDeviceMedia(page: Int = 1) {
@@ -369,7 +431,7 @@ class GalleryViewModel(
                     val merged = withContext(Dispatchers.Default) { recordMerger.merge(serverRecords, emptyList()) }
                     _uiState.update {
                         it.copy(
-                            records = merged,
+                            records = it.recordsOr(merged),
                             deviceMediaPermissionGranted = false,
                             deviceTotalRecords = 0,
                             deviceTotalPages = 1,
@@ -400,7 +462,7 @@ class GalleryViewModel(
             _uiState.update { current ->
                 val devicePages = devicePage.totalPages.coerceAtLeast(1)
                 current.copy(
-                    records = merged,
+                    records = current.recordsOr(merged),
                     deviceMediaPermissionGranted = true,
                     deviceTotalRecords = devicePage.total,
                     deviceTotalPages = devicePages,
@@ -490,6 +552,7 @@ class GalleryViewModel(
 
             loadMemories(requestedSessionKey)
             loadPage(page = 1, isRefresh = false)
+            reloadWindow()
         }
     }
 
@@ -520,14 +583,19 @@ class GalleryViewModel(
             deviceRecords = emptyList()
             serverTotalRecords = 0
             deviceTotalRecords = 0
+            closeWindow()
+            forgetTimeline()
             _uiState.update { it.copy(mediaType = type) }
             refreshDeviceMedia()
             loadPage(page = 1, isRefresh = false)
         }
     }
 
-    fun loadNextPage() {
+    /** [keepAll]: nothing loaded is let go, however much there is (items are selected). */
+    fun loadNextPage(keepAll: Boolean = false) {
         val current = _uiState.value
+        if (current.jumpingTo != null) return
+        if (window != null) return continueWindow(newer = false, keepAll)
         if (current.isLoading || current.isRefreshing || current.page >= current.totalPages) return
         loadPage(page = current.page + 1, isRefresh = false)
     }
@@ -593,7 +661,7 @@ class GalleryViewModel(
                 serverTotalRecords = response.total
                 _uiState.update { current ->
                     current.copy(
-                        records = merged,
+                        records = current.recordsOr(merged),
                         isLoading = false,
                         isRefreshing = false,
                         page = response.page,
@@ -657,6 +725,8 @@ class GalleryViewModel(
     private fun clearPrivateRecords() {
         serverRecords = emptyList()
         serverTotalRecords = 0
+        closeWindow()
+        forgetTimeline()
         memoriesJob?.cancel()
         _uiState.update {
             it.copy(
@@ -674,6 +744,221 @@ class GalleryViewModel(
                 serverInfo = null
             )
         }
+    }
+
+    /** Asks the months again; those already known stay on screen meanwhile. */
+    fun loadTimeline() {
+        val requestedSessionKey = currentSessionKey() ?: return
+        timelineJob?.cancel()
+        _uiState.update { it.copy(timeline = it.timeline.copy(isLoading = true, failed = false)) }
+        timelineJob = viewModelScope.launch {
+            val result = galleryDataSource.serverTimeline(_uiState.value.mediaType)
+            if (currentSessionKey() != requestedSessionKey) return@launch
+            _uiState.update {
+                it.copy(
+                    timeline = result.fold(
+                        onSuccess = { answer -> GalleryTimeline(answer = answer) },
+                        onFailure = { _ -> it.timeline.copy(isLoading = false, failed = true) },
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Shows the gallery from [month] on, reading only what is around it; the
+     * grid then continues upwards and downwards from there.
+     */
+    fun jumpToMonth(month: String) {
+        val known = _uiState.value.timeline.answer ?: return
+        currentSessionKey() ?: return
+        nextPageLoadJob?.cancel()
+        cancelWindowJobs()
+        _uiState.update { it.copy(jumpingTo = month, isLoading = it.isLoading && firstPageLoadJob?.isActive == true) }
+        windowJob = launchWindow(onFailure = { it.copy(notice = appString(R.string.gallery_jump_failed)) }) { loader ->
+            val jump = loader.jump(month, known)
+            if (jump == null) {
+                _uiState.update { it.copy(jumpingTo = null, notice = appString(R.string.gallery_jump_failed)) }
+                return@launchWindow
+            }
+            keepFirstPageOnly()
+            windowAnchor = null
+            showWindow(jump.window) { records -> records.firstOrNull { it.galleryDate <= jump.landing } }
+        }
+    }
+
+    /** The way back from a jump: the newest items, as the gallery opens. */
+    fun backToNewest() {
+        if (window == null && _uiState.value.jumpingTo == null) return
+        closeWindow()
+        keepFirstPageOnly()
+        val merged = recordMerger.merge(serverRecords, deviceRecords)
+        _uiState.update { it.copy(records = merged, landing = GalleryLanding(key = null, exact = true)) }
+    }
+
+    /** The items above the window, as [loadNextPage] for those below. */
+    fun loadNewerItems(keepAll: Boolean = false) {
+        if (window != null && _uiState.value.jumpingTo == null) continueWindow(newer = true, keepAll)
+    }
+
+    /**
+     * The grid reports its first item, where a window that must be read again
+     * stays; [top] is the key above it when a day's heading is at the top.
+     */
+    fun onTopItem(record: MediaRecord, top: Any) {
+        windowAnchor = record
+        windowTop = top
+    }
+
+    fun landed(landing: GalleryLanding) {
+        _uiState.update { if (it.landing === landing) it.copy(landing = null) else it }
+    }
+
+    fun clearNotice() = _uiState.update { it.copy(notice = null) }
+
+    private fun continueWindow(newer: Boolean, keepAll: Boolean) {
+        val running = if (newer) newerJob else olderJob
+        val current = window ?: return
+        if (running?.isActive == true || windowJob?.isActive == true || current.sideToContinue(newer) == null) return
+        fun GalleryPlace.loading(on: Boolean) = if (newer) copy(isLoadingNewer = on) else copy(isLoadingOlder = on)
+        _uiState.update { it.copy(place = it.place?.loading(true)) }
+        val job = launchWindow(onFailure = { it.copy(place = it.place?.loading(false)) }) { loader ->
+            val piece = loader.next(current, newer)
+            val latest = window ?: return@launchWindow
+            val continued = piece?.let { latest.plus(it, keepAll) }
+            _uiState.update { it.copy(place = it.place?.loading(false)) }
+            // Null: the library changed, so what is loaded no longer lines up with it.
+            if (continued != null) showWindow(continued) else reloadWindow()
+        }
+        if (newer) newerJob = job else olderJob = job
+    }
+
+    /** Reads the window again around the item on screen, after the library changed. */
+    private fun reloadWindow(deviceOnly: Boolean = false) {
+        val current = window ?: return
+        // A jump, or a full read for the phone's part, is not cut short: it is followed by another.
+        if (windowJob?.isActive == true && (deviceOnly || _uiState.value.jumpingTo != null)) {
+            windowStale = true
+            return
+        }
+        cancelWindowJobs()
+        windowJob = launchWindow(onFailure = { it }) { loader ->
+            val anchor = windowAnchor ?: _uiState.value.records.firstOrNull()
+            val next = if (deviceOnly || anchor == null) loader.withDevice(current) else loader.around(current, anchor)
+            showWindow(next)
+        }
+    }
+
+    /** Called by a read that has just ended, when the library changed meanwhile. */
+    private fun reloadIfStale() {
+        if (!windowStale) return
+        windowStale = false
+        reloadWindow()
+    }
+
+    private fun launchWindow(
+        onFailure: (GalleryUiState) -> GalleryUiState,
+        work: suspend (GalleryWindowLoader) -> Unit,
+    ): Job {
+        val requestedSessionKey = currentSessionKey()
+        val mediaType = _uiState.value.mediaType
+        return viewModelScope.launch {
+            try {
+                work(GalleryWindowLoader(WindowSource(mediaType)))
+                reloadIfStale()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (currentSessionKey() != requestedSessionKey) {
+                    if (currentSessionKey() == null) requireLoginAndClearCatalog()
+                    return@launch
+                }
+                _uiState.update { onFailure(it).copy(jumpingTo = null) }
+                // A jump cut short by this one may have left its window not shown yet.
+                if (_uiState.value.place == null) window?.let { showWindow(it) }
+            }
+        }
+    }
+
+    /**
+     * Makes [next] the window and shows it: at the item [landOn] picks, or
+     * where the grid is now.
+     */
+    private suspend fun showWindow(next: GalleryWindow, landOn: ((List<MediaRecord>) -> MediaRecord?)? = null) {
+        window = next.copy(device = withQueueHashes(next.device))
+        var shown: GalleryWindow
+        var records: List<MediaRecord>
+        do {
+            shown = window ?: return
+            val merging = shown
+            records = withContext(Dispatchers.Default) { merging.records(recordMerger) }
+        } while (window !== shown)
+        val target = landOn?.invoke(records)
+        if (target != null) windowAnchor = target
+        val anchor = windowAnchor
+        val kept = anchor?.let { top ->
+            records.firstOrNull { it.gridKey == top.gridKey } ?: records.firstOrNull { it.galleryDate <= top.galleryDate }
+        }
+        windowVersion++
+        _uiState.update { current ->
+            // A jump not drawn yet wins over keeping the place it has not reached.
+            val pending = current.landing?.takeIf { pending -> pending.exact && records.any { it.gridKey == pending.key } }
+            current.copy(
+                records = records,
+                place = (current.place ?: GalleryPlace(hasNewer = false, hasOlder = false)).copy(
+                    hasNewer = shown.hasNewer,
+                    hasOlder = shown.hasOlder,
+                    version = windowVersion,
+                ),
+                jumpingTo = if (landOn != null) null else current.jumpingTo,
+                landing = when {
+                    target != null -> GalleryLanding(target.gridKey, exact = true)
+                    pending != null -> pending
+                    else -> kept?.let { GalleryLanding(it.gridKey, exact = false, top = windowTop) }
+                },
+            )
+        }
+    }
+
+    private fun cancelWindowJobs() {
+        windowJob?.cancel()
+        newerJob?.cancel()
+        olderJob?.cancel()
+        _uiState.update { it.copy(place = it.place?.copy(isLoadingNewer = false, isLoadingOlder = false)) }
+    }
+
+    /** Back to the pages from the newest on; the caller sets the records to show. */
+    private fun closeWindow() {
+        cancelWindowJobs()
+        window = null
+        windowAnchor = null
+        windowStale = false
+        _uiState.update { it.copy(place = null, landing = null, jumpingTo = null) }
+    }
+
+    /** The months belong to a filter and an account. */
+    private fun forgetTimeline() {
+        timelineJob?.cancel()
+        _uiState.update { it.copy(timeline = GalleryTimeline()) }
+    }
+
+    /** Away from the start, only what the way back shows stays in memory. */
+    private fun keepFirstPageOnly() {
+        nextPageLoadJob?.cancel()
+        serverRecords = serverRecords.take(PAGE_SIZE)
+        deviceRecords = deviceRecords.take(PAGE_SIZE)
+        _uiState.update { it.copy(page = 1, devicePage = minOf(it.devicePage, 1)) }
+    }
+
+    /** What the grid shows: the window while there is one, [pages] otherwise. */
+    private fun GalleryUiState.recordsOr(pages: List<MediaRecord>) = if (window != null) records else pages
+
+    private inner class WindowSource(private val mediaType: String) : GalleryWindowSource {
+        override suspend fun timeline(): TimelineResponse = galleryDataSource.serverTimeline(mediaType).getOrThrow()
+        override suspend fun serverPage(page: Int, perPage: Int): RecordsResponse =
+            galleryDataSource.serverPage(page, perPage, mediaType).getOrThrow()
+        override suspend fun deviceSlice(offset: Int, limit: Int) = galleryDataSource.deviceSlice(offset, limit, mediaType)
+        override suspend fun deviceNewerThan(seconds: Double) = galleryDataSource.deviceNewerThan(seconds, mediaType)
     }
 
     /** A response or mirror read belongs only to the session that started it. */

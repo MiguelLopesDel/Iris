@@ -5,6 +5,7 @@ import com.iris.app.data.local.DeviceGalleryPage
 import com.iris.app.data.local.DeviceGalleryReader
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.RecordsResponse
+import com.iris.app.data.model.TimelineResponse
 
 /** Data boundary for the unified device-and-server gallery. */
 interface GalleryDataSource {
@@ -15,7 +16,16 @@ interface GalleryDataSource {
         mediaType: String,
         knownTotal: Int?,
     ): DeviceGalleryPage = devicePage(page, pageSize, mediaType)
+
+    /** [limit] of the phone's items from position [offset], newest first; empty without permission. */
+    suspend fun deviceSlice(offset: Int, limit: Int, mediaType: String): List<MediaRecord>
+
+    /** How many of the phone's items have a date after [seconds]. */
+    suspend fun deviceNewerThan(seconds: Double, mediaType: String): Int
     suspend fun serverPage(page: Int, pageSize: Int, mediaType: String): Result<RecordsResponse>
+
+    /** The server's items per month, each with where it starts in [serverPage]'s order. */
+    suspend fun serverTimeline(mediaType: String): Result<TimelineResponse>
     suspend fun cachedRecords(offset: Int, limit: Int, mediaType: String): List<MediaRecord>
     suspend fun cachedCount(mediaType: String): Int
     suspend fun activateSession(sessionKey: String)
@@ -39,6 +49,12 @@ class DefaultGalleryDataSource(
         knownTotal: Int?,
     ): DeviceGalleryPage = deviceGalleryReader.page(page, pageSize, mediaType, knownTotal)
 
+    override suspend fun deviceSlice(offset: Int, limit: Int, mediaType: String): List<MediaRecord> =
+        deviceGalleryReader.slice(offset, limit, mediaType)
+
+    override suspend fun deviceNewerThan(seconds: Double, mediaType: String): Int =
+        deviceGalleryReader.countNewerThan(seconds, mediaType)
+
     override suspend fun serverPage(
         page: Int,
         pageSize: Int,
@@ -49,6 +65,9 @@ class DefaultGalleryDataSource(
         sortBy = "data",
         mediaType = mediaType,
     )
+
+    override suspend fun serverTimeline(mediaType: String): Result<TimelineResponse> =
+        serverRepository.getTimeline(mediaType)
 
     override suspend fun cachedRecords(offset: Int, limit: Int, mediaType: String): List<MediaRecord> =
         catalog.cached(offset = offset, limit = limit, mediaType = mediaType)

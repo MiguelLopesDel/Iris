@@ -48,54 +48,13 @@ class DeviceGalleryReader(
             // The phone's photos and videos only: its audio files are not part of the gallery.
             if (mediaType == "audio") return@withContext DeviceGalleryPage()
 
-            val selection = buildString {
-                append("${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)")
-                when (mediaType) {
-                    "image" -> append(" AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}")
-                    "video" -> append(" AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO}")
-                }
-            }
-            val selectionArgs = arrayOf(
-                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
-                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
-            )
-            val collection = MediaStore.Files.getContentUri("external")
-            val projection = arrayOf(
-                MediaStore.MediaColumns._ID,
-                MediaStore.MediaColumns.DISPLAY_NAME,
-                MediaStore.MediaColumns.MIME_TYPE,
-                MediaStore.MediaColumns.SIZE,
-                MediaStore.MediaColumns.DATE_TAKEN,
-                MediaStore.MediaColumns.DATE_ADDED,
-                MediaStore.MediaColumns.DATE_MODIFIED,
-                MediaStore.MediaColumns.BUCKET_ID,
-                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
-                MediaStore.Files.FileColumns.MEDIA_TYPE
-            ) + (if (android.os.Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.VOLUME_NAME) else emptyArray()) +
-                (if (android.os.Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.GENERATION_MODIFIED) else emptyArray())
-
             try {
                 val total = if (page > 1 && knownTotal != null) {
                     knownTotal
                 } else {
-                    contentResolver.query(
-                        collection,
-                        arrayOf(MediaStore.MediaColumns._ID),
-                        selection,
-                        selectionArgs,
-                        null
-                    )?.use(Cursor::getCount) ?: 0
+                    count(kindSelection(mediaType))
                 }
-                val queryArgs = Bundle().apply {
-                    putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
-                    putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
-                    putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, NEWEST_FIRST)
-                    putInt(ContentResolver.QUERY_ARG_LIMIT, pageSize)
-                    putInt(ContentResolver.QUERY_ARG_OFFSET, (page - 1).coerceAtLeast(0) * pageSize)
-                }
-                val records = contentResolver.query(collection, projection, queryArgs, null)
-                    ?.use { cursor -> cursor.toRecords(collection) }
-                    .orEmpty()
+                val records = records((page - 1).coerceAtLeast(0) * pageSize, pageSize, mediaType)
                 DeviceGalleryPage(
                     records = records,
                     total = total,
@@ -107,7 +66,62 @@ class DeviceGalleryReader(
             }
         }
 
-    private fun Cursor.toRecords(collection: android.net.Uri): List<MediaRecord> {
+    /** [limit] items from position [offset] in the order of [page]; empty without permission. */
+    suspend fun slice(offset: Int, limit: Int, mediaType: String): List<MediaRecord> = withContext(Dispatchers.IO) {
+        if (!hasMediaPermission() || mediaType == "audio") return@withContext emptyList()
+        try {
+            records(offset, limit, mediaType)
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+    }
+
+    /** How many items come before [seconds] in that order: those with a later date. */
+    suspend fun countNewerThan(seconds: Double, mediaType: String): Int = withContext(Dispatchers.IO) {
+        if (!hasMediaPermission() || mediaType == "audio") return@withContext 0
+        try {
+            // Dates are whole seconds in the records, so later than 10.5 s is later than 10 s.
+            // Inlined: a bound argument is text, and SQLite orders any text after any number.
+            val wholeSeconds = kotlin.math.floor(seconds).toLong()
+            count("${kindSelection(mediaType)} AND ($GALLERY_DATE_MILLIS) >= ${(wholeSeconds + 1) * 1000}")
+        } catch (_: SecurityException) {
+            0
+        }
+    }
+
+    private val collection: android.net.Uri get() = MediaStore.Files.getContentUri("external")
+
+    private fun kindSelection(mediaType: String): String = buildString {
+        append("${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (?, ?)")
+        when (mediaType) {
+            "image" -> append(" AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}")
+            "video" -> append(" AND ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO}")
+        }
+    }
+
+    private fun count(selection: String): Int =
+        contentResolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), selection, kindArgs, null)
+            ?.use(Cursor::getCount) ?: 0
+
+    private fun records(offset: Int, limit: Int, mediaType: String): List<MediaRecord> {
+        val selection = kindSelection(mediaType)
+        val queryArgs = Bundle().apply {
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, kindArgs)
+            putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, NEWEST_FIRST)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+            putInt(ContentResolver.QUERY_ARG_OFFSET, offset)
+        }
+        return contentResolver.query(collection, projection, queryArgs, null)?.use { cursor ->
+            // Before Android 11 the media store may ignore the limit and answer everything.
+            val answeredAll = Build.VERSION.SDK_INT < 30 &&
+                (cursor.count > limit || offset > 0 && cursor.count == count(selection))
+            if (answeredAll) cursor.moveToPosition(offset - 1)
+            cursor.toRecords(collection, limit)
+        }.orEmpty()
+    }
+
+    private fun Cursor.toRecords(collection: android.net.Uri, limit: Int): List<MediaRecord> {
         val idIndex = getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
         val nameIndex = getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
         val mimeIndex = getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
@@ -123,7 +137,7 @@ class DeviceGalleryReader(
             if (index >= 0 && !isNull(index)) getString(index).orEmpty().ifBlank { fallback } else fallback
         val typeIndex = getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
         return buildList {
-            while (moveToNext()) {
+            while (size < limit && moveToNext()) {
                 val id = getLong(idIndex)
                 val type = getInt(typeIndex)
                 val dateTaken = if (takenIndex >= 0) getLong(takenIndex) else 0L
@@ -160,6 +174,11 @@ class DeviceGalleryReader(
     }
 }
 
+/** The date the gallery shows, in milliseconds. */
+private const val GALLERY_DATE_MILLIS =
+    "CASE WHEN ${MediaStore.MediaColumns.DATE_TAKEN} > 0 THEN ${MediaStore.MediaColumns.DATE_TAKEN} " +
+        "ELSE ${MediaStore.MediaColumns.DATE_ADDED} * 1000 END"
+
 /**
  * Newest first by the date the gallery shows: when it was taken, or when it
  * was added for media without a capture date (downloads, WhatsApp). Sorting
@@ -169,9 +188,26 @@ class DeviceGalleryReader(
  * capture date came first and photos followed oldest first, and a photo
  * just taken landed on the last page, never loaded.
  */
-internal val NEWEST_FIRST =
-    "CASE WHEN ${MediaStore.MediaColumns.DATE_TAKEN} > 0 THEN ${MediaStore.MediaColumns.DATE_TAKEN} " +
-        "ELSE ${MediaStore.MediaColumns.DATE_ADDED} * 1000 END DESC, ${MediaStore.MediaColumns._ID} DESC"
+internal val NEWEST_FIRST = "$GALLERY_DATE_MILLIS DESC, ${MediaStore.MediaColumns._ID} DESC"
+
+private val kindArgs = arrayOf(
+    MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+    MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+)
+
+private val projection = arrayOf(
+    MediaStore.MediaColumns._ID,
+    MediaStore.MediaColumns.DISPLAY_NAME,
+    MediaStore.MediaColumns.MIME_TYPE,
+    MediaStore.MediaColumns.SIZE,
+    MediaStore.MediaColumns.DATE_TAKEN,
+    MediaStore.MediaColumns.DATE_ADDED,
+    MediaStore.MediaColumns.DATE_MODIFIED,
+    MediaStore.MediaColumns.BUCKET_ID,
+    MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
+    MediaStore.Files.FileColumns.MEDIA_TYPE
+) + (if (Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.VOLUME_NAME) else emptyArray()) +
+    (if (Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.GENERATION_MODIFIED) else emptyArray())
 
 data class DeviceGalleryPage(
     val records: List<MediaRecord> = emptyList(),

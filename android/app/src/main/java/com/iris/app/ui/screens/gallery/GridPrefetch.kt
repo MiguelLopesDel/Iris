@@ -28,6 +28,16 @@ internal object GridPrefetch {
         return lastVisible >= total - ahead
     }
 
+    /** As [shouldLoadMore], for the items above: after a jump to a month, those are not loaded either. */
+    fun shouldLoadNewer(firstVisible: Int, visibleCount: Int, screens: Int = 2): Boolean =
+        firstVisible < maxOf(MIN_AHEAD, visibleCount * screens)
+
+    /** As [thumbnailsAhead], for a grid that moves up: before the first one shown, nearest first. */
+    fun thumbnailsAbove(firstShown: Int, visibleCount: Int): IntProgression {
+        val count = visibleCount.coerceIn(0, MAX_THUMBNAILS)
+        return (firstShown - 1) downTo maxOf(0, firstShown - count)
+    }
+
     /**
      * Positions (in the loaded records) whose thumbnails to fetch now: about
      * one screen after the last one shown, nearest first, at most
