@@ -146,6 +146,8 @@ interface IrisApiService {
         @Query("collection_ids") collectionIds: String = "",
         @Query("concept_ids") conceptIds: String = "",
         @Query("album") album: String = "",
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
         /** The search filters ([com.iris.app.data.model.SearchFilters.toQuery]). */
         @QueryMap filters: Map<String, String> = emptyMap()
     ): RecordsResponse
@@ -271,6 +273,8 @@ interface IrisApiService {
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
         @Query("concept_ids") conceptIds: String = "",
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
         @QueryMap filters: Map<String, String> = emptyMap()
     ): SearchResponse
 
@@ -281,18 +285,24 @@ interface IrisApiService {
         @Query("media_type") mediaType: String = "all",
         @Query("collection_ids") collectionIds: String = "",
         @Query("concept_ids") conceptIds: String = "",
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
         @QueryMap filters: Map<String, String> = emptyMap()
     ): SearchResponse
 
     @GET("api/search/similar/{idx}")
     suspend fun searchSimilar(
         @Path("idx") idx: Int,
-        @Query("top_k") topK: Int = 30
+        @Query("top_k") topK: Int = 30,
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
     ): SearchResponse
 
     @GET("api/search/random")
     suspend fun searchRandom(
-        @Query("n") count: Int = 24
+        @Query("n") count: Int = 24,
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
     ): SearchResponse
 
     @GET("api/persons")
@@ -352,7 +362,9 @@ interface IrisApiService {
 
     @GET("api/persons/{person_id}/media")
     suspend fun getPersonMedia(
-        @Path("person_id") personId: Int
+        @Path("person_id") personId: Int,
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
     ): PersonMediaResponse
 
     @GET("api/collections")
@@ -360,7 +372,9 @@ interface IrisApiService {
 
     @GET("api/collections/{col_id}/members")
     suspend fun getCollectionMembers(
-        @Path("col_id") collectionId: Int
+        @Path("col_id") collectionId: Int,
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
     ): CollectionMembersResponse
 
     @GET("api/concepts")
