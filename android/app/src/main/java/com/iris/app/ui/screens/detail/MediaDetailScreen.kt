@@ -66,6 +66,7 @@ import androidx.media3.ui.PlayerView
 import com.iris.app.IrisApplication
 import com.iris.app.data.local.DeviceBackupState
 import com.iris.app.data.local.DeviceMediaDetails
+import com.iris.app.data.net.isActiveNetworkMetered
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.data.remote.IrisMediaDataSourceFactory
 import com.iris.app.ui.components.EmptyState
@@ -460,11 +461,18 @@ private fun ServerPage(
     val localUri = remember(item.localUri) { item.localUri?.let(Uri::parse) }
     val localIsVideo = remember(item.localUri) { localUri?.let { isVideo(context, it) } }
     val localIsAudio = remember(item.localUri) { localUri?.let { isAudio(context, it) } }
+    val metered = remember(item.key, isCurrent) { isActiveNetworkMetered(context) }
+    val loadOriginal = MediaContent.shouldLoadOriginal(isCurrent = isCurrent, metered = metered)
     // What the grid knows of the item shows its preview before the server answers.
     val listed = remember(item.key) { ViewerSequence.record(item) }
-    val content = remember(record, listed, state.isLoading) {
+    val content = remember(record, listed, state.isLoading, loadOriginal) {
         MediaContent.of(
-            item.key, record, listed.takeIf { state.isLoading }, apiClient::resolveThumbnailUrl, apiClient::resolveMediaUrl,
+            item.key,
+            record,
+            listed.takeIf { state.isLoading },
+            apiClient::resolveThumbnailUrl,
+            apiClient::resolveMediaUrl,
+            loadOriginal = loadOriginal,
         )?.copy(placeholder = decodeThumbHash((record ?: listed)?.thumbHash))
     }
     when {

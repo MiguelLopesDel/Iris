@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,12 +58,14 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -307,9 +310,23 @@ internal fun ViewerTopBar(
     }
 }
 
+internal const val ACTION_BAR_MAX_FONT_SP = 12f
+internal const val ACTION_BAR_MIN_FONT_SP = 10f
+
+/** Step down the shared action-bar label size at most once per layout pass. */
+internal fun shrinkActionBarFontSp(currentSp: Float, measuredSp: Float): Float =
+    if (measuredSp == currentSp && currentSp > ACTION_BAR_MIN_FONT_SP) {
+        (currentSp - 1f).coerceAtLeast(ACTION_BAR_MIN_FONT_SP)
+    } else {
+        currentSp
+    }
+
 /** The everyday actions, where a gallery app has them: each a large icon with its name under it. */
 @Composable
 internal fun ViewerActionBar(actions: List<ViewerAction>) {
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val labels = actions.map(ViewerAction::label)
+    var fontSizeSp by remember(labels, screenWidthDp) { mutableFloatStateOf(ACTION_BAR_MAX_FONT_SP) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -321,12 +338,24 @@ internal fun ViewerActionBar(actions: List<ViewerAction>) {
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.Top
     ) {
-        actions.forEach { ActionItem(it) }
+        actions.forEach {
+            ActionItem(
+                action = it,
+                fontSize = fontSizeSp.sp,
+                onOverflow = { measured ->
+                    fontSizeSp = shrinkActionBarFontSp(fontSizeSp, measured.value)
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun RowScope.ActionItem(action: ViewerAction) {
+private fun RowScope.ActionItem(
+    action: ViewerAction,
+    fontSize: TextUnit,
+    onOverflow: (TextUnit) -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Top,
@@ -342,10 +371,15 @@ private fun RowScope.ActionItem(action: ViewerAction) {
         Text(
             action.label,
             color = Color.White,
-            fontSize = 13.sp,
-            maxLines = 2,
+            fontSize = fontSize,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            lineHeight = 15.sp
+            lineHeight = (fontSize.value + 2f).sp,
+            onTextLayout = { result ->
+                if (result.didOverflowWidth) onOverflow(fontSize)
+            },
         )
     }
 }
