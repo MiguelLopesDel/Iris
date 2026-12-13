@@ -1,10 +1,13 @@
 package com.iris.app
 
+import com.iris.app.data.model.CollectionMembersResponse
 import com.iris.app.data.model.CollectionsResponse
 import com.iris.app.data.model.ConceptsResponse
+import com.iris.app.data.model.PersonMediaResponse
 import com.iris.app.data.model.PersonsResponse
 import com.iris.app.data.model.RecordMetadataResponse
 import com.iris.app.data.model.RecordsResponse
+import com.iris.app.data.model.SearchResponse
 import com.iris.app.data.model.ServerInfo
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.ui.components.decodeThumbGrid
@@ -49,6 +52,31 @@ class ServerContractTest {
         assertEquals(2, decoded.records.size)
         // The gallery header's counts, by kind, from the same response.
         assertEquals(mapOf("image" to 1, "video" to 1, "audio" to 0), decoded.typeCounts)
+    }
+
+    @Test
+    fun `light lists decode, with null where they carry nothing`() {
+        val page = json.decodeFromString<RecordsResponse>(fixture("records_light.json"))
+        val lists = listOf(
+            page.records,
+            json.decodeFromString<CollectionMembersResponse>(fixture("collection_members_light.json")).records,
+            json.decodeFromString<PersonMediaResponse>(fixture("person_media_light.json")).results,
+            json.decodeFromString<SearchResponse>(fixture("search_filename_light.json")).results,
+        )
+
+        // "Did not look" is not "none missing".
+        assertNull(page.missingCount)
+        for (record in lists.onEach { assertTrue(it.isNotEmpty()) }.flatten()) {
+            assertNull(record.resolvedPath)
+            assertNull(record.descricaoIa)
+            assertTrue(record.persons.isEmpty())
+            // What a grid cell and the viewer's sequence need is there.
+            assertTrue(record.arquivo.isNotBlank())
+            assertNotNull(record.dbId)
+            assertNotNull(record.fileMtime)
+            assertNotNull(record.thumbnailUrl)
+        }
+        assertEquals(listOf("image", "video"), page.records.map { it.mediaType }.sorted())
     }
 
     @Test

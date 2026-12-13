@@ -1,0 +1,60 @@
+{
+  "page": 1,
+  "per_page": 12,
+  "total": 2,
+  "total_pages": 1,
+  "missing_count": null,
+  "records": [
+    {
+      "index": 1,
+      "db_id": 2,
+      "arquivo": "clipe.mp4",
+      "resolved_path": null,
+      "texto_extraido": null,
+      "descricao_ia": null,
+      "tags": null,
+      "visual_json": null,
+      "objects": null,
+      "style": null,
+      "source_work": null,
+      "humor": null,
+      "context": null,
+      "content_hash": null,
+      "file_size": 999,
+      "file_mtime": 1700000100.0,
+      "media_type": "video",
+      "thumbnail_url": "<masked>",
+      "thumb_hash": "",
+      "favorite": false,
+      "persons": []
+    },
+    {
+      "index": 0,
+      "db_id": 1,
+      "arquivo": "meme.png",
+      "resolved_path": null,
+      "texto_extraido": null,
+      "descricao_ia": null,
+      "tags": null,
+      "visual_json": null,
+      "objects": null,
+      "style": null,
+      "source_work": null,
+      "humor": null,
+      "context": null,
+      "content_hash": null,
+      "file_size": 1234,
+      "file_mtime": 1700000000.0,
+      "media_type": "image",
+      "thumbnail_url": "<masked>",
+      "thumb_hash": "yB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5a",
+      "favorite": false,
+      "persons": []
+    }
+  ],
+  "type_counts": {
+    "image": 1,
+    "video": 1,
+    "audio": 0
+  }
+}

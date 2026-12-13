@@ -1,0 +1,32 @@
+{
+  "query": "meme",
+  "total": 1,
+  "results": [
+    {
+      "index": 0,
+      "db_id": 1,
+      "arquivo": "meme.png",
+      "resolved_path": null,
+      "texto_extraido": null,
+      "descricao_ia": null,
+      "tags": null,
+      "visual_json": null,
+      "objects": null,
+      "style": null,
+      "source_work": null,
+      "humor": null,
+      "context": null,
+      "content_hash": null,
+      "file_size": 1234,
+      "file_mtime": 1700000000.0,
+      "media_type": "image",
+      "thumbnail_url": "<masked>",
+      "thumb_hash": "yB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5ayB5a",
+      "favorite": false,
+      "persons": [],
+      "score": 0.0,
+      "score_details": {}
+    }
+  ],
+  "untranslated": false
+}
