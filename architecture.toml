@@ -35,6 +35,7 @@ util = [
     "core.florence_decoder",  # Florence-2's text written by our own loop, or by generate
     "core.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
     "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
+    "core.page_delta",        # a database as a full copy plus the pages that changed since
     "core.phrase_encoder",    # a sentence as a vector of its meaning, in any language
     "core.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
     "core.polite",            # background work that yields: low priority, waits out pressure and searches

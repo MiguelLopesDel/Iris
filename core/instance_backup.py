@@ -10,12 +10,21 @@ A snapshot is a plain directory tree, readable without Iris::
         manifest.json          every file: root, path, size, mtime, sha256
         data/...               the data/ root
         media/...              the media/ root, when there is one
+    <dest>/iris-db-pages/      databases of a disk without reflink (below)
+
+``python3 -m core.instance_backup databases`` writes those databases into a
+copy of the tree.
 
 SQLite files are copied with the online backup API, and a run whose
-databases changed meanwhile (SQLite's ``data_version``) is taken again. A database identical to the
-previous snapshot's copy is then hard-linked to it, and a changed one, on a
-disk that can reflink (btrfs, XFS), shares the blocks it did not change, so
-a daily backup does not store the whole catalogue again. Catalogued originals, trash and
+databases changed meanwhile (SQLite's ``data_version``) is taken again. On a
+disk that can reflink (btrfs, XFS), a database identical to the previous
+snapshot's copy is then hard-linked to it, and a changed one shares the
+blocks it did not change. Elsewhere (ext4, NTFS, exFAT) the databases are
+kept beside the snapshots, in ``iris-db-pages/``, as a full copy plus the
+pages each later snapshot changed (see :mod:`core.page_delta` and
+:func:`_keep_as_pages`); a manifest lists the chain each one needs and the
+retention never deletes a link a kept snapshot lists. Either way a daily
+backup does not store the whole catalogue again. Catalogued originals, trash and
 copied bytes are checked before publication; files linked because nothing
 about them changed are re-read a slice per day (see ``_RECHECK_DAYS``), not
 all every time: that would read the whole library on every backup. Everything Iris can rebuild
@@ -34,8 +43,9 @@ link shared by several snapshots must never be edited in place.
 A snapshot is written under a temporary name and renamed only when complete;
 a crash leaves an ``.incomplete-*`` directory that is never used as a base.
 
-Restore never overwrites: it rebuilds each root beside the live one, verifies
-every hash, then swaps directories and keeps the previous state as
+Restore never overwrites: it rebuilds each root beside the live one (a
+database kept as pages is rebuilt from its chain), verifies every hash, then
+swaps directories and keeps the previous state as
 ``<root>.before-restore-<stamp>``. It needs the server stopped.
 
 Every manifest records the Iris version and commit that wrote it, and how it
@@ -58,6 +68,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from collections.abc import Collection, Iterator
@@ -66,10 +77,18 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
-from core import catalog_table
+from core import catalog_table, page_delta
 from core.file_digest import FileDigest
 
 FORMAT_VERSION = 1
+# A manifest with databases kept as pages (see Entry.pages). Written only
+# when there is one, so an older Iris refuses exactly those snapshots, by
+# their format, and still reads every other.
+FORMAT_PAGES = 2
+_READABLE_FORMATS = (FORMAT_VERSION, FORMAT_PAGES)
+# Beside the snapshots: the full copies and page deltas of the databases of
+# a destination that cannot reflink, shared by every snapshot that needs them.
+PAGES_DIR = "iris-db-pages"
 SNAPSHOT_PREFIX = "iris-backup-"
 INCOMPLETE_PREFIX = ".incomplete-"
 PRUNING_PREFIX = ".pruning-"
@@ -121,6 +140,9 @@ class Entry:
     source_ctime_ns: int | None = None
     source_inode: int | None = None
     source_device: int | None = None
+    # A database kept in PAGES_DIR, not in the snapshot's tree: a full copy
+    # then the page deltas over it, oldest first (see core.page_delta).
+    pages: list[str] | None = None
 
 
 @dataclass
@@ -143,12 +165,15 @@ class Manifest:
 
     def dump(self, path: Path) -> None:
         payload = asdict(self)
+        for item in payload["files"]:
+            if item["pages"] is None:
+                del item["pages"]  # an older Iris reads every field of an entry
         path.write_text(json.dumps(payload, indent=1, sort_keys=True))
 
     @classmethod
     def load(cls, path: Path) -> Manifest:
         payload = json.loads(path.read_text())
-        if payload.get("format") != FORMAT_VERSION:
+        if payload.get("format") not in _READABLE_FORMATS:
             raise BackupError(f"formato de backup desconhecido: {payload.get('format')}")
         payload["files"] = [Entry(**item) for item in payload["files"]]
         known = {name for name in cls.__dataclass_fields__}
@@ -278,13 +303,9 @@ def _keep_what_changed(
     """
     if previous is None or kind == FULL:
         return False
-    snapshot, manifest = previous
-    known = next(
-        (e for e in manifest.files
-         if e.root == entry.root and e.path == entry.path and e.kind == "sqlite"),
-        None,
-    )
-    if known is None:
+    snapshot = previous[0]
+    known = _previous_entry(entry, previous)
+    if known is None or known.pages:
         return False
     earlier = snapshot / known.root / known.path
     if not earlier.is_file():
@@ -296,6 +317,97 @@ def _keep_what_changed(
             return True
     _share_blocks(earlier, target)
     return False
+
+
+# A chain of page deltas is cut, and the database stored whole again, after
+# this many deltas, when one delta would hold more than this share of the
+# pages (the idle rewrite of a catalogue, core.catalog_layout, moves almost
+# all of them), or when the deltas together would outgrow the database: a
+# restore then never reads more than about twice the database.
+_DELTA_LIMIT = 14
+_DELTA_SHARE = 0.5
+
+
+def _page_name(stamp: str, entry: Entry) -> str:
+    """A page-store file name: unique per snapshot and database, legible, valid on exFAT."""
+    tag = hashlib.sha1(f"{entry.root}/{entry.path}".encode()).hexdigest()[:8]
+    return f"{stamp}-{tag}-{Path(entry.path).name}"
+
+
+def _can_reflink(directory: Path) -> bool:
+    """Whether files in ``directory`` can share blocks (see :func:`_clone`)."""
+    probe = directory / ".probe-reflink"
+    clone = directory / ".probe-reflink-clone"
+    try:
+        probe.write_bytes(b"\0" * _BLOCK)
+        return _clone(probe, clone)
+    finally:
+        probe.unlink(missing_ok=True)
+        clone.unlink(missing_ok=True)
+
+
+def _previous_entry(entry: Entry, previous: tuple[Path, Manifest] | None) -> Entry | None:
+    if previous is None:
+        return None
+    return next(
+        (e for e in previous[1].files
+         if e.root == entry.root and e.path == entry.path and e.kind == "sqlite"),
+        None,
+    )
+
+
+def _keep_as_pages(
+    target: Path, entry: Entry, previous: tuple[Path, Manifest] | None, kind: str,
+    store: Path, name: str, written: list[Path],
+) -> tuple[bool, Path, bool]:
+    """Keep a database in the page store, on a destination that cannot reflink.
+
+    An unchanged database reuses the previous chain, a changed one adds a
+    delta of the pages it changed, and a new chain starts with the fresh copy
+    itself (moved, not written again) on a full backup, when the previous
+    chain is unusable or when it is due (see ``_DELTA_LIMIT``). Sets
+    ``entry.pages``; returns whether nothing was written, a readable copy of
+    the database for the checks and whether the chain was already proven to
+    hash to the entry.
+    """
+    # Holds account databases, password hashes included: private like a snapshot.
+    store.mkdir(mode=0o700, exist_ok=True)
+    known = _previous_entry(entry, previous)
+    chain = list(known.pages) if known is not None and known.pages else None
+    if kind == INCREMENTAL and chain:
+        try:
+            older = page_delta.Chain([store / layer for layer in chain])
+            if (known.sha256, known.size) == (entry.sha256, entry.size):
+                if older.digest() == (entry.sha256, entry.size):
+                    entry.pages = chain
+                    return True, target, True
+                diff = None
+            else:
+                diff = page_delta.changed_pages(older, target)
+        except page_delta.PageDeltaError:
+            diff = None  # a damaged chain: start a new one rather than build on it
+        if diff is not None and diff[1] == known.sha256:
+            changed, _ = diff
+            pages = entry.size // older.page_size
+            if (len(chain) - 1 < _DELTA_LIMIT and len(changed) <= _DELTA_SHARE * pages
+                    and older.delta_pages + len(changed) <= pages):
+                layer = store / f"{name}.delta"
+                if layer.exists():
+                    raise BackupError(f"{layer} já existe")
+                written.append(layer)
+                page_delta.write_delta(target, changed, layer, base=chain[-1],
+                                       result_sha256=entry.sha256)
+                os.chmod(layer, 0o444)
+                entry.pages = [*chain, layer.name]
+                return False, target, False
+    full = store / name
+    if full.exists():
+        raise BackupError(f"{full} já existe")
+    written.append(full)
+    os.replace(target, full)
+    os.chmod(full, 0o444)
+    entry.pages = [full.name]
+    return False, full, False
 
 
 def _sqlite_copy(source: Path, destination: Path) -> None:
@@ -339,7 +451,7 @@ _ORIGINAL_COLUMNS = ("caminho", "relative_path", "storage_path", "library_id")
 
 
 def _catalogue_originals(
-    database: Path, media_root: Path, sqlite_options: str
+    database: Path, media_root: Path, sqlite_options: str, label: str | None = None
 ) -> Iterator[tuple[str, list[Path], str | None]]:
     """Each catalogued item of ``database`` as (key, candidate paths, recorded path).
 
@@ -347,7 +459,7 @@ def _catalogue_originals(
     the library root plus storage path, the account media plus relative path,
     then the recorded absolute path and its file name under the account media.
     """
-    label = f"users/{database.parent.name}/iris.db"
+    label = label or f"users/{database.parent.name}/iris.db"
     with sqlite3.connect(database.resolve().as_uri() + f"?{sqlite_options}", uri=True) as connection:
         connection.row_factory = sqlite3.Row
         # A snapshot an older Iris took keeps the items under their old name.
@@ -494,16 +606,15 @@ def _data_version(connection: sqlite3.Connection) -> int:
 
 
 def _capture_databases(
-    databases: list[tuple[str, Path, Path, Path]], work: Path, manifest: Manifest,
-    previous: tuple[Path, Manifest] | None = None, kind: str = INCREMENTAL,
-) -> tuple[int, int]:
+    databases: list[tuple[str, Path, Path, Path]], manifest: Manifest,
+) -> list[tuple[Path, Entry]]:
     """Copy every SQLite database with the online backup API, all within one short window.
 
     They are taken after the other files, so the copy of a catalogue never
     misses a file it references, and they are taken together, so the
-    accounts' databases agree with each other. Each copy then keeps only what
-    changed since the previous snapshot (see :func:`_keep_what_changed`).
-    Returns how many were copied and how many linked.
+    accounts' databases agree with each other. Returns each fresh copy and
+    its entry, already in the manifest; :func:`_create` then keeps only what
+    changed since the previous snapshot.
     """
     changed: Path | None = None
     for attempt in range(_DB_CAPTURE_ATTEMPTS):
@@ -532,21 +643,37 @@ def _capture_databases(
             for watcher in watchers:
                 watcher.close()
         if changed is None:
-            linked = 0
-            for (_, _, _, target), entry in zip(databases, entries, strict=True):
-                linked += _keep_what_changed(target, entry, previous, kind)
-                os.chmod(target, 0o444)
-                manifest.files.append(entry)
-            return len(entries) - linked, linked
+            manifest.files.extend(entries)
+            return [(target, entry) for (_, _, _, target), entry in zip(databases, entries, strict=True)]
     raise BackupError(f"banco mudou durante o backup: {changed}")
 
 
-def _check_references(manifest: Manifest, snapshot: Path, *, check_source: bool = True) -> None:
-    """Refuse a snapshot whose copied catalogues cannot find their originals."""
+def _check_references(
+    manifest: Manifest, snapshot: Path, *, check_source: bool = True,
+    databases: dict[str, Path] | None = None,
+) -> None:
+    """Refuse a snapshot whose copied catalogues cannot find their originals.
+
+    ``databases`` maps "root/path" to a readable copy of a database that is
+    not in the snapshot's tree (one kept as pages).
+    """
     data_root = snapshot / "data"
     sqlite_options = "mode=ro" if check_source else "mode=ro&immutable=1"
     registered = {entry.root + "/" + entry.path for entry in manifest.files}
-    users_db = data_root / "users.db"
+    databases = databases or {}
+
+    def found(*pattern: str) -> list[tuple[str, Path]]:
+        """The snapshot's databases data/<pattern>, by path relative to data/."""
+        paths = {p.relative_to(data_root).as_posix(): p for p in data_root.glob("/".join(pattern))}
+        for key, path in databases.items():
+            parts = key.split("/")
+            if len(parts) == len(pattern) + 1 and parts[0] == "data" and all(
+                want in ("*", got) for want, got in zip(pattern, parts[1:], strict=True)
+            ):
+                paths[key.removeprefix("data/")] = path
+        return sorted(paths.items())
+
+    users_db = databases.get("data/users.db", data_root / "users.db")
     media_roots: dict[int, Path] = {}
     if users_db.is_file():
         with sqlite3.connect(users_db.resolve().as_uri() + f"?{sqlite_options}", uri=True) as connection:
@@ -571,13 +698,15 @@ def _check_references(manifest: Manifest, snapshot: Path, *, check_source: bool 
                         raise BackupError(f"{label} da conta {user_id} ausente no backup: {source}")
 
     accepted_missing = set(manifest.missing_originals)
-    for database in sorted(data_root.glob("users/*/iris.db")):
+    for relative, database in found("users", "*", "iris.db"):
         try:
-            user_id = int(database.parent.name)
+            user_id = int(Path(relative).parent.name)
         except ValueError:
             continue
         media_root = media_roots.get(user_id, Path(manifest.roots["data"]) / "users" / str(user_id) / "media")
-        for key, candidates, caminho in _catalogue_originals(database, media_root, sqlite_options):
+        for key, candidates, caminho in _catalogue_originals(
+            database, media_root, sqlite_options, relative
+        ):
             source = next(
                 (
                     candidate for candidate in candidates
@@ -593,11 +722,11 @@ def _check_references(manifest: Manifest, snapshot: Path, *, check_source: bool 
             if source is None:
                 if key in accepted_missing:
                     continue  # absent before this snapshot; recorded in the manifest
-                raise BackupError(f"original indisponível em {database.relative_to(data_root)}: {caminho or candidates}")
+                raise BackupError(f"original indisponível em {relative}: {caminho or candidates}")
             copied = _snapshot_file(source, manifest, snapshot, resolve_source=check_source)
             if (copied is None or not copied.is_file()
                     or copied.relative_to(snapshot).as_posix() not in registered):
-                raise BackupError(f"original fora do backup em {database.relative_to(data_root)}: {source}")
+                raise BackupError(f"original fora do backup em {relative}: {source}")
 
         with sqlite3.connect(database.resolve().as_uri() + f"?{sqlite_options}", uri=True) as connection:
             if connection.execute(
@@ -613,14 +742,14 @@ def _check_references(manifest: Manifest, snapshot: Path, *, check_source: bool 
                     ):
                         raise BackupError(f"original na lixeira ausente no backup: {held}")
 
-    for database in sorted(data_root.glob("spaces/*/space.db")):
+    for space, database in found("spaces", "*", "space.db"):
         with sqlite3.connect(database.resolve().as_uri() + f"?{sqlite_options}", uri=True) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(items)")}
             if not columns:
                 continue
             active = "WHERE purged_at IS NULL" if "purged_at" in columns else ""
             for (name,) in connection.execute(f"SELECT storage_name FROM items {active}"):
-                relative = database.parent.relative_to(data_root) / "media" / name
+                relative = Path(space).parent / "media" / name
                 if f"data/{relative.as_posix()}" not in registered:
                     raise BackupError(f"original do espaço ausente no backup: {relative}")
 
@@ -748,6 +877,7 @@ def _create(
     work = dest / f"{INCOMPLETE_PREFIX}{stamp}"
     # The tree contains originals and possibly the effective session secret.
     work.mkdir(mode=0o700)
+    written: list[Path] = []  # page-store files of this run, removed if it fails
     try:
         previous = _latest(dest)
         # A first snapshot copies every byte whatever was asked.
@@ -896,9 +1026,7 @@ def _create(
                 _sha256(secret_target), "file",
             ))
         databases_before = len(databases)
-        copied_databases, linked_databases = _capture_databases(databases, work, manifest, previous, kind)
-        copied += copied_databases
-        linked += linked_databases
+        captured = _capture_databases(databases, manifest)
         # Files written while the catalogues were copied may be in them. One
         # that arrives after this pass is not in them, so this snapshot is
         # complete without it and the next backup takes it.
@@ -906,6 +1034,31 @@ def _create(
         if len(databases) != databases_before:
             raise BackupError("um banco de dados apareceu durante o backup")
         _check_references(manifest, work)
+
+        # Each copy then keeps only what changed since the previous snapshot:
+        # a hard link or shared blocks where the disk allows, else page deltas.
+        located: dict[str, Path] = {}  # "root/path" -> a readable copy, for the checks
+        proven: set[str] = set()  # page chains already read back this run
+        fresh_copies: list[Path] = []  # stand-ins for page-kept databases, dropped once checked
+        as_pages = bool(captured) and not _can_reflink(work)
+        for target, entry in captured:
+            if as_pages:
+                key = f"{entry.root}/{entry.path}"
+                reused, readable, ok = _keep_as_pages(
+                    target, entry, previous, kind, dest / PAGES_DIR, _page_name(stamp, entry), written
+                )
+                located[key] = readable
+                if ok:
+                    proven.add(key)
+                if readable == target:
+                    fresh_copies.append(target)
+            else:
+                reused = _keep_what_changed(target, entry, previous, kind)
+                os.chmod(target, 0o444)
+            linked += reused
+            copied += not reused
+        if any(entry.pages for entry in manifest.files):
+            manifest.format = FORMAT_PAGES
         for source, state in observed.items():
             if _identity(source) != state:
                 raise BackupError(f"arquivo mudou durante o backup: {source}")
@@ -914,9 +1067,11 @@ def _create(
         os.chmod(work / "manifest.json", 0o444)
         _write_snapshot_summary(work / "summary.json", manifest)
         os.chmod(work / "summary.json", 0o444)
-        problems = _verify_tree(work, manifest, unread=unread)
+        problems = _verify_tree(work, manifest, unread=unread, located=located, proven=proven)
         if problems:
             raise BackupError("backup incompleto: " + "; ".join(problems[:10]))
+        for copy in fresh_copies:
+            copy.unlink()
         os.rename(work, final)
         return Summary(
             snapshot=final,
@@ -928,6 +1083,8 @@ def _create(
         )
     except BaseException:
         # A failed run must not consume space or look like a recoverable backup.
+        for layer in written:
+            layer.unlink(missing_ok=True)
         if work.exists():
             shutil.rmtree(work)
         raise
@@ -936,38 +1093,89 @@ def _create(
 # -- verify -----------------------------------------------------------------------
 
 
+def _integrity(path: Path) -> str:
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+        try:
+            return str(connection.execute("PRAGMA integrity_check").fetchone()[0])
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        return str(exc)
+
+
+def _rebuild_pages(entry: Entry, store: Path, destination: Path) -> str | None:
+    """Write a page-kept database to ``destination``; a problem, or None if it is the entry's."""
+    label = f"{entry.root}/{entry.path}"
+    try:
+        chain = page_delta.Chain([store / layer for layer in entry.pages or ()])
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        result = chain.write_to(destination)
+    except page_delta.PageDeltaError as exc:
+        return f"cadeia de páginas inutilizável: {label}: {exc}"
+    if result != (entry.sha256, entry.size) or chain.result_sha256 not in (None, entry.sha256):
+        return f"conteúdo alterado: {label} (a cadeia de páginas não reproduz o banco)"
+    return None
+
+
 def _verify_tree(
-    snapshot: Path, manifest: Manifest, *, unread: Collection[tuple[str, str]] = ()
+    snapshot: Path, manifest: Manifest, *, unread: Collection[tuple[str, str]] = (),
+    located: dict[str, Path] | None = None, proven: Collection[str] = (),
 ) -> list[str]:
-    """Problems in ``snapshot``; files in ``unread`` (root, path) are checked by size only."""
+    """Problems in ``snapshot``; files in ``unread`` (root, path) are checked by size only.
+
+    A database kept as pages is rebuilt from its chain and checked like a
+    copy: its hash, then ``integrity_check``. ``located`` gives copies of
+    such databases already at hand (the fresh ones while a backup is
+    written), whose chains are then only hashed, and not at all for the
+    ``proven`` ones.
+    """
     problems: list[str] = []
+    located = dict(located or {})
+    store = snapshot.parent / PAGES_DIR
     if not any(e.root == "data" and e.path == "users.db" for e in manifest.files):
         problems.append("o backup não contém data/users.db")
-    for entry in manifest.files:
-        path = snapshot / entry.root / entry.path
-        label = f"{entry.root}/{entry.path}"
-        if not path.is_file():
-            problems.append(f"faltando: {label}")
-        elif path.stat().st_size != entry.size or (
-            (entry.root, entry.path) not in unread and _sha256(path) != entry.sha256
-        ):
-            problems.append(f"conteúdo alterado: {label}")
-        elif entry.kind == "sqlite":
-            try:
-                connection = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
-                try:
-                    result = connection.execute("PRAGMA integrity_check").fetchone()[0]
-                finally:
-                    connection.close()
-            except sqlite3.Error as exc:
-                result = str(exc)
-            if result != "ok":
+    with tempfile.TemporaryDirectory(prefix="iris-verify-") as scratch:
+        for entry in manifest.files:
+            path = snapshot / entry.root / entry.path
+            label = f"{entry.root}/{entry.path}"
+            if entry.pages is not None:
+                readable = located.get(label)
+                if readable is None:
+                    # Mirrors the tree, so the reference check finds the account's id.
+                    readable = Path(scratch) / entry.root / entry.path
+                    problem = _rebuild_pages(entry, store, readable)
+                    located[label] = readable
+                elif label in proven:
+                    problem = None
+                else:
+                    try:
+                        digest = page_delta.Chain([store / layer for layer in entry.pages]).digest()
+                    except page_delta.PageDeltaError as exc:
+                        digest = None
+                        problem = f"cadeia de páginas inutilizável: {label}: {exc}"
+                    else:
+                        problem = None if digest == (entry.sha256, entry.size) else (
+                            f"conteúdo alterado: {label} (a cadeia de páginas não reproduz o banco)"
+                        )
+                if problem is not None:
+                    problems.append(problem)
+                elif (result := _integrity(readable)) != "ok":
+                    problems.append(f"banco corrompido: {label}: {result}")
+                continue
+            if not path.is_file():
+                problems.append(f"faltando: {label}")
+            elif path.stat().st_size != entry.size or (
+                (entry.root, entry.path) not in unread and _sha256(path) != entry.sha256
+            ):
+                problems.append(f"conteúdo alterado: {label}")
+            elif entry.kind == "sqlite" and (result := _integrity(path)) != "ok":
                 problems.append(f"banco corrompido: {label}: {result}")
-    if not problems:
-        try:
-            _check_references(manifest, snapshot, check_source=False)
-        except (BackupError, sqlite3.Error) as exc:
-            problems.append(str(exc))
+        if not problems:
+            try:
+                _check_references(manifest, snapshot, check_source=False, databases=located)
+            except (BackupError, sqlite3.Error) as exc:
+                problems.append(str(exc))
     return problems
 
 
@@ -1006,7 +1214,7 @@ class SnapshotInfo:
 def _write_snapshot_summary(path: Path, manifest: Manifest) -> None:
     """Tiny metadata file beside manifest.json so listing snapshots stays O(1)."""
     payload = {
-        "format": FORMAT_VERSION,
+        "format": manifest.format,
         "created_at": manifest.created_at,
         "iris_version": manifest.iris_version,
         "iris_commit": manifest.iris_commit,
@@ -1022,7 +1230,7 @@ def _load_snapshot_info(path: Path) -> SnapshotInfo:
     summary_path = path / "summary.json"
     if summary_path.is_file():
         data = json.loads(summary_path.read_text(encoding="utf-8"))
-        if int(data.get("format", 0)) == FORMAT_VERSION:
+        if int(data.get("format", 0)) in _READABLE_FORMATS:
             return SnapshotInfo(
                 path=path,
                 created_at=datetime.fromisoformat(str(data["created_at"])),
@@ -1128,7 +1336,35 @@ def prune(
             _discard(leftover)  # finish a deletion a crash interrupted
         for path in doomed:
             _discard(path)
+        _collect_pages(dest)
         return doomed
+
+
+def _collect_pages(dest: Path) -> list[Path]:
+    """Delete the page-store files no snapshot left in ``dest`` needs; return them.
+
+    What a snapshot needs is the whole chain its manifest lists, so a kept
+    snapshot keeps its full copy and every delta below it whichever
+    snapshots wrote them. Any snapshot whose manifest cannot be read might
+    need anything: then nothing is deleted. Must run under :func:`_exclusive`.
+    """
+    store = dest / PAGES_DIR
+    if not store.is_dir():
+        return []
+    needed: set[str] = set()
+    for snapshot in dest.glob(f"{SNAPSHOT_PREFIX}*"):
+        if not snapshot.is_dir():
+            continue
+        try:
+            manifest = Manifest.load(snapshot / "manifest.json")
+        except (OSError, ValueError, KeyError, TypeError, BackupError):
+            return []
+        for entry in manifest.files:
+            needed.update(entry.pages or ())
+    unused = [path for path in store.iterdir() if path.is_file() and path.name not in needed]
+    for path in unused:
+        path.unlink()
+    return unused
 
 
 # -- restore ----------------------------------------------------------------------
@@ -1163,8 +1399,13 @@ def restore(snapshot: Path, targets: dict[str, Path], *, now: datetime | None = 
         source = snapshot / entry.root / entry.path
         target = staged[entry.root] / entry.path
         target.parent.mkdir(parents=True, exist_ok=True)
+        if entry.pages is not None:
+            # Rebuilt from its chain beside the live root, and checked again.
+            problem = _rebuild_pages(entry, snapshot.parent / PAGES_DIR, target)
+            if problem is not None:
+                raise BackupError(f"{problem}; nada foi trocado")
         # A fresh, writable copy: backup files are shared read-only links.
-        if _copy_hashing(source, target) != entry.sha256:
+        elif _copy_hashing(source, target) != entry.sha256:
             raise BackupError(f"falha ao copiar {entry.root}/{entry.path}; nada foi trocado")
         os.chmod(target, 0o600)
         if entry.kind == "file":
@@ -1182,6 +1423,30 @@ def restore(snapshot: Path, targets: dict[str, Path], *, now: datetime | None = 
             previous[name] = kept
         os.rename(staging, target)
     return previous
+
+
+def write_databases(snapshot: Path, targets: dict[str, Path]) -> list[Path]:
+    """Write the snapshot's page-kept databases into copies of its roots.
+
+    For a tree copied by other means (``cp -a`` of a snapshot, as the staging
+    refresh does): those databases are not in it. Each is rebuilt from its
+    chain and checked against the manifest; returns the files written.
+    """
+    manifest = Manifest.load(snapshot / "manifest.json")
+    written: list[Path] = []
+    for entry in manifest.files:
+        if entry.pages is None or entry.root not in targets:
+            continue
+        target = targets[entry.root] / entry.path
+        staged = target.with_name(target.name + ".rebuilding")
+        problem = _rebuild_pages(entry, snapshot.parent / PAGES_DIR, staged)
+        if problem is not None:
+            staged.unlink(missing_ok=True)
+            raise BackupError(problem)
+        os.chmod(staged, 0o600)
+        os.replace(staged, target)
+        written.append(target)
+    return written
 
 
 # -- command line -----------------------------------------------------------------
@@ -1219,6 +1484,12 @@ def main(argv: list[str] | None = None) -> int:
     back.add_argument("snapshot", type=Path)
     back.add_argument("--target", action="append", default=[],
                       help="nome=caminho; padrão: data=data e media=media")
+    rebuild = commands.add_parser(
+        "databases", help="grava os bancos guardados em páginas numa cópia da árvore do backup"
+    )
+    rebuild.add_argument("snapshot", type=Path)
+    rebuild.add_argument("--target", action="append", default=[], required=True,
+                         help="nome=caminho da cópia da raiz")
     listing = commands.add_parser("list", help="lista os backups de um destino")
     listing.add_argument("dest", type=Path)
     trim = commands.add_parser("prune", help="aplica a política de retenção")
@@ -1253,6 +1524,9 @@ def main(argv: list[str] | None = None) -> int:
             print("restaurado.")
             for name, path in kept.items():
                 print(f"estado anterior de '{name}' guardado em {path}")
+        elif args.command == "databases":
+            for path in write_databases(args.snapshot, _roots(args.target)):
+                print(f"reconstruído: {path}")
         elif args.command == "list":
             for info in snapshots(args.dest):
                 print(f"{info.path.name}  Iris {info.iris_version or '?'}"

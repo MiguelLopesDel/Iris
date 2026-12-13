@@ -329,6 +329,30 @@ def test_refresh_data_copies_the_backup_and_keeps_staging_itself(refreshable):
     assert_nothing_destructive(calls())
 
 
+def test_refresh_data_rebuilds_the_databases_a_backup_keeps_as_pages(refreshable, monkeypatch):
+    import hashlib
+
+    from core import instance_backup
+
+    _, run, _, live, snapshot = refreshable
+    production = snapshot.parent.parent / "production"
+    # A backup disk without reflink keeps the databases beside the snapshots.
+    monkeypatch.setattr(instance_backup, "_clone", lambda source, destination: False)
+    paged = instance_backup.create(
+        {"data": production / "data", "media": production / "media"}, snapshot.parent
+    ).snapshot
+    assert not (paged / "data" / "users.db").exists()
+
+    result = run("refresh-data", "--from", str(paged))
+
+    assert result.returncode == 0, result.stderr
+    entry = next(e for e in json.loads((paged / "manifest.json").read_text())["files"]
+                 if e["path"] == "users.db")
+    users_db = live / "data" / "users.db"
+    assert hashlib.sha256(users_db.read_bytes()).hexdigest() == entry["sha256"]
+    assert os.access(users_db, os.W_OK)
+
+
 def test_refresh_data_dry_run_changes_nothing(refreshable):
     _, run, calls, live, snapshot = refreshable
 
