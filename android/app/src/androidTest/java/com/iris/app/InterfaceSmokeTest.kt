@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.net.Uri
 import android.provider.MediaStore
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -14,7 +15,9 @@ import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -576,6 +579,66 @@ class InterfaceSmokeTest {
         assertEquals(if (metered) originals(29..32) else originals(28..33), settled("/media/library/IMG_").sorted())
     }
 
+    /**
+     * Opening a photo shows the thumbnail the grid drew, before the server has
+     * answered anything, and it gives way to the original with nothing dark in
+     * between. It is not downloaded again for that.
+     */
+    @Test
+    fun the_viewer_opens_on_the_thumbnail_until_the_original_is_there() {
+        // Same shape as the original, whose right half is transparent.
+        fixture.thumbnailPng = halves(300, 200, Color.RED, Color.RED)
+        fixture.originalPng = halves(900, 600, Color.GREEN, Color.TRANSPARENT)
+        val details = CountDownLatch(1)
+        val originals = CountDownLatch(1)
+        fixture.detailsGate = details
+        fixture.originalsGate = originals
+        fixture.lightRecords = 12
+        try {
+            pullToRefresh()
+            waitForDescription("IMG_0005.jpg")
+            compose.waitUntil(15_000) { requestsTo("/thumbs/") >= 12 }
+            Thread.sleep(700)
+            val thumbnails = requestsTo("/thumbs/")
+
+            compose.onNodeWithContentDescription("IMG_0005.jpg").performClick()
+            // Nothing but the grid's thumbnail is there to draw.
+            compose.waitUntil(15_000) { viewerColors() == Color.RED to Color.RED }
+            assertEquals("the originals are not known yet", emptyList<String>(), requestedPaths.filter { it.startsWith("/media/library/IMG_") })
+
+            details.countDown()
+            waitForRequestPath("/media/library/IMG_0005.jpg")
+            assertEquals(Color.RED to Color.RED, viewerColors())
+
+            originals.countDown()
+            val seen = LinkedHashSet<Int>()
+            compose.waitUntil(15_000) { viewerColors().first.also(seen::add) == Color.GREEN }
+            assertTrue("nothing in between: ${seen.map(Integer::toHexString)}", (seen - setOf(Color.RED, Color.GREEN)).isEmpty())
+            compose.waitForIdle()
+            // Through the transparent half the viewer's background shows, not the thumbnail.
+            assertEquals(Color.GREEN to Color.BLACK, viewerColors())
+            assertEquals("no thumbnail asked again", thumbnails, requestsTo("/thumbs/"))
+        } finally {
+            details.countDown()
+            originals.countDown()
+        }
+    }
+
+    private fun requestsTo(prefix: String) = requestedPaths.count { it.startsWith(prefix) }
+
+    /** What is drawn left and right of the middle of the screen. */
+    private fun viewerColors(): Pair<Int, Int> {
+        val screen = compose.onRoot().captureToImage().asAndroidBitmap()
+        fun at(x: Int) = screen.getPixel(x, screen.height / 2)
+        return at(screen.width / 4) to at(screen.width * 3 / 4)
+    }
+
+    private fun halves(width: Int, height: Int, left: Int, right: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        for (x in 0 until width) for (y in 0 until height) bitmap.setPixel(x, y, if (x < width / 2) left else right)
+        return java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
     private fun repeated(paths: List<String>) = paths.groupingBy { it }.eachCount().filterValues { it > 1 }.keys.toList()
 
     private fun waitForText(text: String, timeoutMillis: Long = 15_000) {
@@ -629,6 +692,20 @@ class InterfaceSmokeTest {
         @Volatile
         var lightRecords = 0
 
+        /** What the light list's thumbnails and originals draw; a tiny empty image when not set. */
+        @Volatile
+        var thumbnailPng: ByteArray? = null
+
+        @Volatile
+        var originalPng: ByteArray? = null
+
+        /** Hold back the items' details and their originals until counted down. */
+        @Volatile
+        var detailsGate: CountDownLatch? = null
+
+        @Volatile
+        var originalsGate: CountDownLatch? = null
+
         private val png: ByteArray by lazy {
             val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
             java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
@@ -639,10 +716,14 @@ class InterfaceSmokeTest {
 
         private fun lightAnswer(path: String): MockResponse? {
             if (path.startsWith("/thumbs/") || path.startsWith("/media/")) {
-                return MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(png))
+                val original = path.startsWith("/media/")
+                if (original) originalsGate?.await(30, TimeUnit.SECONDS)
+                val body = (if (original) originalPng else thumbnailPng) ?: png
+                return MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(body))
                     .setHeadersDelay(50, TimeUnit.MILLISECONDS)
             }
             val detail = Regex("/api/records/(\\d+)").matchEntire(path)?.groupValues?.get(1)?.toInt()
+            if (detail != null) detailsGate?.await(30, TimeUnit.SECONDS)
             val json = when {
                 path == "/api/records" ->
                     """{"page":1,"per_page":$lightRecords,"total":$lightRecords,"total_pages":1,"missing_count":null,"records":[${(0 until lightRecords).joinToString { lightRecord(it) }}]}"""
