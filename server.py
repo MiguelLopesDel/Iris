@@ -70,6 +70,7 @@ from core import (
     perf_probe,
     phrase_encoder,
     phrase_index,
+    read_ahead,
     server_identity,
     session_cookie,
     space_catalog,
@@ -113,7 +114,7 @@ from core.search_engine import (
 from core.search_types import IndexRecord, SearchOptions, SearchResult
 from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync_upload_service import SyncUploadService
-from core.thumbnail_pack import ThumbnailPack, key_bytes, open_pack
+from core.thumbnail_pack import HEADER, ThumbnailPack, key_bytes, open_pack
 from core.updates import AppReleaseChecker, UpdateChecker
 from core.upload_processing_workers import UploadProcessingWorkers
 from core.users_db import (
@@ -224,6 +225,14 @@ _request_backend: contextvars.ContextVar[SearchBackend | None] = contextvars.Con
 )
 _request_user: contextvars.ContextVar[IrisUser | None] = contextvars.ContextVar(
     "iris_request_user", default=None
+)
+# Who is browsing, for read-ahead to keep one guess per person (core/read_ahead):
+# the paired device (a phone, or a browser's session) or, without one, the address.
+_request_device: contextvars.ContextVar[object] = contextvars.ContextVar(
+    "iris_request_device", default=None
+)
+_request_client: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "iris_request_client", default=""
 )
 
 
@@ -1136,6 +1145,7 @@ async def lifespan(app: FastAPI):
         app.state.update_checker.start(
             startup_delay=float(os.environ.get("IRIS_UPDATE_STARTUP_DELAY", "60"))
         )
+        _read_ahead.start()
         if os.environ.get("IRIS_THUMBNAIL_WARMUP", "1").lower() not in {"0", "false", "no"}:
             from core.search_engine import stored_path_resolver
             from core.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
@@ -1244,6 +1254,7 @@ async def lifespan(app: FastAPI):
         thumbnail_warmer = getattr(app.state, "thumbnail_warmer", None)
         if thumbnail_warmer is not None:
             thumbnail_warmer.stop()
+        _read_ahead.stop()
         file_durability = getattr(app.state, "file_durability", None)
         if file_durability is not None and not file_durability.stop(timeout=10):
             logger.warning("file_durability_shutdown_timeout")
@@ -1500,9 +1511,11 @@ async def authenticate_library_request(request: Request, call_next):
         request.state.backend = backend
         backend_token = _request_backend.set(backend)
     user_token = _request_user.set(user)
+    device_token = _request_device.set(device_id)
     try:
         return await call_next(request)
     finally:
+        _request_device.reset(device_token)
         _request_user.reset(user_token)
         if backend_token is not None:
             _request_backend.reset(backend_token)
@@ -1621,6 +1634,33 @@ if app.state.multiuser_enabled:
     )
     if _cookie_mode == session_cookie.AUTO:
         app.add_middleware(session_cookie.SecureCookieOverHttps, cookie_name="iris_session")
+
+
+
+class _CountRequests:
+    """Counts the requests in progress, for read-ahead to wait them out (core/read_ahead).
+
+    Plain ASGI, outermost: a request counts from its arrival until its body is
+    sent, a file's included.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path") == "/healthz":
+            await self.app(scope, receive, send)
+            return
+        client = scope.get("client") or ("", 0)
+        token = _request_client.set(str(client[0]))
+        try:
+            with read_ahead.REQUESTS.active():
+                await self.app(scope, receive, send)
+        finally:
+            _request_client.reset(token)
+
+
+app.add_middleware(_CountRequests)
 
 # Static assets
 static_dir = Path(__file__).parent / "static"
@@ -1766,6 +1806,8 @@ async def _results_to_json(results: list[SearchResult], *, light: bool = False) 
     def build() -> list[dict[str, Any]]:
         prefetch_page(_catalogue(_get_backend()), [r.index for r in results], text=not light)
         shown = [_result_to_json(r, light=light) for r in results]
+        positions = [r.index for r in results]
+        _read_ahead_list(positions, 0, len(positions), paged=False, text=not light)
         return shown if light else _attach_persons(shown)
 
     return await run_in_threadpool(build)
@@ -3398,6 +3440,130 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
         logger.warning("equivalence graph: falha ao marcar remoção: %s", exc)
 
 
+# ── Read-ahead (core/read_ahead.py) ──────────────────────────────────────────
+#
+# A served page warms the next one (its rows, the inodes of its originals, its
+# thumbnails); an opened item warms its neighbours in the set it was opened from
+# (their rows and details, thumbnails and originals: a video only its ends).
+
+_READ_AHEAD_PAGE_ITEMS = 60
+_READ_AHEAD_PAGE_BYTES = 4 * 1024**2
+_READ_AHEAD_NEIGHBOUR_BYTES = 24 * 1024**2
+_READ_AHEAD_IMAGE_BYTES = 12 * 1024**2
+_READ_AHEAD_VIDEO_HEAD = 1024**2
+_READ_AHEAD_VIDEO_TAIL = 256 * 1024
+_read_ahead_switch: list[float | bool] = [float("-inf"), True]
+
+
+def _read_ahead_enabled() -> bool:
+    """The ``read_ahead`` instance setting, read again at most every few seconds."""
+    checked, value = _read_ahead_switch
+    now = time.monotonic()
+    if now - float(checked) > 5.0:
+        try:
+            value = instance_settings.resolve_all(_USERS_DB)["read_ahead"].value == "on"
+        except Exception:
+            value = True
+        _read_ahead_switch[:] = [now, value]
+    return bool(value)
+
+
+_read_ahead = read_ahead.ReadAhead(enabled=_read_ahead_enabled, machine_busy=PressureGate().busy)
+_read_ahead_sets = read_ahead.SetWindows()
+
+
+def _read_ahead_session() -> tuple[object, object]:
+    user = _current_user()
+    device = _request_device.get()
+    return (user.id if user is not None else None, device if device is not None else _request_client.get())
+
+
+def _read_ahead_thumbnail(record: IndexRecord, thumb_dir: Path) -> read_ahead.Read | None:
+    """Where the record's thumbnail is read from: its bytes in the library's pack.
+
+    Found by the item's id in the pack's index, no stat of the original. An
+    item not in the pack yet may still have its thumbnail file of before the
+    pack, named by the catalogue row.
+    """
+    if not record.caminho or media_kind(record.caminho) == "audio":
+        return None
+    pack = open_pack(thumb_dir)
+    held = pack.lookup(record.db_id) if record.db_id else None
+    if held is not None:
+        _, offset, length = held
+        # The row points at the record's header; the JPEG follows it.
+        return read_ahead.Read(str(pack.pack_path), offset, HEADER.size + length) if length else None
+    key = _record_thumbnail_key(record)
+    return read_ahead.Read(str(thumb_dir / f"{key}.jpg")) if key else None
+
+
+def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: bool, text: bool) -> None:
+    """A list was served: remember it, and warm what comes next in it.
+
+    ``paged``: the client asks for the rest page by page, so the next page is
+    warmed (rows and thumbnails). Otherwise the whole list was served, and the
+    thumbnails the client asks for as it scrolls are.
+    """
+    if not _read_ahead_enabled():
+        return
+    session = _read_ahead_session()
+    _read_ahead_sets.remember(session, positions, start, end)
+    first = end if paged else start
+    ahead = [int(p) for p in positions[first : first + _READ_AHEAD_PAGE_ITEMS]]
+    if not ahead:
+        return
+    backend = _get_backend()
+    thumb_dir = _thumbnail_dir()
+
+    def plan():
+        if paged:
+            yield read_ahead.Call(lambda: backend.prefetch_records(ahead, text=text))
+        for position in ahead:
+            record = backend.get_record(position)
+            thumb = _read_ahead_thumbnail(record, thumb_dir) if record is not None else None
+            if thumb:
+                yield thumb
+
+    _read_ahead.schedule(session, plan, budget=_READ_AHEAD_PAGE_BYTES)
+
+
+def _read_ahead_open(position: int, detail: Callable[[int], object] | None = None) -> None:
+    """An item was opened: warm its neighbours in the set the session was shown.
+
+    ``detail`` builds one item's answer as the detail route does, discarded:
+    it reads the rows and details a request for that neighbour reads.
+    """
+    if not _read_ahead_enabled():
+        return
+    session = _read_ahead_session()
+    neighbours = _read_ahead_sets.opened(session, position)
+    if not neighbours:
+        return
+    backend = _get_backend()
+    thumb_dir = _thumbnail_dir()
+
+    def plan():
+        if detail is not None:
+            for neighbour in neighbours:
+                yield read_ahead.Call(lambda neighbour=neighbour: detail(neighbour))
+        records = [r for r in (backend.get_record(p) for p in neighbours) if r is not None]
+        for record in records:
+            thumb = _read_ahead_thumbnail(record, thumb_dir)
+            if thumb:
+                yield thumb
+        for record in records:
+            path = record.resolved_path
+            kind = media_kind(path) if path else ""
+            if kind == "image":
+                yield read_ahead.Read(path, 0, _READ_AHEAD_IMAGE_BYTES)
+            elif kind in {"video", "audio"}:
+                yield read_ahead.Read(path, 0, _READ_AHEAD_VIDEO_HEAD)
+                if kind == "video":
+                    yield read_ahead.Read(path, -_READ_AHEAD_VIDEO_TAIL)
+
+    _read_ahead.schedule(session, plan, budget=_READ_AHEAD_NEIGHBOUR_BYTES)
+
+
 # ── Static media ──────────────────────────────────────────────────────────────
 
 
@@ -3688,12 +3854,15 @@ app.state.record_route_operations = RecordRouteOperations(
     attach_persons=_attach_persons,
     backend_connection=_backend_connection,
     refresh_backend_metadata=_refresh_backend_metadata,
+    read_ahead_list=_read_ahead_list,
+    read_ahead_open=_read_ahead_open,
 )
 app.state.collection_route_operations = CollectionRouteOperations(
     get_backend=_get_backend,
     record_for_db_id=_record_for_db_id,
     record_to_json=_record_to_json,
     thumbnail_url=_thumbnail_url,
+    read_ahead_list=_read_ahead_list,
 )
 app.state.concept_route_operations = ConceptRouteOperations(
     get_backend=_get_backend,

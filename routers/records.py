@@ -57,6 +57,9 @@ class RecordRouteOperations:
     attach_persons: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
     backend_connection: Callable[[], Any]
     refresh_backend_metadata: Callable[[], None]
+    # Read-ahead (server._read_ahead_list / _read_ahead_open): a list served, an item opened.
+    read_ahead_list: Callable[..., None] = lambda *args, **kwargs: None
+    read_ahead_open: Callable[..., None] = lambda *args, **kwargs: None
 
 
 def _operations(request: Request) -> RecordRouteOperations:
@@ -362,6 +365,7 @@ def get_records(
         records = [operations.record_to_json(record, light=light) for record in page_records]
         if not light:
             records = operations.attach_persons(records)
+        operations.read_ahead_list(record_indices, start, start + per_page, paged=True, text=not light)
         return {
             "page": page,
             "per_page": per_page,
@@ -650,6 +654,7 @@ async def get_documents_of_kind(
             current = min(page, total_pages)
             start = (current - 1) * per_page
             shown = _page_of(backend, ordered[start : start + per_page])
+            operations.read_ahead_list(ordered, start, start + per_page, paged=True, text=True)
             return {
                 "page": current,
                 "per_page": per_page,
@@ -773,28 +778,38 @@ def get_record_detail(request: Request, idx: int):
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_detail"):
-        record = backend.get_record(idx)
-        if record is None:
+        result = _record_detail(operations, backend, idx)
+        if result is None:
             raise HTTPException(404, "Record not found")
-        result = operations.record_to_json(record)
-        operations.attach_persons([result])
-        result["caminho"] = record.caminho
-        result["score_details"] = {}
-        try:
-            result["collections"] = (
-                backend.get_record_collections(record.db_id) if record.db_id else []
-            )
-        except Exception:
-            result["collections"] = []
-        try:
-            result["concepts"] = (
-                backend.get_media_concepts(record.db_id)
-                if backend.has_concept_tables() and record.db_id
-                else []
-            )
-        except Exception:
-            result["concepts"] = []
+        # The neighbours are warmed by building their answers the same way.
+        operations.read_ahead_open(idx, lambda position: _record_detail(operations, backend, position))
         return result
+
+
+def _record_detail(operations, backend, idx: int) -> dict[str, Any] | None:
+    """An item's detail answer, or None when there is no such item."""
+    record = backend.get_record(idx)
+    if record is None:
+        return None
+    result = operations.record_to_json(record)
+    operations.attach_persons([result])
+    result["caminho"] = record.caminho
+    result["score_details"] = {}
+    try:
+        result["collections"] = (
+            backend.get_record_collections(record.db_id) if record.db_id else []
+        )
+    except Exception:
+        result["collections"] = []
+    try:
+        result["concepts"] = (
+            backend.get_media_concepts(record.db_id)
+            if backend.has_concept_tables() and record.db_id
+            else []
+        )
+    except Exception:
+        result["concepts"] = []
+    return result
 
 
 def _library_database(backend):
@@ -859,6 +874,7 @@ def get_favorites(
         start = (page - 1) * per_page
         shown = _page_of(backend, record_indices[start : start + per_page])
         records = operations.attach_persons([operations.record_to_json(r) for r in shown])
+        operations.read_ahead_list(record_indices, start, start + per_page, paged=True, text=True)
         return {
             "page": page,
             "per_page": per_page,
