@@ -46,20 +46,18 @@ def set_favorite(conn: sqlite3.Connection, db_path: Path | str, meme_id: int, fa
 
 
 def favorite_ids(conn: sqlite3.Connection, db_path: Path | str) -> frozenset[int]:
+    """The ids marked as favourites, some perhaps of items no longer in the library."""
     key = str(db_path)
     with _lock:
         cached = _cache.get(key)
     if cached is not None:
         return cached
     ensure_table(conn)
-    # Only items still in the library: a row whose item left (trash, removal)
-    # is not a favourite anyone can see.
-    ids = frozenset(
-        int(row[0])
-        for row in conn.execute(
-            "SELECT f.meme_id FROM favorites f JOIN media m ON m.id = f.meme_id"
-        )
-    )
+    # An id may belong to an item that left the library (trash, removal).
+    # Checking that here read an index entry of every item on the first listing
+    # after a start, or a row per favourite; callers hold the catalogue and
+    # look these ids up in it, and an id is never given to another item.
+    ids = frozenset(int(row[0]) for row in conn.execute("SELECT meme_id FROM favorites"))
     with _lock:
         _cache[key] = ids
     return ids

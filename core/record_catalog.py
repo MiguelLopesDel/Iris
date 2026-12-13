@@ -30,6 +30,7 @@ from typing import Any, overload
 
 import numpy as np
 
+from core import text_index
 from core.record_text import TEXT_COLUMNS, TextStore
 from core.search_types import AUDIO_FINGERPRINT_INDEX, COLD_INDEX, COLD_INDEX_COLUMNS, IndexRecord
 
@@ -662,20 +663,25 @@ def short_column_reads(
     Newest items first: each piece walks the index entries of ``step`` ids,
     counted and not returned. Ids are handed out in order, so deleted items
     only make a piece smaller.
+
+    With them go the word index's document sizes (core/text_index), a few
+    bytes per item: ranking a common word asks for the size of every item
+    holding it, so the first search read that whole table in far-off pages.
     """
     # mode=rw: a library deleted meanwhile is not created again, empty.
     address = f"{Path(db_path).absolute().as_uri()}?mode=rw"
     with contextlib.closing(sqlite3.connect(address, uri=True, timeout=5, check_same_thread=False)) as conn:
         newest = int(conn.execute("SELECT MAX(id) FROM media").fetchone()[0] or 0)
+        walks = [f"SELECT COUNT(*) FROM media INDEXED BY {COLD_INDEX} WHERE id > ? AND id <= ?"]
+        if text_index.has_sizes(conn):
+            walks.append(f"SELECT COUNT(*) FROM {text_index.SIZES} WHERE id > ? AND id <= ?")
         spent = 0.0
 
         def read(last: int) -> None:
             nonlocal spent
             started = clock()
-            conn.execute(
-                f"SELECT COUNT(*) FROM media INDEXED BY {COLD_INDEX} WHERE id > ? AND id <= ?",
-                (last - step, last),
-            ).fetchone()
+            for walk in walks:
+                conn.execute(walk, (last - step, last)).fetchone()
             spent += clock() - started
 
         for last in range(newest, max(newest - items, 0), -step):

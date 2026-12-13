@@ -40,6 +40,8 @@ from typing import Any
 logger = logging.getLogger("iris")
 
 TABLE = "media_text"
+# FTS5's own table of how many words each item has, which bm25 asks for per hit.
+SIZES = f"{TABLE}_docsize"
 # The change number the index has caught up to (core/catalog_changes).
 STATE = "media_text_state"
 # Annotations translated into the account's language (core/annotation_translation),
@@ -100,6 +102,10 @@ def exists(conn: sqlite3.Connection) -> bool:
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (STATE,)
     ).fetchone() is not None
+
+
+def has_sizes(conn: sqlite3.Connection) -> bool:
+    return _has_table(conn, SIZES)
 
 
 def _create(conn: sqlite3.Connection) -> None:

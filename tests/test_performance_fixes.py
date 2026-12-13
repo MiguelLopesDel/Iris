@@ -29,6 +29,7 @@ from core import (
 from core.auth import hash_password
 from core.backend_registry import BackendRegistry
 from core.indexer_db import init_db
+from core.search_engine import _MODEL_NAMES_SQL
 from core.search_types import IndexRecord
 
 
@@ -179,6 +180,49 @@ def test_hot_path_sql_indexes_are_used_by_query_planner(tmp_path: Path) -> None:
         "SELECT DISTINCT model_name FROM media WHERE model_name IS NOT NULL AND model_name != ''",
     )
     assert "idx_media_model_name" in p6
+    conn.close()
+
+
+def test_the_catalogue_models_are_found_without_walking_the_library(tmp_path: Path) -> None:
+    """The first model search after a start asks which models there are: one index search per name."""
+    conn = init_db(tmp_path / "iris.db")
+    conn.executemany(
+        "INSERT INTO media (arquivo, caminho, model_name) VALUES (?, ?, ?)",
+        [(f"{i}.jpg", f"{i}.jpg", name) for i, name in enumerate(["b", None, "a", "", "b", "c", "a", "É"])],
+    )
+    distinct = [row[0] for row in conn.execute("SELECT DISTINCT model_name FROM media WHERE model_name != ''")]
+    assert [row[0] for row in conn.execute(_MODEL_NAMES_SQL)] == sorted(distinct) and len(distinct) == 4
+    reads = [line for line in _plan_text(conn, _MODEL_NAMES_SQL).splitlines() if "media" in line]
+    assert reads and not any("SCAN media" in line for line in reads)
+    conn.execute("DELETE FROM media")
+    assert conn.execute(_MODEL_NAMES_SQL).fetchall() == []
+    conn.close()
+
+
+def test_favourites_are_found_without_walking_the_library(tmp_path: Path) -> None:
+    """The first listing after a start asks which items are favourites: a few rows, not an entry per item."""
+    from core import favorites
+
+    db = tmp_path / "iris.db"
+    conn = init_db(db)
+    favorites.ensure_table(conn)
+    conn.execute("INSERT INTO media (arquivo, caminho) VALUES ('a.jpg', 'a.jpg')")
+    conn.execute("INSERT INTO favorites VALUES (1, 'x')")
+    conn.commit()
+    favorites.forget(db)
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        assert favorites.favorite_ids(conn, db) == frozenset({1})
+    finally:
+        conn.set_trace_callback(None)
+
+    asked = [s for s in statements if "favorites" in s and s.lstrip().upper().startswith("SELECT")]
+    assert asked
+    for statement in asked:
+        plan = _plan_text(conn, statement)
+        assert "media" not in plan and "SCAN m" not in plan, plan
     conn.close()
 
 
