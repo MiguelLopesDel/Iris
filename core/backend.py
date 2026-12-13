@@ -117,14 +117,14 @@ class LocalBackend(SearchBackend):
     def create_collection(self, name: str) -> int:
         return self.engine.create_collection(name)
 
-    def rename_collection(self, collection_id: int, new_name: str) -> None:
-        self.engine.rename_collection(collection_id, new_name)
+    def rename_collection(self, collection_id: int, new_name: str) -> bool:
+        return self.engine.rename_collection(collection_id, new_name)
 
     def set_collection_cover(self, collection_id: int, db_id: int | None) -> bool:
         return self.engine.set_collection_cover(collection_id, db_id)
 
-    def delete_collection(self, collection_id: int) -> None:
-        self.engine.delete_collection(collection_id)
+    def delete_collection(self, collection_id: int) -> bool:
+        return self.engine.delete_collection(collection_id)
 
     def get_record_collections(self, db_id: int) -> list[dict]:
         return self.engine.get_record_collections(db_id)

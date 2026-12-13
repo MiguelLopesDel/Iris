@@ -85,13 +85,13 @@ class SearchBackend(ABC):
     def create_collection(self, name: str) -> int: pass
 
     @abstractmethod
-    def rename_collection(self, collection_id: int, new_name: str) -> None: pass
+    def rename_collection(self, collection_id: int, new_name: str) -> bool: pass
 
     @abstractmethod
     def set_collection_cover(self, collection_id: int, db_id: int | None) -> bool: pass
 
     @abstractmethod
-    def delete_collection(self, collection_id: int) -> None: pass
+    def delete_collection(self, collection_id: int) -> bool: pass
 
     @abstractmethod
     def get_record_collections(self, db_id: int) -> list[dict]: pass

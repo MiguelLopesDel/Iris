@@ -53,9 +53,12 @@ def list_collections(ops: CollectionRouteOperations = _OPS):
 
 @router.post("/api/collections", response_model=OkOut)
 async def create_collection(name: str = Form(...), ops: CollectionRouteOperations = _OPS):
+    clean = name.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="O nome do álbum não pode ficar em branco")
     backend = ops.get_backend()
     with trace("api.collections.create"):
-        collection_id = backend.create_collection(name)
+        collection_id = backend.create_collection(clean)
         if not isinstance(collection_id, int):
             collection_id = None
         return {"ok": True, "collection_id": collection_id}
@@ -63,9 +66,13 @@ async def create_collection(name: str = Form(...), ops: CollectionRouteOperation
 
 @router.post("/api/collections/{col_id}/rename", response_model=OkOut)
 async def rename_collection(col_id: int, name: str = Form(...), ops: CollectionRouteOperations = _OPS):
+    clean = name.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="O nome do álbum não pode ficar em branco")
     backend = ops.get_backend()
     with trace("api.collections.rename"):
-        backend.rename_collection(col_id, name)
+        if backend.rename_collection(col_id, clean) is False:
+            raise HTTPException(status_code=404, detail="Álbum não encontrado")
         return {"ok": True}
 
 
@@ -83,7 +90,8 @@ async def set_collection_cover(col_id: int, db_id: int = Form(0), ops: Collectio
 async def delete_collection(col_id: int, ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.delete"):
-        backend.delete_collection(col_id)
+        if backend.delete_collection(col_id) is False:
+            raise HTTPException(status_code=404, detail="Álbum não encontrado")
         return {"ok": True}
 
 

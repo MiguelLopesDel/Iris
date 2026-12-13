@@ -145,6 +145,8 @@ class DatabaseManager:
         import datetime as _dt
         conn = self.get_connection()
         name = name.strip()
+        if not name:
+            raise ValueError("O nome do álbum não pode ficar em branco")
         with _naming_collection(conn, name):
             cursor = conn.execute(
                 "INSERT INTO collections (name, description, created_at) VALUES (?, ?, ?)",
@@ -152,19 +154,23 @@ class DatabaseManager:
             )
         return int(cursor.lastrowid)
 
-    def rename_collection(self, collection_id: int, new_name: str) -> None:
+    def rename_collection(self, collection_id: int, new_name: str) -> bool:
         conn = self.get_connection()
         new_name = new_name.strip()
+        if not new_name:
+            raise ValueError("O nome do álbum não pode ficar em branco")
         with _naming_collection(conn, new_name):
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE collections SET name = ? WHERE id = ?", (new_name, collection_id)
             )
+        return cursor.rowcount > 0
 
-    def delete_collection(self, collection_id: int) -> None:
+    def delete_collection(self, collection_id: int) -> bool:
         conn = self.get_connection()
         conn.execute("DELETE FROM media_collections WHERE collection_id = ?", (collection_id,))
-        conn.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
+        cursor = conn.execute("DELETE FROM collections WHERE id = ?", (collection_id,))
         conn.commit()
+        return cursor.rowcount > 0
 
     def add_records_to_collection(self, db_ids: list[int], collection_id: int) -> int:
         import datetime as _dt

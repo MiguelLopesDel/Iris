@@ -166,9 +166,13 @@ async function renameAlbum() {
 async function deleteAlbum() {
   const ok = await confirmModal(t('albums.delete_confirm'), { kicker: t('albums.kicker'), title: t('albums.delete_title', { name: openAlbum.name }), confirmLabel: t('common.delete'), danger: true });
   if (!ok) return;
-  await deleteCollection(openAlbum.id);
-  toast(t('albums.deleted'), 'success');
-  loadCollections();
+  try {
+    await deleteCollection(openAlbum.id);
+    toast(t('albums.deleted'), 'success');
+    loadCollections();
+  } catch (err) {
+    toast(t('common.error', { message: err.message }), 'error');
+  }
 }
 
 async function removeFromAlbum(dbId) {
