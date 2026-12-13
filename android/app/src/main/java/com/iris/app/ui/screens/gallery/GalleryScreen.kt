@@ -71,6 +71,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshotFlow
+import com.iris.app.ui.components.rememberImagePrefetcher
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,11 +174,37 @@ fun GalleryScreen(
     val shouldLoadMore by remember {
         derivedStateOf {
             val totalItems = gridState.layoutInfo.totalItemsCount
-            val lastVisibleIndex = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            // Start loading around two visual rows before the end. The old
-            // three-item threshold exposed server latency on every scroll.
-            totalItems > 0 && lastVisibleIndex >= totalItems - 12
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            val lastVisibleIndex = visible.lastOrNull()?.index ?: 0
+            // About two screens before the end, so a fling lands on loaded
+            // items; a fixed few rows exposed server latency on every scroll.
+            GridPrefetch.shouldLoadMore(lastVisibleIndex, visible.size, totalItems)
         }
+    }
+
+    // The thumbnails of about one screen below the last one shown, fetched
+    // into the disk cache so a scroll draws them at once; cancelled when the
+    // grid moves elsewhere (GridPrefetch, ImagePrefetcher).
+    val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.MAX_THUMBNAILS)
+    val prefetchClient = (galleryContext.applicationContext as IrisApplication).apiClient
+    val loadedRecords = uiState.records
+    val recordPositions = remember(loadedRecords) {
+        HashMap<Int, Int>(loadedRecords.size).apply { loadedRecords.forEachIndexed { i, r -> put(r.index, i) } }
+    }
+    LaunchedEffect(gridState, loadedRecords) {
+        fun thumbnail(record: com.iris.app.data.model.MediaRecord): String? =
+            record.thumbnailUrl
+                ?.takeIf { it.isNotBlank() && record.deviceUri == null && record.localCopyUri == null }
+                ?.let(prefetchClient::resolveThumbnailUrl)
+        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int } }
+            .distinctUntilChanged()
+            .collect { shownKeys ->
+                val positions = shownKeys.mapNotNull { recordPositions[it] }
+                val last = positions.maxOrNull() ?: return@collect
+                val ahead = GridPrefetch.thumbnailsAhead(last, shownKeys.size, loadedRecords.size)
+                    .mapNotNull { thumbnail(loadedRecords[it]) }
+                thumbnailPrefetcher.update(ahead, keep = positions.mapNotNull { thumbnail(loadedRecords[it]) })
+            }
     }
 
     // Keyed on the loaded page as well as the trigger. A fling that overshoots
