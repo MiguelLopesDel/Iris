@@ -136,24 +136,30 @@ internal fun DeviceMediaSheet(
     }
 }
 
+internal fun shouldShowNotInBackupCard(
+    backup: DeviceBackupState?,
+    notInBackup: NotInBackupNotice?,
+): Boolean = notInBackup != null && (backup == null || backup == DeviceBackupState.NOT_QUEUED)
+
 @Composable
 internal fun BackupCard(backup: DeviceBackupState?, notInBackup: NotInBackupNotice?) {
+    val showNotInBackup = shouldShowNotInBackupCard(backup, notInBackup)
     val (icon, title, note) = when {
-        notInBackup != null -> Triple(Icons.Outlined.CloudOff, stringResource(R.string.backup_card_not_in_backup), notInBackup.message)
-        backup == DeviceBackupState.QUEUED -> Triple(Icons.Outlined.CloudUpload, stringResource(R.string.backup_card_queued), stringResource(R.string.backup_card_queued_note))
-        backup == DeviceBackupState.SENDING -> Triple(Icons.Outlined.CloudUpload, stringResource(R.string.backup_card_sending), null)
         backup == DeviceBackupState.SAVED -> Triple(Icons.Outlined.CloudDone, stringResource(R.string.backup_card_saved), stringResource(R.string.backup_card_saved_note))
-        backup == DeviceBackupState.FAILED ->
-            Triple(Icons.Outlined.ErrorOutline, stringResource(R.string.backup_card_failed), stringResource(R.string.backup_card_failed_note))
+        backup == DeviceBackupState.SENDING -> Triple(Icons.Outlined.CloudUpload, stringResource(R.string.backup_card_sending), null)
+        backup == DeviceBackupState.QUEUED -> Triple(Icons.Outlined.CloudUpload, stringResource(R.string.backup_card_queued), stringResource(R.string.backup_card_queued_note))
         backup == DeviceBackupState.FAILED_PROCESSING ->
             Triple(Icons.Outlined.ErrorOutline, stringResource(R.string.backup_card_processing_failed), stringResource(R.string.backup_card_processing_failed_note))
+        backup == DeviceBackupState.FAILED ->
+            Triple(Icons.Outlined.ErrorOutline, stringResource(R.string.backup_card_failed), stringResource(R.string.backup_card_failed_note))
+        showNotInBackup -> Triple(Icons.Outlined.CloudOff, stringResource(R.string.backup_card_not_in_backup), notInBackup!!.message)
         else -> Triple(Icons.Outlined.CloudOff, stringResource(R.string.backup_card_not_yet), stringResource(R.string.backup_card_not_yet_note))
     }
     DetailCard(icon = icon) {
         Text(title, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
         note?.let { Text(it, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        if (notInBackup != null) {
-            TextButton(onClick = notInBackup.onInclude, modifier = Modifier.padding(top = 2.dp)) {
+        if (showNotInBackup) {
+            TextButton(onClick = notInBackup!!.onInclude, modifier = Modifier.padding(top = 2.dp)) {
                 Text(stringResource(R.string.local_media_include_folder), fontSize = 15.sp)
             }
         }

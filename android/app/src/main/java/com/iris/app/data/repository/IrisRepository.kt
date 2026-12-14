@@ -111,6 +111,21 @@ class IrisRepository(
         return dbHelper.getJobByLocalUri(expectedAccountIdentity, localUri)
     }
 
+    /**
+     * Resolves the backup status of one device URI using both upload jobs and
+     * recognized-media matches, matching the gallery badge's [MediaOriginIndex] rules.
+     */
+    suspend fun getDeviceBackupState(
+        expectedAccountIdentity: String,
+        localUri: String,
+    ): com.iris.app.data.local.DeviceBackupState? {
+        if (credentialsStore.accountIdentity.value != expectedAccountIdentity) return null
+        val jobs = dbHelper.getJobsByLocalUri(expectedAccountIdentity, localUri)
+        val recognized = dbHelper.getRecognizedMediaByLocalUri(expectedAccountIdentity, localUri)
+        if (credentialsStore.accountIdentity.value != expectedAccountIdentity) return null
+        return com.iris.app.data.local.DeviceBackupState.of(localUri, jobs, recognized)
+    }
+
     /** Indexed lookup of a device URI matching [sha256] for the active account. */
     suspend fun findLocalUriBySha256(sha256: String): String? {
         val accountKey = credentialsStore.accountIdentity.value ?: return null

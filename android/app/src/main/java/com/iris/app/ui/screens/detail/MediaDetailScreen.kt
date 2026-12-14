@@ -210,13 +210,13 @@ internal fun MediaDetailScreen(
     val backupSnapshot by produceState<DeviceBackupSnapshot?>(initialValue = null, backupLookup) {
         value = null
         val lookup = backupLookup ?: return@produceState
-        val job = runCatching {
+        val state = runCatching {
             withContext(Dispatchers.IO) {
-                application.irisRepository.getUploadJobForUri(lookup.accountIdentity, lookup.uri)
+                application.irisRepository.getDeviceBackupState(lookup.accountIdentity, lookup.uri)
             }
-        }.getOrNull()
+        }.getOrNull() ?: return@produceState
         if (application.credentialsStore.accountIdentity.value == lookup.accountIdentity) {
-            value = DeviceBackupSnapshot(lookup, DeviceBackupState.of(lookup.uri, listOfNotNull(job)))
+            value = DeviceBackupSnapshot(lookup, state)
         }
     }
     val deviceBackup = visibleDeviceBackupState(
@@ -294,7 +294,9 @@ internal fun MediaDetailScreen(
                 )
                 deviceUri != null -> Column {
                     // Why it will not reach Iris, where it can be fixed at once.
-                    notInBackup?.let { NotInBackupBanner(it) }
+                    if (shouldShowNotInBackupCard(deviceBackup, notInBackup)) {
+                        notInBackup?.let { NotInBackupBanner(it) }
+                    }
                     ViewerActionBar(
                         listOf(
                             ViewerAction(Icons.Outlined.Share, stringResource(R.string.viewer_share)) {
