@@ -12,10 +12,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import annotation_translation as annotations
-from core import catalog_changes, phrase_index
-from core.indexer_db import init_db
-from core.search_engine import SearchOptions
+from core.catalog import catalog_changes
+from core.catalog.indexer_db import init_db
+from core.search import annotation_translation as annotations
+from core.search import phrase_index
+from core.search.search_engine import SearchOptions
 from tests.test_search_quality import build_quality_engine
 
 MODEL = "fake@1"

@@ -12,7 +12,8 @@ except ImportError:
 
 ensure_project_root()
 
-from core.indexer import (  # noqa: E402
+from core.catalog.media_inventory import iter_media_files  # noqa: E402
+from core.indexing.indexer import (  # noqa: E402
     DEFAULT_LIBRARY_NAME,
     DEFAULT_LIBRARY_ROOT,
     IndexerConfig,
@@ -20,7 +21,6 @@ from core.indexer import (  # noqa: E402
     process_images,
     resolve_device,
 )
-from core.media_inventory import iter_media_files  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:

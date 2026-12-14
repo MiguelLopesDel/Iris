@@ -1,4 +1,4 @@
-"""Laying the thumbnail pack out again, in gallery order (core/thumbnail_relay.py)."""
+"""Laying the thumbnail pack out again, in gallery order (core/imaging/thumbnail_relay.py)."""
 
 from __future__ import annotations
 
@@ -14,9 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import catalog_changes, library_trash, thumbnail_relay
-from core.indexer_db import init_db
-from core.thumbnail_pack import HEADER, ThumbnailPack, pack_file
+from core.catalog import catalog_changes
+from core.catalog.indexer_db import init_db
+from core.imaging import thumbnail_relay
+from core.imaging.thumbnail_pack import HEADER, ThumbnailPack, pack_file
+from core.library import library_trash
 
 NOW = 1_700_000_000.0
 DAY = 86400
@@ -289,8 +291,8 @@ _CRASH = r'''
 import os, shutil, sys
 from pathlib import Path
 
-from core import thumbnail_relay
-from core.thumbnail_pack import ThumbnailPack
+from core.imaging import thumbnail_relay
+from core.imaging.thumbnail_pack import ThumbnailPack
 sys.path.insert(0, sys.argv[2])
 from test_thumbnail_relay import NOW, DAY, jpeg, key
 
@@ -378,7 +380,7 @@ def test_a_crash_at_any_line_leaves_a_usable_pack(library, tmp_path: Path) -> No
 _OTHER_PROCESS = r'''
 import sys, time
 from pathlib import Path
-from core.thumbnail_pack import ThumbnailPack
+from core.imaging.thumbnail_pack import ThumbnailPack
 sys.path.insert(0, sys.argv[3])
 from test_thumbnail_relay import jpeg, key
 

@@ -15,18 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import (
-    ai_jobs,
-    ai_steps,
-    annotation_languages,
-    catalog_changes,
-    catalog_table,
-    instance_settings,
-    model_migration,
-    phrase_index,
-    text_index,
-)
-from core.users_db import (
+from core.accounts.users_db import (
     get_device,
     list_users,
     set_device_ai_paused,
@@ -37,6 +26,10 @@ from core.users_db import (
     user_ai_paused,
     user_annotation_language,
 )
+from core.ai import ai_jobs, ai_steps, model_migration
+from core.catalog import catalog_changes, catalog_table
+from core.instance import instance_settings
+from core.search import annotation_languages, phrase_index, text_index
 
 router = APIRouter(tags=["ai-settings"])
 
@@ -223,7 +216,7 @@ def _my_state(request: Request, user) -> dict:
 
 
 def _faces_allowed(user) -> bool:
-    from core.faces import faces_allowed
+    from core.features.faces import faces_allowed
 
     try:
         conn = sqlite3.connect(f"file:{user.db_path}?mode=ro", uri=True, timeout=10)
@@ -319,7 +312,7 @@ async def forget_worker_results(request: Request, device_id: str):
         raise HTTPException(403, "Apenas administradores alteram a instalação")
 
     def run(user) -> int:
-        from core import faces
+        from core.features import faces
 
         conn = sqlite3.connect(user.db_path, timeout=30)
         try:
@@ -357,7 +350,7 @@ async def redo_my_item(request: Request, db_id: int):
     """Analyse one of this account's items again, ahead of other pending work.
 
     Its current data stays (and stays searchable) until the new result
-    arrives; faces linked to a named person are kept (core/ai_jobs.py).
+    arrives; faces linked to a named person are kept (core/ai/ai_jobs.py).
     """
     user = _user(request)
 
@@ -552,7 +545,7 @@ async def set_my_faces(request: Request, body: FacesIn):
     user = _user(request)
 
     def run() -> int:
-        from core import faces
+        from core.features import faces
 
         conn = sqlite3.connect(user.db_path, timeout=30)
         try:

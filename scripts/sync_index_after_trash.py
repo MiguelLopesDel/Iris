@@ -129,7 +129,7 @@ def delete_ids(db_path: Path, ids: list[int]) -> None:
         ).fetchall()
         if rows:
             try:
-                from core.deleted_registry import register_deleted_hashes
+                from core.catalog.deleted_registry import register_deleted_hashes
                 register_deleted_hashes(conn, [r[0] for r in rows])
             except Exception:
                 pass
@@ -163,7 +163,7 @@ def main() -> None:
         print("Nenhum registro removido.")
 
     if not args.no_rebuild:
-        from core.indexer import create_faiss_indices
+        from core.indexing.indexer import create_faiss_indices
 
         create_faiss_indices(db_path)
 

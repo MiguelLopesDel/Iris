@@ -22,7 +22,7 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.media_metadata import extract_metadata  # noqa: E402
+from core.indexing.media_metadata import extract_metadata  # noqa: E402
 
 
 def _has_metadata(meta: dict) -> bool:
@@ -99,7 +99,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=0, help="cap rows scanned (0 = no cap)")
     args = parser.parse_args()
 
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     engine = IrisEngine(db_path=args.db, media_root=args.media_root, load_model=False)
     path_map = {r.db_id: r.resolved_path for r in engine.records if r.db_id}

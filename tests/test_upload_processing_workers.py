@@ -3,8 +3,8 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from core.upload_processing_workers import UploadProcessingWorkers
-from core.users_db import IrisUser
+from core.accounts.users_db import IrisUser
+from core.sync.upload_processing_workers import UploadProcessingWorkers
 
 
 def _user(user_id: int, root: Path) -> IrisUser:
@@ -22,7 +22,7 @@ def _user(user_id: int, root: Path) -> IrisUser:
 
 
 def test_worker_preserves_account_context_and_stops_cleanly(monkeypatch, tmp_path: Path):
-    import core.upload_processing_workers as module
+    import core.sync.upload_processing_workers as module
 
     completed = threading.Event()
     seen = []
@@ -67,7 +67,7 @@ def test_worker_rejects_jobs_after_shutdown(tmp_path: Path):
 
 
 def test_worker_coalesces_duplicate_jobs_and_bounds_queue(monkeypatch, tmp_path: Path):
-    import core.upload_processing_workers as module
+    import core.sync.upload_processing_workers as module
 
     entered = threading.Event()
     release = threading.Event()
@@ -114,7 +114,7 @@ def test_worker_coalesces_duplicate_jobs_and_bounds_queue(monkeypatch, tmp_path:
 def test_shutdown_discards_only_volatile_queued_work_and_allows_requeue(
     monkeypatch, tmp_path: Path
 ):
-    import core.upload_processing_workers as module
+    import core.sync.upload_processing_workers as module
 
     active_started = threading.Event()
     release_active = threading.Event()
@@ -164,8 +164,8 @@ def test_each_job_waits_for_a_calm_machine_first(tmp_path, monkeypatch):
     """Processing an upload is background work: it asks the gate before each job."""
     import threading
 
-    import core.upload_processing_workers as module
-    from core.upload_processing_workers import UploadProcessingWorkers
+    import core.sync.upload_processing_workers as module
+    from core.sync.upload_processing_workers import UploadProcessingWorkers
 
     order: list[str] = []
     done = threading.Event()

@@ -260,7 +260,7 @@ def refreshable(staging, tmp_path: Path):
     checkout, fake, run, calls = staging
     import shutil
 
-    from core import instance_backup
+    from core.library import instance_backup
 
     # The command verifies the backup with the checkout's own code.
     shutil.copytree(Path(__file__).resolve().parents[1] / "core", checkout / "core")
@@ -332,7 +332,7 @@ def test_refresh_data_copies_the_backup_and_keeps_staging_itself(refreshable):
 def test_refresh_data_rebuilds_the_databases_a_backup_keeps_as_pages(refreshable, monkeypatch):
     import hashlib
 
-    from core import instance_backup
+    from core.library import instance_backup
 
     _, run, _, live, snapshot = refreshable
     production = snapshot.parent.parent / "production"

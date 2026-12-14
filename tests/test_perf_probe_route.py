@@ -13,9 +13,9 @@ from pathlib import Path
 _SCRIPT = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.backend_registry import BackendRegistry
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.search.backend_registry import BackendRegistry
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"))

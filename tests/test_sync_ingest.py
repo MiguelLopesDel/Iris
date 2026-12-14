@@ -16,13 +16,13 @@ from pathlib import Path
 
 import pytest
 
-import core.sync_ingest as ingest_module
-from core.file_durability import FileDurabilityService
-from core.ingest_policy import IngestPolicy
-from core.sync_ingest import parse_ingest_manifest
-from core.sync_recovery import recover_pending_uploads
-from core.sync_upload_service import SyncUploadError, SyncUploadService
-from core.users_db import IrisUser
+import core.sync.sync_ingest as ingest_module
+from core.accounts.users_db import IrisUser
+from core.indexing.ingest_policy import IngestPolicy
+from core.library.file_durability import FileDurabilityService
+from core.sync.sync_ingest import parse_ingest_manifest
+from core.sync.sync_recovery import recover_pending_uploads
+from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
 
 DEVICE = "phone-1"
 POLICY = IngestPolicy(durability_window_s=0)
@@ -219,7 +219,7 @@ def _left_receiving(tmp_path: Path, *, complete: bool) -> tuple[IrisUser, str, P
 def _recover(user: IrisUser, **options) -> None:
     class Inline:
         def submit(self, user, upload_id, file_path, *, use_ai, on_finished):
-            from core.sync_processor import process_upload
+            from core.sync.sync_processor import process_upload
 
             process_upload(
                 db_path=user.db_path, media_root=user.media_root, model_name="",
@@ -276,8 +276,8 @@ import hashlib, io
 from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="alice", is_admin=True,
@@ -353,7 +353,7 @@ def test_a_periodic_recovery_pass_leaves_a_batch_in_flight_alone(tmp_path: Path,
     # writing its files and recording them finished those uploads itself,
     # and the batch then answered 409 for photos it had stored; with a file
     # still arriving, it would have removed it mid-write.
-    from core.sync_db import now_iso
+    from core.sync.sync_db import now_iso
 
     user, service = _user(tmp_path), _service()
     photos = [_photo(index) for index in range(3)]
@@ -394,8 +394,8 @@ def test_the_server_tells_clients_how_large_a_batch_may_be(tmp_path: Path):
 
 
 def test_the_batch_ownership_check_agrees_with_the_single_one(tmp_path: Path):
-    import core.sync_upload_service as service_module
-    from core.sync_ingest import _paths_in_use
+    import core.sync.sync_upload_service as service_module
+    from core.sync.sync_ingest import _paths_in_use
 
     user, service = _user(tmp_path), _service()
     library = user.media_root / "uploads" / "x"
@@ -428,7 +428,7 @@ def test_the_batch_ownership_check_agrees_with_the_single_one(tmp_path: Path):
 def test_the_batch_commit_also_catalogs_it(tmp_path: Path, monkeypatch):
     # The batch owns its uploads: no separate claim, catalog and release
     # transactions, three FULL commits fewer per batch.
-    from core.upload_processing_store import UploadProcessingStore
+    from core.sync.upload_processing_store import UploadProcessingStore
 
     claims = []
     monkeypatch.setattr(
@@ -458,7 +458,7 @@ def test_the_batch_commit_also_catalogs_it(tmp_path: Path, monkeypatch):
 
 
 def test_a_photo_whose_catalog_fails_does_not_hold_back_the_batch(tmp_path: Path, monkeypatch):
-    import core.media_ingest as media_ingest
+    import core.indexing.media_ingest as media_ingest
 
     user, service = _user(tmp_path), _service()
     photos = [_photo(index) for index in range(3)]
@@ -559,9 +559,9 @@ def test_the_server_resolves_interrupted_batches_before_it_accepts_requests(tmp_
     script = r'''
 import hashlib, sqlite3
 from pathlib import Path
-from core.auth import hash_password
-from core.users_db import create_user, list_users
-from core.sync_upload_service import SyncUploadService
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user, list_users
+from core.sync.sync_upload_service import SyncUploadService
 
 data = Path("data")
 create_user(data / "users.db", data, username="alice", is_admin=True,

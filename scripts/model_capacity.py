@@ -13,7 +13,7 @@ from sentence_transformers import SentenceTransformer
 
 ensure_project_root()
 
-from core.media_inventory import read_manifest  # noqa: E402
+from core.catalog.media_inventory import read_manifest  # noqa: E402
 
 
 def load_images(manifest: Path, limit: int) -> list[Image.Image]:

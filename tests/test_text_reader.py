@@ -11,8 +11,8 @@ import pytest
 import rapidocr
 from PIL import Image, ImageDraw, ImageFont
 
-from core import text_reader
-from core.text_reader import TextReader, engine_options
+from core.ai import text_reader
+from core.ai.text_reader import TextReader, engine_options
 
 _FONT = Path(__file__).parent / "quality/fonts/DejaVuSans-Bold.ttf"  # Pillow's own has no accented letters
 _CUDA = "EngineConfig.onnxruntime.use_cuda"

@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from core.library_quota import used_bytes
-from core.sync_db import ensure_tables
+from core.library.library_quota import used_bytes
+from core.sync.sync_db import ensure_tables
 
 
 def test_sync_schema_upgrade_preserves_existing_uploads() -> None:

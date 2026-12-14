@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core.space_catalog import space_root
+from core.catalog.space_catalog import space_root
 
 data = Path("data")
 # The seed of scripts/test_upgrade_recovery.sh, run the way its container runs it.
@@ -73,7 +73,7 @@ verify = f"SPACE_ID, ITEM_ID, ITEM_SHA = {space_id}, {seeded['item_id']}, {seede
 from fastapi.testclient import TestClient
 
 import server
-from core.users_db import get_user_by_username
+from core.accounts.users_db import get_user_by_username
 from pathlib import Path
 
 with TestClient(server.app) as alice, TestClient(server.app) as bob:

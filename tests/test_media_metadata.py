@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from core.media_metadata import (
+from core.indexing.media_metadata import (
     _gps_from_ifd,
     _json_safe,
     _parse_exif_datetime,

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from core.search_engine import queries_may_leave_the_machine
+from core.search.search_engine import queries_may_leave_the_machine
 
 RAIZ = Path(__file__).resolve().parent.parent
 

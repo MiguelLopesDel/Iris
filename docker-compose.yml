@@ -17,7 +17,7 @@ services:
     # use every idle core yet yield as soon as anything else wants the CPU; a
     # fixed cap would waste an idle machine. The memory ceiling keeps a leak or
     # a large model from taking the host down with it. Iris itself also runs
-    # its background work at the lowest priority (core/polite.py).
+    # its background work at the lowest priority (core/instance/polite.py).
     cpu_shares: ${IRIS_CPU_SHARES:-256}
     mem_limit: ${IRIS_MEMORY_LIMIT:-6g}
     ports:

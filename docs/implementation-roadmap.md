@@ -42,7 +42,7 @@ pessoal como ambiente de testes.
 
 | Area | Ja existe | Lacuna para a visao |
 | --- | --- | --- |
-| Contas privadas | `core/users_db.py`, `routers/auth.py` e o middleware de `server.py` criam contas, autenticam e vinculam cada requisicao a uma biblioteca por conta. | Desativacao/exclusao recuperavel de conta e provas de acesso para espacos compartilhados. |
+| Contas privadas | `core/accounts/users_db.py`, `routers/auth.py` e o middleware de `server.py` criam contas, autenticam e vinculam cada requisicao a uma biblioteca por conta. | Desativacao/exclusao recuperavel de conta e provas de acesso para espacos compartilhados. |
 | Biblioteca e busca | `server.py` oferece registros, busca, colecoes e midia da biblioteca autenticada. | Catalogo de espacos, albuns compartilhados e busca federada com origem identificada. Colecoes pessoais nao equivalem a espacos. |
 | Android | Fila de upload, catalogo local, login por dispositivo e feed de mudancas ja existem. | Hoje URL, credenciais, catalogo e fila sao unicos por instalacao do app; faltam perfis isolados e navegacao/compartilhamento de espacos. |
 | Exclusao | `/api/trash` move arquivos para a lixeira do sistema. | Isso nao comprova lixeira Iris navegavel, restauracao e expurgo automatico em 30 dias para itens, contas e espacos. |
@@ -212,7 +212,7 @@ espaco compartilhado. O fluxo de copiar para um espaco e sempre explicito.
 
 ## Primeira fatia da etapa 1
 
-- `core/shared_spaces.py` acrescenta identidade e membros de espaco no
+- `core/features/shared_spaces.py` acrescenta identidade e membros de espaco no
   `users.db`, sem reutilizar IDs de midia ou bancos privados. Qualquer conta
   autenticada pode criar um espaco e se torna gestora; somente gestoras
   adicionam contas da mesma instancia como visualizadoras, colaboradoras ou
@@ -227,7 +227,7 @@ espaco compartilhado. O fluxo de copiar para um espaco e sempre explicito.
 
 ## Segunda fatia da etapa 1: catalogo de itens do espaco
 
-- `core/space_catalog.py` guarda cada espaco em `data/spaces/<id>/`: um
+- `core/catalog/space_catalog.py` guarda cada espaco em `data/spaces/<id>/`: um
   `space.db` proprio (versao de esquema em `PRAGMA user_version`; versao mais
   nova que a conhecida e recusada), originais copiados por SHA-256 em `media/`
   e miniaturas em `thumbnails/`. Nada referencia IDs ou caminhos da biblioteca
@@ -253,7 +253,7 @@ espaco compartilhado. O fluxo de copiar para um espaco e sempre explicito.
 
 ## Terceira fatia da etapa 1: armazenamento, lixeira e copia pessoal
 
-- `core/fs_clone.py` testa de verdade o sistema de arquivos de `data/spaces/`
+- `core/library/fs_clone.py` testa de verdade o sistema de arquivos de `data/spaces/`
   (reflink via `FICLONE`, hard link) e le o tipo em `/proc/self/mountinfo` para
   o relatorio. `IRIS_SPACE_STORAGE=auto|reflink|hardlink|copy` (padrao `auto`:
   reflink quando possivel, senao copia). Uma escolha impossivel impede o

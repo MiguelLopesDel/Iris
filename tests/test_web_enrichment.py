@@ -4,8 +4,8 @@ import sqlite3
 
 import pytest
 
-from core.concepts import create_concept_tables
-from core.web_enrichment import (
+from core.features.concepts import create_concept_tables
+from core.features.web_enrichment import (
     EnrichmentSuggestion,
     GeminiAPIBackend,
     HeuristicDistiller,

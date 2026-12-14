@@ -10,19 +10,19 @@ from pathlib import Path
 
 import pytest
 
-from core import first_setup
-from core.auth import hash_password
-from core.first_setup import MigrationFailed, SetupError, find_legacy_library
-from core.indexer_db import init_db
-from core.instance_lock import (
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
+from core.catalog.indexer_db import init_db
+from core.instance import first_setup
+from core.instance.first_setup import MigrationFailed, SetupError, find_legacy_library
+from core.instance.instance_lock import (
     LOCK_NAME,
     exclusive_maintenance,
     hold_for_server,
     release,
     server_running,
 )
-from core.library_attach import attach_legacy_library
-from core.users_db import create_user
+from core.library.library_attach import attach_legacy_library
 
 ROOT = Path(__file__).resolve().parents[1]
 STALE_ROOT = "/home/someone/Projetos/Meme_Compass/data/library/default"
@@ -67,7 +67,7 @@ def _copied_legacy(source: Path, *, model: str = MODEL) -> None:
 
 
 def _opened(db: Path, media_root: Path) -> list[bytes | None]:
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     engine = IrisEngine(db_path=db, media_root=media_root, load_model=False)
     rows = sqlite3.connect(db).execute(
@@ -218,7 +218,7 @@ def test_the_running_server_holds_the_data_folder(tmp_path: Path) -> None:
     script = r"""
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.instance_lock import server_running
+from core.instance.instance_lock import server_running
 import server
 
 data = Path("data")

@@ -44,9 +44,9 @@ def _serve(tmp_path: Path, tls_mode: str):
     subprocess.run(
         [sys.executable, "-c", (
             "from pathlib import Path\n"
-            "from core import tls\n"
-            "from core.auth import hash_password\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts import tls\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.accounts.users_db import create_user\n"
             "for name, admin in (('ana', True), ('bob', False)):\n"
             "    create_user(Path('data/users.db'), Path('data'), username=name, is_admin=admin,"
             f" password_hash=hash_password({PASSWORD!r}))\n"

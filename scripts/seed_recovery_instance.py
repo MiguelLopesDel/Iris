@@ -21,12 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image
 
-from core import media_vectors
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.shared_spaces import add_member, create_space
-from core.space_catalog import add_item, space_root
-from core.users_db import create_user, has_users
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user, has_users
+from core.catalog import media_vectors
+from core.catalog.indexer_db import init_db
+from core.catalog.space_catalog import add_item, space_root
+from core.features.shared_spaces import add_member, create_space
 
 PASSWORD = "synthetic recovery password"
 SPACE_NAME = "Recovery family"

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from core import documents
-from core.documents import PromptMatrix, classify, kind_from_text
+from core.indexing import documents
+from core.indexing.documents import PromptMatrix, classify, kind_from_text
 
 
 def test_ocr_cues_settle_the_kind():
@@ -125,8 +125,8 @@ def test_classify_only_gathers_vectors_for_readable_unsettled_candidates():
 
 
 def _make_library_db(tmp_path):
-    from core import media_vectors
-    from core.indexer_db import init_db
+    from core.catalog import media_vectors
+    from core.catalog.indexer_db import init_db
 
     db = tmp_path / "iris.db"
     media = tmp_path / "media"
@@ -155,7 +155,7 @@ def _make_library_db(tmp_path):
 def test_persisted_document_kinds_skip_media_scan_and_follow_deltas_across_restarts(tmp_path, monkeypatch):
     import sqlite3
 
-    from core.backend import create_backend
+    from core.search.backend import create_backend
     from routers import records as record_routes
 
     db, media = _make_library_db(tmp_path)
@@ -211,7 +211,7 @@ def test_persisted_document_kinds_skip_media_scan_and_follow_deltas_across_resta
 def test_persisted_visual_document_kinds_survive_lazy_model_restart_and_rules_bump(tmp_path, monkeypatch):
     import sqlite3
 
-    from core.backend import create_backend
+    from core.search.backend import create_backend
     from routers import records as record_routes
 
     db, media = _make_library_db(tmp_path)
@@ -252,7 +252,7 @@ def test_documents_route_supports_light_covers(tmp_path, monkeypatch):
     import httpx
 
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     db, media = _make_library_db(tmp_path)
     backend = create_backend(db_path=str(db), media_root=str(media), load_model=False)

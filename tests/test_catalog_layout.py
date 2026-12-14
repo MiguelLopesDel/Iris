@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import catalog_layout
-from core.indexer_db import init_db
+from core.catalog import catalog_layout
+from core.catalog.indexer_db import init_db
 from tests.catalog import insert_media_many
 
 DAY = 86400.0
@@ -178,7 +178,7 @@ def test_the_server_rewrites_only_while_nobody_is_using_it(
 
 
 def test_the_word_index_is_merged_before_the_rewrite(tmp_path: Path) -> None:
-    from core import text_index
+    from core.search import text_index
 
     db = _catalogue(tmp_path)
     with sqlite3.connect(db) as conn:

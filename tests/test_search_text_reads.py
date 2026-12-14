@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.indexer_db import init_db
-from core.search_engine import IrisEngine, SearchOptions
+from core.catalog.indexer_db import init_db
+from core.search.search_engine import IrisEngine, SearchOptions
 from tests.catalog import insert_media
 
 DIM = 8

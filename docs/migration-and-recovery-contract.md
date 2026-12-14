@@ -26,13 +26,13 @@ versao maior que a conhecida e recusada. Restaurar so `users.db` ou so uma bibli
 referencias quebradas e acesso incorreto. Indices e miniaturas reconstruiveis
 podem ser excluidos do backup se houver verificacao de reconstrucao.
 
-O modulo atual `core/backup.py` cria snapshots de um catalogo individual e
+O modulo atual `core/library/backup.py` cria snapshots de um catalogo individual e
 um manifesto de midia **por referencia**; o arquivo de snapshot nao contem os
 bytes das fotos. Em modo privado multiusuario, os endpoints antigos de backup
 do host estao indisponiveis. Portanto, esse snapshot isolado nao e backup
 completo da instalacao.
 
-`core/instance_backup.py` e o backup multiusuario atual: copia os bancos por
+`core/library/instance_backup.py` e o backup multiusuario atual: copia os bancos por
 SQLite, os originais e a lixeira; confere as referencias dos catalogos e
 recusa publicar uma copia se faltarem bytes ou se o estado mudar durante a
 captura. Uma execucao falha nao aplica a retencao. O snapshot nao inclui

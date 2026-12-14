@@ -5,7 +5,7 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.thumbnail_warmer import Library, Original, ThumbnailWarmer, missing_thumbnails
+from core.imaging.thumbnail_warmer import Library, Original, ThumbnailWarmer, missing_thumbnails
 
 
 @dataclass
@@ -129,9 +129,9 @@ def test_an_original_without_a_thumbnail_is_read_once_not_on_every_restart(tmp_p
 
 
 def test_an_unloaded_account_is_read_from_its_database_a_page_at_a_time(tmp_path: Path) -> None:
-    from core.indexer_db import init_db
-    from core.search_engine import stored_path_resolver
-    from core.thumbnail_warmer import StoredOriginals
+    from core.catalog.indexer_db import init_db
+    from core.imaging.thumbnail_warmer import StoredOriginals
+    from core.search.search_engine import stored_path_resolver
 
     db = tmp_path / "iris.db"
     media = tmp_path / "media"

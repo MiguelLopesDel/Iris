@@ -4,7 +4,7 @@ import json
 import sqlite3
 import unittest
 
-from core.import_suggestions import suggest_collections
+from core.indexing.import_suggestions import suggest_collections
 
 
 def _make_conn(rows: list[dict]) -> sqlite3.Connection:

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from core import fs_clone, instance_settings
-from core.instance_settings import SettingError
+from core.instance import instance_settings
+from core.instance.instance_settings import SettingError
+from core.library import fs_clone
 
 
 @pytest.fixture

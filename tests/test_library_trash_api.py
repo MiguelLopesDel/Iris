@@ -16,9 +16,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 PASSWORD = "synthetic trash password"
 data = Path("data")
@@ -102,10 +102,11 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from core import library_trash, space_catalog
-from core.indexer_db import init_db
-from core.shared_spaces import create_space
-from core.users_db import create_user
+from core.catalog import space_catalog
+from core.library import library_trash
+from core.catalog.indexer_db import init_db
+from core.features.shared_spaces import create_space
+from core.accounts.users_db import create_user
 
 data = Path("data")
 user = create_user(data / "users.db", data, username="ana", password_hash="x")

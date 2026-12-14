@@ -1,4 +1,4 @@
-"""Unit tests for core/backup.py — catalog snapshots, restore, retention, media.
+"""Unit tests for core/library/backup.py — catalog snapshots, restore, retention, media.
 
 No models/torch: builds a realistic media DB via init_db and tiny fake embeddings.
 """
@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
-from core import backup
-from core.indexer_db import init_db, now_iso
+from core.catalog.indexer_db import init_db, now_iso
+from core.library import backup
 from tests.catalog import insert_media
 
 

@@ -9,8 +9,8 @@ from PIL import Image, ImageDraw
 
 ensure_project_root()
 
-from core.evaluation import write_eval_template  # noqa: E402
-from core.media_inventory import read_manifest  # noqa: E402
+from core.catalog.media_inventory import read_manifest  # noqa: E402
+from core.search.evaluation import write_eval_template  # noqa: E402
 
 
 def make_thumbnail(path: Path, size: int) -> Image.Image:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.indexer import _readable_florence_output, build_embedding_text
+from core.indexing.indexer import _readable_florence_output, build_embedding_text
 
 LIMITE = 77
 

@@ -116,11 +116,11 @@ and [sync architecture](photo-video-sync-architecture.md).
 
 - `/api/backup/*` snapshots a legacy catalog and provides legacy media reconcile
   and export operations. Its HTTP adapter is `routers/backup.py`; catalog and
-  file operations remain in `core/backup.py`, while active legacy backend/path
+  file operations remain in `core/library/backup.py`, while active legacy backend/path
   callbacks are wired from `server.py`.
 - `/api/admin/backups` is for multi-account whole-instance backups. Its route is
   in `routers/admin.py`; scheduling and durable backup-run behavior live in
-  `core/backup_scheduler.py` and snapshot operations in `core/instance_backup.py`.
+  `core/library/backup_scheduler.py` and snapshot operations in `core/library/instance_backup.py`.
 
 These are intentionally different scopes and must not be combined merely
 because both are called “backup.”

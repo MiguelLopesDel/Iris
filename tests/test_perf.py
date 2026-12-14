@@ -5,7 +5,7 @@ em todo endpoint e só era descarregada no shutdown.
 """
 from __future__ import annotations
 
-import core.perf as perf
+import core.instance.perf as perf
 
 
 def test_trace_is_noop_when_disabled(monkeypatch):

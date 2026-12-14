@@ -31,14 +31,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
-from core import media_vectors  # noqa: E402
-from core.indexer import build_embedding_text, compose_description  # noqa: E402
-from core.indexer_db import init_db  # noqa: E402
-from core.taxonomy import (  # noqa: E402
+from core.ai.taxonomy import (  # noqa: E402
     build_taxonomy_prompt_rows,
     classify_embedding,
     values_for_field,
 )
+from core.catalog import media_vectors  # noqa: E402
+from core.catalog.indexer_db import init_db  # noqa: E402
+from core.indexing.indexer import build_embedding_text, compose_description  # noqa: E402
 from scripts.backfill_thumb_hash import discover_databases  # noqa: E402
 
 # Marcas do bug: eco do prompt e tokens de coordenada do grounding. Inclui
@@ -158,7 +158,7 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
         # CLIP só para o texto reconstruído; nenhuma imagem é lida.
         from sentence_transformers import SentenceTransformer
 
-        from core.search_engine import DEFAULT_MODEL, IrisEngine
+        from core.search.search_engine import DEFAULT_MODEL, IrisEngine
 
         engine = IrisEngine(db_path=str(db_path), load_model=False)
         modelo = SentenceTransformer(DEFAULT_MODEL, device=engine.device)
@@ -207,7 +207,7 @@ def reparar(db_path: Path, *, dry_run: bool, limit: int | None) -> None:
 
         print(f"\n  reparados: {gravados}")
         print("  O índice FAISS de descrição precisa ser recriado:")
-        print(f"    python -m core.indexer --db {db_path} --rebuild-faiss-only")
+        print(f"    python -m core.indexing.indexer --db {db_path} --rebuild-faiss-only")
     finally:
         conn.close()
 

@@ -17,7 +17,7 @@ import pytest
 from conftest import make_enrichment_conn
 
 import server
-from core.web_enrichment import EnrichmentSuggestion, WebSource, insert_suggestion
+from core.features.web_enrichment import EnrichmentSuggestion, WebSource, insert_suggestion
 from routers import enrichment
 
 

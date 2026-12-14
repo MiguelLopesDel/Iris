@@ -12,9 +12,9 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core.api_models import LIGHT_HELP, OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
-from core.http_cache import cached_bytes_response
-from core.perf import trace
+from core.catalog.api_models import LIGHT_HELP, OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
+from core.imaging.http_cache import cached_bytes_response
+from core.instance.perf import trace
 
 router = APIRouter(tags=["persons"])
 
@@ -85,7 +85,7 @@ def _with_covers(ops: PersonRouteOperations, backend, persons: list[dict]) -> li
 
 
 def _faces_enabled(ops: PersonRouteOperations) -> bool:
-    from core.faces import faces_allowed
+    from core.features.faces import faces_allowed
 
     try:
         with ops.import_db() as conn:

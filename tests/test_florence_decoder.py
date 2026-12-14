@@ -28,8 +28,8 @@ from transformers import (
     GenerationConfig,
 )
 
-from core import florence_decoder
-from core.florence_decoder import FlorenceDecoder, FlorenceGenerator, UnsupportedModel
+from core.ai import florence_decoder
+from core.ai.florence_decoder import FlorenceDecoder, FlorenceGenerator, UnsupportedModel
 
 IMAGE_TOKEN, PAD, EOS = 59, 1, 2
 IMAGES = 5

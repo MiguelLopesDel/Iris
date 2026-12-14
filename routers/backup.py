@@ -11,9 +11,9 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from core import app_config
-from core import backup as backup_mod
-from core.api_models import BackupConfigOut, BackupSnapshotsOut, OkOut
+from core.catalog.api_models import BackupConfigOut, BackupSnapshotsOut, OkOut
+from core.instance import app_config
+from core.library import backup as backup_mod
 
 router = APIRouter(tags=["backup"])
 

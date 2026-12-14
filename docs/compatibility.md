@@ -17,7 +17,7 @@ antes dos clientes.
   iris-sync que o servidor distribui.
 - Cliente sem o cabeçalho é anterior a tudo isso e conta como protocolo 1.
 
-## Os números (`core/compat.py`)
+## Os números (`core/instance/compat.py`)
 
 | constante | onde | significa |
 |---|---|---|

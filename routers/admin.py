@@ -10,9 +10,12 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from core import compute_device, faces, fs_clone, instance_settings, updates
-from core.instance_backup import BackupError, snapshots
-from core.instance_settings import SettingError
+from core.ai import compute_device
+from core.features import faces
+from core.instance import instance_settings, updates
+from core.instance.instance_settings import SettingError
+from core.library import fs_clone
+from core.library.instance_backup import BackupError, snapshots
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 

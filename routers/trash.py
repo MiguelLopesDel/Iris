@@ -19,16 +19,14 @@ from fastapi import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import (
-    equivalence_graph,
-    library_trash,
-)
-from core.api_models import (
+from core.catalog import equivalence_graph
+from core.catalog.api_models import (
     TrashOut,
 )
-from core.http_cache import cached_file_response
-from core.perf import trace
-from core.search_types import IndexRecord
+from core.imaging.http_cache import cached_file_response
+from core.instance.perf import trace
+from core.library import library_trash
+from core.search.search_types import IndexRecord
 
 router = APIRouter(tags=["trash"])
 logger = logging.getLogger("iris")

@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
 from tests.catalog import insert_media
 
 
@@ -78,7 +78,7 @@ def _seed(root: Path) -> Path:
 @pytest.fixture
 def client(tmp_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     db_path = _seed(tmp_path)
     anterior = getattr(server, "_backend", None)
@@ -187,7 +187,7 @@ def test_an_unknown_document_kind_is_not_found(client):
 
 def test_library_version_changes_when_media_arrives(client, tmp_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     antes = client.get("/api/records/version").json()
     assert antes["total"] == 4

@@ -46,10 +46,10 @@ def prepare(root: Path, *, users: int, records_per_user: int) -> int:
     sys.path.insert(0, str(PROJECT_ROOT))
     from PIL import Image
 
-    from core import media_vectors
-    from core.auth import hash_password
-    from core.indexer_db import init_db
-    from core.users_db import create_user
+    from core.accounts.auth import hash_password
+    from core.accounts.users_db import create_user
+    from core.catalog import media_vectors
+    from core.catalog.indexer_db import init_db
 
     data_dir = root / "data"
     credentials: list[dict[str, str]] = []

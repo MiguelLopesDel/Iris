@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from core.sync_file_ops import VerifiedUploadSource, durable_move_upload
+from core.sync.sync_file_ops import VerifiedUploadSource, durable_move_upload
 
 
 def test_durable_move_is_idempotent_after_destination_is_committed(tmp_path) -> None:
@@ -66,7 +66,7 @@ def test_verified_source_skips_second_hash_on_same_filesystem(tmp_path, monkeypa
     def unexpected_hash(*args, **kwargs):
         raise AssertionError("same-filesystem move should not hash the source again")
 
-    monkeypatch.setattr("core.sync_file_ops.FileDigest.sha256", unexpected_hash)
+    monkeypatch.setattr("core.sync.sync_file_ops.FileDigest.sha256", unexpected_hash)
     durable_move_upload(
         source,
         destination,

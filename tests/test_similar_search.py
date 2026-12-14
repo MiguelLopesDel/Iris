@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.indexer_db import init_db
-from core.search_engine import IrisEngine
+from core.catalog.indexer_db import init_db
+from core.search.search_engine import IrisEngine
 from tests.catalog import insert_media_many
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +80,7 @@ def test_a_malformed_embedding_leaves_similar_search_working_for_the_rest(
 
 
 def test_the_vector_width_is_the_one_most_rows_have(tmp_path: Path):
-    from core import vector_sidecar
+    from core.search import vector_sidecar
 
     db = tmp_path / "iris.db"
     _catalogue(db, b"\0" * 32, at=0)

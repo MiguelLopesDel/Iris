@@ -4,10 +4,10 @@ from pathlib import Path
 
 from pytest import MonkeyPatch
 
-from core.backend_registry import BackendRegistry
-from core.embedding_models import DEFAULT_MODEL
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.users_db import create_user
+from core.ai.embedding_models import DEFAULT_MODEL
+from core.catalog.indexer_db import init_db
+from core.search.backend_registry import BackendRegistry
 
 
 def test_registry_keeps_backends_separate_and_evicts_lru(tmp_path: Path, monkeypatch):
@@ -22,7 +22,7 @@ def test_registry_keeps_backends_separate_and_evicts_lru(tmp_path: Path, monkeyp
         created.append((db_path, media_root))
         return result
 
-    monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
     registry = BackendRegistry(users_db, cache_size=2, load_model=False)
     first_backend = registry.get(first.id)
     second_backend = registry.get(second.id)
@@ -53,7 +53,7 @@ def test_environment_model_overrides_existing_user_model(
         return object()
 
     monkeypatch.setenv("IRIS_MODEL", "google/siglip2-base-patch16-224")
-    monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
 
     BackendRegistry(users_db, load_model=False).get(user.id)
 
@@ -72,7 +72,7 @@ def _counting_registry(tmp_path: Path, monkeypatch: MonkeyPatch):
             built.append(result)
         return result
 
-    monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
     registry = BackendRegistry(users_db, load_model=False, refresh_delay=0.05)
     return registry, user, built
 
@@ -97,7 +97,7 @@ def test_refresh_keeps_serving_the_current_backend_until_the_new_one_is_ready(
         built.append(result)
         return result
 
-    monkeypatch.setattr("core.backend_registry.create_backend", held_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", held_backend)
     registry.refresh(user.id)
     # The rebuild is held: requests are answered by the backend they had, without waiting.
     assert registry.get(user.id) is first
@@ -130,7 +130,7 @@ def test_an_invalidation_discards_a_rebuild_already_running(tmp_path: Path, monk
         built.append(result)
         return result
 
-    monkeypatch.setattr("core.backend_registry.create_backend", slow_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", slow_backend)
     registry.refresh(user.id)
     assert started.wait(5)
     stale_build = len(built)
@@ -141,7 +141,7 @@ def test_an_invalidation_discards_a_rebuild_already_running(tmp_path: Path, monk
         built.append(result)
         return result
 
-    monkeypatch.setattr("core.backend_registry.create_backend", quick_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", quick_backend)
     registry.invalidate(user.id)
     fresh = registry.get(user.id)
     release.set()
@@ -171,7 +171,7 @@ def test_records_for_background_work_never_evict_the_cached_backend(
             return [self.name]
 
     monkeypatch.setattr(
-        "core.backend_registry.create_backend", lambda *, db_path, **_k: FakeBackend(db_path)
+        "core.search.backend_registry.create_backend", lambda *, db_path, **_k: FakeBackend(db_path)
     )
     registry = BackendRegistry(users_db, cache_size=1, load_model=False)
     in_use = registry.get(busy.id)
@@ -195,8 +195,8 @@ def test_building_a_backend_never_reads_the_model(tmp_path: Path, monkeypatch: M
         built.append(kwargs)
         return SimpleNamespace(engine=SimpleNamespace())
 
-    monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
-    monkeypatch.setattr("core.backend_registry.compute_device.resolve", lambda _requested: "cpu")
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
+    monkeypatch.setattr("core.search.backend_registry.compute_device.resolve", lambda _requested: "cpu")
     registry = BackendRegistry(users_db, load_model=True, refresh_delay=0.01)
     first = registry.get(user.id)
     registry.refresh(user.id)
@@ -206,7 +206,7 @@ def test_building_a_backend_never_reads_the_model(tmp_path: Path, monkeypatch: M
 
 
 def test_the_engine_uses_a_given_encoder_without_loading_one(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "iris.db"
     init_db(db).close()
@@ -214,7 +214,7 @@ def test_the_engine_uses_a_given_encoder_without_loading_one(tmp_path: Path, mon
     def no_load(*_args, **_kwargs):
         raise AssertionError("the model was read from disk again")
 
-    monkeypatch.setattr("core.model_host.load_tower", no_load)
+    monkeypatch.setattr("core.ai.model_host.load_tower", no_load)
     shared = object()
     engine = IrisEngine(db_path=db, media_root=tmp_path, weights_path=tmp_path / "w.json", encoder=shared, device="cpu")
     assert engine.model is shared
@@ -225,7 +225,7 @@ def test_preload_builds_the_most_recently_active_library_before_its_first_reques
 ) -> None:
     import sqlite3
 
-    from core.users_db import create_device, recently_active_user_ids, revoke_device
+    from core.accounts.users_db import create_device, recently_active_user_ids, revoke_device
 
     users_db = tmp_path / "users.db"
     idle = create_user(users_db, tmp_path, username="ana", password_hash="hash-ana")
@@ -248,7 +248,7 @@ def test_preload_builds_the_most_recently_active_library_before_its_first_reques
         built.append(db_path)
         return object()
 
-    monkeypatch.setattr("core.backend_registry.create_backend", fake_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
     registry = BackendRegistry(users_db, cache_size=1, load_model=False)
     registry.preload(recently_active_user_ids(users_db, registry.cache_size))
 
@@ -272,7 +272,7 @@ def test_a_failed_preload_leaves_the_library_to_its_first_request(
             raise OSError("disk not ready")
         return object()
 
-    monkeypatch.setattr("core.backend_registry.create_backend", flaky_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", flaky_backend)
     registry = BackendRegistry(users_db, load_model=False)
     registry.preload([user.id])
     assert registry.get(user.id) is not None and calls["n"] == 2
@@ -292,7 +292,7 @@ def test_a_request_during_a_preload_waits_for_it_instead_of_loading_a_second_cop
         built.append(object())
         return built[-1]
 
-    monkeypatch.setattr("core.backend_registry.create_backend", slow_backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", slow_backend)
     registry = BackendRegistry(users_db, load_model=False)
     preload = threading.Thread(target=registry.preload, args=([user.id],))
     preload.start()
@@ -323,7 +323,7 @@ def test_a_request_after_an_invalidated_preload_builds_its_own(
         built.append(object())
         return built[-1]
 
-    monkeypatch.setattr("core.backend_registry.create_backend", backend)
+    monkeypatch.setattr("core.search.backend_registry.create_backend", backend)
     registry = BackendRegistry(users_db, load_model=False)
     preload = threading.Thread(target=registry.preload, args=([user.id],))
     preload.start()
@@ -343,7 +343,7 @@ def test_database_manager_closes_thread_local_connections_on_gc_and_sets_busy_ti
     import sqlite3
     import weakref
 
-    from core.db_manager import DatabaseManager
+    from core.catalog.db_manager import DatabaseManager
 
     db_path = tmp_path / "catalog.db"
     init_db(db_path).close()
@@ -389,10 +389,10 @@ import sqlite3
 from pathlib import Path
 import numpy as np
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.faces import create_face_tables
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.features.faces import create_face_tables
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 data = Path("data")
 alice = create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"))

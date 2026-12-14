@@ -12,13 +12,13 @@ from tqdm import tqdm
 
 ensure_project_root()
 
-from core.search_engine import DEFAULT_MODEL  # noqa: E402
-from core.taxonomy import (  # noqa: E402
+from core.ai.taxonomy import (  # noqa: E402
     build_taxonomy_prompt_rows,
     classify_embedding,
     merge_taxonomy_into_profile,
     values_for_field,
 )
+from core.search.search_engine import DEFAULT_MODEL  # noqa: E402
 
 
 def ensure_columns(conn: sqlite3.Connection) -> None:

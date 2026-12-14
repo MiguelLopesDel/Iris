@@ -15,8 +15,8 @@ sys.path.insert(0, str(ROOT / "desktop"))
 import iris_ai_worker  # noqa: E402
 import iris_sync  # noqa: E402
 
-from core import ai_jobs  # noqa: E402
-from core.indexer_db import init_db  # noqa: E402
+from core.ai import ai_jobs  # noqa: E402
+from core.catalog.indexer_db import init_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -739,8 +739,8 @@ def test_the_worker_service_rests_while_paused_and_works_again_when_resumed(monk
 
 
 def test_pipeline_loaded_reports_faces_detector_and_unloads_it(monkeypatch):
-    from core import faces
-    from core.ai_pipeline import Pipeline
+    from core.ai.ai_pipeline import Pipeline
+    from core.features import faces
 
     pipeline = Pipeline()
     assert not pipeline.loaded

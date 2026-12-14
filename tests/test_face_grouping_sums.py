@@ -11,8 +11,8 @@ import sqlite3
 import numpy as np
 import pytest
 
-from core import faces
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.features import faces
 from tests.catalog import insert_media
 
 

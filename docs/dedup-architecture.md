@@ -1,7 +1,7 @@
 # Detecção de duplicatas — arquitetura, garantias e limites
 
 Todo número neste documento foi medido neste repositório, no acervo real, pelo
-caminho de produção (`core.indexer._compute_phash`, limiar 8). Onde há projeção
+caminho de produção (`core.indexing.indexer._compute_phash`, limiar 8). Onde há projeção
 em vez de medição, está escrito.
 
 Reproduzir: `python scripts/evaluate_dedup.py --dir media --sample-size 200`.

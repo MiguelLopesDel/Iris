@@ -147,7 +147,7 @@ nocow_databases() {
     # On btrfs, copy-on-write scatters a SQLite file a page at a time: a
     # library database in use for months ended up in thousands of pieces,
     # and reading it cold from a hard disk took minutes. Iris creates new
-    # databases without it (core/nocow.py); the attribute only takes on an
+    # databases without it (core/library/nocow.py); the attribute only takes on an
     # empty file, so existing ones are rewritten here once, with Iris stopped.
     # Only the databases: the photos keep copy-on-write, which gives them
     # btrfs checksums and the reflinks shared spaces copy with.
@@ -497,7 +497,7 @@ start_server() {
 show_storage() {
     # Probe the data/ mount as the container sees it: that is where shared
     # spaces and private libraries live, so it decides whether reflinks work.
-    docker compose run --rm --no-deps iris python -m core.fs_clone /app/data/spaces \
+    docker compose run --rm --no-deps iris python -m core.library.fs_clone /app/data/spaces \
         "$(sed -n 's/^IRIS_SPACE_STORAGE=//p' .env | tail -n 1)"
 }
 
@@ -675,14 +675,14 @@ run_backup() {
     # container, so paths match the server's; SQLite uses its online backup
     # API, so Iris keeps running.
     prepare_env
-    docker compose run --rm --no-deps iris python -m core.backup_scheduler run "$@"
+    docker compose run --rm --no-deps iris python -m core.library.backup_scheduler run "$@"
 }
 
 restore_snapshot() {
     local snapshot="$1"
     [ -d "$snapshot" ] || { echo "Not a backup folder: $snapshot" >&2; exit 2; }
     require_python3
-    as_data_owner python3 -m core.instance_backup verify "$snapshot"
+    as_data_owner python3 -m core.library.instance_backup verify "$snapshot"
     local data media owner
     data="$(data_dir)"
     media="$(media_dir)"
@@ -692,7 +692,7 @@ restore_snapshot() {
     [ "$answer" = "restore" ] || { echo "Cancelled."; exit 1; }
     owner="$(stat -c %u:%g "$data")"
     docker compose stop iris
-    if ! as_data_owner python3 -m core.instance_backup restore "$snapshot" \
+    if ! as_data_owner python3 -m core.library.instance_backup restore "$snapshot" \
         --target data="$data" --target media="$media"; then
         echo "Restore failed; nothing was swapped. Starting the previous state." >&2
         docker compose up -d iris
@@ -825,12 +825,12 @@ case "${1:-}" in
         ;;
     backups)
         require_python3
-        as_data_owner python3 -m core.instance_backup list "$(backup_dir)"
+        as_data_owner python3 -m core.library.instance_backup list "$(backup_dir)"
         ;;
     verify-backup)
         require_python3
         [ "$#" -eq 2 ] || { echo "Usage: $0 verify-backup <backup folder>" >&2; exit 2; }
-        as_data_owner python3 -m core.instance_backup verify "$2"
+        as_data_owner python3 -m core.library.instance_backup verify "$2"
         ;;
     restore)
         require_compose

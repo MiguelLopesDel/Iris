@@ -12,10 +12,11 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from core import catalog_table, desktop_agents
-from core.sync_db import changes_after, folder_covers
-from core.sync_upload_service import SyncUploadError, SyncUploadService
-from core.users_db import get_device, list_devices, revoke_device
+from core.accounts.users_db import get_device, list_devices, revoke_device
+from core.catalog import catalog_table
+from core.sync import desktop_agents
+from core.sync.sync_db import changes_after, folder_covers
+from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 logger = logging.getLogger("iris")
@@ -444,7 +445,7 @@ async def desktop_computers(request: Request):
 @router.put("/desktop/ai/{device_id}")
 async def desktop_ai(request: Request, device_id: str):
     """Pause, resume or set the hours of one of this account's AI workers."""
-    from core.users_db import set_device_ai_paused
+    from core.accounts.users_db import set_device_ai_paused
 
     user = _user(request)
     try:
@@ -528,8 +529,8 @@ async def desktop_installer(request: Request):
 
     The body is ``{"os": "windows"|"linux", "server": <address the browser uses>}``.
     """
-    from core import desktop_installer as installer
-    from core.server_identity import server_identity
+    from core.accounts.server_identity import server_identity
+    from core.sync import desktop_installer as installer
 
     user = _user(request)
     try:

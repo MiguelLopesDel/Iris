@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from core.file_digest import FileDigest
-from core.timestamps import UtcTimestamp
+from core.catalog.timestamps import UtcTimestamp
+from core.library.file_digest import FileDigest
 
 
 def test_file_digest_streams_and_can_return_size(tmp_path: Path) -> None:

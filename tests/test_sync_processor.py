@@ -7,13 +7,13 @@ import threading
 import time
 from types import ModuleType, SimpleNamespace
 
-from core import upload_processing_store as processing_store_module
-from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.sync_db import ensure_tables
-from core.sync_processor import process_upload
-from core.sync_recovery import _recover_finalizing_upload, recover_pending_uploads
-from core.upload_processing_state import record_upload_processing_result
-from core.upload_processing_store import UploadProcessingStore
+from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.sync import upload_processing_store as processing_store_module
+from core.sync.sync_db import ensure_tables
+from core.sync.sync_processor import process_upload
+from core.sync.sync_recovery import _recover_finalizing_upload, recover_pending_uploads
+from core.sync.upload_processing_state import record_upload_processing_result
+from core.sync.upload_processing_store import UploadProcessingStore
 
 
 def _database_with_jobs(path, *upload_ids: str) -> None:
@@ -170,7 +170,7 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
     conn.close()
 
     calls: list[tuple[str, object]] = []
-    fake_indexer = ModuleType("core.indexer")
+    fake_indexer = ModuleType("core.indexing.indexer")
     fake_indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
     fake_indexer.resolve_device = lambda _requested: "cpu"
 
@@ -200,7 +200,7 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
     fake_indexer.create_faiss_indices = lambda db_path, model_name: calls.append(
         ("create_faiss_indices", (db_path, model_name))
     )
-    monkeypatch.setitem(sys.modules, "core.indexer", fake_indexer)
+    monkeypatch.setitem(sys.modules, "core.indexing.indexer", fake_indexer)
     callbacks: list[str] = []
     registry = SQLiteWriteCoordinatorRegistry()
     submitted_callbacks = []
@@ -294,7 +294,7 @@ def test_startup_recovery_uses_shared_idempotent_upload_finalization(tmp_path) -
     conn.close()
     user = SimpleNamespace(id=1, db_path=database, media_root=media_root)
 
-    from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+    from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 
     write_registry = SQLiteWriteCoordinatorRegistry()
     assert _recover_finalizing_upload(user, "upload-one", write_registry) == destination
@@ -446,7 +446,7 @@ def test_recovery_scanner_does_not_migrate_an_old_library_database(
         media_root=tmp_path / "media",
         model_name="none",
     )
-    monkeypatch.setattr("core.users_db.list_users", lambda _path: [user])
+    monkeypatch.setattr("core.accounts.users_db.list_users", lambda _path: [user])
 
     recover_pending_uploads(
         users_db_path=tmp_path / "users.db",
@@ -521,7 +521,7 @@ def test_recovery_retries_a_durable_job_after_worker_queue_is_full(tmp_path) -> 
 def test_recovery_requeues_persisted_job_after_worker_shutdown(
     tmp_path, monkeypatch
 ) -> None:
-    from core.upload_processing_workers import UploadProcessingWorkers
+    from core.sync.upload_processing_workers import UploadProcessingWorkers
 
     database = tmp_path / "library.db"
     media_root = tmp_path / "media"
@@ -554,7 +554,7 @@ def test_recovery_requeues_persisted_job_after_worker_shutdown(
         kwargs["on_finished"]()
         recovered.set()
 
-    monkeypatch.setattr("core.upload_processing_workers.process_upload", process)
+    monkeypatch.setattr("core.sync.upload_processing_workers.process_upload", process)
     stop_event = threading.Event()
     workers = UploadProcessingWorkers(max_pending=1)
     assert workers.submit(

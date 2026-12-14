@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import fs_clone, space_catalog
-from core.space_catalog import (
+from core.catalog import space_catalog
+from core.catalog.space_catalog import (
     SpaceCatalogVersionError,
     SpaceItemConflict,
     SpaceItemNotFound,
@@ -18,6 +18,7 @@ from core.space_catalog import (
     SpaceQuotaExceeded,
     SpaceStorage,
 )
+from core.library import fs_clone
 
 
 def _file(tmp_path: Path, name: str, payload: bytes) -> Path:

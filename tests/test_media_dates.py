@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from core.indexer_db import init_db
-from core.media_dates import (
+from core.catalog.indexer_db import init_db
+from core.indexing.media_dates import (
     DEVICE_UPLOAD_DATES_REPAIR,
     METADATA_CAPTURE_DATES_REPAIR,
     NAIVE_CAPTURE_LOCAL_REPAIR,
@@ -81,9 +81,9 @@ def test_opening_a_library_repairs_device_uploads_dated_by_arrival(tmp_path: Pat
 
 
 def test_the_gallery_backend_repairs_a_library_before_loading_it(tmp_path: Path):
-    from core.auth import hash_password
-    from core.backend_registry import BackendRegistry
-    from core.users_db import create_user
+    from core.accounts.auth import hash_password
+    from core.accounts.users_db import create_user
+    from core.search.backend_registry import BackendRegistry
 
     data = tmp_path / "data"
     user = create_user(data / "users.db", data, username="ana", password_hash=hash_password("lua cheia no mar"))
@@ -103,7 +103,7 @@ def test_the_gallery_backend_repairs_a_library_before_loading_it(tmp_path: Path)
 
 
 def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
-    from core.sync_db import ensure_tables
+    from core.sync.sync_db import ensure_tables
 
     db = tmp_path / "iris.db"
     conn = init_db(db)
@@ -155,7 +155,7 @@ def test_the_repair_reaches_device_uploads_indexed_with_ai(tmp_path: Path):
 def test_the_repair_runs_once_per_database_not_on_every_open(tmp_path: Path, monkeypatch):
     # Every sync request opens the library; the repair scans all of it, so
     # running it each time made uploads crawl as the library grew.
-    import core.media_dates as media_dates
+    import core.indexing.media_dates as media_dates
 
     calls = []
     original = media_dates.repair_device_upload_dates
@@ -189,7 +189,7 @@ def test_a_new_library_needs_no_repair_later(tmp_path: Path):
 
 
 def test_two_connections_opening_a_library_at_once(tmp_path: Path):
-    from core.media_dates import repair_device_upload_dates_once
+    from core.indexing.media_dates import repair_device_upload_dates_once
     from tests.test_sync_db import _OtherConnectionWritesFirst
 
     db = tmp_path / "iris.db"
@@ -257,7 +257,7 @@ def test_opening_a_library_dates_copied_files_by_when_they_were_taken(tmp_path: 
 
 
 def test_the_capture_dates_repair_runs_once_per_database(tmp_path: Path, monkeypatch):
-    import core.media_dates as media_dates
+    import core.indexing.media_dates as media_dates
 
     calls = []
     original = media_dates.repair_metadata_capture_dates

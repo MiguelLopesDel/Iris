@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from core.auth import hash_password
-from core.login_throttle import (
+from core.accounts.auth import hash_password
+from core.accounts.login_throttle import (
     FREE_ATTEMPTS,
     MAX_DELAY_SECONDS,
     MAX_TRACKED_UNKNOWN_NAMES,
     LoginThrottle,
 )
-from core.password_policy import (
+from core.accounts.password_policy import (
     MIN_LENGTH,
     PasswordRejected,
     check_new_password,
@@ -129,10 +129,10 @@ def test_login_endpoints_throttle_guessing_and_new_accounts_refuse_common_passwo
     script = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.login_throttle import FREE_ATTEMPTS
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.login_throttle import FREE_ATTEMPTS
+from core.accounts.users_db import create_user
 
 data = Path("data")
 admin = create_user(data / "users.db", data, username="admin", password_hash=hash_password("lua cheia"), is_admin=True)

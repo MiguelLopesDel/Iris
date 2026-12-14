@@ -201,7 +201,7 @@ PY
 check_space_schema() {
     docker exec "$new_container" python -c '
 import sqlite3, sys
-from core.space_catalog import SCHEMA_VERSION
+from core.catalog.space_catalog import SCHEMA_VERSION
 found = sqlite3.connect("data/spaces/1/space.db").execute("PRAGMA user_version").fetchone()[0]
 if found != SCHEMA_VERSION:
     sys.exit(f"Expected space schema v{SCHEMA_VERSION} {sys.argv[1]}; got v{found}.")
@@ -223,14 +223,14 @@ run_server "$old_container" "$old_image" head >/dev/null
 wait_healthy "$old_container"
 
 echo "Creating and verifying a pinned whole-instance backup with the old version..."
-docker exec "$old_container" python -m core.backup_scheduler run --pin
+docker exec "$old_container" python -m core.library.backup_scheduler run --pin
 snapshot_name="$(find "$release_dir/head/backups" -mindepth 1 -maxdepth 1 -type d \
     -name 'iris-backup-*' -printf '%f\n' | sort | tail -n 1)"
 if [ -z "$snapshot_name" ]; then
     echo "Backup command returned without a snapshot." >&2
     exit 1
 fi
-docker exec "$old_container" python -m core.instance_backup verify "/backup/$snapshot_name"
+docker exec "$old_container" python -m core.library.instance_backup verify "/backup/$snapshot_name"
 docker stop "$old_container" >/dev/null
 docker rm "$old_container" >/dev/null
 
@@ -259,7 +259,7 @@ docker run --rm --name "$restore_container" --network none \
     --user "$test_uid:$test_gid" \
     --mount "type=bind,src=$host_release_dir/current,dst=/restore-root" \
     --mount "type=bind,src=$host_release_dir/current/backups,dst=/backup,readonly" \
-    "$new_image" python -m core.instance_backup restore \
+    "$new_image" python -m core.library.instance_backup restore \
         "/backup/$snapshot_name" \
         --target data=/restore-root/data --target media=/restore-root/media
 # The host restore renames data/ and media/, so mimic --force-recreate: a

@@ -16,11 +16,11 @@ iris_sync = "desktop.iris_sync"
 
 [layers]
 api = [
-    "core.api_models",      # what the HTTP API answers
-    "core.catalog_changes", # how writers stamp a change and readers find what changed
-    "core.compat",          # which versions of the programs work together
-    "core.search_backend",  # SearchBackend: what the routes need from a library
-    "core.search_types",    # records, results, options of a search
+    "core.catalog.api_models",      # what the HTTP API answers
+    "core.catalog.catalog_changes", # how writers stamp a change and readers find what changed
+    "core.instance.compat",          # which versions of the programs work together
+    "core.search.search_backend",  # SearchBackend: what the routes need from a library
+    "core.search.search_types",    # records, results, options of a search
 ]
 # The composition root builds the program from its parts: it may import any
 # module, and no module may import it.
@@ -28,105 +28,105 @@ composition = ["server"]
 # Utilities: self-contained helpers that import no module of the project.
 # Anyone may import them; the checker fails if one starts to import Iris.
 util = [
-    "core.annotation_languages", # which translator writes which language
-    "core.catalog_table",     # the item table's name, and the rename of an older catalogue
-    "core.compute_device",    # which device a model runs on, from the instance's GPU choice
-    "core.file_digest",       # hashing a file in chunks
-    "core.florence_decoder",  # Florence-2's text written by our own loop, or by generate
-    "core.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
-    "core.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
-    "core.image_orientation", # EXIF orientation reading, display dimensions and transposing
-    "core.page_delta",        # a database as a full copy plus the pages that changed since
-    "core.phrase_encoder",    # a sentence as a vector of its meaning, in any language
-    "core.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
-    "core.polite",            # background work that yields: low priority, waits out pressure and searches
-    "core.query_translation", # translating a query, pooled and cached
-    "core.text_reader",       # the text printed in a picture (RapidOCR on ONNX Runtime)
-    "core.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
-    "core.thumbnail_pack",    # a library's thumbnails in one append-only file, found by media id
+    "core.search.annotation_languages", # which translator writes which language
+    "core.catalog.catalog_table",     # the item table's name, and the rename of an older catalogue
+    "core.ai.compute_device",    # which device a model runs on, from the instance's GPU choice
+    "core.library.file_digest",       # hashing a file in chunks
+    "core.ai.florence_decoder",  # Florence-2's text written by our own loop, or by generate
+    "core.ai.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
+    "core.imaging.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
+    "core.imaging.image_orientation", # EXIF orientation reading, display dimensions and transposing
+    "core.catalog.page_delta",        # a database as a full copy plus the pages that changed since
+    "core.search.phrase_encoder",    # a sentence as a vector of its meaning, in any language
+    "core.search.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
+    "core.instance.polite",            # background work that yields: low priority, waits out pressure and searches
+    "core.search.query_translation", # translating a query, pooled and cached
+    "core.ai.text_reader",       # the text printed in a picture (RapidOCR on ONNX Runtime)
+    "core.search.text_index",        # the full-text index of the catalogue's words (SQLite FTS5)
+    "core.imaging.thumbnail_pack",    # a library's thumbnails in one append-only file, found by media id
 ]
 
 [cycles]
 # Groups of modules that import each other. Only removed from, never added to.
 allowed = [
-    ["core.sync_ingest", "core.sync_upload_service"],  # ingest uses the service's private helpers
+    ["core.sync.sync_ingest", "core.sync.sync_upload_service"],  # ingest uses the service's private helpers
 ]
 
 # Exceções existentes quando a regra entrou (2026-11-30). Só diminui:
 # importador = [módulos de implementação que ele ainda importa direto].
 [exceptions]
-"core.ai_jobs" = ["core.ai_steps", "core.faces", "core.media_vectors", "core.model_migration", "core.vector_sidecar"]
+"core.ai.ai_jobs" = ["core.ai.ai_steps", "core.features.faces", "core.catalog.media_vectors", "core.ai.model_migration", "core.search.vector_sidecar"]
 # ai_pipeline: the worker's indexer run, moved here so the server runs the very same one (ADR 0003).
-"core.ai_pipeline" = ["core.faces", "core.indexer", "core.indexer_db"]
-"core.ai_policy" = ["core.desktop_agents", "core.instance_settings", "core.users_db"]
-"core.auth" = ["core.password_policy"]
-"core.backend" = ["core.concepts", "core.duplicates", "core.faces", "core.search_engine"]
-"core.backend_registry" = ["core.backend", "core.indexer_db", "core.model_migration", "core.users_db"]
-"core.backup" = ["core.file_ops"]
-"core.backup_scheduler" = ["core.instance_backup", "core.instance_settings", "core.users_db"]
-"core.concepts" = ["core.timestamps"]
-"core.db_manager" = ["core.indexer_db"]
-"core.deleted_registry" = ["core.media_inventory"]
+"core.ai.ai_pipeline" = ["core.features.faces", "core.indexing.indexer", "core.catalog.indexer_db"]
+"core.ai.ai_policy" = ["core.sync.desktop_agents", "core.instance.instance_settings", "core.accounts.users_db"]
+"core.accounts.auth" = ["core.accounts.password_policy"]
+"core.search.backend" = ["core.features.concepts", "core.features.duplicates", "core.features.faces", "core.search.search_engine"]
+"core.search.backend_registry" = ["core.search.backend", "core.catalog.indexer_db", "core.ai.model_migration", "core.accounts.users_db"]
+"core.library.backup" = ["core.library.file_ops"]
+"core.library.backup_scheduler" = ["core.library.instance_backup", "core.instance.instance_settings", "core.accounts.users_db"]
+"core.features.concepts" = ["core.catalog.timestamps"]
+"core.catalog.db_manager" = ["core.catalog.indexer_db"]
+"core.catalog.deleted_registry" = ["core.catalog.media_inventory"]
 # catalog_views: the similar pairs (all against all) are kept per state of the catalogue.
-"core.duplicates" = ["core.catalog_views", "core.fingerprint_index", "core.search_engine"]
-"core.evaluation" = ["core.search_engine"]
-"core.faces" = ["core.concepts", "core.timestamps"]
-"core.file_durability" = ["core.ingest_policy", "core.sync_file_ops"]
-"core.first_setup" = ["core.indexer_db", "core.users_db"]
-"core.index_rebuild" = ["core.indexer", "core.library_operation_lock"]
-"core.indexed_media_ingest" = ["core.indexer", "core.media_dates", "core.upload_catalog_writer"]
-"core.indexer" = ["core.ai_steps", "core.embedding_models", "core.faces", "core.fingerprint_index", "core.import_review", "core.indexer_db", "core.media_dates", "core.media_inventory", "core.media_metadata", "core.media_vectors", "core.search_engine", "core.taxonomy", "core.thumb_hash", "core.vector_sidecar"]
-"core.indexer_db" = ["core.concepts", "core.faces", "core.import_review", "core.media_dates", "core.media_vectors", "core.nocow", "core.web_enrichment"]
-"core.instance_settings" = ["core.fs_clone", "core.pairing", "core.space_catalog", "core.users_db"]
-"core.library_attach" = ["core.embedding_models", "core.first_setup", "core.instance_lock", "core.users_db"]
+"core.features.duplicates" = ["core.catalog.catalog_views", "core.search.fingerprint_index", "core.search.search_engine"]
+"core.search.evaluation" = ["core.search.search_engine"]
+"core.features.faces" = ["core.features.concepts", "core.catalog.timestamps"]
+"core.library.file_durability" = ["core.indexing.ingest_policy", "core.sync.sync_file_ops"]
+"core.instance.first_setup" = ["core.catalog.indexer_db", "core.accounts.users_db"]
+"core.indexing.index_rebuild" = ["core.indexing.indexer", "core.library.library_operation_lock"]
+"core.indexing.indexed_media_ingest" = ["core.indexing.indexer", "core.indexing.media_dates", "core.sync.upload_catalog_writer"]
+"core.indexing.indexer" = ["core.ai.ai_steps", "core.ai.embedding_models", "core.features.faces", "core.search.fingerprint_index", "core.indexing.import_review", "core.catalog.indexer_db", "core.indexing.media_dates", "core.catalog.media_inventory", "core.indexing.media_metadata", "core.catalog.media_vectors", "core.search.search_engine", "core.ai.taxonomy", "core.imaging.thumb_hash", "core.search.vector_sidecar"]
+"core.catalog.indexer_db" = ["core.features.concepts", "core.features.faces", "core.indexing.import_review", "core.indexing.media_dates", "core.catalog.media_vectors", "core.library.nocow", "core.features.web_enrichment"]
+"core.instance.instance_settings" = ["core.library.fs_clone", "core.accounts.pairing", "core.catalog.space_catalog", "core.accounts.users_db"]
+"core.library.library_attach" = ["core.ai.embedding_models", "core.instance.first_setup", "core.instance.instance_lock", "core.accounts.users_db"]
 # upload_reservations: the quota is the one the phone uploads use (usage counter plus queued bytes).
-"core.library_intake" = ["core.fs_clone", "core.indexer_db", "core.sync_db", "core.upload_processing_workers", "core.upload_reservations", "core.users_db"]
-"core.library_trash" = ["core.deleted_registry", "core.media_vectors"]
-"core.media_dates" = ["core.media_metadata"]
-"core.media_ingest" = ["core.media_dates", "core.sync_db", "core.sync_durability", "core.upload_catalog_writer"]
-"core.model_migration" = ["core.embedding_models"]
+"core.library.library_intake" = ["core.library.fs_clone", "core.catalog.indexer_db", "core.sync.sync_db", "core.sync.upload_processing_workers", "core.sync.upload_reservations", "core.accounts.users_db"]
+"core.library.library_trash" = ["core.catalog.deleted_registry", "core.catalog.media_vectors"]
+"core.indexing.media_dates" = ["core.indexing.media_metadata"]
+"core.indexing.media_ingest" = ["core.indexing.media_dates", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.upload_catalog_writer"]
+"core.ai.model_migration" = ["core.ai.embedding_models"]
 # model_host holds the search encoder: it loads and drops the towers embedding_models builds.
-"core.model_host" = ["core.embedding_models"]
-"core.record_catalog" = ["core.record_text"]
+"core.ai.model_host" = ["core.ai.embedding_models"]
+"core.catalog.record_catalog" = ["core.catalog.record_text"]
 # model_host: the engine asks it for the tower a search needs; scripts build engines directly, with no server to inject one.
-"core.search_engine" = ["core.catalog_views", "core.concepts", "core.db_manager", "core.embedding_models", "core.model_host", "core.record_catalog", "core.record_text", "core.vector_sidecar", "core.vector_store"]
-"core.search_filters" = ["core.smart_albums"]
-"core.shared_spaces" = ["core.users_db"]
-"core.smart_albums" = ["core.search_engine"]
-"core.space_catalog" = ["core.fs_clone", "core.users_db"]
-"core.sqlite_write_registry" = ["core.sqlite_write_coordinator"]
-"core.sync_db" = ["core.library_quota"]
-"core.sync_ingest" = ["core.file_durability", "core.media_ingest", "core.sync_db", "core.sync_upload_service", "core.upload_catalog_writer", "core.upload_finalization", "core.users_db"]
-"core.sync_processor" = ["core.indexed_media_ingest", "core.library_operation_lock", "core.media_ingest", "core.sqlite_write_registry", "core.upload_processing_store"]
-"core.sync_recovery" = ["core.library_operation_lock", "core.sqlite_write_registry", "core.sync_db", "core.sync_file_ops", "core.upload_finalization", "core.upload_processing_workers", "core.users_db"]
-"core.sync_upload_service" = ["core.file_durability", "core.indexer_db", "core.ingest_policy", "core.sqlite_write_coordinator", "core.sqlite_write_registry", "core.sync_db", "core.sync_durability", "core.sync_file_ops", "core.sync_ingest", "core.sync_processor", "core.sync_upload_metadata", "core.upload_finalization", "core.upload_processing_workers", "core.upload_reservations", "core.users_db"]
-"core.tls" = ["core.server_identity"]
-"core.upload_catalog_writer" = ["core.sync_db", "core.upload_processing_state", "core.upload_source"]
-"core.upload_finalization" = ["core.sync_db", "core.sync_file_ops"]
-"core.upload_processing_state" = ["core.sync_db"]
-"core.upload_processing_store" = ["core.sqlite_write_registry", "core.sync_db", "core.sync_durability", "core.upload_catalog_writer"]
-"core.upload_processing_workers" = ["core.sqlite_write_registry", "core.sync_processor", "core.users_db"]
-"core.upload_reservations" = ["core.library_quota"]
-"core.users_db" = ["core.embedding_models", "core.nocow"]
-"core.web_enrichment" = ["core.browser_session"]
-"core.web_sessions" = ["core.device_tokens", "core.users_db"]
+"core.search.search_engine" = ["core.catalog.catalog_views", "core.features.concepts", "core.catalog.db_manager", "core.ai.embedding_models", "core.ai.model_host", "core.catalog.record_catalog", "core.catalog.record_text", "core.search.vector_sidecar", "core.search.vector_store"]
+"core.search.search_filters" = ["core.features.smart_albums"]
+"core.features.shared_spaces" = ["core.accounts.users_db"]
+"core.features.smart_albums" = ["core.search.search_engine"]
+"core.catalog.space_catalog" = ["core.library.fs_clone", "core.accounts.users_db"]
+"core.catalog.sqlite_write_registry" = ["core.catalog.sqlite_write_coordinator"]
+"core.sync.sync_db" = ["core.library.library_quota"]
+"core.sync.sync_ingest" = ["core.library.file_durability", "core.indexing.media_ingest", "core.sync.sync_db", "core.sync.sync_upload_service", "core.sync.upload_catalog_writer", "core.sync.upload_finalization", "core.accounts.users_db"]
+"core.sync.sync_processor" = ["core.indexing.indexed_media_ingest", "core.library.library_operation_lock", "core.indexing.media_ingest", "core.catalog.sqlite_write_registry", "core.sync.upload_processing_store"]
+"core.sync.sync_recovery" = ["core.library.library_operation_lock", "core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_file_ops", "core.sync.upload_finalization", "core.sync.upload_processing_workers", "core.accounts.users_db"]
+"core.sync.sync_upload_service" = ["core.library.file_durability", "core.catalog.indexer_db", "core.indexing.ingest_policy", "core.catalog.sqlite_write_coordinator", "core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.sync_file_ops", "core.sync.sync_ingest", "core.sync.sync_processor", "core.sync.sync_upload_metadata", "core.sync.upload_finalization", "core.sync.upload_processing_workers", "core.sync.upload_reservations", "core.accounts.users_db"]
+"core.accounts.tls" = ["core.accounts.server_identity"]
+"core.sync.upload_catalog_writer" = ["core.sync.sync_db", "core.sync.upload_processing_state", "core.sync.upload_source"]
+"core.sync.upload_finalization" = ["core.sync.sync_db", "core.sync.sync_file_ops"]
+"core.sync.upload_processing_state" = ["core.sync.sync_db"]
+"core.sync.upload_processing_store" = ["core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.upload_catalog_writer"]
+"core.sync.upload_processing_workers" = ["core.catalog.sqlite_write_registry", "core.sync.sync_processor", "core.accounts.users_db"]
+"core.sync.upload_reservations" = ["core.library.library_quota"]
+"core.accounts.users_db" = ["core.ai.embedding_models", "core.library.nocow"]
+"core.features.web_enrichment" = ["core.features.browser_session"]
+"core.accounts.web_sessions" = ["core.accounts.device_tokens", "core.accounts.users_db"]
 # iris_ai_worker: the worker program builds the server's own annotation translator
-# on its GPU (desktop/iris_ai_worker._local_translator), as it runs core.ai_pipeline.
-"desktop.iris_ai_worker" = ["core.ai_pipeline", "core.annotation_translation", "core.instance_backup", "desktop.iris_sync"]
-"routers.admin" = ["core.faces", "core.fs_clone", "core.instance_backup", "core.instance_settings", "core.updates"]
-"routers.ai_jobs" = ["core.ai_jobs", "core.ai_policy", "core.instance_settings", "core.model_migration", "core.users_db"]
-"routers.ai_settings" = ["core.ai_jobs", "core.ai_steps", "core.faces", "core.instance_settings", "core.model_migration", "core.users_db"]
-"routers.auth" = ["core.auth", "core.desktop_agents", "core.device_tokens", "core.login_throttle", "core.password_policy", "core.users_db", "core.web_sessions"]
-"routers.backup" = ["core.app_config", "core.backup"]
-"routers.collections" = ["core.perf"]
-"routers.concepts" = ["core.concepts", "core.perf"]
-"routers.duplicates" = ["core.duplicates", "core.perf"]
-"routers.enrichment" = ["core.web_enrichment"]
-"routers.pairing" = ["core.instance_settings", "core.pairing", "core.server_identity", "core.tls", "routers.admin"]
-"routers.persons" = ["core.faces", "core.perf"]
-"routers.records" = ["core.catalog_views", "core.documents", "core.favorites", "core.media_metadata", "core.memories", "core.perf", "core.search_engine", "core.search_filters", "core.smart_albums"]
-"routers.search" = ["core.perf", "core.search_engine"]
-"routers.setup" = ["core.auth", "core.first_setup", "core.password_policy", "core.users_db", "core.web_sessions"]
-"routers.spaces" = ["core.library_intake", "core.shared_spaces", "core.space_catalog"]
-"routers.trash" = ["core.equivalence_graph", "core.library_trash", "core.perf"]
-"routers.sync" = ["core.desktop_agents", "core.desktop_installer", "core.server_identity", "core.sync_db", "core.sync_upload_service", "core.users_db"]
+# on its GPU (desktop/iris_ai_worker._local_translator), as it runs core.ai.ai_pipeline.
+"desktop.iris_ai_worker" = ["core.ai.ai_pipeline", "core.search.annotation_translation", "core.library.instance_backup", "desktop.iris_sync"]
+"routers.admin" = ["core.features.faces", "core.library.fs_clone", "core.library.instance_backup", "core.instance.instance_settings", "core.instance.updates"]
+"routers.ai_jobs" = ["core.ai.ai_jobs", "core.ai.ai_policy", "core.instance.instance_settings", "core.ai.model_migration", "core.accounts.users_db"]
+"routers.ai_settings" = ["core.ai.ai_jobs", "core.ai.ai_steps", "core.features.faces", "core.instance.instance_settings", "core.ai.model_migration", "core.accounts.users_db"]
+"routers.auth" = ["core.accounts.auth", "core.sync.desktop_agents", "core.accounts.device_tokens", "core.accounts.login_throttle", "core.accounts.password_policy", "core.accounts.users_db", "core.accounts.web_sessions"]
+"routers.backup" = ["core.instance.app_config", "core.library.backup"]
+"routers.collections" = ["core.instance.perf"]
+"routers.concepts" = ["core.features.concepts", "core.instance.perf"]
+"routers.duplicates" = ["core.features.duplicates", "core.instance.perf"]
+"routers.enrichment" = ["core.features.web_enrichment"]
+"routers.pairing" = ["core.instance.instance_settings", "core.accounts.pairing", "core.accounts.server_identity", "core.accounts.tls", "routers.admin"]
+"routers.persons" = ["core.features.faces", "core.instance.perf"]
+"routers.records" = ["core.catalog.catalog_views", "core.indexing.documents", "core.features.favorites", "core.indexing.media_metadata", "core.features.memories", "core.instance.perf", "core.search.search_engine", "core.search.search_filters", "core.features.smart_albums"]
+"routers.search" = ["core.instance.perf", "core.search.search_engine"]
+"routers.setup" = ["core.accounts.auth", "core.instance.first_setup", "core.accounts.password_policy", "core.accounts.users_db", "core.accounts.web_sessions"]
+"routers.spaces" = ["core.library.library_intake", "core.features.shared_spaces", "core.catalog.space_catalog"]
+"routers.trash" = ["core.catalog.equivalence_graph", "core.library.library_trash", "core.instance.perf"]
+"routers.sync" = ["core.sync.desktop_agents", "core.sync.desktop_installer", "core.accounts.server_identity", "core.sync.sync_db", "core.sync.sync_upload_service", "core.accounts.users_db"]

@@ -1,4 +1,4 @@
-"""The server, the app, iris-sync and the AI worker agree on versions (core/compat.py).
+"""The server, the app, iris-sync and the AI worker agree on versions (core/instance/compat.py).
 
 Released together, run apart: these pin that what ships together is compatible,
 and that a client too old is told so in words instead of failing oddly.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from core import compat
+from core.instance import compat
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))

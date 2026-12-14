@@ -4,7 +4,7 @@ import os
 # Adiciona a pasta raiz ao path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.search_engine import IrisEngine
+from core.search.search_engine import IrisEngine
 
 def run_tests():
     # Carrega o buscador com o banco de teste e os pesos otimizados

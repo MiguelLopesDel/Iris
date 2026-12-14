@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.sync_upload_metadata import UploadMetadataError, parse_upload_metadata
+from core.sync.sync_upload_metadata import UploadMetadataError, parse_upload_metadata
 
 
 def test_upload_metadata_is_normalized_and_source_fields_are_bounded() -> None:

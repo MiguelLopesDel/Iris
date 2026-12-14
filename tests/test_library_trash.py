@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from core import library_trash
-from core.concepts import create_concept_tables
-from core.faces import create_face_tables, create_person
-from core.indexer_db import init_db
-from core.library_trash import TrashItemNotFound, TrashRestoreConflict
+from core.catalog.indexer_db import init_db
+from core.features.concepts import create_concept_tables
+from core.features.faces import create_face_tables, create_person
+from core.library import library_trash
+from core.library.library_trash import TrashItemNotFound, TrashRestoreConflict
 from tests.catalog import insert_media
 
 T0 = datetime(2026, 9, 23, 12, 0, tzinfo=UTC)

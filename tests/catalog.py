@@ -11,7 +11,7 @@ import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 
-from core import media_vectors
+from core.catalog import media_vectors
 
 _INSERT = re.compile(
     r"^\s*INSERT\s+(?:OR\s+\w+\s+)?INTO\s+media\s*\((?P<columns>[^)]*)\)\s*VALUES\s*\((?P<values>.*)\)\s*$",

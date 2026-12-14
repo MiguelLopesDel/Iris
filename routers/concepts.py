@@ -11,7 +11,7 @@ import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
-from core.api_models import (
+from core.catalog.api_models import (
     ConceptAssociationsOut,
     ConceptCreatedOut,
     ConceptMatchesOut,
@@ -20,7 +20,7 @@ from core.api_models import (
     ConceptWithReferencesOut,
     OkOut,
 )
-from core.perf import trace
+from core.instance.perf import trace
 
 router = APIRouter(tags=["concepts"])
 
@@ -59,7 +59,7 @@ def _store_concept_reference(
     concept_id: int,
     upload: UploadFile,
 ) -> None:
-    from core.concepts import make_thumbnail
+    from core.features.concepts import make_thumbnail
 
     image = ops.open_uploaded_image(upload)
     thumbnail = make_thumbnail(image)

@@ -20,8 +20,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import ai_jobs, model_migration
-from core.indexer_db import init_db
+from core.ai import ai_jobs, model_migration
+from core.catalog.indexer_db import init_db
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
@@ -162,9 +162,9 @@ def server(tmp_path: Path):
             "import numpy as np\n"
             "from pathlib import Path\n"
             "from PIL import Image\n"
-            "from core.auth import hash_password\n"
-            "from core.indexer_db import init_db\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.catalog.indexer_db import init_db\n"
+            "from core.accounts.users_db import create_user\n"
             f"ana = create_user(Path('data/users.db'), Path('data'), username='ana', is_admin=True,"
             f" password_hash=hash_password({PASSWORD!r}))\n"
             "init_db(ana.db_path).close()\n"
@@ -281,7 +281,7 @@ def test_processed_takes_items_that_can_be_compared_with_the_current_model(libra
 
 
 def test_the_comparison_ranks_the_processed_items_with_both_models(library):
-    from core import ai_preview
+    from core.ai import ai_preview
 
     for job in ai_jobs.claim(library, "pc", 10, target=SIGLIP):
         ai_jobs.store_result(library, job.media_id, "pc", SIGLIP, _result(job.media_id), migrating=True)

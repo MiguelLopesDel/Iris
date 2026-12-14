@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from core import smart_albums, sync_db
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.features import smart_albums
+from core.sync import sync_db
 from tests.catalog import insert_media
 
 FOLDERS = ["DCIM/Camera/", "DCIM/Screenshots/", "WhatsApp/Media/WhatsApp Images/", "Download/", "Music/"]

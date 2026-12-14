@@ -12,12 +12,11 @@ import pytest
 from PIL import Image, ImageOps
 
 import server
-from core import image_orientation, media_inventory, media_metadata, thumbnail_pack
-from core.backend import create_backend
-from core.indexer import load_media_preview
-from core.indexer_db import init_db
-from core.thumb_hash import encode_thumb_hash
-from core.thumbnail_warmer import (
+from core.catalog import media_inventory
+from core.catalog.indexer_db import init_db
+from core.imaging import image_orientation, thumbnail_pack
+from core.imaging.thumb_hash import encode_thumb_hash
+from core.imaging.thumbnail_warmer import (
     REORIENTED_REVISION,
     REPAIR_DONE,
     REPAIR_STATE_KEY,
@@ -26,6 +25,9 @@ from core.thumbnail_warmer import (
     ThumbnailWarmer,
     repair_rotated_library,
 )
+from core.indexing import media_metadata
+from core.indexing.indexer import load_media_preview
+from core.search.backend import create_backend
 from scripts import backfill_thumb_hash
 
 

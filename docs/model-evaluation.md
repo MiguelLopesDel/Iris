@@ -7,13 +7,13 @@
 > de modelo ou interpretar essas recomendações como trabalho ainda pendente.
 
 Documento técnico de decisão sobre os modelos usados na indexação e na busca do Iris.
-Escrito a partir da leitura do código atual (`core/indexer.py`, `core/search_engine.py`,
-`core/taxonomy.py`, `core/faces.py`, `requirements.txt`) e de fontes primárias (model cards
+Escrito a partir da leitura do código atual (`core/indexing/indexer.py`, `core/search/search_engine.py`,
+`core/ai/taxonomy.py`, `core/features/faces.py`, `requirements.txt`) e de fontes primárias (model cards
 do Hugging Face, papers no arXiv, repositórios oficiais, documentação do `transformers`).
 
 **Restrição de hardware assumida:** RTX 4050 Laptop, 6 GB de VRAM. Os modelos rodam em
 sequência na indexação, mas o servidor de busca mantém o CLIP residente. Existe o teto
-`_MAX_DIM = 1024` (`core/indexer.py:1336`) para evitar OOM.
+`_MAX_DIM = 1024` (`core/indexing/indexer.py:1336`) para evitar OOM.
 
 **Acervo assumido:** ~17 mil itens. Qualquer troca do modelo de *embedding* obriga a
 recomputar embeddings e recriar os índices FAISS.
@@ -39,7 +39,7 @@ O item 5 é o único que exige reindexar as 17 mil imagens. Os itens 1–4 não 
 
 ### 2.1 O bug atual está confirmado por fonte primária
 
-O código chama, para cada imagem (`core/indexer.py:1468-1487`):
+O código chama, para cada imagem (`core/indexing/indexer.py:1468-1487`):
 
 ```python
 visual = run_florence_task(image, "<MORE_DETAILED_CAPTION>", ...)
@@ -81,13 +81,13 @@ como projetado**:
   quer. Custo: `<OD>` gera poucos tokens, é mais barato que a chamada `<VQA>` atual com
   `max_new_tokens=512, num_beams=3`.
 - **Categoria** ("reaction, comic, photo, art"): isto **não** é trabalho de VLM aqui — já
-  existe classificação zero-shot por CLIP em `core/taxonomy.py`. Adicionar quatro
+  existe classificação zero-shot por CLIP em `core/ai/taxonomy.py`. Adicionar quatro
   `TaxonomyLabel` no campo `style` resolve sem uma segunda passada generativa. É mais
   barato e mais consistente com o resto do pipeline.
 
 Impacto na migração: as linhas contaminadas precisam de reprocessamento do Florence-2 (relê
 a mídia), mas **não** precisam recomputar o embedding de imagem. O `desc_embedding` precisa
-ser recomputado porque deriva de `tags` (`core/indexer.py:874-882`) — mas isso é feito a
+ser recomputado porque deriva de `tags` (`core/indexing/indexer.py:874-882`) — mas isso é feito a
 partir do texto no SQLite, sem reler arquivo.
 
 ### 2.3 Migrar para o Florence-2 nativo do `transformers` (recomendado)
@@ -146,11 +146,11 @@ decisão vai ter que ser tomada com avaliação própria numa amostra do acervo.
 
 O `clip-ViT-L-14` (768-d) tem **quatro** papéis no Iris — qualquer troca atinge os quatro:
 
-1. Embedding de imagem → índice `_image.faiss` (`core/indexer.py:860-871`).
-2. Embedding de **texto de descrição** → índice `_desc.faiss` (`core/indexer.py:874-882`).
+1. Embedding de imagem → índice `_image.faiss` (`core/indexing/indexer.py:860-871`).
+2. Embedding de **texto de descrição** → índice `_desc.faiss` (`core/indexing/indexer.py:874-882`).
 3. Embedding de vídeo: média de 6 frames (`_compute_video_multi_frame_embedding`).
 4. Classificação zero-shot da taxonomia, com **limiares absolutos de cosseno** (0,18–0,19)
-   em `core/taxonomy.py`.
+   em `core/ai/taxonomy.py`.
 5. Gate de deduplicação por similaridade CLIP (`dedup.nearest_clip`) — com limiar próprio.
 
 ### 3.2 O baseline: o que o CLIP L/14 entrega
@@ -206,7 +206,7 @@ hardware.
 - Licença dos checkpoints no Hub: **apache-2.0**.
 
 O ganho **multilíngue** é o argumento mais forte para este projeto especificamente: hoje o
-`core/indexer.py` chama `translate_text()` (deep-translator) para produzir `ocr_en`, porque o
+`core/indexing/indexer.py` chama `translate_text()` (deep-translator) para produzir `ocr_en`, porque o
 CLIP só entende inglês. Um encoder multilíngue torna essa muleta desnecessária e faz busca em
 português funcionar nativamente.
 
@@ -219,11 +219,11 @@ português funcionar nativamente.
    Whisper e taxonomia. Isso é o que torna a migração viável (minutos-horas de GPU em vez de
    dias), e é pré-requisito da decisão, não detalhe.
 2. **Mudança de dimensão** 768 → 1152 (ou 1024). O `_validate_dimension`
-   (`core/search_engine.py:792`) já detecta descasamento e erra explicitamente — bom. A
-   coluna `model_name` já existe em `media` (`core/indexer_db.py:159`), então dá para migrar
+   (`core/search/search_engine.py:792`) já detecta descasamento e erra explicitamente — bom. A
+   coluna `model_name` já existe em `media` (`core/catalog/indexer_db.py:159`), então dá para migrar
    incrementalmente e saber quais linhas já foram convertidas. Armazenamento: 17k × 1152 × 4B
    ≈ 78 MB, irrelevante.
-3. **Recalibração obrigatória da taxonomia.** Os limiares de `core/taxonomy.py` (0,18/0,19)
+3. **Recalibração obrigatória da taxonomia.** Os limiares de `core/ai/taxonomy.py` (0,18/0,19)
    são cossenos absolutos ajustados para a distribuição do CLIP. SigLIP foi treinado com
    perda sigmoide par-a-par, não com softmax/InfoNCE — a distribuição de similaridade é
    diferente e **esses limiares não transferem**. O mesmo vale para o limiar do gate de
@@ -236,13 +236,13 @@ português funcionar nativamente.
 5. **Perda de integração com `sentence-transformers`.** A documentação do ST lista suporte a
    CLIP e a modelos VLM novos via o módulo `Transformer` unificado, mas **não lista o SigLIP 2**.
    Na prática o carregamento vira `AutoModel`/`AutoProcessor` do `transformers`, e o método
-   `.encode()` usado hoje em `core/indexer.py` e `core/search_engine.py` teria de ser
+   `.encode()` usado hoje em `core/indexing/indexer.py` e `core/search/search_engine.py` teria de ser
    encapsulado atrás de uma interface própria. É refactor pequeno, mas real.
 
 ### 3.5 O problema que ninguém notou: truncamento em 77 tokens
 
 Independente de trocar ou não o CLIP, há um bug silencioso de qualidade em
-`core/indexer.py:874-882`:
+`core/indexing/indexer.py:874-882`:
 
 ```python
 text_inputs = [
@@ -334,7 +334,7 @@ histórico ruim de conflito de versões de CUDA. O
 sobre **ONNX Runtime**, OpenVINO, MNN, PaddlePaddle, TensorRT ou PyTorch.
 
 O Iris **já depende de `onnxruntime==1.20.1`** por causa do InsightFace
-(`requirements.txt:31`, `core/faces.py`). Adotar RapidOCR + modelos ONNX PP-OCRv5:
+(`requirements.txt:31`, `core/features/faces.py`). Adotar RapidOCR + modelos ONNX PP-OCRv5:
 
 - não adiciona framework novo;
 - reaproveita a mesma lógica de escolha de provider já existente em `FaceDetector._providers()`;
@@ -416,7 +416,7 @@ categoria) e mantém **quatro** modelos. Não é "um modelo só" — é 5 modelo
 ### 5.3 Veredito
 
 **Manter modelos especializados.** A arquitetura atual — um modelo por competência, cada um
-atrás de um seam injetável (o padrão que `core/faces.py` já adota com `FaceDetector` /
+atrás de um seam injetável (o padrão que `core/features/faces.py` já adota com `FaceDetector` /
 `set_detector`) — é a decisão certa para 6 GB de VRAM e um pipeline batch.
 
 A consolidação que **vale** é bem menor e não envolve VLM nenhum: **matar a chamada `<VQA>`**
@@ -426,7 +426,7 @@ inferência generativa inteira por imagem, sem adicionar modelo algum.
 Se, no futuro, houver placa com mais VRAM, a experiência a fazer é um estágio opcional
 "enriquecimento com VLM" — em vez de substituição — reprocessando só os itens onde a legenda
 do Florence-2 ficou pobre. Isso encaixa no padrão de seam que o projeto já usa em
-`core/web_enrichment.py`.
+`core/features/web_enrichment.py`.
 
 ---
 
@@ -436,7 +436,7 @@ do Florence-2 ficou pobre. Isso encaixa no padrão de seam que o projeto já usa
 Vale registrar apenas que o `whisper` da OpenAI está em modo manutenção e que existem
 alternativas mais rápidas (`faster-whisper`/CTranslate2) — mas com `tiny` (39M params) o
 custo já é desprezível e o `whisper.load_audio` é usado também pelo caminho do CLAP
-(`core/indexer.py:1243`), então trocar arrastaria mais do que parece. **Fora do escopo desta
+(`core/indexing/indexer.py:1243`), então trocar arrastaria mais do que parece. **Fora do escopo desta
 avaliação; não recomendo mexer sem uma razão concreta.**
 
 **InsightFace `buffalo_l` (SCRFD + ArcFace).** Continua sendo o padrão de facto para

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import core.sync_upload_service as service_module
-from core.sync_upload_service import SyncUploadService
-from core.users_db import IrisUser
+import core.sync.sync_upload_service as service_module
+from core.accounts.users_db import IrisUser
+from core.sync.sync_upload_service import SyncUploadService
 
 
 def _user(root: Path) -> IrisUser:

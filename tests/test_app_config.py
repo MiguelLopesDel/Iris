@@ -1,8 +1,8 @@
-"""Unit tests for core/app_config.py — persisted settings + destination validation."""
+"""Unit tests for core/instance/app_config.py — persisted settings + destination validation."""
 
 from __future__ import annotations
 
-from core import app_config
+from core.instance import app_config
 
 
 def test_load_defaults_when_missing(tmp_path):

@@ -32,16 +32,16 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core import (  # noqa: E402
+from core.ai.embedding_models import DEFAULT_MODEL  # noqa: E402
+from core.catalog import catalog_changes  # noqa: E402
+from core.features.duplicates import find_duplicate_groups  # noqa: E402
+from core.search import (  # noqa: E402
     annotation_translation,
-    catalog_changes,
     phrase_encoder,
     phrase_index,
     text_index,
 )
-from core.duplicates import find_duplicate_groups  # noqa: E402
-from core.embedding_models import DEFAULT_MODEL  # noqa: E402
-from core.search_engine import IrisEngine, SearchOptions  # noqa: E402
+from core.search.search_engine import IrisEngine, SearchOptions  # noqa: E402
 from tests.quality import metrics  # noqa: E402
 from tests.quality import synthetic_catalog as catalog  # noqa: E402
 
@@ -81,7 +81,7 @@ def _index(folder: Path, workdir: Path, model: str, device: str) -> Path:
         leftover.unlink()
     started = time.perf_counter()
     subprocess.run(
-        [sys.executable, "-m", "core.indexer", "--dir", str(folder), "--db", str(partial), "--model", model,
+        [sys.executable, "-m", "core.indexing.indexer", "--dir", str(folder), "--db", str(partial), "--model", model,
          "--device", device, "--no-faces", "--whisper-model", "none", "--clap-model", "none"],
         cwd=ROOT, check=True,
     )

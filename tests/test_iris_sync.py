@@ -55,9 +55,9 @@ def server(tmp_path: Path):
     subprocess.run(
         [sys.executable, "-c", (
             "from pathlib import Path\n"
-            "from core.auth import hash_password\n"
-            "from core.indexer_db import init_db\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.catalog.indexer_db import init_db\n"
+            "from core.accounts.users_db import create_user\n"
             f"ana = create_user(Path('data/users.db'), Path('data'), username='ana', is_admin=True,"
             f" password_hash=hash_password({PASSWORD!r}))\n"
             "init_db(ana.db_path).close()\n"
@@ -365,7 +365,7 @@ def test_one_card_per_computer_with_its_sync_and_its_ai_worker(server, desktop):
 def test_only_at_night_follows_the_computers_clock(tmp_path):
     import datetime as dt
 
-    from core import desktop_agents
+    from core.sync import desktop_agents
 
     db = tmp_path / "users.db"
     desktop_agents.set_ai_hours(db, 1, "worker-1", "night")

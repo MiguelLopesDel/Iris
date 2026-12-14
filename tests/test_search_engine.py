@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from core.search_engine import (
+from core.search.search_engine import (
     IrisEngine,
     SearchOptions,
     normalize_text,
@@ -95,7 +95,7 @@ def make_db(path: Path, media_root: Path) -> None:
 
 class SearchEngineTests(unittest.TestCase):
     def test_device_detection_is_cached_for_multiple_library_engines(self) -> None:
-        from core import compute_device
+        from core.ai import compute_device
 
         compute_device.gpu_status.cache_clear()
         try:
@@ -180,7 +180,7 @@ class DescriptionMatrixGapTests(unittest.TestCase):
     def _engine(self, with_gap: bool):
         import numpy as np
 
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         tmp = tempfile.mkdtemp()
         db_path = Path(tmp) / "media.db"
@@ -217,7 +217,7 @@ class DescriptionMatrixGapTests(unittest.TestCase):
 
     def test_records_share_memory_with_the_matrix(self) -> None:
         """A second copy per record doubled what an open catalogue costs."""
-        from core.record_catalog import RecordCatalog
+        from core.catalog.record_catalog import RecordCatalog
 
         engine = self._engine(with_gap=False)
 
@@ -273,7 +273,7 @@ class EmptyDescriptionTests(unittest.TestCase):
     )
 
     def _engine(self):
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         db_path = Path(tempfile.mkdtemp()) / "media.db"
         conn = sqlite3.connect(db_path)
@@ -313,7 +313,7 @@ class EmptyDescriptionTests(unittest.TestCase):
         A placeholder used to be averaged in like any description; now the item
         is judged on its image alone and ranks with the items that match.
         """
-        from core.search_engine import SearchOptions
+        from core.search.search_engine import SearchOptions
 
         engine = self._engine()
         query = np.asarray([[0.6, 0.8]], dtype=np.float32)
@@ -338,7 +338,7 @@ class DescriptionScaleTests(unittest.TestCase):
     """
 
     def _engine(self, rows):
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         db_path = Path(tempfile.mkdtemp()) / "media.db"
         conn = sqlite3.connect(db_path)
@@ -371,7 +371,7 @@ class DescriptionScaleTests(unittest.TestCase):
         return rows
 
     def _ranking(self, engine):
-        from core.search_engine import SearchOptions
+        from core.search.search_engine import SearchOptions
 
         query = np.asarray([[1.0, 0.0, 0.0]], dtype=np.float32)
         options = SearchOptions(top_k=10, threshold=-2.0, balance=0.5, text_bonus=1.0, lexical_weight=0.0)
@@ -441,7 +441,7 @@ class ModelIndependentScoreTests(unittest.TestCase):
     _engine = DescriptionScaleTests._engine
 
     def _scores(self, offset: float, threshold: float = -2.0):
-        from core.search_engine import SearchOptions
+        from core.search.search_engine import SearchOptions
 
         rows, query = self._rows(offset)
         engine = self._engine(rows)
@@ -479,7 +479,7 @@ class WeightedSignalMeanTests(unittest.TestCase):
     """
 
     def test_both_signals_present_is_the_ordinary_blend(self) -> None:
-        from core.search_engine import _weighted_mean
+        from core.search.search_engine import _weighted_mean
 
         result = _weighted_mean([(0.5, True, 1.0), (0.5, True, 0.0)])
 
@@ -487,7 +487,7 @@ class WeightedSignalMeanTests(unittest.TestCase):
 
     def test_a_missing_signal_does_not_drag_the_score_down(self) -> None:
         """The item is judged on what it has, not penalised for what it lacks."""
-        from core.search_engine import _weighted_mean
+        from core.search.search_engine import _weighted_mean
 
         with_desc = _weighted_mean([(0.5, True, 0.8), (0.5, True, 0.8)])
         without_desc = _weighted_mean([(0.5, True, 0.8), (0.5, False, 0.0)])
@@ -495,7 +495,7 @@ class WeightedSignalMeanTests(unittest.TestCase):
         self.assertAlmostEqual(with_desc, without_desc)
 
     def test_a_zero_weight_signal_is_not_averaged_in(self) -> None:
-        from core.search_engine import _weighted_mean
+        from core.search.search_engine import _weighted_mean
 
         result = _weighted_mean([(1.0, True, 0.9), (0.0, True, -0.9)])
 
@@ -507,13 +507,13 @@ class WeightedSignalMeanTests(unittest.TestCase):
         Falling back to the image would answer a question the user did not ask:
         they set the image weight to zero.
         """
-        from core.search_engine import _weighted_mean
+        from core.search.search_engine import _weighted_mean
 
         self.assertIsNone(_weighted_mean([(0.0, True, 0.9), (1.0, False, 0.0)]))
 
     def test_the_mirror_case_is_also_refused(self) -> None:
         """balance=1 on an item that only has a description."""
-        from core.search_engine import _weighted_mean
+        from core.search.search_engine import _weighted_mean
 
         self.assertIsNone(_weighted_mean([(1.0, False, 0.0), (0.0, True, 0.9)]))
 
@@ -521,7 +521,7 @@ class WeightedSignalMeanTests(unittest.TestCase):
         """End to end, not just the helper."""
         import numpy as np
 
-        from core.search_engine import SearchOptions
+        from core.search.search_engine import SearchOptions
 
         engine = DescriptionMatrixGapTests._engine(DescriptionMatrixGapTests(), with_gap=True)
         query = np.ones((1, 8), dtype=np.float32)
@@ -557,7 +557,7 @@ class VectorSidecarTests(unittest.TestCase):
         )
         vectors_table(conn)
         # What init_db adds: the change numbers the sidecars follow.
-        from core import catalog_changes
+        from core.catalog import catalog_changes
 
         catalog_changes.ensure(conn)
         for position in range(6):
@@ -573,7 +573,7 @@ class VectorSidecarTests(unittest.TestCase):
         return db_path
 
     def test_vectors_read_through_the_map_match_the_catalogue(self) -> None:
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         engine = IrisEngine(db_path=self._catalogue(), load_model=False)
 
@@ -588,7 +588,7 @@ class VectorSidecarTests(unittest.TestCase):
         on rows the image column has. A shorter file raised; a longer one would
         have silently served another item's vector.
         """
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         engine = IrisEngine(db_path=self._catalogue(with_gap=True), load_model=False)
 
@@ -601,8 +601,8 @@ class VectorSidecarTests(unittest.TestCase):
 
     def test_a_sidecar_from_another_catalogue_is_rebuilt(self) -> None:
         """Derived data: a disagreement costs a rebuild, never a wrong vector."""
-        from core import vector_sidecar
-        from core.search_engine import IrisEngine
+        from core.search import vector_sidecar
+        from core.search.search_engine import IrisEngine
 
         db_path = self._catalogue()
         IrisEngine(db_path=db_path, load_model=False)
@@ -626,8 +626,8 @@ class VectorSidecarTests(unittest.TestCase):
         self.assertEqual(float(engine.records[6].embedding[0]), 99)
 
     def test_a_corrupt_sidecar_does_not_serve_vectors(self) -> None:
-        from core import vector_sidecar
-        from core.search_engine import IrisEngine
+        from core.search import vector_sidecar
+        from core.search.search_engine import IrisEngine
 
         db_path = self._catalogue()
         IrisEngine(db_path=db_path, load_model=False)
@@ -645,7 +645,7 @@ class FilteredSearchTests(unittest.TestCase):
     def _engine(self):
         import numpy as np
 
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         tmp = tempfile.mkdtemp()
         db_path = Path(tmp) / "media.db"
@@ -731,7 +731,7 @@ class ExactCandidateTests(unittest.TestCase):
     """Candidates come from the mapped matrices, not from a private FAISS copy."""
 
     def _engine(self, root: Path, described: bool = True):
-        from core.search_engine import IrisEngine
+        from core.search.search_engine import IrisEngine
 
         db_path = root / "catalogue.db"
         conn = sqlite3.connect(db_path)

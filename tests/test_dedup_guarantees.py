@@ -13,7 +13,7 @@ avoided rather than footnoted: zero failures in 120 samples puts the one-sided
 months will quote the heading, not the caveat.
 
 Exactly one claim in this pipeline is a guarantee rather than a measurement:
-the candidate step in ``core.duplicates``, where the pigeonhole argument rules
+the candidate step in ``core.features.duplicates``, where the pigeonhole argument rules
 out false negatives within the radius. That one is a proof.
 
 Measured with ``scripts/evaluate_dedup.py`` over 120 real photos.
@@ -26,7 +26,7 @@ import io
 import pytest
 from PIL import Image, ImageDraw, ImageEnhance
 
-from core.indexer import _DEDUP_PHASH_THRESHOLD, _compute_phash, _is_low_detail
+from core.indexing.indexer import _DEDUP_PHASH_THRESHOLD, _compute_phash, _is_low_detail
 
 
 def _photo(seed: int = 7, size: tuple[int, int] = (512, 384)) -> Image.Image:
@@ -220,7 +220,7 @@ def test_embedding_similarity_no_longer_holds_an_import_back():
     different objects described alike score near-perfectly, while some real
     near-duplicates score lower than expected.
     """
-    from core.indexer import _EMBEDDING_QUARANTINE
+    from core.indexing.indexer import _EMBEDDING_QUARANTINE
 
     assert _EMBEDDING_QUARANTINE is False
 
@@ -229,7 +229,7 @@ def test_identity_signals_still_hold_an_import_back():
     """What was removed is the resemblance gate, not the duplicate gate."""
     import inspect
 
-    from core import indexer
+    from core.indexing import indexer
 
     source = inspect.getsource(indexer.process_images)
 

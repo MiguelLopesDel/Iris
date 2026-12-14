@@ -9,7 +9,7 @@ from tqdm import tqdm
 
 ensure_project_root()
 
-from core.search_engine import IrisEngine  # noqa: E402
+from core.search.search_engine import IrisEngine  # noqa: E402
 
 
 def simplify_query(text: str) -> str:

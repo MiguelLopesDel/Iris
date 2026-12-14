@@ -20,9 +20,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core import sync_db
-from core.faces import create_face_tables
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.features.faces import create_face_tables
+from core.sync import sync_db
 from tests.catalog import insert_media
 
 
@@ -92,7 +92,7 @@ def _seed(root: Path) -> Path:
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     # The server's own pool ends with the first test in this process that shuts
     # the app down, and a pool cannot be started again.

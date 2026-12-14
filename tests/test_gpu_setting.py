@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from core import compute_device
+from core.ai import compute_device
 
 
 @pytest.fixture(autouse=True)
@@ -53,9 +53,9 @@ def test_administrator_toggles_the_gpu_without_restarting(tmp_path: Path) -> Non
     script = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.users_db import create_user
-from core import compute_device
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
+from core.ai import compute_device
 
 data = Path("data")
 create_user(data / "users.db", data, username="root", is_admin=True,

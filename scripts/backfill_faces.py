@@ -21,10 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PIL import Image  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
-from core import faces as faces_mod  # noqa: E402
-from core.indexer import _sample_video_frames  # noqa: E402
-from core.indexer_db import init_db  # noqa: E402
-from core.search_engine import VIDEO_EXTENSIONS  # noqa: E402
+from core.catalog.indexer_db import init_db  # noqa: E402
+from core.features import faces as faces_mod  # noqa: E402
+from core.indexing.indexer import _sample_video_frames  # noqa: E402
+from core.search.search_engine import VIDEO_EXTENSIONS  # noqa: E402
 
 
 def _load_images(record) -> tuple[list[Image.Image], list[float | None]]:
@@ -66,7 +66,7 @@ def main() -> None:
     init_db(db_path).close()
 
     # Carrega registros sem o modelo CLIP (apenas metadados + caminhos resolvidos).
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     engine = IrisEngine(db_path=str(db_path), load_model=False)
     device = args.device or engine.device

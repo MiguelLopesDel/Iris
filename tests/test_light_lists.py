@@ -18,10 +18,12 @@ import numpy as np
 import pytest
 
 import server
-from core import favorites, media_vectors, phrase_index
-from core.backend import create_backend
-from core.indexer_db import init_db
-from core.search_types import SearchOptions
+from core.catalog import media_vectors
+from core.catalog.indexer_db import init_db
+from core.features import favorites
+from core.search import phrase_index
+from core.search.backend import create_backend
+from core.search.search_types import SearchOptions
 from routers import search as search_routes
 
 TEXT = ("texto_extraido", "descricao_ia", "tags", "visual_json", "objects", "style", "source_work", "humor", "context")

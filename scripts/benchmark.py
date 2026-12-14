@@ -9,7 +9,7 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.search_engine import IrisEngine  # noqa: E402
+from core.search.search_engine import IrisEngine  # noqa: E402
 
 
 def result_rank(results: list[dict], target_file: str) -> int:

@@ -1,4 +1,4 @@
-"""Read-ahead fills the gaps between requests, within a budget, and only when on (core/read_ahead.py)."""
+"""Read-ahead fills the gaps between requests, within a budget, and only when on (core/search/read_ahead.py)."""
 
 from __future__ import annotations
 
@@ -12,15 +12,16 @@ import httpx
 import pytest
 
 import server
-from core import catalog_changes, read_ahead, record_catalog, text_index
-from core.backend import create_backend
-from core.backend_registry import BackendRegistry
-from core.indexer_db import init_db
-from core.polite import Foreground
-from core.read_ahead import Call, Read, ReadAhead, SetWindows
-from core.record_catalog import short_column_reads
-from core.thumbnail_pack import HEADER, key_bytes, open_pack
-from core.users_db import create_user
+from core.accounts.users_db import create_user
+from core.catalog import catalog_changes, record_catalog
+from core.catalog.indexer_db import init_db
+from core.catalog.record_catalog import short_column_reads
+from core.imaging.thumbnail_pack import HEADER, key_bytes, open_pack
+from core.instance.polite import Foreground
+from core.search import read_ahead, text_index
+from core.search.backend import create_backend
+from core.search.backend_registry import BackendRegistry
+from core.search.read_ahead import Call, Read, ReadAhead, SetWindows
 
 
 def _file(tmp_path, name: str, size: int) -> str:
@@ -398,7 +399,7 @@ def test_read_ahead_off_schedules_nothing(library, monkeypatch):
 
 
 def test_the_setting_exists_and_defaults_on(tmp_path, monkeypatch):
-    from core import instance_settings
+    from core.instance import instance_settings
 
     monkeypatch.delenv("IRIS_READ_AHEAD", raising=False)
     assert instance_settings.resolve_all(tmp_path / "users.db")["read_ahead"].value == "on"

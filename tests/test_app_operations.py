@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import zipfile
 
-from core.app_operations import (
+from core.library.app_operations import (
     backup_inventory,
     create_backup_zip,
     inspect_backup_zip,

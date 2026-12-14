@@ -14,10 +14,10 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import core.sync_file_ops as file_ops
-import core.sync_upload_service as service_module
-from core.sync_upload_service import SyncUploadService
-from core.users_db import IrisUser
+import core.sync.sync_file_ops as file_ops
+import core.sync.sync_upload_service as service_module
+from core.accounts.users_db import IrisUser
+from core.sync.sync_upload_service import SyncUploadService
 
 DEVICE = "phone-1"
 
@@ -270,7 +270,7 @@ def test_a_repeated_batch_answers_from_the_recorded_state(tmp_path: Path):
 
 
 def test_a_batch_is_cataloged_under_one_lease(tmp_path: Path, monkeypatch):
-    from core.upload_processing_store import UploadProcessingStore
+    from core.sync.upload_processing_store import UploadProcessingStore
 
     claims = []
     real_claim_many = UploadProcessingStore.claim_many
@@ -288,7 +288,7 @@ def test_a_batch_is_cataloged_under_one_lease(tmp_path: Path, monkeypatch):
 
 
 def test_when_the_batch_catalog_fails_each_upload_is_tried_on_its_own(tmp_path: Path, monkeypatch):
-    import core.media_ingest as ingest_module
+    import core.indexing.media_ingest as ingest_module
 
     user, service = _user(tmp_path), SyncUploadService()
     ids = _upload(service, user, [_photo(index) for index in range(3)])

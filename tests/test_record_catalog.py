@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core.record_catalog import RecordCatalog, RecordColumns
+from core.catalog.record_catalog import RecordCatalog, RecordColumns
 
 
 def _columns() -> RecordColumns:
@@ -71,7 +71,7 @@ class RecordCatalogTests(unittest.TestCase):
         self.assertIsInstance(records, list)
 
     def test_audio_index_reads_compact_audio_column_without_materialising_records(self) -> None:
-        from core.vector_store import VectorStore
+        from core.search.vector_store import VectorStore
 
         class TrackingCatalog(RecordCatalog):
             materialisations = 0

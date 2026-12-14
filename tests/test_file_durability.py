@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-import core.file_durability as durability_module
-from core.file_durability import FileDurabilityBusy, FileDurabilityService
-from core.ingest_policy import IngestPolicy
+import core.library.file_durability as durability_module
+from core.indexing.ingest_policy import IngestPolicy
+from core.library.file_durability import FileDurabilityBusy, FileDurabilityService
 
 
 def _files(root: Path, count: int, prefix: str = "f") -> list[Path]:

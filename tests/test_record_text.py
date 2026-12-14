@@ -14,8 +14,8 @@ import sqlite3
 import numpy as np
 import pytest
 
-from core.record_text import SCORING_COLUMNS, TextStore, normalize_fields
-from core.search_types import IndexRecord, normalize_text
+from core.catalog.record_text import SCORING_COLUMNS, TextStore, normalize_fields
+from core.search.search_types import IndexRecord, normalize_text
 
 COLUNAS = (*SCORING_COLUMNS, "visual_json")
 

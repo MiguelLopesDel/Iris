@@ -21,8 +21,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import ai_jobs
-from core.indexer_db import init_db
+from core.ai import ai_jobs
+from core.catalog.indexer_db import init_db
 from tests.catalog import set_vectors_where  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -195,7 +195,7 @@ def test_a_result_for_another_file_is_refused(library):
 def test_rebuilt_indices_are_current_for_the_next_start(library, tmp_path):
     import sqlite3
 
-    from core import vector_sidecar
+    from core.search import vector_sidecar
 
     job = ai_jobs.claim(library, "pc-1", 1)[0]
     ai_jobs.store_result(library, job.media_id, "pc-1", MODEL, _result())
@@ -255,9 +255,9 @@ def server(tmp_path: Path):
             "import hashlib, sqlite3\n"
             "from pathlib import Path\n"
             "from PIL import Image\n"
-            "from core.auth import hash_password\n"
-            "from core.indexer_db import init_db\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.catalog.indexer_db import init_db\n"
+            "from core.accounts.users_db import create_user\n"
             f"ana = create_user(Path('data/users.db'), Path('data'), username='ana', is_admin=True,"
             f" password_hash=hash_password({PASSWORD!r}))\n"
             "init_db(ana.db_path).close()\n"
@@ -446,7 +446,8 @@ def test_the_worker_asks_for_captions_and_says_it_wrote_them(monkeypatch, tmp_pa
 
 def _mixed_library(path: Path) -> sqlite3.Connection:
     """Items in every state a claim tells apart, some sharing a date or without one."""
-    from core import ai_steps, media_vectors
+    from core.ai import ai_steps
+    from core.catalog import media_vectors
 
     conn = init_db(path)
     mtimes = [1.7e9 + 5, 1.7e9 + 5, None, 1.7e9 + 1, 1.7e9 + 9, 1.7e9 + 3,
@@ -474,7 +475,8 @@ def _mixed_library(path: Path) -> sqlite3.Connection:
 
 def _changes(conn: sqlite3.Connection) -> None:
     """What happens between claims: uploads, results, requests, removals."""
-    from core import ai_steps, media_vectors
+    from core.ai import ai_steps
+    from core.catalog import media_vectors
 
     conn.execute(
         "INSERT INTO media (arquivo, caminho, file_mtime) VALUES ('IMG_0100.jpg', '/media/IMG_0100.jpg', ?)",
@@ -650,7 +652,7 @@ def test_the_server_tells_a_worker_how_many_uploads_are_on_their_way(server, tmp
     base, data = server
     db = next((data / "users").glob("*/*.db"))
     with sqlite3.connect(db) as conn:
-        from core import sync_db
+        from core.sync import sync_db
 
         sync_db.ensure_tables(conn)
         for i, state in enumerate(("uploading", "processing", "completed", "failed")):

@@ -24,20 +24,20 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from core import phrase_index
-from core.api_models import (
+from core.catalog.api_models import (
     LIGHT_HELP,
     SearchResponseOut,
     SourceSearchResponseOut,
     UploadSearchResponseOut,
 )
-from core.perf import trace
-from core.polite import FOREGROUND
-from core.search_engine import (
+from core.instance.perf import trace
+from core.instance.polite import FOREGROUND
+from core.search import phrase_index
+from core.search.search_engine import (
     folded_file_names,
     media_type_extensions,
 )
-from core.search_types import (
+from core.search.search_types import (
     IndexRecord,
     SearchOptions,
     SearchResult,

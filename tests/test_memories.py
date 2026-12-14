@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from core.memories import on_this_day
+from core.features.memories import on_this_day
 
 
 def _at(year: int, month: int, day: int, hour: int = 12) -> float:

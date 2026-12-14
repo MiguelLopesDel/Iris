@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from core.session_cookie import ALWAYS, AUTO, NEVER, https_only_mode
+from core.accounts.session_cookie import ALWAYS, AUTO, NEVER, https_only_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,8 +24,8 @@ def test_the_setting_reads_three_modes_and_defaults_to_auto() -> None:
 _SIGN_IN = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="ana", is_admin=True,

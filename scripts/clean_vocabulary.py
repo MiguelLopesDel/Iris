@@ -21,7 +21,7 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.web_enrichment import clean_concept_name, clean_tag_string  # noqa: E402
+from core.features.web_enrichment import clean_concept_name, clean_tag_string  # noqa: E402
 
 
 def plan_concepts(conn: sqlite3.Connection) -> tuple[list[tuple], list[tuple]]:

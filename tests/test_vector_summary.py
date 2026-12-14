@@ -14,10 +14,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import media_vectors, record_catalog, vector_sidecar
-from core.indexer_db import init_db
-from core.record_catalog import AlignedVectors
-from core.search_engine import IrisEngine
+from core.catalog import media_vectors, record_catalog
+from core.catalog.indexer_db import init_db
+from core.catalog.record_catalog import AlignedVectors
+from core.search import vector_sidecar
+from core.search.search_engine import IrisEngine
 
 WIDTH = 32
 ITEMS = 1500
@@ -131,7 +132,7 @@ def test_score_statistics_come_from_the_sums(tmp_path):
 
 
 def test_the_calibration_is_the_one_taken_over_the_whole_column(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.search_engine._CALIBRATION_MIN", 10)
+    monkeypatch.setattr("core.search.search_engine._CALIBRATION_MIN", 10)
     engine = _engine(tmp_path, _catalogue(tmp_path))
     query = _unit(np.random.default_rng(3).standard_normal(WIDTH).astype(np.float32)).reshape(1, -1)
     desc_scores = engine.desc_matrix.scores(query[0])[:50].astype(np.float32)

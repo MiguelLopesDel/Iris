@@ -9,9 +9,9 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-from core import ai_policy
-from core.auth import hash_password
-from core.users_db import create_device, create_user, set_device_ai_paused
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_device, create_user, set_device_ai_paused
+from core.ai import ai_policy
 from tests.test_ai_jobs import MODEL, _result
 from tests.test_ai_result_producers import _client, instance  # noqa: F401
 

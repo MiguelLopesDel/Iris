@@ -118,7 +118,7 @@ def build_queries(
 
 
 def _text_queries(count: int, model_name: str, width: int) -> np.ndarray:
-    from core.embedding_models import load_encoder
+    from core.ai.embedding_models import load_encoder
 
     phrases = [
         "a photo of a person", "a screenshot of a conversation", "a cat",

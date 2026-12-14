@@ -30,7 +30,7 @@ def setup_test_env(src_dir, test_dir, num_images):
 
 def run_indexer(test_dir, db_name):
     print(f"\n🧠 Executando indexador para os arquivos de teste (isso deve demorar apenas alguns segundos/minutos)...")
-    result = subprocess.run([sys.executable, "core/indexer.py", "--dir", test_dir, "--db", db_name])
+    result = subprocess.run([sys.executable, "core/indexing/indexer.py", "--dir", test_dir, "--db", db_name])
     return result.returncode == 0
 
 def run_cli_search(db_name):

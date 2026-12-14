@@ -19,8 +19,9 @@ import pytest
 import torch
 from PIL import Image, ImageDraw
 
-from core import ai_jobs, indexer
-from core.indexer_db import init_db
+from core.ai import ai_jobs
+from core.catalog.indexer_db import init_db
+from core.indexing import indexer
 
 MODEL = "sentence-transformers/clip-ViT-L-14"
 
@@ -147,7 +148,7 @@ def test_a_file_that_cannot_be_read_is_left_out(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("alone", [True, False])
 def test_the_pipeline_answers_a_vectors_job_with_the_vectors_only(tmp_path, monkeypatch, alone):
-    from core import ai_pipeline
+    from core.ai import ai_pipeline
 
     encoder = _Encoder()
     loaded: list[str] = []

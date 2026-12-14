@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core import faces
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.features import faces
 from tests.catalog import insert_media
 
 
@@ -188,7 +188,7 @@ def test_embed_query_face_none_when_no_face(conn):
 
 
 def test_search_face_aggregates_by_media(tmp_path):
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "search.db"
     conn = init_db(db)
@@ -213,7 +213,7 @@ def test_search_face_aggregates_by_media(tmp_path):
 
 
 def test_search_face_by_record_uses_gallery_item(tmp_path):
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "byrecord.db"
     conn = init_db(db)
@@ -240,7 +240,7 @@ def test_search_face_by_record_uses_gallery_item(tmp_path):
 
 
 def test_search_face_by_record_none_without_face(tmp_path):
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "noface.db"
     conn = init_db(db)
@@ -345,7 +345,7 @@ def test_each_person_in_a_media_comes_with_their_clearest_face_there(conn):
 
 
 def test_get_person_media(tmp_path):
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "person.db"
     conn = init_db(db)
@@ -409,7 +409,7 @@ def test_people_seen_once_and_unnamed_are_left_out_unless_asked_for(conn):
 
 
 def test_the_face_index_reads_only_new_faces_and_drops_gone_ones(tmp_path):
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "search.db"
     conn = init_db(db)
@@ -477,7 +477,7 @@ def test_the_person_list_counts_media_from_the_index_without_reading_faces(conn)
 
 
 def test_letting_the_ai_models_go_releases_the_face_detector_but_not_an_injected_one():
-    from core.ai_pipeline import Pipeline
+    from core.ai.ai_pipeline import Pipeline
 
     faces.set_detector(faces.InsightFaceDetector())  # lazy: nothing is loaded here
     Pipeline().unload()

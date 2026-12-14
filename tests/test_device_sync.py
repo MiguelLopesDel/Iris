@@ -17,9 +17,9 @@ from types import SimpleNamespace
 from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
-from core.auth import hash_password
-from core.backend_registry import BackendRegistry
-from core.users_db import create_user, get_user_by_username
+from core.accounts.auth import hash_password
+from core.search.backend_registry import BackendRegistry
+from core.accounts.users_db import create_user, get_user_by_username
 from routers.sync import upload_chunk
 
 data = Path("data")
@@ -237,7 +237,7 @@ with TestClient(server.app) as client:
     db.commit()
     db.close()
 
-    from core.sync_file_ops import durable_move_upload
+    from core.sync.sync_file_ops import durable_move_upload
     durable_move_upload(
         Path(recovery_temp_path),
         recovery_destination,

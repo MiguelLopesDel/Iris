@@ -8,7 +8,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from core import instance_settings, pairing, server_identity, tls
+from core.accounts import pairing, server_identity, tls
+from core.instance import instance_settings
 from routers.admin import _admin
 
 router = APIRouter(tags=["pairing"])
@@ -132,7 +133,7 @@ def identity(
     nonce: str = Query(..., max_length=128),
     address: str = Query(..., max_length=300),
 ):
-    """Sign a device's challenge with this installation's key (see core.server_identity).
+    """Sign a device's challenge with this installation's key (see core.accounts.server_identity).
 
     Public on purpose: a device asks before it signs in, and nothing here is
     secret. ``address`` is the scheme, host and port the device used.

@@ -15,7 +15,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 
-from core.duplicates import _phash_linking_pairs, phash_groups
+from core.features.duplicates import _phash_linking_pairs, phash_groups
 
 MAX_DISTANCE = 8
 
@@ -171,7 +171,7 @@ def test_a_single_hash_cannot_form_a_group():
 
 def test_slices_cover_every_bit_exactly_once():
     """The pigeonhole argument only holds if the slices partition the hash."""
-    from core.duplicates import _PHASH_BITS, _PHASH_SLICES
+    from core.features.duplicates import _PHASH_BITS, _PHASH_SLICES
 
     edges = [(i * _PHASH_BITS) // _PHASH_SLICES for i in range(_PHASH_SLICES + 1)]
 
@@ -188,7 +188,7 @@ def test_probe_masks_flip_no_more_than_the_radius():
     """
     from math import comb
 
-    from core.fingerprint_index import FingerprintProbeMasks
+    from core.search.fingerprint_index import FingerprintProbeMasks
 
     masks = FingerprintProbeMasks.generate(width=21, radius=2)
 
@@ -200,7 +200,7 @@ def test_probe_masks_flip_no_more_than_the_radius():
 
 def test_the_per_slice_radius_is_what_the_pigeonhole_allows():
     """max_distance // slices is the largest share a slice can be forced to hold."""
-    from core.duplicates import _PHASH_MAX_DISTANCE, _PHASH_SLICES
+    from core.features.duplicates import _PHASH_MAX_DISTANCE, _PHASH_SLICES
 
     radius = _PHASH_MAX_DISTANCE // _PHASH_SLICES
 
@@ -254,7 +254,7 @@ def test_a_large_identical_group_does_not_expand_into_every_pair():
     import tracemalloc
     from types import SimpleNamespace
 
-    from core.duplicates import find_duplicate_groups
+    from core.features.duplicates import find_duplicate_groups
 
     size = 3000
     records = [

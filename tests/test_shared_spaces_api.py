@@ -15,8 +15,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 for username in ("alice", "bob", "carol", "dave", "erin"):

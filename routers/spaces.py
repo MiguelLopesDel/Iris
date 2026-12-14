@@ -9,9 +9,16 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from core import space_catalog
-from core.library_intake import LibraryQuotaExceeded, save_copy, start_processing
-from core.shared_spaces import (
+from core.catalog import space_catalog
+from core.catalog.space_catalog import (
+    SpaceItem,
+    SpaceItemConflict,
+    SpaceItemNotFound,
+    SpaceItemPermissionDenied,
+    SpaceQuotaExceeded,
+    SpaceStorage,
+)
+from core.features.shared_spaces import (
     SpaceLastManager,
     SpaceMemberExists,
     SpaceMemberNotFound,
@@ -28,14 +35,7 @@ from core.shared_spaces import (
     remove_member,
     usernames,
 )
-from core.space_catalog import (
-    SpaceItem,
-    SpaceItemConflict,
-    SpaceItemNotFound,
-    SpaceItemPermissionDenied,
-    SpaceQuotaExceeded,
-    SpaceStorage,
-)
+from core.library.library_intake import LibraryQuotaExceeded, save_copy, start_processing
 
 router = APIRouter(prefix="/api/spaces", tags=["spaces"])
 
@@ -276,7 +276,7 @@ def space_item_detail(request: Request, space_id: int, item_id: int):
 
 @router.get("/{space_id}/items/{item_id}/thumbnail")
 def space_item_thumbnail(request: Request, space_id: int, item_id: int):
-    from core.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response
 
     _member(request, space_id)
     try:
@@ -292,7 +292,7 @@ def space_item_thumbnail(request: Request, space_id: int, item_id: int):
 
 @router.get("/{space_id}/items/{item_id}/original")
 def space_item_original(request: Request, space_id: int, item_id: int):
-    from core.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response
 
     _member(request, space_id)
     try:
@@ -449,7 +449,7 @@ def search_space(
     limit: int = Query(60, ge=1, le=space_catalog.MAX_PAGE),
 ):
     """Search one space by name, carried description and, if possible, meaning."""
-    from core.search_types import STOP_WORDS, normalize_text
+    from core.search.search_types import STOP_WORDS, normalize_text
 
     actor, role = _member(request, space_id)
     terms = [t for t in (normalize_text(w) for w in q.split()) if t and t not in STOP_WORDS]

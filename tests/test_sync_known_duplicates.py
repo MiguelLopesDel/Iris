@@ -13,8 +13,8 @@ import hashlib, io, sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="ana", is_admin=True,

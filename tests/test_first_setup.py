@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core import first_setup
+from core.instance import first_setup
 
 
 def _run(tmp_path: Path, script: str) -> str:
@@ -89,7 +89,7 @@ def test_web_setup_moves_a_legacy_library_into_the_administrator(tmp_path: Path)
     out = _run(tmp_path, r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
 
 data = Path("data")
 data.mkdir()
@@ -138,8 +138,8 @@ import asyncio
 from pathlib import Path
 import httpx
 import server
-from core import first_setup
-from core.users_db import list_users
+from core.instance import first_setup
+from core.accounts.users_db import list_users
 
 data = Path("data")
 code = first_setup.ensure_setup_code(data)
@@ -183,7 +183,7 @@ _LEGACY_LIBRARY = r'''
 import errno, os, shutil
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
 
 data = Path("data")
 data.mkdir()
@@ -279,7 +279,7 @@ print("ok")
 
 
 def test_a_library_that_will_not_fit_is_refused_before_anything_changes(tmp_path: Path, monkeypatch) -> None:
-    from core.indexer_db import init_db
+    from core.catalog.indexer_db import init_db
 
     data = tmp_path / "data"
     data.mkdir()
@@ -297,7 +297,7 @@ def test_a_library_that_will_not_fit_is_refused_before_anything_changes(tmp_path
         assert "Espaço insuficiente" in str(exc)
     else:
         raise AssertionError("a library that does not fit must be refused")
-    from core.users_db import has_users
+    from core.accounts.users_db import has_users
 
     assert not has_users(data / "users.db")
     assert (media / "big.mp4").is_file() and (data / "iris_v1.db").is_file()
@@ -358,7 +358,7 @@ _PROJECT_WITH_LIBRARY = r"""
 import errno, os, sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
 
 # A project as Meme Compass left it: copy-to-library under data/library/default
 # with the absolute root of the folder it was imported from, in-place media in
@@ -400,7 +400,7 @@ wal.commit()
 
 def opened_files(db, media_root):
     # What the gallery would serve for each item, through the real engine.
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
     engine = IrisEngine(db_path=db, media_root=media_root, load_model=False)
     rows = sqlite3.connect(db).execute(
         "SELECT caminho, relative_path, storage_path, library_id FROM media ORDER BY id"
@@ -447,7 +447,7 @@ print("ok")
 def test_a_library_folder_that_fails_to_move_puts_everything_back(tmp_path: Path) -> None:
     out = _run(tmp_path, _PROJECT_WITH_LIBRARY + r"""
 wal.close()
-from core import first_setup
+from core.instance import first_setup
 real_move = first_setup._move
 def library_disk_fails(source, destination, *args, **kwargs):
     if Path(source).name == "default":
