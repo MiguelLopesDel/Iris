@@ -123,29 +123,63 @@ const CLEARS = {
 
 // ── The panel ─────────────────────────────────────────────────────────────
 
-async function openPanel() {
+const FACETS_TTL_MS = 60_000;
+let cachedFacets = null;
+let cachedFacetsAt = 0;
+let cachedPersons = null;
+let cachedPersonsAt = 0;
+let facetsInFlight = null;
+let personsInFlight = null;
+
+function invalidateFilterPanelCache() {
+  cachedFacets = null;
+  cachedFacetsAt = 0;
+  cachedPersons = null;
+  cachedPersonsAt = 0;
+}
+
+window.addEventListener('iris:library-changed', invalidateFilterPanelCache);
+
+function loadFacets() {
+  const now = Date.now();
+  if (cachedFacets && now - cachedFacetsAt < FACETS_TTL_MS) return Promise.resolve(cachedFacets);
+  if (!facetsInFlight) {
+    facetsInFlight = fetchSearchFacets()
+      .then((data) => {
+        cachedFacets = data || { years: [], locations: [], sources: [] };
+        cachedFacetsAt = Date.now();
+        return cachedFacets;
+      })
+      .catch(() => cachedFacets || { years: [], locations: [], sources: [] })
+      .finally(() => { facetsInFlight = null; });
+  }
+  return facetsInFlight;
+}
+
+function loadNamedPersons() {
+  const now = Date.now();
+  if (cachedPersons && now - cachedPersonsAt < FACETS_TTL_MS) return Promise.resolve(cachedPersons);
+  if (!personsInFlight) {
+    personsInFlight = listPersons()
+      .then((data) => {
+        cachedPersons = (data.persons || []).filter((p) => p.name);
+        cachedPersonsAt = Date.now();
+        return cachedPersons;
+      })
+      .catch(() => cachedPersons || [])
+      .finally(() => { personsInFlight = null; });
+  }
+  return personsInFlight;
+}
+
+function openPanel() {
   const draft = { ...state };
   const body = document.createElement('div');
   body.className = 'filters-panel';
-  body.innerHTML = `<p class="filter-empty">${escapeHtml(t('common.loading'))}</p>`;
-  const modal = openModal({
-    kicker: t('view.gallery_title'),
-    title: t('filters.title'),
-    body,
-    actions: [
-      { label: t('filters.clear'), onClick: () => { Object.assign(draft, CLEARS.all); draw(); } },
-      { label: t('filters.apply'), primary: true, onClick: (close) => { close(); setFilters(draft); } },
-    ],
-  });
 
-  let facets = { years: [], locations: [], sources: [] };
-  let persons = [];
-  try {
-    [facets, persons] = await Promise.all([
-      fetchSearchFacets().catch(() => facets),
-      listPersons().then((data) => (data.persons || []).filter((p) => p.name)).catch(() => []),
-    ]);
-  } catch { /* the panel still offers what it has */ }
+  let facets = cachedFacets || { years: [], locations: [], sources: [] };
+  let persons = cachedPersons || [];
+  let pendingRemote = (!cachedFacets ? 1 : 0) + (!cachedPersons ? 1 : 0);
 
   function option(group, value, label, selected) {
     return `<button type="button" class="filter-option${selected ? ' active' : ''}" data-group="${group}"
@@ -160,6 +194,9 @@ async function openPanel() {
     const periods = quickPeriods(facets.years || []);
     const custom = (draft.dateFrom || draft.dateTo)
       && !periods.some(([, f, to]) => f === draft.dateFrom && to === draft.dateTo);
+    const loadingHint = pendingRemote > 0
+      ? `<p class="filter-empty">${escapeHtml(t('common.loading'))}</p>`
+      : '';
     body.innerHTML = section(t('filters.period'),
       periods.map(([label, f, to]) => option('period', `${f}|${to}`, label, draft.dateFrom === f && draft.dateTo === to)).join('')
       + option('period', 'custom', custom ? periodLabel(draft.dateFrom, draft.dateTo) : t('filters.choose'), custom))
@@ -171,7 +208,8 @@ async function openPanel() {
       + section(t('filters.place'), (facets.locations || []).map((l) => option('location', l.label, `${l.label} · ${l.count}`, draft.location === l.label)).join(''))
       + section(t('filters.source'), (facets.sources || []).map((s) => option('source', s.key, `${albumLabel(s.key)} · ${s.count}`, draft.source === s.key)).join(''))
       + section(t('view.collections_title'), Object.keys(ALBUM_LABELS).filter((k) => k !== 'all')
-        .map((k) => option('album', k, albumLabel(k), draft.album === k)).join(''));
+        .map((k) => option('album', k, albumLabel(k), draft.album === k)).join(''))
+      + loadingHint;
   }
 
   body.addEventListener('click', (event) => {
@@ -197,7 +235,30 @@ async function openPanel() {
     if (!input) return;
     draft[input.dataset.range === 'from' ? 'dateFrom' : 'dateTo'] = input.value;
   });
+
+  // Render immediately with local choices and any cached facets/persons; remote
+  // sections stream in independently without blocking the whole modal.
   draw();
+  const modal = openModal({
+    kicker: t('view.gallery_title'),
+    title: t('filters.title'),
+    body,
+    actions: [
+      { label: t('filters.clear'), onClick: () => { Object.assign(draft, CLEARS.all); draw(); } },
+      { label: t('filters.apply'), primary: true, onClick: (close) => { close(); setFilters(draft); } },
+    ],
+  });
+
+  loadFacets().then((data) => {
+    facets = data;
+    if (pendingRemote > 0) pendingRemote -= 1;
+    if (body.isConnected) draw();
+  });
+  loadNamedPersons().then((data) => {
+    persons = data;
+    if (pendingRemote > 0) pendingRemote -= 1;
+    if (body.isConnected) draw();
+  });
   return modal;
 }
 

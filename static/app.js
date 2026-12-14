@@ -23,7 +23,7 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=71';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=73';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=74';
 import { openDetail } from './detail.js?v=31';
 import { albumNameError, initCollections } from './collections.js?v=53';
 import { initConcepts } from './concepts.js?v=50';

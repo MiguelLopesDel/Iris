@@ -24,6 +24,7 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
+from core.ai.embedding_models import DEFAULT_MODEL, image_group_threshold
 from core.catalog.api_models import (
     LIGHT_HELP,
     SearchResponseOut,
@@ -151,7 +152,10 @@ def _group_search_results(ops: SearchRouteOperations,
     grouped: dict[int, list[SearchResult]] = {}
     for position, result in enumerate(valid_results):
         grouped.setdefault(find(position), []).append(result)
-    return list(grouped.values())
+    groups = list(grouped.values())
+    # Show multi-item visual clusters first and keep standalone matches below.
+    groups.sort(key=lambda group: (len(group) <= 1, -len(group)))
+    return groups
 
 
 def _filename_match_score(record: IndexRecord, query: str) -> float:
@@ -372,7 +376,8 @@ async def search_image(
     collection_ids: str = Form(""),
     concept_ids: str = Form(""),
     group_results: bool = Form(False),
-    group_threshold: float = Form(0.90),
+    group_mode: Literal["strict", "balanced", "broad"] | None = Form(None),
+    group_threshold: float | None = Form(None),
     show_singletons: bool = Form(True),
     light: bool = Form(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
@@ -399,7 +404,17 @@ async def search_image(
             "results": await ops.results_to_json(results, light=light),
         }
         if group_results:
-            groups = _group_search_results(ops, results, max(-1.0, min(group_threshold, 1.0)))
+            model_name = (
+                getattr(backend, "model_name", None)
+                or getattr(getattr(backend, "engine", None), "model_name", None)
+                or DEFAULT_MODEL
+            )
+            effective_threshold = (
+                max(-1.0, min(group_threshold, 1.0))
+                if group_threshold is not None
+                else image_group_threshold(str(model_name), group_mode or "balanced")
+            )
+            groups = _group_search_results(ops, results, effective_threshold)
             if not show_singletons:
                 groups = [group for group in groups if len(group) > 1]
             response["groups"] = [await ops.results_to_json(group, light=light) for group in groups]

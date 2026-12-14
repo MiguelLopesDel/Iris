@@ -87,6 +87,22 @@ def test_declared_limit_takes_priority_over_getter() -> None:
     assert max_text_tokens(_BothLimits()) == 64
 
 
+def test_image_group_thresholds_are_calibrated_per_model_family() -> None:
+    from core.ai.embedding_models import DEFAULT_MODEL, image_group_threshold
+
+    clip_strict = image_group_threshold(DEFAULT_MODEL, "strict")
+    clip_balanced = image_group_threshold(DEFAULT_MODEL, "balanced")
+    clip_broad = image_group_threshold(DEFAULT_MODEL, "broad")
+    siglip_strict = image_group_threshold(SIGLIP_MODEL, "strict")
+    siglip_balanced = image_group_threshold(SIGLIP_MODEL, "balanced")
+    siglip_broad = image_group_threshold(SIGLIP_MODEL, "broad")
+
+    assert clip_strict > clip_balanced > clip_broad
+    assert siglip_strict > siglip_balanced > siglip_broad
+    assert siglip_balanced < clip_balanced
+    assert image_group_threshold(DEFAULT_MODEL, "unknown") == clip_balanced
+
+
 @pytest.mark.skipif(
     os.environ.get("IRIS_INTEGRATION") != "1",
     reason="downloads the SigLIP 2 checkpoint; run with IRIS_INTEGRATION=1",

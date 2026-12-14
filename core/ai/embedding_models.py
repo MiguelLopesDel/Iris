@@ -64,6 +64,29 @@ def is_siglip(model_name: str) -> bool:
     return encoder_family(model_name) is EncoderFamily.SIGLIP
 
 
+# Cosine similarity thresholds for visually grouping image-search results.
+# Calibrated per encoder family because SigLIP embeddings occupy a narrower
+# raw-cosine range than CLIP ViT-L-14.
+_IMAGE_GROUP_THRESHOLDS: dict[EncoderFamily, dict[str, float]] = {
+    EncoderFamily.SENTENCE_TRANSFORMER: {
+        "strict": 0.94,
+        "balanced": 0.90,
+        "broad": 0.84,
+    },
+    EncoderFamily.SIGLIP: {
+        "strict": 0.88,
+        "balanced": 0.82,
+        "broad": 0.75,
+    },
+}
+
+
+def image_group_threshold(model_name: str, mode: str = "balanced") -> float:
+    """Return a model-calibrated cosine similarity threshold for grouping image results."""
+    table = _IMAGE_GROUP_THRESHOLDS[encoder_family(model_name or DEFAULT_MODEL)]
+    return table.get((mode or "balanced").strip().lower(), table["balanced"])
+
+
 def max_text_tokens(model: object) -> int:
     """Return the encoder's declared text limit or a safe CLIP fallback."""
     declared = getattr(model, "max_text_tokens", None)

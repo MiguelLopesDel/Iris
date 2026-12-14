@@ -1461,8 +1461,9 @@ img[data-lightbox-src] {
 .image-group-controls {
   width: min(760px, 100%);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 12px 18px;
   margin-top: 14px;
   color: var(--text-soft);
   font-size: 11px;
@@ -1474,12 +1475,20 @@ img[data-lightbox-src] {
   gap: 8px;
 }
 
-.image-group-controls input[type="range"] {
-  width: 150px;
+.image-group-controls .filter-help {
+  margin: 0;
+  flex-basis: 100%;
 }
 
 .search-result-group {
   grid-column: 1 / -1;
+}
+
+.search-load-more-row {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 8px;
 }
 
 /* Unified search bar at the top of the gallery (folds in the old Busca tab). */

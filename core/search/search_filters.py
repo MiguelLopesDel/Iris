@@ -11,18 +11,22 @@ from __future__ import annotations
 
 import datetime as dt
 import sqlite3
+import threading
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
+from core.catalog import catalog_changes
 from core.features import smart_albums
 from core.search.search_types import LOCATION_LABEL_SQL
 
 # Origins a search can be narrowed to (the smart albums made from folders).
 SOURCES = ("camera", "screenshots", "whatsapp", "downloads")
 _MAX_LOCATIONS = 50
+_FACETS_LOCK = threading.Lock()
+_FACETS_CACHE: dict[str, tuple[tuple[int | None, int | None], dict[str, Any]]] = {}
 
 
 @dataclass(frozen=True)
@@ -130,12 +134,45 @@ def allowed_ids(conn: sqlite3.Connection, records, filters: SearchFilters) -> fr
     return frozenset(allowed or ())
 
 
+def _database_file(conn: sqlite3.Connection) -> str:
+    return next((str(row[2]) for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
+
+
+def _clone_facets(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "years": [dict(item) for item in data["years"]],
+        "locations": [dict(item) for item in data["locations"]],
+        "sources": [dict(item) for item in data["sources"]],
+    }
+
+
+def invalidate_facets_cache() -> None:
+    """Clear cached facet payloads (used when tests swap catalogues in place)."""
+    with _FACETS_LOCK:
+        _FACETS_CACHE.clear()
+
+
 def facets(conn: sqlite3.Connection, records, days: np.ndarray | None = None) -> dict[str, Any]:
     """What the filter panel offers, each with how many items it holds.
 
     ``days`` is each position's local day as YYYYMMDD (0: none), as the
     gallery follows it; without it the years are worked out from the dates.
+    Cached per database file against catalogue and origin change counters so
+    re-opening the Filters panel does not re-scan locations on every click.
     """
+    database = _database_file(conn)
+    version = (
+        (catalog_changes.current(conn), smart_albums.origins_version(conn))
+        if database
+        else (None, None)
+    )
+    can_cache = bool(database) and version[0] is not None and version[1] is not None
+    if can_cache:
+        with _FACETS_LOCK:
+            cached = _FACETS_CACHE.get(database)
+        if cached is not None and cached[0] == version:
+            return _clone_facets(cached[1])
+
     if days is not None:
         values, counts = np.unique(days[days > 0] // 10000, return_counts=True)
         years = Counter(dict(zip(values.tolist(), counts.tolist(), strict=True)))
@@ -150,10 +187,14 @@ def facets(conn: sqlite3.Connection, records, days: np.ndarray | None = None) ->
         )
     })
     sources = smart_albums.source_album_ids(conn)
-    return {
+    result = {
         "years": [{"year": year, "count": count} for year, count in sorted(years.items(), reverse=True)],
         "locations": [
             {"label": label, "count": count} for label, count in locations.most_common(_MAX_LOCATIONS)
         ],
         "sources": [{"key": key, "count": len(sources[key])} for key in SOURCES if sources[key]],
     }
+    if can_cache:
+        with _FACETS_LOCK:
+            _FACETS_CACHE[database] = (version, result)
+    return _clone_facets(result)

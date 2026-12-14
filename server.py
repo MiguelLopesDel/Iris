@@ -364,8 +364,11 @@ _FOLLOWED_VIEWS = (
 
 
 def _invalidate_view_caches() -> None:
+    from core.search import search_filters
+
     _record_positions_by_db_id_cache.clear()
     _record_sequence_cache.clear()
+    search_filters.invalidate_facets_cache()
     for view in _FOLLOWED_VIEWS:
         view.drop()
 

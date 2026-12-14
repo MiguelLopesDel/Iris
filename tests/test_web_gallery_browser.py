@@ -843,3 +843,49 @@ def test_switching_tabs_does_not_double_fire_or_cascade_hidden_gallery(server) -
         assert record_pages == []
 
         browser.close()
+
+
+@pytest.mark.parametrize("server", [{"items": 65}], indirect=True)
+def test_search_load_more_and_instant_cached_filters_and_group_presets(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+
+        # 1. Filters panel opens immediately with local options and caches facets on re-open.
+        facet_calls: list[str] = []
+        page.on("request", lambda req: facet_calls.append(req.url) if "/api/search/facets" in req.url else None)
+        page.click("[data-open-filters]")
+        sync_api.expect(page.locator(".filters-panel .filter-option").first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert len(facet_calls) == 1
+        page.keyboard.press("Escape")
+
+        page.click("[data-open-filters]")
+        sync_api.expect(page.locator(".filters-panel .filter-option").first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert len(facet_calls) == 1  # served from client cache
+        page.keyboard.press("Escape")
+
+        # 2. Search hitting the initial 50-result ceiling offers "Mostrar mais resultados".
+        page.evaluate("window.location.hash = 'search'")
+        sync_api.expect(page.locator("#gallery-search")).to_be_visible()
+        with page.expect_response(lambda r: "/api/search/words" in r.url and r.status == 200):
+            page.fill("#gallery-search", "IMG")
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(50)
+        sync_api.expect(page.locator("#gallery-page-info")).to_contain_text("50+")
+        load_more = page.locator("#gallery-load-more-search")
+        sync_api.expect(load_more).to_be_visible()
+
+        with page.expect_response(lambda r: "/api/search/words" in r.url and "top_k=150" in r.url):
+            load_more.click()
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(65)
+        sync_api.expect(load_more).to_have_count(0)
+
+        # 3. Grouping panel exposes model-calibrated presets without raw 0.90 slider or singletons switch.
+        assert page.locator("#image-group-mode option").count() == 3
+        assert page.locator("#image-group-threshold").count() == 0
+        assert page.locator("#image-group-singletons").count() == 0
+
+        browser.close()
