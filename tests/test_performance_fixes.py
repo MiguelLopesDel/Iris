@@ -290,9 +290,38 @@ def test_faces_list_persons_cte_matches_counts(tmp_path: Path) -> None:
     assert [(p["id"], p["media_count"], p["face_count"], p["cover_media_id"]) for p in shown] == [
         (p1, 2, 1, m2)
     ]
+    named = faces.list_persons(conn, include_single=True, named_only=True)
+    assert [(p["id"], p["name"], p["media_count"]) for p in named] == [(p1, "Alice", 2)]
     everyone = faces.list_persons(conn, include_single=True)
     assert len(everyone) == 2
     conn.close()
+
+
+def test_list_persons_named_only_skips_unnamed_clusters() -> None:
+    from routers.persons import PersonRouteOperations, list_persons
+
+    received_kwargs: list[dict] = []
+
+    class _FakeBackend:
+        def has_face_tables(self) -> bool:
+            return True
+
+        def list_persons(self, include_single: bool = True, *, named_only: bool = False) -> list[dict]:
+            received_kwargs.append({"include_single": include_single, "named_only": named_only})
+            return [
+                {"id": 1, "name": "Alice", "media_count": 1, "face_count": 1, "cover_face_id": 1, "cover_media_id": None},
+            ]
+
+    ops = PersonRouteOperations(
+        get_backend=lambda: _FakeBackend(),
+        thumbnail_url=lambda _r: "",
+        results_to_json=lambda r: r,  # type: ignore[arg-type]
+        import_db=lambda: sqlite3.connect(":memory:"),
+    )
+    out = asyncio.run(list_persons(named_only=True, ops=ops))
+    assert received_kwargs == [{"include_single": True, "named_only": True}]
+    assert [p["id"] for p in out["persons"]] == [1]
+    assert "hidden_single" not in out
 
 
 def test_instance_backup_snapshots_reads_summary_without_loading_manifest(

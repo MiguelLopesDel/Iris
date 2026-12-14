@@ -2,14 +2,18 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=71';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=7';
+import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=72';
+import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=8';
 import { openDetail } from './detail.js?v=31';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
 // One batch per request; the server pages, the page scrolls.
 const BATCH_SIZE = 120;
+const BROWSE_CACHE_TTL_MS = 60_000;
+const BROWSE_CACHE_MAX = 16;
+const browsePageCache = new Map();
+let browseController = null;
 let loadedPages = 0;
 let totalPages = 1;
 let totalItems = 0;
@@ -34,11 +38,11 @@ function getFilterParams() {
   return { ...filterParams(), collection_ids: collections, concept_ids: concepts };
 }
 
-// A filter changed: redo the search on screen, or reload the library.
+// A filter changed: redo the search on screen, or switch gallery filter view.
 function refilter() {
   const query = document.getElementById('gallery-search')?.value.trim();
   if (query) runGalleryTextSearch(query);
-  else invalidateCache();
+  else invalidateCache({ keepFilterCache: true });
 }
 
 // ── Initialization ────────────────────────────────────────────────────────
@@ -125,7 +129,8 @@ export function initGallery() {
   else if (!searchActive) loadMoreIfSentinelVisible();
 }
 
-function invalidateCache() {
+function invalidateCache({ keepFilterCache = false } = {}) {
+  if (!keepFilterCache) browsePageCache.clear();
   resetGallerySearchState();
   const visible = document.getElementById('tab-gallery')?.classList.contains('active');
   if (!visible) {
@@ -143,6 +148,7 @@ function invalidateCache() {
    top the newest batch is redrawn in place, without skeletons; further down,
    a notice offers to go back up, so the grid does not shift under the reader. */
 export function onLibraryChanged() {
+  browsePageCache.clear();
   const visible = document.getElementById('tab-gallery')?.classList.contains('active');
   if (!visible || searchActive) {
     loadedPages = 0;  // the next visit starts fresh
@@ -154,25 +160,61 @@ export function onLibraryChanged() {
 
 // ── Loading ──────────────────────────────────────────────────────────────
 
+function browseFilterKey(filters) {
+  return JSON.stringify([
+    sortBy,
+    sortAsc,
+    filters.media_type || 'all',
+    filters.album || '',
+    filters.date_from || '',
+    filters.date_to || '',
+    filters.location || '',
+    filters.source || '',
+    filters.person_id || '',
+    filters.collection_ids || '',
+    filters.concept_ids || '',
+  ]);
+}
+
 // One batch of what the gallery shows, through the active filters.
-function fetchGalleryPage(page) {
-  return fetchRecords(page, BATCH_SIZE, sortBy, sortAsc, getFilterParams());
+function fetchGalleryPage(page, requestOptions = {}) {
+  return fetchRecords(page, BATCH_SIZE, sortBy, sortAsc, getFilterParams(), requestOptions);
 }
 
 async function loadFirst({ quiet = false } = {}) {
   const token = ++browseToken;
+  browseController?.abort();
+  const filters = getFilterParams();
+  const cacheKey = browseFilterKey(filters);
+  const cached = !quiet ? browsePageCache.get(cacheKey) : null;
+  if (cached && Date.now() - cached.at < BROWSE_CACHE_TTL_MS) {
+    const data = cached.data;
+    loadedPages = data.page;
+    totalPages = data.total_pages;
+    totalItems = data.total;
+    renderGrid(data.records);
+    updateBrowseInfo();
+    loadMoreIfSentinelVisible();
+    return;
+  }
+  const controller = new AbortController();
+  browseController = controller;
   const grid = document.getElementById('gallery-grid');
   if (!quiet) grid.innerHTML = renderSkeletons(36);
   try {
-    const data = await fetchGalleryPage(1);
+    const data = await fetchRecords(1, BATCH_SIZE, sortBy, sortAsc, filters, { signal: controller.signal });
     if (token !== browseToken || searchActive) return;
+    if (browsePageCache.size >= BROWSE_CACHE_MAX) {
+      browsePageCache.delete(browsePageCache.keys().next().value);
+    }
+    browsePageCache.set(cacheKey, { data, at: Date.now() });
     loadedPages = data.page;
     totalPages = data.total_pages;
     totalItems = data.total;
     renderGrid(data.records);
     updateBrowseInfo();
   } catch (err) {
-    if (token !== browseToken) return;
+    if (token !== browseToken || err?.name === 'AbortError') return;
     if (!quiet) grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
   }
   loadMoreIfSentinelVisible();

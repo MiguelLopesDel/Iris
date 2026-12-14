@@ -49,14 +49,21 @@ def _face_backend(ops: PersonRouteOperations) -> Any:
 
 
 @router.get("/api/persons", response_model=PersonsOut)
-async def list_persons(include_single: bool = False, ops: PersonRouteOperations = _OPS):
+async def list_persons(
+    include_single: bool = False,
+    named_only: bool = False,
+    ops: PersonRouteOperations = _OPS,
+):
     backend = ops.get_backend()
 
     def _build() -> dict[str, Any]:
         with trace("api.persons.list"):
-            enabled = _faces_enabled(ops)
+            enabled = _faces_enabled(ops, backend)
             if not backend.has_face_tables():
                 return {"persons": [], "faces_enabled": enabled}
+            if named_only:
+                named = backend.list_persons(include_single=True, named_only=True)
+                return {"persons": _with_covers(ops, backend, named), "faces_enabled": enabled}
             everyone = backend.list_persons(include_single=True)
             if include_single:
                 return {"persons": _with_covers(ops, backend, everyone), "faces_enabled": enabled}
@@ -75,19 +82,31 @@ async def list_persons(include_single: bool = False, ops: PersonRouteOperations 
 
 def _with_covers(ops: PersonRouteOperations, backend, persons: list[dict]) -> list[dict]:
     """A person marked only by hand has no face to show: use one of their media."""
+    need_cover: list[tuple[dict, int | None]] = []
+    indices: list[int] = []
     for person in persons:
         media_id = person.get("cover_media_id")
         if person.get("cover_face_id") is None and media_id is not None:
             index = backend.index_of_db_id(media_id)
-            record = backend.get_record(index) if index is not None else None
-            person["cover_thumbnail_url"] = ops.thumbnail_url(record) if record else ""
+            need_cover.append((person, index))
+            if index is not None:
+                indices.append(index)
+    if indices and hasattr(backend, "prefetch_records"):
+        backend.prefetch_records(indices, text=False)
+    for person, index in need_cover:
+        record = backend.get_record(index) if index is not None else None
+        person["cover_thumbnail_url"] = ops.thumbnail_url(record) if record else ""
     return persons
 
 
-def _faces_enabled(ops: PersonRouteOperations) -> bool:
+def _faces_enabled(ops: PersonRouteOperations, backend: Any = None) -> bool:
     from core.features.faces import faces_allowed
 
     try:
+        engine = getattr(backend, "engine", None)
+        db = getattr(engine, "db", None)
+        if db is not None and hasattr(db, "get_connection"):
+            return faces_allowed(db.get_connection())
         with ops.import_db() as conn:
             return faces_allowed(conn)
     except sqlite3.Error:

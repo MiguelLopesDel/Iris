@@ -115,3 +115,23 @@ def test_filename_search_keeps_only_audio(app):
 
     names = [r["arquivo"] for r in body.get("results", [])]
     assert names and all(FILES[n] == "audio" for n in names)
+
+
+def test_media_type_filter_reuses_cached_positions(app, monkeypatch):
+    import server
+
+    mask_calls = 0
+    original_mask = server._keep_mask
+
+    def counted_mask(*args, **kwargs):
+        nonlocal mask_calls
+        mask_calls += 1
+        return original_mask(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_keep_mask", counted_mask)
+
+    first = _get(app, "/api/records?per_page=100&media_type=video").json()
+    second = _get(app, "/api/records?per_page=100&media_type=video").json()
+    assert first["total"] == 1
+    assert second["records"] == first["records"]
+    assert mask_calls == 1

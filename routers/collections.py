@@ -45,6 +45,15 @@ def list_collections(ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.list"):
         collections = backend.list_collections()
+        cover_ids = [int(c.get("cover_db_id") or 0) for c in collections]
+        non_zero = [cid for cid in cover_ids if cid > 0]
+        if non_zero and hasattr(backend, "prefetch_records"):
+            records = backend.get_all_records()
+            id_positions = getattr(records, "id_positions", None)
+            if id_positions is not None:
+                positions = [pos for cid in non_zero if (pos := id_positions.get(cid)) is not None]
+                if positions:
+                    backend.prefetch_records(positions, text=False)
         for collection in collections:
             record = ops.record_for_db_id(collection.pop("cover_db_id", None) or 0)
             collection["cover_url"] = ops.thumbnail_url(record) if record is not None else ""

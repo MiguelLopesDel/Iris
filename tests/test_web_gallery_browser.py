@@ -853,19 +853,24 @@ def test_search_load_more_and_instant_cached_filters_and_group_presets(server) -
         page.set_default_timeout(15000)
         page.wait_for_selector("#gallery-grid .media-card")
 
-        # 1. Filters panel opens immediately with local options and caches facets on re-open.
+        # 1. Filters panel opens immediately with local options, requests named_only persons, and caches on re-open.
         facet_calls: list[str] = []
+        person_calls: list[str] = []
         page.on("request", lambda req: facet_calls.append(req.url) if "/api/search/facets" in req.url else None)
+        page.on("request", lambda req: person_calls.append(req.url) if "/api/persons" in req.url else None)
         page.click("[data-open-filters]")
         sync_api.expect(page.locator(".filters-panel .filter-option").first).to_be_visible()
-        page.wait_for_timeout(300)
+        sync_api.expect(page.locator(".filters-panel .filter-empty")).to_have_count(0)
         assert len(facet_calls) == 1
+        assert len(person_calls) == 1 and "named_only=true" in person_calls[0]
         page.keyboard.press("Escape")
 
         page.click("[data-open-filters]")
         sync_api.expect(page.locator(".filters-panel .filter-option").first).to_be_visible()
+        sync_api.expect(page.locator(".filters-panel .filter-empty")).to_have_count(0)
         page.wait_for_timeout(300)
         assert len(facet_calls) == 1  # served from client cache
+        assert len(person_calls) == 1  # served from client cache
         page.keyboard.press("Escape")
 
         # 2. Search hitting the initial 50-result ceiling offers "Mostrar mais resultados".
@@ -887,5 +892,55 @@ def test_search_load_more_and_instant_cached_filters_and_group_presets(server) -
         assert page.locator("#image-group-mode option").count() == 3
         assert page.locator("#image-group-threshold").count() == 0
         assert page.locator("#image-group-singletons").count() == 0
+
+        browser.close()
+
+
+def test_gallery_tab_is_labeled_midia_and_caches_media_type_and_albums(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+
+        # 1. Gallery navigation tab and page heading say "Mídia", while the chip keeps "Fotos".
+        sync_api.expect(page.locator('.tab-btn[data-primary-tab="gallery"]')).to_have_text("Mídia")
+        sync_api.expect(page.locator("#view-title")).to_have_text("Mídia")
+        sync_api.expect(page.locator('[data-media-type="image"]')).to_have_text("Fotos")
+
+        # 2. Switching between media-type chips caches the first page so returning is instant (0 requests).
+        record_calls: list[str] = []
+        page.on("request", lambda req: record_calls.append(req.url) if "/api/records?" in req.url else None)
+
+        page.click('[data-media-type="video"]')
+        sync_api.expect(page.locator("#gallery-grid .empty-state")).to_be_visible()
+        assert len(record_calls) == 1
+
+        page.click('[data-media-type="all"]')
+        sync_api.expect(page.locator("#gallery-grid .media-card").first).to_be_visible()
+        assert len(record_calls) == 1  # served from client cache
+
+        page.click('[data-media-type="video"]')
+        sync_api.expect(page.locator("#gallery-grid .empty-state")).to_be_visible()
+        assert len(record_calls) == 1  # served from client cache
+
+        # 3. Revisiting the Albums tab serves cached smart albums and collections without refetching.
+        smart_calls: list[str] = []
+        col_calls: list[str] = []
+        page.on("request", lambda req: smart_calls.append(req.url) if "/api/albums/smart" in req.url else None)
+        page.on("request", lambda req: col_calls.append(req.url) if "/api/collections" in req.url else None)
+
+        page.evaluate("window.location.hash = 'collections'")
+        sync_api.expect(page.locator("#tab-collections.active")).to_be_visible()
+        page.wait_for_timeout(400)
+        assert len(smart_calls) == 1
+        assert len(col_calls) == 1
+
+        page.evaluate("window.location.hash = 'gallery'")
+        page.evaluate("window.location.hash = 'collections'")
+        sync_api.expect(page.locator("#tab-collections.active")).to_be_visible()
+        page.wait_for_timeout(300)
+        assert len(smart_calls) == 1
+        assert len(col_calls) == 1
 
         browser.close()

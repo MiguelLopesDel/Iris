@@ -172,7 +172,7 @@ class SearchBackend(ABC):
     def search_face_by_face(self, face_id: int, top_k: int = 50, *, light: bool = False) -> list[SearchResult]: pass
 
     @abstractmethod
-    def list_persons(self, include_single: bool = True) -> list[dict]: pass
+    def list_persons(self, include_single: bool = True, *, named_only: bool = False) -> list[dict]: pass
 
     def person_name(self, person_id: int) -> str | None:
         """A person's name ("" unnamed), None when there is no such person."""

@@ -174,3 +174,32 @@ def test_a_favourite_that_left_the_library_is_not_listed(app):
     assert _get(app, "/api/records?album=favorites&per_page=12").json()["total"] == 1
     smart = {album["key"]: album["count"] for album in _get(app, "/api/albums/smart").json()["albums"]}
     assert smart["favorites"] == 1
+
+
+def test_smart_albums_are_cached_and_invalidate_on_favorite_toggle(app, monkeypatch):
+    import server
+    from core.features import favorites, smart_albums
+
+    calls = 0
+    original = smart_albums.source_album_ids
+
+    def counted(conn):
+        nonlocal calls
+        calls += 1
+        return original(conn)
+
+    monkeypatch.setattr(smart_albums, "source_album_ids", counted)
+
+    first = _get(app, "/api/albums/smart").json()["albums"]
+    second = _get(app, "/api/albums/smart").json()["albums"]
+    assert first == second
+    assert calls == 1  # second call served directly from smart-albums cache
+
+    # Toggling a favourite changes the cache key and refreshes counts immediately.
+    engine = server._backend.engine
+    conn = engine.db.get_connection()
+    first_id = int(conn.execute("SELECT id FROM media WHERE arquivo = 'cam-1.jpg'").fetchone()[0])
+    favorites.set_favorite(conn, engine.db_path, first_id, True)
+    third = {a["key"]: a["count"] for a in _get(app, "/api/albums/smart").json()["albums"]}
+    assert third["favorites"] == 2
+    assert calls == 2

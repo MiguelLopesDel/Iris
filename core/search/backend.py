@@ -239,10 +239,10 @@ class LocalBackend(SearchBackend):
     def search_face_by_face(self, face_id: int, top_k: int = 50, *, light: bool = False) -> list[SearchResult]:
         return self.engine.search_face_by_face(face_id, top_k=top_k, light=light)
 
-    def list_persons(self, include_single: bool = True) -> list[dict]:
+    def list_persons(self, include_single: bool = True, *, named_only: bool = False) -> list[dict]:
         conn = self.engine.db.get_connection()
         import core.features.faces as faces
-        return faces.list_persons(conn, include_single=include_single)
+        return faces.list_persons(conn, include_single=include_single, named_only=named_only)
 
     def person_name(self, person_id: int) -> str | None:
         # One row by key: listing everyone counts every face of the library.
