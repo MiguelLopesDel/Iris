@@ -155,6 +155,7 @@ tmp_test_images/
 .iris.local
 .iris-load/
 .iris-perf/
+/.iris-ui-report/
 /.tools/
 
 # AI assistant context files
