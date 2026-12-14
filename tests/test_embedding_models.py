@@ -88,7 +88,8 @@ def test_declared_limit_takes_priority_over_getter() -> None:
 
 
 def test_image_group_thresholds_are_calibrated_per_model_family() -> None:
-    from core.ai.embedding_models import DEFAULT_MODEL, image_group_threshold
+    from core.ai.embedding_models import DEFAULT_MODEL
+    from core.search.search_types import image_group_threshold
 
     clip_strict = image_group_threshold(DEFAULT_MODEL, "strict")
     clip_balanced = image_group_threshold(DEFAULT_MODEL, "balanced")

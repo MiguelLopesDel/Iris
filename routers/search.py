@@ -24,7 +24,6 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from core.ai.embedding_models import DEFAULT_MODEL, image_group_threshold
 from core.catalog.api_models import (
     LIGHT_HELP,
     SearchResponseOut,
@@ -42,6 +41,7 @@ from core.search.search_types import (
     IndexRecord,
     SearchOptions,
     SearchResult,
+    image_group_threshold,
     normalize_text,
     parse_query_terms,
 )
@@ -407,7 +407,7 @@ async def search_image(
             model_name = (
                 getattr(backend, "model_name", None)
                 or getattr(getattr(backend, "engine", None), "model_name", None)
-                or DEFAULT_MODEL
+                or ""
             )
             effective_threshold = (
                 max(-1.0, min(group_threshold, 1.0))
