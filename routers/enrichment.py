@@ -21,12 +21,12 @@ from fastapi import (
     Request,
 )
 
-from core.api_models import (
+from core.catalog.api_models import (
     EnrichmentJobStartedOut,
     EnrichmentSuggestionsOut,
     OkOut,
 )
-from core.web_enrichment import (
+from core.features.web_enrichment import (
     EnrichmentSuggestion,
     WebEnrichmentService,
     apply_suggestion,

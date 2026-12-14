@@ -17,8 +17,8 @@ import numpy as np
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
-from core import catalog_changes, catalog_views, documents, favorites, search_filters, smart_albums
-from core.api_models import (
+from core.catalog import catalog_changes, catalog_views
+from core.catalog.api_models import (
     LIGHT_HELP,
     DocumentKindsOut,
     LibraryVersionOut,
@@ -31,15 +31,18 @@ from core.api_models import (
     SmartAlbumsOut,
     TimelineOut,
 )
-from core.media_metadata import (
+from core.features import favorites, smart_albums
+from core.features.memories import on_this_day
+from core.indexing import documents
+from core.indexing.media_metadata import (
     extract_full_metadata,
     extract_metadata,
     merge_file_metadata,
     needs_file_metadata,
 )
-from core.memories import on_this_day
-from core.perf import trace
-from core.search_engine import MEDIA_KIND_EXTENSIONS
+from core.instance.perf import trace
+from core.search import search_filters
+from core.search.search_engine import MEDIA_KIND_EXTENSIONS
 
 router = APIRouter(tags=["records"])
 logger = logging.getLogger("iris")
@@ -211,7 +214,7 @@ def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None)
 def _filter_ids(
     backend, date_from: str, date_to: str, location: str, source: str, person_id: int
 ) -> frozenset[int] | None:
-    """Media ids passing the search filters; None without any (see core/search_filters.py)."""
+    """Media ids passing the search filters; None without any (see core/search/search_filters.py)."""
     try:
         filters = search_filters.parse_filters(date_from, date_to, location, source, person_id)
     except ValueError as exc:

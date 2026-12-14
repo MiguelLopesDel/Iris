@@ -12,8 +12,8 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from core import server_identity
-from core.pairing import pairing_uri
+from core.accounts import server_identity
+from core.accounts.pairing import pairing_uri
 
 
 def verify_identity(answer: dict, nonce: str, address: str) -> bool:

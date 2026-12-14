@@ -16,8 +16,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import ai_jobs, ai_steps
-from core.indexer_db import init_db
+from core.ai import ai_jobs, ai_steps
+from core.catalog.indexer_db import init_db
 from tests.catalog import set_vectors_where  # noqa: E402
 from tests.test_ai_jobs import MODEL, _result, _vec, iris_ai_worker, iris_sync, server  # noqa: F401
 
@@ -63,7 +63,7 @@ def _claim(conn, device="pc", limit=10, **kwargs):
 
 
 def _named_face(conn, name: str, person: str, seed: int) -> None:
-    from core.faces import create_face_tables
+    from core.features.faces import create_face_tables
 
     create_face_tables(conn)
     person_id = conn.execute(
@@ -299,7 +299,8 @@ def test_erasing_a_worker_removes_the_faces_it_found_alone(library):
 def test_the_indexer_records_detection_and_its_failures(library, monkeypatch):
     from PIL import Image
 
-    from core import faces, indexer
+    from core.features import faces
+    from core.indexing import indexer
 
     item = {"is_video": False, "face_image": Image.new("RGB", (8, 8)), "path": "/x.jpg"}
     monkeypatch.setattr(faces, "extract_faces_for_record", lambda *a, **k: 0)

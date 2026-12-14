@@ -8,7 +8,7 @@ transformation separately, and reports the false-positive side too, because the
 two errors are not equally bad: missing a duplicate leaves a second copy on disk,
 while a wrong match puts a unique photo in front of a delete button.
 
-Runs the production hash path (``core.indexer._compute_phash`` at the production
+Runs the production hash path (``core.indexing.indexer._compute_phash`` at the production
 threshold), so the numbers describe the shipped detector, not a reimplementation.
 
     python scripts/evaluate_dedup.py --dir media --sample-size 200
@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageEnhance
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.indexer import _DEDUP_PHASH_THRESHOLD, _compute_phash  # noqa: E402
+from core.indexing.indexer import _DEDUP_PHASH_THRESHOLD, _compute_phash  # noqa: E402
 
 Transform = Callable[[Image.Image], Image.Image]
 

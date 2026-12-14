@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from core.indexer_db import init_db
-from core.media_ingest import ingest_uploads_without_ai
-from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.sync_db import ensure_tables, now_iso
+from core.catalog.indexer_db import init_db
+from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.indexing.media_ingest import ingest_uploads_without_ai
+from core.sync.sync_db import ensure_tables, now_iso
 
 
 def _database_with_processing_uploads(
@@ -128,7 +128,7 @@ def test_writer_rolls_back_entire_catalog_batch_before_cleanup_or_callbacks(
     db_path, media_root, token, uploads = _database_with_processing_uploads(
         tmp_path, [payload, payload]
     )
-    import core.media_ingest as media_ingest
+    import core.indexing.media_ingest as media_ingest
 
     real_ingest_one = media_ingest._ingest_one
 

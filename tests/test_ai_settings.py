@@ -17,8 +17,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from core import ai_policy, instance_settings
-from core.users_db import create_user, set_user_ai_enabled, user_ai_enabled
+from core.accounts.users_db import create_user, set_user_ai_enabled, user_ai_enabled
+from core.ai import ai_policy
+from core.instance import instance_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
@@ -102,9 +103,9 @@ def server(tmp_path: Path):
             "import hashlib, sqlite3\n"
             "from pathlib import Path\n"
             "from PIL import Image\n"
-            "from core.auth import hash_password\n"
-            "from core.indexer_db import init_db\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.catalog.indexer_db import init_db\n"
+            "from core.accounts.users_db import create_user\n"
             "for name, admin in (('ana', True), ('bob', False)):\n"
             f"    user = create_user(Path('data/users.db'), Path('data'), username=name, is_admin=admin,"
             f" password_hash=hash_password({PASSWORD!r}))\n"
@@ -232,8 +233,8 @@ def test_forgetting_erases_what_ai_derived_and_keeps_the_photos(server, tmp_path
 
 
 def test_the_counts_on_the_ai_screens_come_from_the_kept_counters(tmp_path, monkeypatch):
-    from core import media_vectors
-    from core.indexer_db import init_db
+    from core.catalog import media_vectors
+    from core.catalog.indexer_db import init_db
     from routers import ai_settings
 
     db = tmp_path / "iris.db"

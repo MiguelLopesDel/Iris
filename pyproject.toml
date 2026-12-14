@@ -15,7 +15,7 @@ requires-python = ">=3.13,<3.14"
 
 [project.scripts]
 iris-app = "scripts.run_server:main"
-iris-index = "core.indexer:main"
+iris-index = "core.indexing.indexer:main"
 iris-benchmark = "scripts.benchmark:main"
 iris-sample = "scripts.sample_media:main"
 iris-eval-search = "scripts.evaluate_search:main"
@@ -30,7 +30,20 @@ iris-import-media = "scripts.import_media:main"
 iris-migrate-library = "scripts.migrate_library:main"
 
 [tool.setuptools]
-packages = ["core", "scripts"]
+packages = [
+    "core",
+    "core.accounts",
+    "core.ai",
+    "core.catalog",
+    "core.features",
+    "core.imaging",
+    "core.indexing",
+    "core.instance",
+    "core.library",
+    "core.search",
+    "core.sync",
+    "scripts",
+]
 py-modules = ["server"]
 
 [tool.ruff]

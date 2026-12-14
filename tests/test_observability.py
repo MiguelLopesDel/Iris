@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from core.observability import JsonFormatter, client_kind, request_path
+from core.instance.observability import JsonFormatter, client_kind, request_path
 
 
 def test_json_logs_include_operational_fields_without_unrelated_record_data():

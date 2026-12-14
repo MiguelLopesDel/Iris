@@ -12,7 +12,7 @@ except ImportError:
 
 ensure_project_root()
 
-from core.indexer import (  # noqa: E402
+from core.indexing.indexer import (  # noqa: E402
     DEFAULT_LIBRARY_NAME,
     DEFAULT_LIBRARY_ROOT,
     create_faiss_indices,

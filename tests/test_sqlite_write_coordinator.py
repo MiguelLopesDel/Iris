@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from core.sqlite_write_coordinator import CoordinatorQueueFull, SQLiteWriteCoordinator
+from core.catalog.sqlite_write_coordinator import CoordinatorQueueFull, SQLiteWriteCoordinator
 
 
 def _create_table(path: Path) -> None:

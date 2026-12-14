@@ -2,7 +2,7 @@
 """Create the first private administrator, optionally migrating a legacy library.
 
 The usual path is the web setup at /setup; this is the terminal alternative
-for headless installs. Both use core.first_setup.
+for headless installs. Both use core.instance.first_setup.
 """
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.auth import hash_password
-from core.first_setup import (
+from core.accounts.auth import hash_password
+from core.accounts.password_policy import PasswordRejected, check_new_password, recommendations
+from core.accounts.users_db import has_users
+from core.instance.first_setup import (
     SetupError,
     check_legacy_library,
     clear_setup_code,
@@ -22,8 +24,6 @@ from core.first_setup import (
     find_legacy_library,
     summarize_legacy_library,
 )
-from core.password_policy import PasswordRejected, check_new_password, recommendations
-from core.users_db import has_users
 
 _PASSWORD_ATTEMPTS = 3
 

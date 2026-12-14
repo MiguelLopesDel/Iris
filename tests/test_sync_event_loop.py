@@ -12,10 +12,10 @@ import hashlib
 import time
 from pathlib import Path
 
-import core.sync_upload_service as service_module
-from core.perf_probe import LoopLagProbe
-from core.sync_upload_service import SyncUploadService
-from core.users_db import IrisUser
+import core.sync.sync_upload_service as service_module
+from core.accounts.users_db import IrisUser
+from core.instance.perf_probe import LoopLagProbe
+from core.sync.sync_upload_service import SyncUploadService
 
 DEVICE = "phone-1"
 SLOW = 0.3

@@ -13,8 +13,8 @@ import sys
 import threading
 import time
 
-import core.browser_session as bs
-from core.browser_session import BrowserSession
+import core.features.browser_session as bs
+from core.features.browser_session import BrowserSession
 
 
 class _FakeContext:

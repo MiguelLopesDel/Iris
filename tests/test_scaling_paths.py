@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from core.backend import LocalBackend
-from core.indexer_db import init_db
-from core.record_catalog import RecordCatalog
-from core.search_types import SearchOptions
+from core.catalog.indexer_db import init_db
+from core.catalog.record_catalog import RecordCatalog
+from core.search.backend import LocalBackend
+from core.search.search_types import SearchOptions
 from routers import search as search_routes
 
 NAMES = ("IMG_0001.jpg", "Praia Férias.png", "praia.mp4", "nota.png", "song.mp3", "IMG_0002.JPG")
@@ -67,7 +67,7 @@ def test_filename_search_builds_records_for_results_only(library, built, query, 
 
 def test_folded_names_follow_the_catalogue(library, monkeypatch):
     db, backend = library
-    from core import search_engine
+    from core.search import search_engine
 
     search_engine.folded_file_names(backend.engine, backend.get_all_records())
     folded = []
@@ -161,7 +161,7 @@ def test_on_this_day_compares_followed_days(library, today):
 
     import numpy as np
 
-    from core.memories import on_this_day
+    from core.features.memories import on_this_day
     from routers import records as record_routes
 
     db, backend = library
@@ -242,7 +242,7 @@ def test_filtered_gallery_and_timeline_match_the_walk(mixed, monkeypatch, media_
 
 
 def test_source_albums_are_kept_until_an_origin_changes(mixed, monkeypatch):
-    from core import smart_albums
+    from core.features import smart_albums
 
     conn = mixed.engine.db.get_connection()
     first = smart_albums.source_album_ids(conn)
@@ -267,7 +267,7 @@ def test_identity_duplicates_read_hashes_not_the_library(tmp_path, monkeypatch):
 
     import numpy as np
 
-    from core import duplicates
+    from core.features import duplicates
     from tests.catalog import insert_media
 
     media = tmp_path / "media"
@@ -325,7 +325,7 @@ def test_identity_duplicates_read_hashes_not_the_library(tmp_path, monkeypatch):
 def test_similar_pairs_are_compared_once_per_catalogue_state(tmp_path, monkeypatch):
     import numpy as np
 
-    from core import duplicates
+    from core.features import duplicates
     from tests.catalog import insert_media
 
     media = tmp_path / "media"
@@ -368,8 +368,8 @@ def test_ranking_similar_items_builds_records_for_results_only(tmp_path, built):
     """Thousands of candidates are ranked by their text alone; only the answer is built."""
     import numpy as np
 
-    from core import media_vectors
-    from core.search_engine import IrisEngine
+    from core.catalog import media_vectors
+    from core.search.search_engine import IrisEngine
 
     rng = np.random.default_rng(0)
     db = tmp_path / "iris.db"
@@ -396,8 +396,8 @@ def test_ranking_similar_items_builds_records_for_results_only(tmp_path, built):
 def test_only_vectors_of_another_model_are_refused(tmp_path, other_has_vectors):
     import numpy as np
 
-    from core import media_vectors
-    from core.search_engine import IrisEngine
+    from core.catalog import media_vectors
+    from core.search.search_engine import IrisEngine
 
     db = tmp_path / "iris.db"
     conn = init_db(db)

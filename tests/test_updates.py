@@ -11,8 +11,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from core import updates
-from core.updates import UpdateChecker, newest_stable, parse_version, request_update
+from core.instance import updates
+from core.instance.updates import UpdateChecker, newest_stable, parse_version, request_update
 from routers.admin import router as admin_router
 
 

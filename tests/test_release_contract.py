@@ -75,9 +75,9 @@ def test_upgrade_recovery_test_uses_isolated_synthetic_data_and_real_restore():
     assert "INSERT INTO" not in script
     assert ".iris-upgrade-test." in script
     assert "synthetic recovery password" in script
-    assert "core.backup_scheduler run --pin" in script
-    assert "core.instance_backup verify" in script
-    assert "core.instance_backup restore" in script
+    assert "core.library.backup_scheduler run --pin" in script
+    assert "core.library.instance_backup verify" in script
+    assert "core.library.instance_backup restore" in script
     assert "verify_server 1" in script
     assert "docker buildx build --load" in script
 

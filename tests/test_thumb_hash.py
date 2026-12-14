@@ -11,7 +11,7 @@ import math
 
 from PIL import Image
 
-from core.thumb_hash import GRID_SIDE, encode_thumb_hash
+from core.imaging.thumb_hash import GRID_SIDE, encode_thumb_hash
 
 
 def _decode(encoded: str) -> tuple[int, bytes]:

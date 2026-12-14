@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import search_engine
-from core.indexer_db import init_db
-from core.search_engine import IrisEngine
+from core.catalog.indexer_db import init_db
+from core.search import search_engine
+from core.search.search_engine import IrisEngine
 from tests.catalog import insert_media, set_vectors_where
 
 WIDTH = 8
@@ -66,7 +66,7 @@ def test_mapped_vectors_load_the_same_catalogue_as_vectors_read_from_sqlite(tmp_
 
     # Sidecars that cannot be opened (a folder the server may not write to):
     # every vector is read from the catalogue instead.
-    from core import vector_sidecar
+    from core.search import vector_sidecar
 
     monkeypatch.setattr(vector_sidecar, "open_set", lambda *_args: None)
     read = _engine(tmp_path, db)
@@ -109,7 +109,7 @@ def test_file_paths_are_found_when_asked_for_not_when_the_catalogue_opens(tmp_pa
 @pytest.fixture
 def towers(monkeypatch):
     """The model host loading fake towers, counted, with no checkpoint on disk."""
-    from core import model_host
+    from core.ai import model_host
 
     loaded: list[str] = []
 
@@ -148,7 +148,7 @@ def test_libraries_searched_with_one_model_share_it(tmp_path, towers):
 
 
 def test_a_model_that_fails_to_load_leaves_a_server_without_search(tmp_path, monkeypatch, towers):
-    from core import model_host
+    from core.ai import model_host
 
     db = _catalogue(tmp_path, rows=1)
 
@@ -173,7 +173,7 @@ def test_the_device_is_chosen_only_when_something_needs_it(tmp_path, monkeypatch
 
 
 def test_a_second_start_maps_the_sidecars_without_rebuilding_them(tmp_path, monkeypatch):
-    from core import vector_sidecar
+    from core.search import vector_sidecar
 
     db = _catalogue(tmp_path)
     _engine(tmp_path, db)
@@ -245,7 +245,7 @@ def _statements(engine: IrisEngine) -> list[str]:
 
 
 def test_a_loop_over_the_catalogue_reads_its_paths_in_blocks(tmp_path):
-    from core import record_catalog
+    from core.catalog import record_catalog
 
     db = _catalogue(tmp_path, rows=1)
     with sqlite3.connect(db) as conn:
@@ -270,7 +270,7 @@ def test_opening_one_item_reads_one_row(tmp_path):
 
 def test_a_start_with_current_sidecars_reads_no_vector_from_sqlite(tmp_path, monkeypatch):
     """Which items have a vector the sidecars' flags say; only audio is read here."""
-    from core import db_manager
+    from core.catalog import db_manager
 
     db = _catalogue(tmp_path)
     _engine(tmp_path, db)  # builds the sidecars
@@ -297,7 +297,7 @@ def test_reopening_reads_no_vector_to_learn_a_width_the_files_hold(tmp_path, mon
     each, stored in the table's own pages): on a cold hard disk it was most of
     the time an open took.
     """
-    from core import vector_sidecar
+    from core.search import vector_sidecar
 
     db = _catalogue(tmp_path)
     with sqlite3.connect(db) as conn:

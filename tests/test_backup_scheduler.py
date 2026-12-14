@@ -14,11 +14,11 @@ from zoneinfo import ZoneInfo
 import pytest
 from PIL import Image
 
-from core import instance_settings
-from core.backup_scheduler import BackupService
-from core.indexer_db import init_db
-from core.instance_backup import BackupError
-from core.users_db import create_user
+from core.accounts.users_db import create_user
+from core.catalog.indexer_db import init_db
+from core.instance import instance_settings
+from core.library.backup_scheduler import BackupService
+from core.library.instance_backup import BackupError
 from tests.catalog import insert_media, insert_media_many
 
 SP = ZoneInfo("America/Sao_Paulo")  # UTC-3, no daylight saving since 2019
@@ -177,9 +177,9 @@ def test_administrator_runs_and_lists_backups_from_the_interface(tmp_path: Path)
 import time
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.instance_backup import iris_version
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.library.instance_backup import iris_version
+from core.accounts.users_db import create_user
 
 data = Path("data")
 for name, admin in (("root", True), ("ana", False)):
@@ -278,7 +278,7 @@ def test_the_administrator_can_accept_originals_that_are_already_lost(setup) -> 
 
 
 def _kinds(service: BackupService) -> list[str | None]:
-    from core import instance_backup
+    from core.library import instance_backup
 
     return [snapshot.kind for snapshot in instance_backup.snapshots(service.dest)]
 

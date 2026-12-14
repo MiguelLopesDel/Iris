@@ -14,8 +14,8 @@ import httpx
 import pytest
 
 import server
-from core import import_review
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.indexing import import_review
 
 
 class ASGITestClient:

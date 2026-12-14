@@ -1,4 +1,4 @@
-"""Handing AI work out on learned deadlines (core/ai_dispatch.py, ADR 0003).
+"""Handing AI work out on learned deadlines (core/ai/ai_dispatch.py, ADR 0003).
 
 Every test runs on a fake clock: no deadline here is a number of seconds
 written in the test, each comes from what the fake worker was measured doing.
@@ -10,8 +10,8 @@ import threading
 
 import pytest
 
-from core import ai_dispatch
-from core.ai_dispatch import Dispatcher, Estimate
+from core.ai import ai_dispatch
+from core.ai.ai_dispatch import Dispatcher, Estimate
 
 
 class Clock:

@@ -11,26 +11,17 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from core import (
-    backup_scheduler,
-    concepts,
-    desktop_agents,
-    duplicates,
-    faces,
-    instance_backup,
-    instance_settings,
-    model_migration,
-    shared_spaces,
-    sync_db,
-    users_db,
-    web_enrichment,
-    web_sessions,
-)
-from core.auth import hash_password
-from core.backend_registry import BackendRegistry
-from core.indexer_db import init_db
-from core.search_engine import _MODEL_NAMES_SQL
-from core.search_types import IndexRecord
+from core.accounts import users_db, web_sessions
+from core.accounts.auth import hash_password
+from core.ai import model_migration
+from core.catalog.indexer_db import init_db
+from core.features import concepts, duplicates, faces, shared_spaces, web_enrichment
+from core.instance import instance_settings
+from core.library import backup_scheduler, instance_backup
+from core.search.backend_registry import BackendRegistry
+from core.search.search_engine import _MODEL_NAMES_SQL
+from core.search.search_types import IndexRecord
+from core.sync import desktop_agents, sync_db
 
 
 def _plan_text(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> str:
@@ -201,7 +192,7 @@ def test_the_catalogue_models_are_found_without_walking_the_library(tmp_path: Pa
 
 def test_favourites_are_found_without_walking_the_library(tmp_path: Path) -> None:
     """The first listing after a start asks which items are favourites: a few rows, not an entry per item."""
-    from core import favorites
+    from core.features import favorites
 
     db = tmp_path / "iris.db"
     conn = init_db(db)

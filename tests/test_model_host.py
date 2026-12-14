@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from core import model_host
-from core.model_host import IMAGE, TEXT, ModelHost, ModelUnavailable, Policy
+from core.ai import model_host
+from core.ai.model_host import IMAGE, TEXT, ModelHost, ModelUnavailable, Policy
 
 MB = 2**20
 
@@ -284,7 +284,7 @@ def test_auxiliary_model_checks_memory_and_evicts_idle_towers_before_loading(wor
 
 
 def test_query_translation_uses_model_host_and_does_not_poison_cache_when_memory_short(world):
-    from core import query_translation
+    from core.search import query_translation
 
     _host, clock, _loads, state = world
     loaded_count = 0
@@ -338,8 +338,8 @@ def test_audio_search_uses_clap_host_and_propagates_memory_refusal(world):
     import numpy as np
     import torch
 
-    from core import search_engine
-    from core.search_types import IndexRecord
+    from core.search import search_engine
+    from core.search.search_types import IndexRecord
 
     _host, clock, _loads, state = world
 

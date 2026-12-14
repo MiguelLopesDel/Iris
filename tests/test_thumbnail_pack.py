@@ -1,4 +1,4 @@
-"""A library's thumbnails in one append-only pack (core/thumbnail_pack.py).
+"""A library's thumbnails in one append-only pack (core/imaging/thumbnail_pack.py).
 
 A page of 60 thumbnails as 60 files cost about 60 name lookups and 60 seeks on
 a cold hard disk; as neighbouring records of one file, about one seek.
@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from core import thumbnail_pack
-from core.thumbnail_pack import HEADER, ThumbnailPack
+from core.imaging import thumbnail_pack
+from core.imaging.thumbnail_pack import HEADER, ThumbnailPack
 
 KEY = bytes(range(16))
 OTHER = bytes(range(1, 17))
@@ -173,9 +173,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 PASSWORD = "synthetic pack password"
 data = Path("data")

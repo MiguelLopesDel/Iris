@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.library_intake import LibraryQuotaExceeded, save_copy
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
+from core.catalog.indexer_db import init_db
+from core.library.library_intake import LibraryQuotaExceeded, save_copy
 
 
 @pytest.fixture()
@@ -58,7 +58,7 @@ def test_quota_counts_catalogue_and_queued_bytes(alice, tmp_path: Path, monkeypa
 
 
 def test_import_upload_quota_reads_the_counter(alice, monkeypatch) -> None:
-    from core.sync_upload_service import SyncUploadService
+    from core.sync.sync_upload_service import SyncUploadService
 
     _no_walk(monkeypatch)
     assert SyncUploadService.remaining_quota(alice, 1000) == 900

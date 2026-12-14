@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from core import pairing, server_identity
+from core.accounts import pairing, server_identity
 from tests.test_server_identity import verify_identity
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,8 +90,8 @@ _SERVER = r'''
 import json
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 for name, admin in (("root", True), ("ana", False)):

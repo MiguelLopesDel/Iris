@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from core import ai_jobs
-from core.ai_fallback import Library, ServerFallback
-from core.indexer_db import init_db
+from core.ai import ai_jobs
+from core.ai.ai_fallback import Library, ServerFallback
+from core.catalog.indexer_db import init_db
 from tests.test_ai_jobs import MODEL, PASSWORD, _result, server  # noqa: F401  (fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,10 +353,10 @@ def test_the_servers_own_processing_writes_through_the_same_validation(tmp_path)
 import hashlib, sqlite3
 from pathlib import Path
 from PIL import Image
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
-from core import instance_settings
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
+from core.instance import instance_settings
 alice = create_user(Path("data/users.db"), Path("data"), username="alice", is_admin=True,
                     password_hash=hash_password("synthetic password 1"))
 init_db(alice.db_path).close()

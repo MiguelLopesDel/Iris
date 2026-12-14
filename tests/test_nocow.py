@@ -5,8 +5,8 @@ import errno
 import struct
 from pathlib import Path
 
-from core import nocow
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.library import nocow
 
 
 class _FakeFlags:
@@ -56,7 +56,7 @@ def test_a_filesystem_without_the_attribute_still_gets_its_database(tmp_path: Pa
 
 
 def test_the_accounts_database_is_marked_too(tmp_path: Path, monkeypatch) -> None:
-    from core.users_db import init_users_db
+    from core.accounts.users_db import init_users_db
 
     fake = _FakeFlags()
     monkeypatch.setattr(nocow.fcntl, "ioctl", fake)

@@ -317,17 +317,17 @@ Index a folder directly from the terminal (useful for large initial imports):
 source venv/bin/activate
 
 # Basic index
-python -m core.indexer --dir /path/to/media --db data/library.db
+python -m core.indexing.indexer --dir /path/to/media --db data/library.db
 
 # With GPU, recursive, skip captions for speed
-python -m core.indexer --dir /path/to/media --db data/library.db \
+python -m core.indexing.indexer --dir /path/to/media --db data/library.db \
   --device cuda --recursive --caption-model none
 
 # Refresh the search index only (the .vec vector sidecars) after manual DB edits
-python -m core.indexer --db data/library.db --rebuild-faiss-only
+python -m core.indexing.indexer --db data/library.db --rebuild-faiss-only
 
 # Older CPU / integrated graphics: creates a smaller, CPU-only semantic index.
-python -m core.indexer --dir /path/to/media --db data/iris_light.db \
+python -m core.indexing.indexer --dir /path/to/media --db data/iris_light.db \
   --recursive --low-resource
 IRIS_DB=data/iris_light.db IRIS_MODEL=sentence-transformers/clip-ViT-B-32 \
   ./scripts/run_app.sh
@@ -347,7 +347,7 @@ against 85% for `clip-ViT-L-14`, at
 half the size and twice the encoding speed; the larger `siglip2-so400m` was barely
 better and four times heavier. It is multilingual, so queries and OCR text no
 longer need a web translator: the query is searched as typed together with an
-English rendering made on the server (`core/query_translation.py`,
+English rendering made on the server (`core/search/query_translation.py`,
 `IRIS_LOCAL_QUERY_TRANSLATION=0` turns it off), and nothing leaves the machine.
 The taxonomy keeps running on CLIP, whose similarities its thresholds were
 calibrated on, so it needs no recalibration.
@@ -364,12 +364,12 @@ meaningless ranking — `siglip2-base` happens to have the same 768 dimensions a
 CLIP, so the shape check alone would not catch the mistake.
 
 The environment variable is a deployment-wide override. It applies to the server,
-existing multi-user accounts, newly created accounts, and `python -m core.indexer`
+existing multi-user accounts, newly created accounts, and `python -m core.indexing.indexer`
 when `--model` is omitted. Restart Iris after changing it. Until every embedding in
 an existing catalog has been rebuilt with the selected model, search deliberately
 rejects that catalog, including catalogs that contain a mixture of model names.
 
-Note for anyone extending this: SigLIP is loaded through `core/embedding_models.py`,
+Note for anyone extending this: SigLIP is loaded through `core/ai/embedding_models.py`,
 not through `sentence-transformers`. `sentence-transformers` pads a batch to its
 longest sequence, while SigLIP's text tower was trained with a fixed 64-token
 padding and is not invariant to it — the same query encoded alongside a longer
@@ -414,20 +414,29 @@ python scripts/backfill_faces.py --db data/library.db
 
 ## Architecture
 
+`core/` is split by area; each folder's `__init__.py` says what it holds:
+
 ```
-core/indexer.py          — indexing pipeline: OCR → captions → Whisper → CLIP (+ CLAP/Chromaprint for audio) → SQLite/FAISS
-core/search_engine.py    — hybrid ranking: visual CLIP + description embeddings + lexical bonus + CLAP audio
-core/duplicates.py       — exact-hash, perceptual, and Chromaprint clustering with single-linkage merge
-core/concepts.py         — concept store: reference embeddings, auto-tagging, confirmed/rejected
-core/faces.py            — face detection + ArcFace embeddings (InsightFace), person clustering
-core/taxonomy.py         — zero-shot CLIP classification (style, source work, humor, context)
-core/web_enrichment.py   — reverse-image lookup (Google Lens) + LLM distillation of metadata
-core/media_metadata.py   — EXIF/ffprobe extraction (date, GPS, source app) at import
-core/import_suggestions.py — groups freshly imported media into suggested collections
-server.py                — FastAPI application and REST API
-templates/index.html     — browser application shell
-static/                  — CSS and JavaScript frontend modules
+core/catalog/    — SQLite catalogue: tables, schema, change tracking, writers, derived views
+core/search/     — search engine, backends, vector sidecars, text and phrase indexes, filters
+core/indexing/   — turning files into catalogue items: import, metadata, indexing passes
+core/ai/         — models and the AI worker: captions, OCR, embeddings, GPU and device choice
+core/features/   — user-facing features: people, duplicates, concepts, albums, spaces, web enrichment
+core/sync/       — phone and desktop sync: upload reservations, processing, finalization
+core/library/    — files on disk: libraries, trash, durability, backups
+core/accounts/   — accounts, sessions, device pairing, tokens, TLS
+core/imaging/    — thumbnails and image helpers
+core/instance/   — the installation itself: settings, setup, updates, versions, performance
+routers/         — FastAPI routes, one file per area
+server.py        — FastAPI application: builds the program from its parts
+templates/       — browser application shell
+static/          — CSS and JavaScript frontend modules
 ```
+
+Key modules: `core/indexing/indexer.py` (OCR → captions → Whisper → CLIP/CLAP → SQLite),
+`core/search/search_engine.py` (hybrid ranking), `core/features/duplicates.py` (exact,
+perceptual and Chromaprint clustering), `core/features/faces.py` (InsightFace detection and
+person clustering), `core/features/web_enrichment.py` (reverse-image lookup + LLM distillation).
 
 **Visual embedding**: `sentence-transformers/clip-ViT-L-14` (768-dim, stored in FAISS)  
 **Audio embedding**: `laion/clap-htsat-unfused` (512-dim; optional, for semantic audio search and dedup)  

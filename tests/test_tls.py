@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from core import server_identity, tls
+from core.accounts import server_identity, tls
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import serve  # noqa: E402
@@ -250,7 +250,7 @@ def test_devices_get_the_https_port_only_when_iris_serves_https() -> None:
 
 
 def test_the_pairing_code_sends_devices_to_https_while_the_page_stays_on_http() -> None:
-    from core.pairing import device_addresses
+    from core.accounts.pairing import device_addresses
 
     page = ["http://192.168.1.20:8501", "https://iris.example", "http://[fd00::1]:8501", "http://192.168.1.20:8501"]
 
@@ -364,7 +364,7 @@ async def app(scope, receive, send):
         https_port = _free_port()
     runner = (
         "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-        "import serve; from core.tls import TlsFiles; "
+        "import serve; from core.accounts.tls import TlsFiles; "
         "serve._serve_both(TlsFiles(Path(sys.argv[2]), Path(sys.argv[3])), "
         "int(sys.argv[4]), int(sys.argv[5]), app='slow_asgi:app')"
     )

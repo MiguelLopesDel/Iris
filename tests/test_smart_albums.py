@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core import sync_db
-from core.favorites import ensure_table as ensure_favorites
-from core.indexer_db import init_db
-from core.smart_albums import SMART_ALBUMS, sources_of
+from core.catalog.indexer_db import init_db
+from core.features.favorites import ensure_table as ensure_favorites
+from core.features.smart_albums import SMART_ALBUMS, sources_of
+from core.sync import sync_db
 from tests.catalog import insert_media
 
 # name, phone folder (or None), computer path (or ""), newest first
@@ -89,7 +89,7 @@ def _seed(root: Path) -> Path:
 @pytest.fixture
 def app(tmp_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     previous = getattr(server, "_backend", None)
     server._backend = create_backend(
@@ -161,7 +161,7 @@ def test_a_favourite_that_left_the_library_is_not_listed(app):
     import sqlite3
 
     import server
-    from core import favorites
+    from core.features import favorites
 
     db_path = server._backend.engine.db_path
     with sqlite3.connect(db_path) as conn:

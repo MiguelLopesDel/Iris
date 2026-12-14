@@ -9,8 +9,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from core.db_manager import CollectionNameTaken, DatabaseManager
-from core.indexer_db import init_db
+from core.catalog.db_manager import CollectionNameTaken, DatabaseManager
+from core.catalog.indexer_db import init_db
 
 
 def _post(app, path: str, **data) -> httpx.Response:
@@ -33,7 +33,7 @@ def db_path(tmp_path) -> Path:
 @pytest.fixture
 def app(tmp_path, db_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     previous = getattr(server, "_backend", None)
     server._backend = create_backend(

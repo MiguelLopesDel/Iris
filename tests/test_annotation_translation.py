@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import annotation_translation as translation
-from core import catalog_changes, text_index
-from core.indexer_db import init_db
+from core.catalog import catalog_changes
+from core.catalog.indexer_db import init_db
+from core.search import annotation_translation as translation
+from core.search import text_index
 
 WORDS = {"a man looking at the ocean": "um homem olhando o mar", "man, ocean": "homem, mar"}
 
@@ -190,7 +191,7 @@ def test_the_account_language_follows_the_interface_until_chosen(tmp_path: Path)
     from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient
 
-    from core.users_db import create_user, user_annotation_language
+    from core.accounts.users_db import create_user, user_annotation_language
     from routers import ai_settings
 
     users = tmp_path / "users.db"

@@ -2,7 +2,7 @@
 """iris-ai-worker: compute on this computer the AI a GPU-less server skips.
 
 Signs in as a device of one account and processes that library's items that
-have no AI data yet (see core/ai_jobs.py): it claims a batch, downloads the
+have no AI data yet (see core/ai/ai_jobs.py): it claims a batch, downloads the
 originals, runs the indexer pipeline the server would run -- same model, CLIP
 embedding, OCR, taxonomy and faces -- on a scratch database, and posts the
 results back. The server rebuilds its search indices once per batch.
@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import iris_sync  # noqa: E402
 from iris_sync import Client, SyncError  # noqa: E402
 
-from core.ai_pipeline import Pipeline, onnx_on_cpu_warning, read_results  # noqa: E402,F401
+from core.ai.ai_pipeline import Pipeline, onnx_on_cpu_warning, read_results  # noqa: E402,F401
 
 
 class WorkerConfig(iris_sync.Config):
@@ -91,7 +91,7 @@ FLORENCE_OCR = True
 # anyway, so a caption costs one more pass of a model already in memory.
 CAPTIONS = True
 
-# The pipeline is the server's too (core/ai_pipeline.py); models stay loaded between batches.
+# The pipeline is the server's too (core/ai/ai_pipeline.py); models stay loaded between batches.
 _pipeline = Pipeline()
 
 # What a server that hands work out on deadlines (ADR 0003) said about it, from
@@ -579,8 +579,8 @@ def work_once(client: Client, *, batch: int = BATCH, log=_log, limit: int | None
 
 def _local_translator(name: str):
     """The server's translation model (core/annotation_translation), on this computer's GPU."""
-    from core import compute_device
-    from core.annotation_translation import Translator
+    from core.ai import compute_device
+    from core.search.annotation_translation import Translator
 
     return Translator(name, compute_device.resolve("auto"), chunk=TRANSLATE_CHUNK)
 
@@ -630,7 +630,7 @@ class Translations:
         A pause stops it between claims. One just claimed is dropped: the server
         keeps every annotation queued until its translation arrives.
         """
-        from core.annotation_translation import translate_items
+        from core.search.annotation_translation import translate_items
 
         if not self.supported:
             return 0
@@ -702,7 +702,7 @@ class ModelHold:
 
 def worker_version() -> str:
     """The worker runs from a copy of Iris: its version is that copy's (pyproject.toml)."""
-    from core.instance_backup import iris_version
+    from core.library.instance_backup import iris_version
 
     return iris_version() or "0"
 

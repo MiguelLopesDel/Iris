@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core.concepts import create_concept_tables
+from core.features.concepts import create_concept_tables
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = "scripts/clean_vocabulary.py"

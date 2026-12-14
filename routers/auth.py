@@ -8,11 +8,11 @@ import sqlite3
 from fastapi import APIRouter, Form, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from core.auth import hash_password, verify_password
-from core.device_tokens import issue_access_token, new_refresh_token, token_hash
-from core.login_throttle import LoginThrottle
-from core.password_policy import PasswordRejected, check_new_password
-from core.users_db import (
+from core.accounts.auth import hash_password, verify_password
+from core.accounts.device_tokens import issue_access_token, new_refresh_token, token_hash
+from core.accounts.login_throttle import LoginThrottle
+from core.accounts.password_policy import PasswordRejected, check_new_password
+from core.accounts.users_db import (
     RefreshExchange,
     create_device,
     create_user,
@@ -21,7 +21,7 @@ from core.users_db import (
     get_user_by_id,
     get_user_by_username,
 )
-from core.web_sessions import end_web_session, start_web_session
+from core.accounts.web_sessions import end_web_session, start_web_session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 logger = logging.getLogger("iris")
@@ -113,7 +113,7 @@ async def claim_desktop(request: Request, code: str = Form(...), device_name: st
     No password is typed on the computer: the person made the code signed in on
     the web (Sistema → Pastas dos computadores).
     """
-    from core import desktop_agents
+    from core.sync import desktop_agents
 
     users_path = request.app.state.users_db_path
 

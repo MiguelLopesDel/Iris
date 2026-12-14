@@ -5,7 +5,7 @@ originals of a page are spread over the disk: an album of 200 items paid about
 200 of them only to name its thumbnails. The key is now the item's content
 hash and size, which the catalogue already holds; thumbnails saved under the
 older key (the original's path, mtime and size) are read into the library's
-pack (core/thumbnail_pack.py), not rebuilt.
+pack (core/imaging/thumbnail_pack.py), not rebuilt.
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ import pytest
 from PIL import Image
 
 import server
-from core import thumbnail_pack
-from core.backend import create_backend
-from core.indexer_db import init_db
-from core.search_types import IndexRecord
-from core.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
+from core.catalog.indexer_db import init_db
+from core.imaging import thumbnail_pack
+from core.imaging.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
+from core.search.backend import create_backend
+from core.search.search_types import IndexRecord
 
 
 def _get(path: str, **params) -> httpx.Response:

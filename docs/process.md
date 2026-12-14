@@ -160,7 +160,7 @@ cujo `version` em `pyproject.toml` é `X.Y.Z`. Para isso, um PR
   - o job `changes` compara `android/` com a tag estável anterior: se nada mudou
     no app, o release sai **sem APK**, e os celulares não são chamados a
     "atualizar" para o mesmo app. O servidor oferece a eles o release mais novo
-    que tem APK (`core/updates.py`);
+    que tem APK (`core/instance/updates.py`);
   - o job `build` compila o APK sem assinatura e sem acesso a segredo nenhum;
   - o job `sign` não faz checkout nem roda o Gradle: só o `apksigner` do SDK do
     runner, confere o certificado (SHA-256 fixo no workflow) e anexa o

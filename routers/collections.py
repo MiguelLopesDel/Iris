@@ -8,14 +8,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 
-from core.api_models import (
+from core.catalog.api_models import (
     LIGHT_HELP,
     CollectionMembersAddedOut,
     CollectionMembersOut,
     CollectionsOut,
     OkOut,
 )
-from core.perf import trace
+from core.instance.perf import trace
 
 router = APIRouter(tags=["collections"])
 

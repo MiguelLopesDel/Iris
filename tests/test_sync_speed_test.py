@@ -11,10 +11,10 @@ def test_speed_test_measures_and_discards_payloads(tmp_path: Path):
     script = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.backend_registry import BackendRegistry
-from core.sync_upload_service import SPEED_TEST_MAX_BYTES
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.search.backend_registry import BackendRegistry
+from core.sync.sync_upload_service import SPEED_TEST_MAX_BYTES
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"), is_admin=True)

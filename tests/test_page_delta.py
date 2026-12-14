@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from core import page_delta
-from core.page_delta import Chain, PageDeltaError
+from core.catalog import page_delta
+from core.catalog.page_delta import Chain, PageDeltaError
 
 PAGE = 512
 

@@ -1,10 +1,10 @@
-"""Unit tests for core/import_review.py — the dedup quarantine + job state store."""
+"""Unit tests for core/indexing/import_review.py — the dedup quarantine + job state store."""
 
 from __future__ import annotations
 
 import sqlite3
 
-from core import import_review
+from core.indexing import import_review
 
 
 def _conn() -> sqlite3.Connection:

@@ -33,9 +33,9 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core.faces import create_face_tables
-from core.indexer_db import init_db
-from core.thumb_hash import encode_thumb_hash
+from core.catalog.indexer_db import init_db
+from core.features.faces import create_face_tables
+from core.imaging.thumb_hash import encode_thumb_hash
 from tests.catalog import insert_media
 
 FIXTURE_DIR = Path(__file__).resolve().parent.parent / (
@@ -226,7 +226,7 @@ def _seed_catalog(root: Path) -> Path:
 @pytest.fixture
 def contract_client(tmp_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     db_path = _seed_catalog(tmp_path)
     previous = getattr(server, "_backend", None)

@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from core import ai_jobs
-from core.indexer_db import init_db
+from core.ai import ai_jobs
+from core.catalog.indexer_db import init_db
 from tests.test_ai_jobs import MODEL, _result
 
 
@@ -211,9 +211,9 @@ def instance(tmp_path: Path):
             "import hashlib, sqlite3\n"
             "from pathlib import Path\n"
             "from PIL import Image\n"
-            "from core.auth import hash_password\n"
-            "from core.indexer_db import init_db\n"
-            "from core.users_db import create_user\n"
+            "from core.accounts.auth import hash_password\n"
+            "from core.catalog.indexer_db import init_db\n"
+            "from core.accounts.users_db import create_user\n"
             "for name, admin in (('ana', True), ('bia', False)):\n"
             "    user = create_user(Path('data/users.db'), Path('data'), username=name, is_admin=admin,"
             f"        password_hash=hash_password({PASSWORD!r}))\n"

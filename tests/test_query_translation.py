@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from core import query_translation, search_engine
-from core.vector_store import VectorStore
+from core.search import query_translation, search_engine
+from core.search.vector_store import VectorStore
 
 
 class _Encoder:
@@ -165,7 +165,7 @@ def test_local_translation_can_be_turned_off(monkeypatch):
 
 
 def test_a_search_says_when_its_query_went_untranslated(monkeypatch):
-    from core.search_types import SearchOptions
+    from core.search.search_types import SearchOptions
 
     _web(monkeypatch, None)
     engine = _engine("sentence-transformers/clip-ViT-L-14")

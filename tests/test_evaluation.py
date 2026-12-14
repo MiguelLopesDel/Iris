@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.evaluation import EvalQuery, SearchEvalResult, aggregate_metrics, load_eval_queries
+from core.search.evaluation import EvalQuery, SearchEvalResult, aggregate_metrics, load_eval_queries
 
 
 class EvaluationTests(unittest.TestCase):

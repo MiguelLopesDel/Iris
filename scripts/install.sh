@@ -40,7 +40,7 @@ if pip install --no-deps --require-hashes -r requirements.txt && \
     echo "This installer is for local development or a single-user local run."
     echo "Para indexar suas imagens, execute:"
     echo "  source venv/bin/activate"
-    echo "  python -m core.indexer"
+    echo "  python -m core.indexing.indexer"
     echo ""
     echo "Para abrir o programa, execute:"
     echo "  ./scripts/run_app.sh"

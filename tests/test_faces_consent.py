@@ -12,8 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from core import ai_jobs, ai_steps, faces
-from core.indexer_db import init_db
+from core.ai import ai_jobs, ai_steps
+from core.catalog.indexer_db import init_db
+from core.features import faces
 from tests.catalog import insert_media
 from tests.test_ai_jobs import MODEL, _result, _vec, iris_ai_worker
 from tests.test_ai_result_producers import _client, instance  # noqa: F401
@@ -54,7 +55,7 @@ def test_face_grouping_is_on_by_default_and_can_be_turned_off(library):
 def test_off_nothing_is_looked_for_on_the_server(library, monkeypatch):
     from PIL import Image
 
-    from core import indexer
+    from core.indexing import indexer
 
     ai_jobs.ensure_table(library)
     faces.set_faces_allowed(library, False)

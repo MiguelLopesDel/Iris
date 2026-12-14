@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from pytest import MonkeyPatch
 
-from core.embedding_models import (
+from core.ai.embedding_models import (
     DEFAULT_MODEL,
     is_siglip,
     max_text_tokens,
@@ -44,7 +44,7 @@ def test_default_model_remains_clip(monkeypatch: MonkeyPatch) -> None:
 def test_indexer_uses_environment_model_when_flag_is_omitted(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    from core.indexer import parse_arguments
+    from core.indexing.indexer import parse_arguments
 
     monkeypatch.setenv("IRIS_MODEL", SIGLIP_MODEL)
     monkeypatch.setattr("sys.argv", ["indexer", "--db", "catalog.db"])
@@ -93,7 +93,7 @@ def test_declared_limit_takes_priority_over_getter() -> None:
 )
 def test_siglip_text_embeddings_are_independent_of_batch_contents() -> None:
     """Protect the fixed-padding behavior that motivated the encoder seam."""
-    from core.embedding_models import load_encoder
+    from core.ai.embedding_models import load_encoder
 
     encoder = load_encoder(SIGLIP_MODEL, device="cpu")
     query = "a photo of a person"
@@ -113,7 +113,7 @@ def test_siglip_text_embeddings_are_independent_of_batch_contents() -> None:
 def test_siglip_encoder_matches_pipeline_interface() -> None:
     from PIL import Image
 
-    from core.embedding_models import SiglipEncoder, load_encoder
+    from core.ai.embedding_models import SiglipEncoder, load_encoder
 
     encoder = load_encoder(SIGLIP_MODEL, device="cpu")
     assert isinstance(encoder, SiglipEncoder)
@@ -128,7 +128,7 @@ def _catalog_with_models(
     tmp_path: Path, model_names: str | Sequence[str]
 ) -> tuple[Path, Path]:
     """Create a minimal catalog through the production schema initializer."""
-    from core.indexer_db import init_db
+    from core.catalog.indexer_db import init_db
 
     names = [model_names] if isinstance(model_names, str) else list(model_names)
     media_root = tmp_path / "media"
@@ -159,7 +159,7 @@ def _catalog_with_models(
 
 def test_search_rejects_clip_catalog_with_siglip_query(tmp_path: Path) -> None:
     """Model identity catches incompatible spaces with the same dimension."""
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db_path, media_root = _catalog_with_models(tmp_path, DEFAULT_MODEL)
     engine = IrisEngine(
@@ -173,7 +173,7 @@ def test_search_rejects_clip_catalog_with_siglip_query(tmp_path: Path) -> None:
 
 
 def test_search_rejects_catalog_mixed_with_current_model(tmp_path: Path) -> None:
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db_path, media_root = _catalog_with_models(
         tmp_path, [DEFAULT_MODEL, SIGLIP_MODEL]
@@ -189,7 +189,7 @@ def test_search_rejects_catalog_mixed_with_current_model(tmp_path: Path) -> None
 
 
 def test_matching_catalog_model_passes(tmp_path: Path) -> None:
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     db_path, media_root = _catalog_with_models(tmp_path, DEFAULT_MODEL)
     engine = IrisEngine(

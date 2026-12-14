@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.upload_source import source_from_upload_row
+from core.sync.upload_source import source_from_upload_row
 
 
 def test_source_from_upload_row_preserves_the_complete_origin() -> None:

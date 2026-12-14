@@ -20,11 +20,11 @@ import numpy as np
 import pytest
 
 import server
-from core import catalog_views
-from core.catalog_views import CatalogStep, PositionOrder, steps_from
-from core.indexer_db import init_db
-from core.record_catalog import IdPositions
-from core.search_engine import IrisEngine
+from core.catalog import catalog_views
+from core.catalog.catalog_views import CatalogStep, PositionOrder, steps_from
+from core.catalog.indexer_db import init_db
+from core.catalog.record_catalog import IdPositions
+from core.search.search_engine import IrisEngine
 from routers import records as record_routes
 
 SORTS = ("data", "nome", "tamanho", "tipo", "importacao")
@@ -259,7 +259,7 @@ def test_a_catalogue_keeps_a_bounded_chain_of_steps():
 
 
 def test_a_catalogue_read_whole_again_starts_the_views_over(library, monkeypatch):
-    from core import search_engine
+    from core.search import search_engine
 
     backend, engine, conn = library.backend, library.engine, library.conn
     server._sorted_records(backend, "nome", 1)
@@ -335,7 +335,7 @@ def test_sqlite_has_the_rows_the_fixture_wrote(library):
 
 
 def test_document_kinds_classify_only_the_items_that_came_in(library, monkeypatch):
-    from core import documents
+    from core.indexing import documents
     from routers import records as record_routes
 
     backend, engine, conn = library.backend, library.engine, library.conn

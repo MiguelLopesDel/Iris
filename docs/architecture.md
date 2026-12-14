@@ -38,14 +38,15 @@ importá-la. É o "código de bootstrap" da regra 2, declarado de uma vez em vez
 uma exceção por import.
 
 Um pacote cujo `__init__.py` não tem código (vazio ou só docstring) não conta
-como módulo: `from core import faces` depende de `core.faces`, não de `core`.
+como módulo: `from core.features import faces` depende de `core.features.faces`, não de
+`core.features`.
 
 ## Como cumprir
 
 O exemplo do projeto: as rotas precisam de uma biblioteca para buscar.
 
-- `core/search_backend.py` (API) define `SearchBackend`: o que as rotas usam.
-- `core/backend.py` (implementação) tem `LocalBackend` e a factory `create_backend()`.
+- `core/search/search_backend.py` (API) define `SearchBackend`: o que as rotas usam.
+- `core/search/backend.py` (implementação) tem `LocalBackend` e a factory `create_backend()`.
 - O `server.py` guarda um `SearchBackend` criado pela factory e só chama os
   métodos do contrato. Trocar a implementação é mudar a factory.
 

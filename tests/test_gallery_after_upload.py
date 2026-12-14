@@ -12,9 +12,9 @@ def test_gallery_lists_media_added_after_its_order_was_cached(tmp_path: Path):
 import sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 data = Path("data")
 alice = create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"))
@@ -61,9 +61,9 @@ def test_a_request_finishing_on_the_replaced_backend_cannot_poison_the_new_order
 import sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 data = Path("data")
 alice = create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"))

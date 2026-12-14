@@ -16,11 +16,11 @@ from fastapi import (
 )
 from starlette.concurrency import run_in_threadpool
 
-from core.api_models import (
+from core.catalog.api_models import (
     DuplicatesOut,
 )
-from core.perf import trace
-from core.search_backend import SearchBackend
+from core.instance.perf import trace
+from core.search.search_backend import SearchBackend
 
 router = APIRouter(tags=["duplicates"])
 logger = logging.getLogger("iris")
@@ -47,7 +47,7 @@ def _similar_pairs(backend: SearchBackend, threshold: float, max_neighbors: int)
     engine = getattr(backend, "engine", None)
     if engine is None:
         return []
-    from core.duplicates import find_similar_pairs
+    from core.features.duplicates import find_similar_pairs
 
     return find_similar_pairs(engine, threshold=threshold, max_neighbors=max_neighbors)
 

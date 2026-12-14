@@ -24,9 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PIL import Image  # noqa: E402
 from tqdm import tqdm  # noqa: E402
 
-from core.indexer_db import init_db  # noqa: E402
-from core.search_engine import VIDEO_EXTENSIONS  # noqa: E402
-from core.thumb_hash import GRID_SIDE, encode_thumb_hash  # noqa: E402
+from core.catalog.indexer_db import init_db  # noqa: E402
+from core.imaging.thumb_hash import GRID_SIDE, encode_thumb_hash  # noqa: E402
+from core.search.search_engine import VIDEO_EXTENSIONS  # noqa: E402
 
 # Committing every row would make a 17k-record catalog 17k transactions. The
 # work per row is small, so the write amplification would dominate the run.
@@ -63,12 +63,12 @@ def _load_image(path_str: str | None) -> Image.Image | None:
     if not path.exists():
         return None
     if path.suffix.lower() in VIDEO_EXTENSIONS:
-        from core.indexer import _sample_video_frames
+        from core.indexing.indexer import _sample_video_frames
 
         sampled = _sample_video_frames(path, 1)
         return sampled[0][0] if sampled else None
     try:
-        from core.image_orientation import apply_exif_orientation
+        from core.imaging.image_orientation import apply_exif_orientation
 
         with Image.open(path) as img:
             # Lets the JPEG decoder downscale while decoding instead of after —
@@ -127,7 +127,7 @@ def backfill_one(db_path: Path, *, limit: int | None, redo: bool) -> None:
     init_db(db_path).close()
 
     # Carrega registros sem o modelo CLIP (apenas metadados + caminhos resolvidos).
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     engine = IrisEngine(db_path=str(db_path), load_model=False)
 

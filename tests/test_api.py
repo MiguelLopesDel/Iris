@@ -20,7 +20,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core.search_types import IndexRecord
+from core.search.search_types import IndexRecord
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
@@ -115,7 +115,7 @@ class TestInfoEndpoint:
 class TestViewCaches:
     def test_sorted_records_is_cached_and_invalidated(self, monkeypatch):
         import server
-        from core.search_types import IndexRecord
+        from core.search.search_types import IndexRecord
 
         def _mk(i):
             return IndexRecord(
@@ -141,8 +141,8 @@ class TestViewCaches:
 
     def test_sorted_catalogue_caches_positions_without_materialising_every_record(self):
         import server
-        from core.record_catalog import RecordCatalog, RecordColumns
-        from core.search_types import SearchOptions
+        from core.catalog.record_catalog import RecordCatalog, RecordColumns
+        from core.search.search_types import SearchOptions
 
         class TrackingCatalog(RecordCatalog):
             materialisations = 0
@@ -190,7 +190,7 @@ class TestViewCaches:
 
     def test_database_id_cache_keeps_positions_not_records(self, monkeypatch):
         import server
-        from core.record_catalog import RecordCatalog, RecordColumns
+        from core.catalog.record_catalog import RecordCatalog, RecordColumns
 
         class TrackingCatalog(RecordCatalog):
             materialisations = 0
@@ -242,7 +242,7 @@ class TestCollectionMembersPerformance:
     def test_collection_members_scans_the_catalog_once(self, client):
         """Opening an album must be O(catalog + members), not O(catalog * members)."""
         import server
-        from core.search_types import IndexRecord
+        from core.search.search_types import IndexRecord
 
         records = [
             IndexRecord(
@@ -339,7 +339,7 @@ class TestSystemEndpoints:
         assert r.status_code == 400
 
     def test_backup_config_roundtrip(self, client, tmp_path, monkeypatch):
-        from core import app_config
+        from core.instance import app_config
 
         monkeypatch.setattr(app_config, "CONFIG_PATH", tmp_path / "settings.json")
         dest = tmp_path / "ext_backups"
@@ -353,14 +353,14 @@ class TestSystemEndpoints:
         assert cfg["dir_ok"] is True and cfg["backup_keep_last"] == 5
 
     def test_backup_snapshots_unconfigured(self, client, tmp_path, monkeypatch):
-        from core import app_config
+        from core.instance import app_config
 
         monkeypatch.setattr(app_config, "CONFIG_PATH", tmp_path / "settings.json")
         r = client.get("/api/backup/snapshots")
         assert r.status_code == 200 and r.json()["configured"] is False
 
     def test_backup_snapshot_requires_destination(self, client, tmp_path, monkeypatch):
-        from core import app_config
+        from core.instance import app_config
 
         monkeypatch.setattr(app_config, "CONFIG_PATH", tmp_path / "settings.json")
         r = client.post("/api/backup/snapshot", data={"reason": "manual"})
@@ -368,7 +368,8 @@ class TestSystemEndpoints:
 
     def test_a_snapshot_downloads_from_its_list(self, client, tmp_path, monkeypatch):
         """The web offers each snapshot for download; only names from the list are served."""
-        from core import app_config, backup
+        from core.instance import app_config
+        from core.library import backup
 
         monkeypatch.setattr(app_config, "CONFIG_PATH", tmp_path / "settings.json")
         dest = tmp_path / "ext_backups"
@@ -511,7 +512,7 @@ class TestSearchValidation:
 
     def test_search_filename_matches_file_name(self, client):
         import server
-        from core.search_types import IndexRecord
+        from core.search.search_types import IndexRecord
 
         original_records = server._backend.get_all_records.return_value
         original_record = server._backend.get_record.return_value
@@ -836,7 +837,7 @@ class TestWithDatabase:
     @pytest.fixture(scope="class")
     def db_client(self):
         import server
-        from core.backend import create_backend
+        from core.search.backend import create_backend
 
         db = os.environ["TEST_DB"]
         # Load the CLIP model only when explicitly asked (it's slow / needs GPU), so the

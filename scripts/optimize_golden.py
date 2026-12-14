@@ -9,8 +9,8 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.evaluation import aggregate_metrics, load_eval_queries  # noqa: E402
-from core.search_engine import IrisEngine, SearchOptions  # noqa: E402
+from core.search.evaluation import aggregate_metrics, load_eval_queries  # noqa: E402
+from core.search.search_engine import IrisEngine, SearchOptions  # noqa: E402
 
 
 def parse_values(value: str) -> list[float]:
@@ -56,7 +56,7 @@ def evaluate_cached(engine: IrisEngine, encoded_queries: list[dict], options: Se
             }
         )
 
-    from core.evaluation import SearchEvalResult
+    from core.search.evaluation import SearchEvalResult
 
     typed_results = [SearchEvalResult(**row) for row in results]
     return {"metrics": aggregate_metrics(typed_results, (1, 5, 10, 20)), "results": results}

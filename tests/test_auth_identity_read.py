@@ -8,8 +8,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-import core.users_db as users_db
-from core.auth import hash_password
+import core.accounts.users_db as users_db
+from core.accounts.auth import hash_password
 
 
 def _account(root: Path, name: str = "alice"):

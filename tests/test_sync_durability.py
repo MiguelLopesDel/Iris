@@ -5,9 +5,9 @@ import asyncio
 import sqlite3
 from pathlib import Path
 
-from core.sync_durability import connect_deferred, make_durable
-from core.sync_upload_service import SyncUploadService
-from core.users_db import IrisUser
+from core.accounts.users_db import IrisUser
+from core.sync.sync_durability import connect_deferred, make_durable
+from core.sync.sync_upload_service import SyncUploadService
 
 
 def test_deferred_commits_only_in_wal_mode(tmp_path: Path):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from core.sqlite_write_registry import (
+from core.catalog.sqlite_write_registry import (
     SQLiteWriteCoordinatorRegistry,
     SQLiteWriteRegistryFull,
 )

@@ -16,7 +16,7 @@ import sqlite3
 import numpy as np
 import pytest
 
-from core.fingerprint_index import (
+from core.search.fingerprint_index import (
     FingerprintProbeMasks,
     Neighbour,
     find_neighbours,
@@ -180,7 +180,7 @@ def test_an_unknown_width_still_gets_a_usable_plan():
 
 def _context(connection, rows):
     """Dedup context backed by a catalogue, the way an import builds one."""
-    from core.indexer import _build_dedup_context
+    from core.indexing.indexer import _build_dedup_context
 
     connection.execute(
         "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT,"
@@ -228,7 +228,7 @@ def test_an_unrelated_hash_finds_nothing(conn):
 
 def test_the_gate_falls_back_when_the_index_cannot_be_built(conn, monkeypatch):
     """A broken index must not silently disable the duplicate gate."""
-    import core.indexer as indexer
+    import core.indexing.indexer as indexer
 
     def explode(*args, **kwargs):
         raise sqlite3.OperationalError("disco cheio")
@@ -252,7 +252,7 @@ def test_the_clip_gate_does_not_hold_three_copies_while_it_builds(conn):
     700k items at 768 dimensions. Blocks bring the peak down to the index
     itself.
     """
-    import core.indexer as indexer
+    import core.indexing.indexer as indexer
 
     dimensions = 128
     rows = []
@@ -284,7 +284,7 @@ def test_the_clip_gate_does_not_hold_three_copies_while_it_builds(conn):
 
 def test_an_embedding_of_another_width_is_skipped_rather_than_crashing(conn):
     """A catalogue can hold vectors from an older model."""
-    import core.indexer as indexer
+    import core.indexing.indexer as indexer
 
     conn.execute(
         "CREATE TABLE media (id INTEGER PRIMARY KEY, content_hash TEXT,"

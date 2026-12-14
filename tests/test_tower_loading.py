@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import embedding_models
-from core.embedding_models import TEXT, TowerEncoder
+from core.ai import embedding_models
+from core.ai.embedding_models import TEXT, TowerEncoder
 
 
 @pytest.fixture

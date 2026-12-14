@@ -6,8 +6,8 @@ import sqlite3
 
 import numpy as np
 
-from core.backend import create_backend
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.search.backend import create_backend
 from tests.catalog import insert_media
 
 

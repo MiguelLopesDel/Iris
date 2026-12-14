@@ -477,7 +477,7 @@ a partir dela e conferem o hash e a integridade antes de usar. A cadeia recomeç
 com uma cópia completa a cada 14 backups, num backup completo, ou quando as
 mudanças passam de metade do banco (como na reorganização semanal do catálogo).
 Para abrir um desses backups sem o Iris, copie a pasta e rode
-`python3 -m core.instance_backup databases <backup> --target data=<cópia>/data`.
+`python3 -m core.library.instance_backup databases <backup> --target data=<cópia>/data`.
 
 ### Retenção
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 import random
 import sqlite3
 
-from core import text_index
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.search import text_index
 from tests.catalog import insert_media
 
 WORDS = [f"word{number}" for number in range(200)]

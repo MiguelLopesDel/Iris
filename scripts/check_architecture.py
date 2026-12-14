@@ -21,8 +21,8 @@ The composition root (``[layers] composition``, the server) builds the
 program from its parts: it may import any module, and no module may import it.
 
 A package whose ``__init__.py`` holds no code (empty, or a docstring) is not a
-module here: ``from core import faces`` depends on ``core.faces``, not on
-``core``.
+module here: ``from core.features import faces`` depends on
+``core.features.faces``, not on ``core.features``.
 
 What already broke a rule when it was introduced is listed in
 ``architecture.toml`` with a reason, and only shrinks: an exception that is no

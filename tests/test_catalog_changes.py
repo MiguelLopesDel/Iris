@@ -13,9 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import catalog_changes, media_vectors, vector_sidecar
-from core.indexer_db import init_db
-from core.search_engine import IrisEngine
+from core.catalog import catalog_changes, media_vectors
+from core.catalog.indexer_db import init_db
+from core.search import vector_sidecar
+from core.search.search_engine import IrisEngine
 
 WIDTH = 8
 
@@ -255,7 +256,7 @@ def test_an_upload_waiting_for_its_vectors_keeps_the_sidecars_mapped(tmp_path):
 
 
 def test_a_large_share_of_changes_reads_the_catalogue_again(tmp_path, monkeypatch):
-    from core import search_engine
+    from core.search import search_engine
 
     monkeypatch.setattr(search_engine, "_FOLLOW_MIN", 2)
     db = _catalogue(tmp_path, rows=8)
@@ -274,7 +275,7 @@ def test_a_large_share_of_changes_reads_the_catalogue_again(tmp_path, monkeypatc
 
 def test_the_registry_applies_changes_to_the_backend_it_has(tmp_path):
     """A sync batch or an AI result used to build a new backend: the whole library read again."""
-    from core.backend_registry import BackendRegistry
+    from core.search.backend_registry import BackendRegistry
 
     db = _catalogue(tmp_path)
     engine = _engine(tmp_path, db)
@@ -312,7 +313,7 @@ def test_an_empty_or_small_catalogue_can_be_followed(tmp_path, rows):
 
 
 def test_the_audio_index_follows_changes_without_reading_the_whole_column(tmp_path, monkeypatch):
-    from core.vector_store import VectorStore
+    from core.search.vector_store import VectorStore
 
     db = _catalogue(tmp_path, rows=10)
     conn = sqlite3.connect(db)

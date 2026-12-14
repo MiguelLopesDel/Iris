@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from core import import_review
-from core.indexer_db import _MEDIA_COLUMNS, heal_library_roots, init_db
+from core.catalog.indexer_db import _MEDIA_COLUMNS, heal_library_roots, init_db
+from core.indexing import import_review
 
 CANONICAL = {name for name, _ in _MEDIA_COLUMNS} | {"id"}
 # Columns the indexer's INSERT writes — all must exist on a fresh DB.
@@ -205,7 +205,7 @@ def test_heal_leaves_valid_root_untouched(tmp_path):
 def test_dedup_pipeline_quarantines_duplicates(tmp_path):
     from PIL import Image, ImageDraw
 
-    from core.indexer import IndexerConfig, process_images, resolve_device
+    from core.indexing.indexer import IndexerConfig, process_images, resolve_device
 
     def make_image(path: Path, seed: int) -> None:
         # Rich, seed-distinct content so different seeds are far apart in phash/CLIP.
@@ -280,7 +280,7 @@ def test_an_indexed_photo_is_dated_by_when_it_was_taken(tmp_path, monkeypatch):
 
     from PIL import Image
 
-    from core.indexer import IndexerConfig, process_images, resolve_device
+    from core.indexing.indexer import IndexerConfig, process_images, resolve_device
 
     monkeypatch.setenv("TZ", "UTC")
     time.tzset()
@@ -339,7 +339,7 @@ def _catalogue_with_vectors_in_media(db: Path) -> None:
 
 
 def test_an_older_catalogue_moves_its_vectors_out_of_media(tmp_path):
-    from core.indexer_db import needs_rebuild
+    from core.catalog.indexer_db import needs_rebuild
 
     db = tmp_path / "old.db"
     _catalogue_with_vectors_in_media(db)
@@ -377,7 +377,7 @@ def test_an_older_catalogue_moves_its_vectors_out_of_media(tmp_path):
 
 def test_an_upgraded_catalogue_stamps_each_change_on_its_item(tmp_path):
     """Moving the vectors leaves a catalogue that says what changed, not only that something did."""
-    from core import catalog_changes
+    from core.catalog import catalog_changes
 
     db = tmp_path / "old.db"
     _catalogue_with_vectors_in_media(db)

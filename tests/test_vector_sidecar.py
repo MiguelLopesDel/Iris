@@ -6,7 +6,7 @@ def test_catalogue_profile_agrees_with_the_per_column_queries():
 
     import numpy as np
 
-    from core import vector_sidecar
+    from core.search import vector_sidecar
     from tests.catalog import insert_media_many, vectors_table
 
     conn = sqlite3.connect(":memory:")

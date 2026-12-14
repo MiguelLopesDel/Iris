@@ -62,7 +62,7 @@ per kind of media (picture, video, other), for:
 
 Before anything was measured there is no deadline: liveness comes only from
 the connection and from heartbeats (three missed beats mean silence). The
-constants in `core/ai_dispatch.py` are rails (a deadline is never below
+constants in `core/ai/ai_dispatch.py` are rails (a deadline is never below
 2 s nor above 6 h; heartbeats every 1–10 s), not the timing model.
 
 ### 5. Silent loses, slow keeps
@@ -84,7 +84,7 @@ first.
 
 ### 7. The server yields
 
-The server's own processing (`core/ai_fallback.py`) takes one item at a time,
+The server's own processing (`core/ai/ai_fallback.py`) takes one item at a time,
 only for libraries no computer can serve, and looks again before each; an item
 claimed while a computer connected is released to it. It runs at the lowest
 CPU and IO priority, waits while the machine is under pressure, caps the

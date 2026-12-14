@@ -47,8 +47,8 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import JSONResponse
 
 import server
-from core.device_tokens import read_access_token
-from core.users_db import _from_row, get_device, get_user_by_id
+from core.accounts.device_tokens import read_access_token
+from core.accounts.users_db import _from_row, get_device, get_user_by_id
 
 VARIANTS = (
     "normal",
@@ -239,7 +239,7 @@ def _dispatch_of(middleware: Middleware):
 
 def _skip_ingest_steps(*, commit: bool) -> None:
     """Replace batch ingest's later steps with answers, for disk-only measurements."""
-    from core.sync_ingest import SyncIngestPipeline
+    from core.sync.sync_ingest import SyncIngestPipeline
 
     def answer_ready(self, user, stored, *args):
         return {item.upload_id: {"upload_id": item.upload_id, "state": "ready"} for item in stored}

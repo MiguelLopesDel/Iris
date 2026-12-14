@@ -8,13 +8,13 @@ from pathlib import Path
 import faiss
 import numpy as np
 
-from core.duplicates import (
+from core.features.duplicates import (
     DuplicateGroup,
     DuplicateItem,
     _merge_by_best_pair,
     find_duplicate_groups,
 )
-from core.search_engine import IrisEngine
+from core.search.search_engine import IrisEngine
 from tests.catalog import insert_media, vectors_table
 
 
@@ -79,7 +79,7 @@ class DuplicateTests(unittest.TestCase):
 
     def test_resemblance_is_reported_as_pairs_instead(self) -> None:
         """What the duplicate finder drops is still shown, as what it is."""
-        from core.duplicates import find_similar_pairs
+        from core.features.duplicates import find_similar_pairs
 
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "media.db"

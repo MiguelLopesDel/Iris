@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import make_enrichment_conn
 
-from core.web_enrichment import (
+from core.features.web_enrichment import (
     EnrichmentSuggestion,
     WebSource,
     create_job,

@@ -9,10 +9,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import core.users_db as users_db
-from core.auth import hash_password
-from core.device_tokens import token_hash
-from core.users_db import RefreshExchange, exchange_device_refresh_token
+import core.accounts.users_db as users_db
+from core.accounts.auth import hash_password
+from core.accounts.device_tokens import token_hash
+from core.accounts.users_db import RefreshExchange, exchange_device_refresh_token
 from routers import auth
 
 

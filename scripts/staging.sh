@@ -330,7 +330,7 @@ refresh_data() {
         as_owner test -w "$(dirname -- "$live")" || die "cannot create folders in $(dirname -- "$live"), where the new copy goes next to $live; give $(id -un) write access there first."
     done
     say "checking $backup (reads every file; a large library takes a while)."
-    as_owner python3 -m core.instance_backup verify "$backup" >/dev/null || die "$backup failed verification; nothing was changed."
+    as_owner python3 -m core.library.instance_backup verify "$backup" >/dev/null || die "$backup failed verification; nothing was changed."
     if [ "$dry_run" = 1 ]; then
         say "dry run: checks passed; would copy $backup into $data and $media, keep staging's identity and restart only $project/iris."
         return 0
@@ -350,7 +350,7 @@ refresh_data() {
     done
     # On a backup disk without reflink the databases live beside the snapshots
     # as a full copy plus page deltas, not in the tree just copied.
-    as_owner python3 -m core.instance_backup databases "$backup" \
+    as_owner python3 -m core.library.instance_backup databases "$backup" \
         --target data="$data.refreshing-$stamp" --target media="$media.refreshing-$stamp" >/dev/null \
         || die "rebuilding the databases of $backup failed; staging is unchanged (partial copy left in *.refreshing-$stamp)."
     # Production's identity goes aside, always: left in place, its local CA

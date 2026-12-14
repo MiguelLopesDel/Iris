@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image, ImageDraw
 
-from core import import_review
-from core.indexer import IndexerConfig, process_images, resolve_device
+from core.indexing import import_review
+from core.indexing.indexer import IndexerConfig, process_images, resolve_device
 
 
 def make_image(path: Path, seed: int) -> None:

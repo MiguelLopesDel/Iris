@@ -1,7 +1,7 @@
-"""HTTP adapter for processing computers (AI workers; see core/ai_jobs.py).
+"""HTTP adapter for processing computers (AI workers; see core/ai/ai_jobs.py).
 
 A worker is a device session. An administrator's worker serves every library
-whose owner lets their photos be processed (core/ai_policy.py); anyone else's
+whose owner lets their photos be processed (core/ai/ai_policy.py); anyone else's
 serves only their own. Work is handed out only while the instance processes AI
 on workers. A job id carries the library: ``<user_id>.<media_id>``.
 
@@ -30,12 +30,13 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.concurrency import run_in_threadpool
 
-from core import ai_jobs, ai_policy, instance_settings, model_migration
-from core.annotation_languages import translates_into
-from core.users_db import get_user_by_id, list_users, user_annotation_language
+from core.accounts.users_db import get_user_by_id, list_users, user_annotation_language
+from core.ai import ai_jobs, ai_policy, model_migration
+from core.instance import instance_settings
+from core.search.annotation_languages import translates_into
 
 if TYPE_CHECKING:
-    from core.annotation_translation import Pending, WorkerQueue
+    from core.search.annotation_translation import Pending, WorkerQueue
 
 router = APIRouter(prefix="/api/ai-jobs", tags=["ai-jobs"])
 # Annotations handed out per translation claim, and taken back per result.
@@ -268,7 +269,7 @@ async def claim(request: Request, limit: int = 8, only: str = "", captions: bool
                 model, target = _models(user)
                 room = limit - len(jobs)
                 # A member's own worker gets no more work this hour once it wrote
-                # its share (core/ai_jobs.py); the administrator's are not limited.
+                # its share (core/ai/ai_jobs.py); the administrator's are not limited.
                 if not actor.is_admin and _run(user, ai_jobs.member_limit_reached):
                     continue
                 claimed = _run(user, lambda conn, t=target, n=room: ai_jobs.claim(

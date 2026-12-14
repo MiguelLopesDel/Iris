@@ -451,7 +451,7 @@ Installation code: K7QM-4XPA</pre>
     <h2 data-i18n="arch_title">Architecture</h2>
     <p class="section-sub" data-i18n="arch_sub">Fully local stack — no cloud APIs, no telemetry.</p>
     <div class="arch">
-      <div><span class="layer" data-i18n="arch_pipeline">Indexing pipeline</span> <span class="note">(core/indexer.py)</span></div>
+      <div><span class="layer" data-i18n="arch_pipeline">Indexing pipeline</span> <span class="note">(core/indexing/indexer.py)</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">RapidOCR</span> <span class="note" data-i18n="arch_rapidocr">— text extraction from images</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">Florence-2-large</span> <span class="note" data-i18n="arch_florence">— scene description &amp; captions</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">OpenAI Whisper</span> <span class="note" data-i18n="arch_whisper">— speech transcription (audio/video)</span></div>
@@ -461,13 +461,13 @@ Installation code: K7QM-4XPA</pre>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">SQLite</span> <span class="note" data-i18n="arch_sqlite">— metadata, OCR text, embeddings, deleted registry (schema v4)</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component">FAISS</span> <span class="note" data-i18n="arch_faiss">— IndexFlatIP for image embeddings + separate index for CLAP audio embeddings</span></div>
       <br>
-      <div><span class="layer" data-i18n="arch_search">Search engine</span> <span class="note">(core/search_engine.py)</span></div>
+      <div><span class="layer" data-i18n="arch_search">Search engine</span> <span class="note">(core/search/search_engine.py)</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_hybrid">Hybrid ranking</span> <span class="note" data-i18n="arch_hybrid_note">— visual CLIP + description embedding + lexical bonus</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_audio_search">Audio semantic search</span> <span class="note" data-i18n="arch_audio_search_note">— text query encoded with CLAP, searched against audio FAISS index</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_concept_search">Concept search</span> <span class="note" data-i18n="arch_concept_search_note">— concept name resolves to centroid embedding</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_neg">Negative terms</span> <span class="note" data-i18n="arch_neg_note">— "-word" filters results post-ranking</span></div>
       <br>
-      <div><span class="layer" data-i18n="arch_dupdetect">Duplicate detection</span> <span class="note">(core/duplicates.py)</span></div>
+      <div><span class="layer" data-i18n="arch_dupdetect">Duplicate detection</span> <span class="note">(core/features/duplicates.py)</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_dup_hash">Exact hash</span> <span class="note" data-i18n="arch_dup_hash_note">— SHA-256 groups byte-identical files</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_dup_chroma">Chromaprint</span> <span class="note" data-i18n="arch_dup_chroma_note">— Hamming distance &lt; 0.20 groups acoustically identical audio</span></div>
       <div>&nbsp;&nbsp;<span class="arrow">&#x2192;</span> <span class="component" data-i18n="arch_dup_faiss">FAISS cosine</span> <span class="note" data-i18n="arch_dup_faiss_note">— visual near-duplicates above configurable threshold (default 0.985)</span></div>
@@ -497,7 +497,7 @@ Installation code: K7QM-4XPA</pre>
   <section id="cli">
     <h2 data-i18n="cli_title">CLI reference</h2>
     <div class="code-header" data-i18n="cli_index">Index a media folder</div>
-    <pre>python -m core.indexer \
+    <pre>python -m core.indexing.indexer \
   <span class="flag">--dir</span> /path/to/media \
   <span class="flag">--db</span> data/library.db \
   <span class="flag">--device</span> cuda \
@@ -505,20 +505,20 @@ Installation code: K7QM-4XPA</pre>
   <span class="flag">--batch-size</span> 8</pre>
 
     <div class="code-header" data-i18n="cli_clap">Index with CLAP audio embeddings (semantic audio search)</div>
-    <pre>python -m core.indexer \
+    <pre>python -m core.indexing.indexer \
   <span class="flag">--dir</span> /path/to/media \
   <span class="flag">--db</span> data/library.db \
   <span class="flag">--clap-model</span> laion/larger_clap_music_and_speech</pre>
 
     <div class="code-header" data-i18n="cli_skip">Skip AI models for fast initial index</div>
-    <pre>python -m core.indexer \
+    <pre>python -m core.indexing.indexer \
   <span class="flag">--dir</span> /path/to/media \
   <span class="flag">--db</span> data/library.db \
   <span class="flag">--caption-model</span> none \
   <span class="flag">--whisper-model</span> none</pre>
 
     <div class="code-header" data-i18n="cli_faiss">Refresh the search index only</div>
-    <pre>python -m core.indexer <span class="flag">--db</span> data/library.db <span class="flag">--rebuild-faiss-only</span></pre>
+    <pre>python -m core.indexing.indexer <span class="flag">--db</span> data/library.db <span class="flag">--rebuild-faiss-only</span></pre>
 
     <div class="code-header" data-i18n="cli_dupes">Find and review duplicates</div>
     <pre>python scripts/find_duplicates.py \

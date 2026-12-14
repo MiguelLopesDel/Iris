@@ -22,7 +22,7 @@ permissions:
 jobs:
   # A release that changed nothing in the app gets no APK: installed apps would
   # otherwise be asked to "update" to the same app under a new number. Phones
-  # are offered the newest release that has one (core/updates.py).
+  # are offered the newest release that has one (core/instance/updates.py).
   changes:
     runs-on: ubuntu-latest
     outputs:

@@ -9,8 +9,10 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 
-from core import indexer, query_translation, updates
-from core.http_cache import cached_bytes_response, cached_file_response
+from core.imaging.http_cache import cached_bytes_response, cached_file_response
+from core.indexing import indexer
+from core.instance import updates
+from core.search import query_translation
 
 
 def test_cached_file_and_bytes_responses_support_304_not_modified(tmp_path: Path):

@@ -2,7 +2,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from core.ingest_policy import IngestPolicy
+from core.indexing.ingest_policy import IngestPolicy
 
 
 def test_default_ingest_policy_is_bounded_and_immutable():
@@ -57,7 +57,7 @@ def test_ingest_policy_rejects_an_inflight_budget_smaller_than_one_package():
 
 
 def test_environment_overrides_are_validated_like_any_value():
-    from core.ingest_policy import IngestPolicy
+    from core.indexing.ingest_policy import IngestPolicy
 
     policy = IngestPolicy.from_env({
         "IRIS_INGEST_DURABILITY_WINDOW_S": "0.01", "IRIS_INGEST_FSYNC_CONCURRENCY": "32",

@@ -7,7 +7,7 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.media_inventory import inventory_media, sample_media, write_manifest  # noqa: E402
+from core.catalog.media_inventory import inventory_media, sample_media, write_manifest  # noqa: E402
 
 
 def main() -> None:

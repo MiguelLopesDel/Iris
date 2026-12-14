@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from PIL import Image  # noqa: E402
 
-from core.indexer import _compute_phash  # noqa: E402
+from core.indexing.indexer import _compute_phash  # noqa: E402
 from scripts.backfill_thumb_hash import discover_databases  # noqa: E402
 
 # Uma transação por linha faria de um catálogo de 17k 17 mil transações, e a

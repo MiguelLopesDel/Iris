@@ -9,8 +9,8 @@ import httpx
 import pytest
 
 import server
-from core.backend import create_backend
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.search.backend import create_backend
 
 
 def _get(path: str, **params) -> httpx.Response:

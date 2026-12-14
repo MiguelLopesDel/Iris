@@ -24,10 +24,10 @@ from typing import Any
 
 from PIL import Image
 
-from core import media_vectors
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
+from core.catalog import media_vectors
+from core.catalog.indexer_db import init_db
 
 
 def _milliseconds(action: Callable[[], Any]) -> tuple[float, Any]:

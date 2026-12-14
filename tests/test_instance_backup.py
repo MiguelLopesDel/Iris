@@ -16,14 +16,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from core import instance_backup
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.instance_backup import BackupError
-from core.library_trash import move_to_trash
-from core.shared_spaces import add_member, create_space
-from core.space_catalog import add_item, space_root
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
+from core.catalog.indexer_db import init_db
+from core.catalog.space_catalog import add_item, space_root
+from core.features.shared_spaces import add_member, create_space
+from core.library import instance_backup
+from core.library.instance_backup import BackupError
+from core.library.library_trash import move_to_trash
 from tests.catalog import insert_media, insert_media_many
 
 PASSWORD = "synthetic backup password"
@@ -1330,7 +1330,7 @@ def test_databases_command_completes_a_copied_tree(
     shutil.copytree(snapshot / "data", copy / "data")
     assert not (copy / CATALOGUE).exists()
     result = subprocess.run(
-        [sys.executable, "-m", "core.instance_backup", "databases", str(snapshot),
+        [sys.executable, "-m", "core.library.instance_backup", "databases", str(snapshot),
          "--target", f"data={copy / 'data'}"],
         capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1],
     )

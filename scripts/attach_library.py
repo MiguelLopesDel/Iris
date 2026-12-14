@@ -18,15 +18,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.first_setup import (
+from core.accounts.users_db import get_user_by_username
+from core.instance.first_setup import (
     SetupError,
     default_legacy_db,
     find_legacy_library,
     summarize_legacy_library,
 )
-from core.instance_lock import server_running
-from core.library_attach import attach_legacy_library, check_attachable
-from core.users_db import get_user_by_username
+from core.instance.instance_lock import server_running
+from core.library.library_attach import attach_legacy_library, check_attachable
 
 
 def main() -> int:

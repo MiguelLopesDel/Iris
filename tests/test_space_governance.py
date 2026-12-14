@@ -11,14 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from core import shared_spaces
-from core.shared_spaces import (
+from core.accounts.users_db import create_user
+from core.features import shared_spaces
+from core.features.shared_spaces import (
     SpaceLastManager,
     SpaceMemberNotFound,
     SpaceNotFound,
     SpacePermissionDenied,
 )
-from core.users_db import create_user
 
 
 @pytest.fixture
@@ -131,9 +131,9 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 PASSWORD = "synthetic shared password"
 data = Path("data")

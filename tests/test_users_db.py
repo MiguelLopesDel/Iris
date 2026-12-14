@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from core.auth import hash_password, verify_password
-from core.users_db import create_user, get_user_by_id, get_user_by_username, has_users
+from core.accounts.auth import hash_password, verify_password
+from core.accounts.users_db import create_user, get_user_by_id, get_user_by_username, has_users
 
 
 def test_user_has_private_library_paths_and_password_hash(tmp_path: Path):

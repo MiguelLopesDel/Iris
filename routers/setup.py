@@ -10,11 +10,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from core import first_setup
-from core.auth import hash_password
-from core.password_policy import check_new_password
-from core.users_db import has_users
-from core.web_sessions import start_web_session
+from core.accounts.auth import hash_password
+from core.accounts.password_policy import check_new_password
+from core.accounts.users_db import has_users
+from core.accounts.web_sessions import start_web_session
+from core.instance import first_setup
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
 logger = logging.getLogger("iris")

@@ -12,9 +12,9 @@ def test_authenticated_account_cannot_see_another_library(tmp_path: Path):
 import sqlite3
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.indexer_db import init_db
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.catalog.indexer_db import init_db
+from core.accounts.users_db import create_user
 
 data = Path("data")
 alice = create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"), is_admin=True)

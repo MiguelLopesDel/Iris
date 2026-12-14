@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from core.taxonomy import TAXONOMY_LABELS, build_taxonomy_prompt_rows, classify_embedding
+from core.ai.taxonomy import TAXONOMY_LABELS, build_taxonomy_prompt_rows, classify_embedding
 
 ROWS = build_taxonomy_prompt_rows()
 LABEL = next(label for label in TAXONOMY_LABELS if label.value == "programming/linux")
@@ -49,7 +49,7 @@ def test_every_label_is_stricter_with_the_picture_alone_than_with_text():
 def test_retagging_swaps_only_the_taxonomy_values():
     import json
 
-    from core.taxonomy import TaxonomyMatch, retag_columns
+    from core.ai.taxonomy import TaxonomyMatch, retag_columns
 
     columns = {
         "style": "vertical-phone, youtube/social screenshot, anime/manga",

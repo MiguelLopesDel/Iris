@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import threading
 
-from core.polite import (
+from core.instance.polite import (
     Foreground,
     Pressure,
     PressureGate,
@@ -121,7 +121,7 @@ def test_a_search_route_counts_as_foreground_work_while_it_runs():
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
 
-    from core.polite import FOREGROUND
+    from core.instance.polite import FOREGROUND
     from routers.search import _run_search
 
     seen = []

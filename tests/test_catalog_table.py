@@ -9,9 +9,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import catalog_table, library_attach
-from core.backend import create_backend
-from core.indexer_db import init_db, needs_rebuild
+from core.catalog import catalog_table
+from core.catalog.indexer_db import init_db, needs_rebuild
+from core.library import library_attach
+from core.search.backend import create_backend
 
 FIXTURE = Path(__file__).parent / "fixtures" / "catalog_before_media_rename.sql"
 

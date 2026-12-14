@@ -18,8 +18,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from core.backend import create_backend
-from core.search_engine import SearchOptions
+from core.search.backend import create_backend
+from core.search.search_engine import SearchOptions
 from tests.catalog import insert_media, vectors_table
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -390,7 +390,7 @@ class TestDuplicateInteractions(unittest.TestCase):
         gato pontuam como duas cópias da mesma foto, e o union-find espalha isso
         em cadeia. Agora aparece como par semelhante, que é o que de fato é.
         """
-        from core.duplicates import find_similar_pairs
+        from core.features.duplicates import find_similar_pairs
 
         groups = self.backend.find_duplicate_groups(threshold=0.97, max_neighbors=5)
         for g in groups:

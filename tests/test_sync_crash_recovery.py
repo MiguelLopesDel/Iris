@@ -26,14 +26,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-import core.sync_ingest as ingest_module
-import core.sync_upload_service as service_module
-from core.ingest_policy import IngestPolicy
-from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.sync_processor import process_upload, process_uploads
-from core.sync_recovery import recover_pending_uploads
-from core.sync_upload_service import SyncUploadError, SyncUploadService
-from core.users_db import IrisUser
+import core.sync.sync_ingest as ingest_module
+import core.sync.sync_upload_service as service_module
+from core.accounts.users_db import IrisUser
+from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.indexing.ingest_policy import IngestPolicy
+from core.sync.sync_processor import process_upload, process_uploads
+from core.sync.sync_recovery import recover_pending_uploads
+from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
 
 DEVICE = "phone-1"
 QUOTA = 1 << 40

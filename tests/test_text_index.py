@@ -13,9 +13,10 @@ from pathlib import Path
 
 import numpy as np
 
-from core import catalog_changes, text_index
-from core.indexer_db import init_db
-from core.search_engine import SearchOptions
+from core.catalog import catalog_changes
+from core.catalog.indexer_db import init_db
+from core.search import text_index
+from core.search.search_engine import SearchOptions
 from tests.test_search_quality import build_quality_engine
 
 

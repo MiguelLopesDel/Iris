@@ -26,10 +26,10 @@ import pytest
 from fastapi import HTTPException, Request
 
 import server
-from core import smart_albums
-from core.backend import create_backend
-from core.indexer_db import init_db
-from core.search_types import IndexRecord, SearchOptions
+from core.catalog.indexer_db import init_db
+from core.features import smart_albums
+from core.search.backend import create_backend
+from core.search.search_types import IndexRecord, SearchOptions
 from routers import search as search_routes
 
 

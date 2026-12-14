@@ -7,7 +7,7 @@ using the server in a browser never shows a certificate warning, as with
 other self-hosted media servers. With IRIS_TLS=self or custom, the same app
 also answers HTTPS on port 8443 for devices: the pairing code sends phones
 there, and they trust it by the identity key the code carries
-(see core/tls.py and core/server_identity.py).
+(see core/accounts/tls.py and core/accounts/server_identity.py).
 
 It prepares the certificate before anything listens, so a bad configuration
 stops here with a clear message instead of a server that answers nothing.
@@ -25,7 +25,8 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core import instance_settings, tls  # noqa: E402
+from core.accounts import tls  # noqa: E402
+from core.instance import instance_settings  # noqa: E402
 
 HOST = "0.0.0.0"
 # Keep HTTP/1.1 connections open longer than web (8s) and desktop check-in (15s)

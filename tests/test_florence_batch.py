@@ -20,9 +20,9 @@ import pytest
 import torch
 from PIL import Image
 
-from core import indexer
-from core.gpu_batch import BatchSizer
-from core.indexer_db import init_db
+from core.ai.gpu_batch import BatchSizer
+from core.catalog.indexer_db import init_db
+from core.indexing import indexer
 
 MODEL = "sentence-transformers/clip-ViT-L-14"
 SPECIAL = ("<pad>", "<s>", "</s>")

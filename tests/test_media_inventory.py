@@ -6,7 +6,12 @@ from pathlib import Path
 
 from PIL import Image
 
-from core.media_inventory import inventory_media, read_manifest, sample_media, write_manifest
+from core.catalog.media_inventory import (
+    inventory_media,
+    read_manifest,
+    sample_media,
+    write_manifest,
+)
 
 
 class MediaInventoryTests(unittest.TestCase):

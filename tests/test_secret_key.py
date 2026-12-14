@@ -6,7 +6,7 @@ import stat
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from core.auth import load_or_create_secret
+from core.accounts.auth import load_or_create_secret
 
 
 def _load(path: str) -> str:

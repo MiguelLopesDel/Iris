@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from core.indexer import _IndexedLookup, _processed_lookup
-from core.indexer_db import init_db
+from core.catalog.indexer_db import init_db
+from core.indexing.indexer import _IndexedLookup, _processed_lookup
 
 
 def test_lookups_see_the_catalogue_and_the_rows_the_import_writes(tmp_path):
@@ -48,7 +48,9 @@ def test_the_path_lookup_uses_an_index(tmp_path):
 def test_the_duplicate_gates_read_nothing_of_the_library_when_indexes_exist(tmp_path, monkeypatch):
     import numpy as np
 
-    from core import indexer, media_vectors, vector_sidecar
+    from core.catalog import media_vectors
+    from core.indexing import indexer
+    from core.search import vector_sidecar
 
     db = tmp_path / "iris.db"
     conn = init_db(db)

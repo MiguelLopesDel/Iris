@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from core.web_sessions import describe_browser
+from core.accounts.web_sessions import describe_browser
 
 FIREFOX_LINUX = "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0"
 CHROME_ANDROID = (
@@ -39,8 +39,8 @@ def test_browsers_are_named_by_what_people_recognise() -> None:
 _ACCOUNT = r'''
 from pathlib import Path
 from fastapi.testclient import TestClient
-from core.auth import hash_password
-from core.users_db import create_user
+from core.accounts.auth import hash_password
+from core.accounts.users_db import create_user
 
 data = Path("data")
 create_user(data / "users.db", data, username="ana", is_admin=True,
@@ -100,7 +100,7 @@ def test_a_session_from_before_browsers_were_devices_stays_signed_in(tmp_path: P
     out = _run(tmp_path, _ACCOUNT + f'''
 import base64, json
 import itsdangerous
-from core.users_db import get_user_by_username
+from core.accounts.users_db import get_user_by_username
 
 user = get_user_by_username(data / "users.db", "ana")
 old = {{"user_id": user.id, "session_version": user.session_version}}

@@ -13,7 +13,7 @@ import sqlite3
 
 import pytest
 
-from core.equivalence_graph import (
+from core.catalog.equivalence_graph import (
     KIND_CONTENT,
     KIND_PHASH,
     PROVENANCE_EXACT_CONTENT,
@@ -209,7 +209,7 @@ def _patch_trash_ops(monkeypatch, **fakes):
 def test_the_trash_endpoint_records_evidence_before_deleting(tmp_path, monkeypatch):
     """The mechanism existing is not the same as the mechanism being called.
 
-    `core.deleted_registry.register_deleted` already computed a perceptual hash
+    `core.catalog.deleted_registry.register_deleted` already computed a perceptual hash
     before deletion, and no server route ever invoked it, so every deletion in
     production was already discarding its evidence. Unit tests of the module
     cannot catch that; this asserts the endpoint itself does the recording.
@@ -219,7 +219,7 @@ def test_the_trash_endpoint_records_evidence_before_deleting(tmp_path, monkeypat
     import httpx
 
     import server
-    from core.search_types import IndexRecord
+    from core.search.search_types import IndexRecord
 
     doomed = tmp_path / "photo.jpg"
     doomed.write_bytes(b"bytes")
@@ -290,7 +290,7 @@ def test_deletion_is_refused_when_the_evidence_cannot_be_recorded(tmp_path, monk
     import httpx
 
     import server
-    from core.search_types import IndexRecord
+    from core.search.search_types import IndexRecord
 
     doomed = tmp_path / "photo.jpg"
     doomed.write_bytes(b"bytes")
@@ -338,7 +338,7 @@ def test_deletion_is_refused_when_the_evidence_cannot_be_recorded(tmp_path, monk
 
 
 def _record(tmp_path, db_id, name, content_hash, phash):
-    from core.search_types import IndexRecord
+    from core.search.search_types import IndexRecord
 
     path = tmp_path / name
     path.write_bytes(b"bytes")
@@ -518,7 +518,7 @@ def test_trash_never_falls_back_to_a_configured_database(tmp_path, monkeypatch):
     import httpx
 
     import server
-    from core import library_trash
+    from core.library import library_trash
 
     record = _record(tmp_path, 1, "a.jpg", "aaa", "ff00ff00ff00ff00")
     backend = type(

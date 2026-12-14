@@ -8,8 +8,8 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.duplicates import find_duplicate_groups  # noqa: E402
-from core.search_engine import IrisEngine  # noqa: E402
+from core.features.duplicates import find_duplicate_groups  # noqa: E402
+from core.search.search_engine import IrisEngine  # noqa: E402
 
 
 def main() -> None:

@@ -16,8 +16,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from core.indexer_db import init_db
-from core.search_engine import media_kind
+from core.catalog.indexer_db import init_db
+from core.search.search_engine import media_kind
 from tests.catalog import insert_media
 
 FILES = {
@@ -67,7 +67,7 @@ def _seed(root: Path) -> Path:
 @pytest.fixture
 def app(tmp_path):
     import server
-    from core.backend import create_backend
+    from core.search.backend import create_backend
 
     previous = getattr(server, "_backend", None)
     server._backend = create_backend(

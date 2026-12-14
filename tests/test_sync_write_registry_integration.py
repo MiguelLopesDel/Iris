@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from core.sqlite_write_coordinator import CoordinatorQueueFull
-from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.sync_upload_service import SyncUploadError, SyncUploadService
-from core.users_db import IrisUser
+from core.accounts.users_db import IrisUser
+from core.catalog.sqlite_write_coordinator import CoordinatorQueueFull
+from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
 
 
 class RecordingRegistry:

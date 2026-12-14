@@ -14,7 +14,7 @@ import pytest
 from PIL import Image
 
 import server
-from core.search_types import IndexRecord
+from core.search.search_types import IndexRecord
 
 
 def _record(tmp_path: Path, index: int = 0) -> IndexRecord:
@@ -136,7 +136,7 @@ def test_concurrent_requests_for_one_item_of_a_pack_build_it_once(tmp_path, thum
     import threading
     import time
 
-    from core.thumbnail_pack import ThumbnailPack
+    from core.imaging.thumbnail_pack import ThumbnailPack
 
     source = tmp_path / "photo.jpg"
     Image.new("RGB", (900, 600), (40, 200, 40)).save(source)

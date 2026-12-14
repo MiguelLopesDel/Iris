@@ -22,8 +22,8 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core.embedding_models import DEFAULT_MODEL, load_encoder  # noqa: E402
-from core.taxonomy import (  # noqa: E402
+from core.ai.embedding_models import DEFAULT_MODEL, load_encoder  # noqa: E402
+from core.ai.taxonomy import (  # noqa: E402
     TAXONOMY_FIELDS,
     build_taxonomy_prompt_rows,
     classify_embedding,

@@ -18,7 +18,7 @@ from _path import ensure_project_root
 
 ensure_project_root()
 
-from core import phrase_encoder, phrase_index  # noqa: E402
+from core.search import phrase_encoder, phrase_index  # noqa: E402
 from tests.quality import metrics, phrases  # noqa: E402
 
 

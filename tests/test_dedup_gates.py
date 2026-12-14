@@ -1,4 +1,4 @@
-"""Tests for the import dedup gates (core.indexer._DedupContext / _build_dedup_context).
+"""Tests for the import dedup gates (core.indexing.indexer._DedupContext / _build_dedup_context).
 
 No models are loaded — we feed synthetic embeddings and perceptual hashes directly.
 """
@@ -9,7 +9,7 @@ import sqlite3
 
 import numpy as np
 
-from core.indexer import (
+from core.indexing.indexer import (
     _build_dedup_context,
     _hamming_to_array,
     _phash_score,

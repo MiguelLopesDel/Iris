@@ -45,87 +45,10 @@ from starlette.middleware.sessions import SessionMiddleware
 # Ensure core/ is importable
 sys.path.insert(0, str(Path(__file__).parent))
 
-from core import (
-    ai_dispatch,
-    ai_fallback,
-    ai_jobs,
-    ai_pipeline,
-    ai_policy,
-    annotation_translation,
-    app_config,
-    catalog_layout,
-    catalog_views,
-    compat,
-    compute_device,
-    equivalence_graph,
-    favorites,
-    first_setup,
-    import_review,
-    instance_lock,
-    instance_settings,
-    library_trash,
-    model_host,
-    model_migration,
-    pairing,
-    perf_probe,
-    phrase_encoder,
-    phrase_index,
-    read_ahead,
-    server_identity,
-    session_cookie,
-    space_catalog,
-    thumbnail_relay,
-)
-from core import backup as backup_mod
-from core.api_models import (
-    CollectionFromSuggestionOut,
-    FilesystemOut,
-    HealthOut,
-    ImportReviewOut,
-    ImportStartedOut,
-    ImportStatusOut,
-    ImportSuggestionsOut,
-    OkOut,
-    ServerInfoOut,
-)
-from core.auth import load_or_create_secret
-from core.backend import create_backend
-from core.backend_registry import BackendRegistry
-from core.backup_scheduler import BackupService
-from core.db_manager import CollectionNameTaken
-from core.device_tokens import read_access_token
-from core.embedding_models import is_siglip, resolve_embedding_model
-from core.file_durability import FileDurabilityService
-from core.file_ops import move_to_trash
-from core.indexer_db import init_db, needs_rebuild
-from core.ingest_policy import IngestPolicy
-from core.instance_backup import iris_version
-from core.observability import client_kind, configure_logging, request_path
-from core.perf import dump, trace
-from core.polite import PressureGate, make_current_thread_polite
-from core.record_catalog import (
-    IdPositions,
-    RecordCatalog,
-    prefetch_page,
-    records_by_ids,
-    short_column_reads,
-)
-from core.search_backend import SearchBackend
-from core.search_engine import (
-    DEFAULT_MODEL,
-    LOW_RESOURCE_MODEL,
-    VIDEO_EXTENSIONS,
-    media_kind,
-    media_type_extensions,
-    queries_may_leave_the_machine,
-)
-from core.search_types import IndexRecord, SearchOptions, SearchResult
-from core.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.sync_upload_service import SyncUploadService
-from core.thumbnail_pack import HEADER, ThumbnailPack, key_bytes, open_pack, pack_file
-from core.updates import AppReleaseChecker, UpdateChecker
-from core.upload_processing_workers import UploadProcessingWorkers
-from core.users_db import (
+from core.accounts import pairing, server_identity, session_cookie
+from core.accounts.auth import load_or_create_secret
+from core.accounts.device_tokens import read_access_token
+from core.accounts.users_db import (
     IrisUser,
     get_user_by_id,
     has_users,
@@ -137,10 +60,81 @@ from core.users_db import (
     user_ai_paused,
     user_annotation_language,
 )
-from core.web_enrichment import (
+from core.accounts.web_sessions import resolve_web_session
+from core.ai import (
+    ai_dispatch,
+    ai_fallback,
+    ai_jobs,
+    ai_pipeline,
+    ai_policy,
+    compute_device,
+    model_host,
+    model_migration,
+)
+from core.ai.embedding_models import is_siglip, resolve_embedding_model
+from core.catalog import catalog_layout, catalog_views, equivalence_graph, space_catalog
+from core.catalog.api_models import (
+    CollectionFromSuggestionOut,
+    FilesystemOut,
+    HealthOut,
+    ImportReviewOut,
+    ImportStartedOut,
+    ImportStatusOut,
+    ImportSuggestionsOut,
+    OkOut,
+    ServerInfoOut,
+)
+from core.catalog.db_manager import CollectionNameTaken
+from core.catalog.indexer_db import init_db, needs_rebuild
+from core.catalog.record_catalog import (
+    IdPositions,
+    RecordCatalog,
+    prefetch_page,
+    records_by_ids,
+    short_column_reads,
+)
+from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.features import favorites
+from core.features.web_enrichment import (
     create_web_enrichment_tables,
 )
-from core.web_sessions import resolve_web_session
+from core.imaging import thumbnail_relay
+from core.imaging.thumbnail_pack import HEADER, ThumbnailPack, key_bytes, open_pack, pack_file
+from core.indexing import import_review
+from core.indexing.ingest_policy import IngestPolicy
+from core.instance import (
+    app_config,
+    compat,
+    first_setup,
+    instance_lock,
+    instance_settings,
+    perf_probe,
+)
+from core.instance.observability import client_kind, configure_logging, request_path
+from core.instance.perf import dump, trace
+from core.instance.polite import PressureGate, make_current_thread_polite
+from core.instance.updates import AppReleaseChecker, UpdateChecker
+from core.library import backup as backup_mod
+from core.library import library_trash
+from core.library.backup_scheduler import BackupService
+from core.library.file_durability import FileDurabilityService
+from core.library.file_ops import move_to_trash
+from core.library.instance_backup import iris_version
+from core.search import annotation_translation, phrase_encoder, phrase_index, read_ahead
+from core.search.backend import create_backend
+from core.search.backend_registry import BackendRegistry
+from core.search.search_backend import SearchBackend
+from core.search.search_engine import (
+    DEFAULT_MODEL,
+    LOW_RESOURCE_MODEL,
+    VIDEO_EXTENSIONS,
+    media_kind,
+    media_type_extensions,
+    queries_may_leave_the_machine,
+)
+from core.search.search_types import IndexRecord, SearchOptions, SearchResult
+from core.sync.sync_upload_service import SyncUploadService
+from core.sync.upload_processing_workers import UploadProcessingWorkers
 from routers.admin import router as admin_router
 from routers.ai_jobs import router as ai_jobs_router
 from routers.ai_settings import router as ai_settings_router
@@ -178,6 +172,9 @@ logger = logging.getLogger("iris")
 
 _DATA_DIR = Path(os.environ.get("IRIS_DATA_DIR", "data"))
 _THUMB_DIR = _DATA_DIR / "thumbnails"
+# The settings live beside the rest of this server's data, not in ./data of
+# whatever directory the process was started from.
+app_config.CONFIG_PATH = _DATA_DIR / "iris_settings.json"
 
 
 def _default_db_path() -> str:
@@ -1133,7 +1130,7 @@ async def lifespan(app: FastAPI):
     # Kill browsers leaked by a previous run (a crash that skipped shutdown);
     # they hold the profile lock and would block a fresh launch.
     try:
-        from core.browser_session import kill_orphan_browsers
+        from core.features.browser_session import kill_orphan_browsers
 
         killed = kill_orphan_browsers()
         if killed:
@@ -1199,8 +1196,8 @@ async def lifespan(app: FastAPI):
         )
         _read_ahead.start()
         if os.environ.get("IRIS_THUMBNAIL_WARMUP", "1").lower() not in {"0", "false", "no"}:
-            from core.search_engine import stored_path_resolver
-            from core.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
+            from core.imaging.thumbnail_warmer import Library, StoredOriginals, ThumbnailWarmer
+            from core.search.search_engine import stored_path_resolver
 
             registry = app.state.backend_registry
 
@@ -1224,8 +1221,8 @@ async def lifespan(app: FastAPI):
                     )
 
             def _warm_repair(library, stop, gate):
-                from core.thumb_hash import encode_thumb_hash
-                from core.thumbnail_warmer import repair_rotated_library
+                from core.imaging.thumb_hash import encode_thumb_hash
+                from core.imaging.thumbnail_warmer import repair_rotated_library
 
                 return repair_rotated_library(
                     library,
@@ -1258,8 +1255,8 @@ async def lifespan(app: FastAPI):
                 user_ids = recently_active_user_ids(app.state.users_db_path, registry.cache_size)
                 registry.preload(user_ids)
                 if app.state.load_model:
-                    from core import query_translation
-                    from core.embedding_models import is_siglip
+                    from core.ai.embedding_models import is_siglip
+                    from core.search import query_translation
 
                     # MarianMT (~300 MB) is only needed for multilingual SigLIP models.
                     active_ids = set(user_ids)
@@ -1272,7 +1269,10 @@ async def lifespan(app: FastAPI):
                         query_translation.to_english("bom dia")
 
             threading.Thread(target=preload, name="iris-backend-preload", daemon=True).start()
-        from core.sync_recovery import settle_interrupted_batches, start_pending_upload_recovery
+        from core.sync.sync_recovery import (
+            settle_interrupted_batches,
+            start_pending_upload_recovery,
+        )
 
         # Before the app accepts requests: a device re-sending a batch upload
         # left by a stop must find it resolved, not race recovery for its file.
@@ -1338,7 +1338,7 @@ async def lifespan(app: FastAPI):
             logger.warning("sqlite_write_coordinator_shutdown_timeout")
     dump()
     try:
-        from core.browser_session import close_browser_session
+        from core.features.browser_session import close_browser_session
 
         close_browser_session()
     except Exception:
@@ -1415,7 +1415,7 @@ def _revoke_ai_lease(job_id: str, device_id: str) -> None:
 
 # AI work handed to processing computers the moment it arrives, and taken back on
 # deadlines learned from each one; in the automatic mode, the server processes
-# what no computer can take (core/ai_dispatch.py, core/ai_fallback.py).
+# what no computer can take (core/ai/ai_dispatch.py, core/ai/ai_fallback.py).
 app.state.ai_dispatch = ai_dispatch.Dispatcher(revoke=_revoke_ai_lease)
 # Libraries whose annotation translation a processing computer took (routers/ai_jobs).
 app.state.translation_handoff = annotation_translation.Handoff()
@@ -1670,7 +1670,7 @@ _ALWAYS_SERVED = ("/healthz", "/api/version", "/api/app/latest-release", "/stati
 
 @app.middleware("http")
 async def check_client_version(request: Request, call_next):
-    """Refuse a client too old for this server with 426 and a plain message (core/compat.py).
+    """Refuse a client too old for this server with 426 and a plain message (core/instance/compat.py).
 
     Every answer says which server this is, so a client can tell in turn when
     the server is too old for it.
@@ -1838,7 +1838,7 @@ def _record_to_json(r: IndexRecord, *, light: bool = False) -> dict[str, Any]:
         "media_type": media_kind(r.caminho or r.arquivo if light else r.resolved_path or r.caminho),
         "thumbnail_url": _thumbnail_url(r),
         # Inline placeholder so a client can paint the cell before the
-        # thumbnail request finishes. See core/thumb_hash.py.
+        # thumbnail request finishes. See core/imaging/thumb_hash.py.
         "thumb_hash": r.thumb_hash,
         "favorite": bool(r.db_id) and r.db_id in _favorite_ids(),
     }
@@ -2059,7 +2059,7 @@ def _library_thumbnail(
             return held
         data = _thumbnail_file(pack.directory, key, source_path)
         if data is not None and media_kind(source_path) == "image":
-            from core.image_orientation import exif_orientation, needs_transpose
+            from core.imaging.image_orientation import exif_orientation, needs_transpose
 
             if needs_transpose(exif_orientation(source_path)):
                 # A pre-pack thumbnail file may have been built before EXIF
@@ -2256,7 +2256,7 @@ def _generate_image_thumbnail(image_path: str, thumb_path: Path | io.BytesIO) ->
     """Resize an image file in its display orientation and save as JPEG thumbnail."""
     from PIL import Image
 
-    from core.image_orientation import apply_exif_orientation
+    from core.imaging.image_orientation import apply_exif_orientation
 
     with Image.open(image_path) as opened:
         img = apply_exif_orientation(opened).convert("RGB")
@@ -2307,7 +2307,7 @@ def _run_import_job(
     dedup_enabled: bool = True,
 ) -> None:
     try:
-        from core.indexer import (
+        from core.indexing.indexer import (
             IndexerConfig,
             create_faiss_indices,
             process_images,
@@ -2533,7 +2533,7 @@ async def healthz():
         # The short code of the key paired devices verify, for `server.sh status`
         # and for comparing with the app. Public: the TLS certificate carries the key.
         "identity_code": getattr(app.state, "identity_code", None),
-        # Which clients this server serves (core/compat.py): readable before signing in.
+        # Which clients this server serves (core/instance/compat.py): readable before signing in.
         **compat.describe(),
     }
 
@@ -2950,7 +2950,7 @@ async def import_review_list(
 @app.get("/api/import/suggestions", response_model=ImportSuggestionsOut)
 async def import_suggestions(job_id: str = Query("")):
     """Collection suggestions from the metadata of the most-recent import (or job_id)."""
-    from core import import_suggestions as suggest_mod
+    from core.indexing import import_suggestions as suggest_mod
 
     with _import_db() as conn:
         job = import_review.get_job(conn, job_id) if job_id else import_review.latest_job(conn)
@@ -2981,7 +2981,7 @@ async def create_collection_from_suggestion(
 
 @app.get("/api/import/review/{item_id}/thumb")
 async def import_review_thumb(request: Request, item_id: int):
-    from core.http_cache import cached_bytes_response
+    from core.imaging.http_cache import cached_bytes_response
 
     with _import_db() as conn:
         blob = import_review.get_thumb(conn, item_id)
@@ -3000,7 +3000,7 @@ async def import_review_full(request: Request, item_id: int):
     /media. Serve it straight from its recorded path; if the file is gone (e.g. the
     source was unmounted), fall back to the stored thumbnail so the panel still works.
     """
-    from core.http_cache import cached_bytes_response, cached_file_response
+    from core.imaging.http_cache import cached_bytes_response, cached_file_response
 
     with _import_db() as conn:
         row = conn.execute(
@@ -3206,7 +3206,7 @@ def _safe_snapshot_name(name: str) -> bool:
 
 
 def _rebuild_faiss(db_path: Path, model_name: str) -> None:
-    from core.indexer import create_faiss_indices
+    from core.indexing.indexer import create_faiss_indices
 
     create_faiss_indices(Path(db_path), model_name or str(_active_config["model_name"]))
 
@@ -3383,7 +3383,7 @@ def _library_trash_days() -> int:
 
 # Monotonic time of the last HTTP request (any client, the AI worker included).
 _last_request = time.monotonic()
-# A catalogue is rewritten only after this long without a request (see core.catalog_layout).
+# A catalogue is rewritten only after this long without a request (see core.catalog.catalog_layout).
 _LAYOUT_IDLE_SECONDS = 15 * 60
 
 
@@ -3419,7 +3419,7 @@ def _rewrite_idle_catalogues() -> None:
                   f"({outcome.bytes_before >> 20} → {outcome.bytes_after >> 20} MB)")
 
 
-# The thread laying thumbnail packs out again, while there is one (core/thumbnail_relay.py).
+# The thread laying thumbnail packs out again, while there is one (core/imaging/thumbnail_relay.py).
 _relay_thread: threading.Thread | None = None
 _relay_stop = threading.Event()
 _relay_gate = PressureGate()
@@ -3593,7 +3593,7 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
         logger.warning("equivalence graph: falha ao marcar remoção: %s", exc)
 
 
-# ── Read-ahead (core/read_ahead.py) ──────────────────────────────────────────
+# ── Read-ahead (core/search/read_ahead.py) ──────────────────────────────────────────
 #
 # A served page warms the next one (its rows, the inodes of its originals, its
 # thumbnails); an opened item warms its neighbours in the set it was opened from
@@ -3750,10 +3750,10 @@ def serve_record_thumbnail(request: Request, index: int, filename: str, v: int =
 
     A thumbnail held by the pack costs an index lookup and one read of its
     record, neighbours of the page's other records when they were stored
-    together (see core/thumbnail_pack.py): a file per thumbnail cost a name
+    together (see core/imaging/thumbnail_pack.py): a file per thumbnail cost a name
     lookup and a seek each. The ETag is the key, which names the content.
     """
-    from core.http_cache import cached_bytes_response
+    from core.imaging.http_cache import cached_bytes_response
 
     key = filename[:-4] if filename.endswith(".jpg") else ""
     wanted = key_bytes(key)
@@ -3783,7 +3783,7 @@ def serve_record_thumbnail(request: Request, index: int, filename: str, v: int =
 
 @app.get("/thumbs/{filename}")
 def serve_thumbnail(request: Request, filename: str):
-    from core.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response
 
     # Prevent path traversal and keep cached previews inside the caller's library.
     thumb_dir = _thumbnail_dir()
@@ -3819,10 +3819,11 @@ async def ai_preview_results(q: str = ""):
     """Rank one query with both models over the items the new one processed so far.
 
     A model change keeps search on the current model until every item has the
-    new vectors (see core/ai_preview.py); this is how a person sees, before
+    new vectors (see core/ai/ai_preview.py); this is how a person sees, before
     that, whether the new one finds things better.
     """
-    from core import ai_preview, query_translation
+    from core.ai import ai_preview
+    from core.search import query_translation
 
     user = _current_user()
     if user is None:
@@ -3885,7 +3886,7 @@ def serve_media(request: Request, file_path: str):
     Not async, like the other routes that read the catalogue or look for files:
     on the event loop, each wait for the disk holds every other request.
     """
-    from core.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response
 
     path = _media_request_path(file_path)
     if path is None or not os.path.exists(path):

@@ -39,7 +39,7 @@ def _rss_kb() -> int:
 
 def _child(db_path: str) -> int:
     """Load one catalogue and report RSS before and after. Runs alone."""
-    from core.search_engine import IrisEngine
+    from core.search.search_engine import IrisEngine
 
     baseline = _rss_kb()
     engine = IrisEngine(db_path=db_path, load_model=False)

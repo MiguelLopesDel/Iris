@@ -1,7 +1,7 @@
 """Two OCR readings kept together, so search finds what either engine read."""
 from __future__ import annotations
 
-from core.indexer import merge_ocr
+from core.indexing.indexer import merge_ocr
 
 
 def test_a_reading_that_adds_words_is_kept_after_the_first():

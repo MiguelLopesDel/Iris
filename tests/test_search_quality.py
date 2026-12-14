@@ -25,8 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
-from core.evaluation import SearchEvalResult, aggregate_metrics
-from core.search_engine import IrisEngine, SearchOptions
+from core.search.evaluation import SearchEvalResult, aggregate_metrics
+from core.search.search_engine import IrisEngine, SearchOptions
 from tests.catalog import insert_media, vectors_table
 
 
@@ -277,7 +277,7 @@ class GoldenSetAcceptanceTests(unittest.TestCase):
     """Real quality gate against a GPU-built index + a human golden set."""
 
     def test_golden_set_meets_recall_thresholds(self) -> None:
-        from core.evaluation import evaluate_search, load_eval_queries
+        from core.search.evaluation import evaluate_search, load_eval_queries
 
         engine = IrisEngine(
             db_path=os.environ["IRIS_EVAL_DB"],

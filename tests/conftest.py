@@ -57,8 +57,8 @@ class _IsolatedServerData(importlib.abc.MetaPathFinder):
 if "IRIS_DATA_DIR" not in os.environ:
     sys.meta_path.insert(0, _IsolatedServerData())
 
-from core.concepts import create_concept_tables  # noqa: E402
-from core.web_enrichment import create_web_enrichment_tables  # noqa: E402
+from core.features.concepts import create_concept_tables  # noqa: E402
+from core.features.web_enrichment import create_web_enrichment_tables  # noqa: E402
 
 
 def make_enrichment_conn(*, check_same_thread: bool = True) -> sqlite3.Connection:
@@ -131,7 +131,7 @@ def _no_search_just_ran():
     """A search another test ran leaves the process's foreground busy for a few
     seconds (core/polite.FOREGROUND), and background work in the next test would
     wait for it: each test starts with no search in progress or just ended."""
-    from core import polite
+    from core.instance import polite
 
     polite.FOREGROUND._running = 0
     polite.FOREGROUND._ended = float("-inf")

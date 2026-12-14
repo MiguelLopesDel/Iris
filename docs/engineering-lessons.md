@@ -38,7 +38,7 @@ O custo de manter um catálogo aberto foi medido errado três vezes seguidas:
 
 | erro | efeito |
 |---|---|
-| RSS medido antes de importar `core.indexer` | 1.198 MB de torch/transformers/faiss atribuídos aos itens — reportou 75 KB/item onde eram 9 |
+| RSS medido antes de importar `core.indexing.indexer` | 1.198 MB de torch/transformers/faiss atribuídos aos itens — reportou 75 KB/item onde eram 9 |
 | `RSS / N` num único ponto | sem separar custo fixo de marginal; deu 29,5 KB/item contra 23,1 reais |
 | campos anulados **depois** de carregar | economia medida: **zero**. Liberar não devolve memória ao SO, o alocador mantém a arena |
 | vários engines no mesmo processo | subestima, pelo mesmo motivo invertido |
