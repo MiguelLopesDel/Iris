@@ -58,7 +58,11 @@ class DatabaseManager:
         self._connections: list[sqlite3.Connection] = []
         # Close every thread-local SQLite connection as soon as an evicted
         # backend is no longer held by any in-flight request, avoiding FD buildup.
+        # Disabled at interpreter exit: daemon worker threads may still be winding
+        # down when atexit runs, and closing a shared SQLite connection from
+        # another thread during C teardown can segfault; the OS reclaims FDs on exit.
         self._finalizer = weakref.finalize(self, _close_all_connections, self._connections, self._conn_lock)
+        self._finalizer.atexit = False
         self._known_tables: frozenset[str] = frozenset()
         self._library_roots: dict[int, Path] = {}
         self._table_columns_cache: dict[str, frozenset[str]] = {}
