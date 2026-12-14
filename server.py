@@ -172,6 +172,9 @@ logger = logging.getLogger("iris")
 
 _DATA_DIR = Path(os.environ.get("IRIS_DATA_DIR", "data"))
 _THUMB_DIR = _DATA_DIR / "thumbnails"
+# The settings live beside the rest of this server's data, not in ./data of
+# whatever directory the process was started from.
+app_config.CONFIG_PATH = _DATA_DIR / "iris_settings.json"
 
 
 def _default_db_path() -> str:

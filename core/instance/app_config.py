@@ -12,6 +12,7 @@ import os
 import tempfile
 from pathlib import Path
 
+# The server points this at its own data directory (server._DATA_DIR) at import.
 CONFIG_PATH = Path("data/iris_settings.json")
 
 DEFAULTS: dict[str, object] = {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from core.instance import app_config
 
 
@@ -35,3 +37,12 @@ def test_validate_creates_and_accepts_dir(tmp_path):
     assert dest.exists()
     # dest and data_dir share a device here → expect the same-device warning.
     assert any("mesmo dispositivo" in w for w in res["warnings"])
+
+
+def test_the_server_keeps_its_settings_in_its_own_data_dir():
+    # A server started with IRIS_DATA_DIR elsewhere used to read ./data/iris_settings.json
+    # of the directory it was launched from (a developer's checkout, in tests).
+    import server
+
+    assert app_config.CONFIG_PATH == server._DATA_DIR / "iris_settings.json"
+    assert app_config.CONFIG_PATH.resolve() != (Path("data") / "iris_settings.json").resolve()
