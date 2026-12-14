@@ -2,6 +2,8 @@ package com.iris.app.ui.screens.gallery
 
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.TimelineBucket
+import com.iris.app.ui.navigation.NavRoute
+import com.iris.app.ui.navigation.canPopBackStack
 import java.time.LocalDate
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -133,5 +135,39 @@ class GalleryGridPlaceTest {
             mapOf<Any, Int>("media-42" to 0, -3 to 1, "media-43" to 2),
             indexPositions(records),
         )
+    }
+
+    @Test
+    fun `groupByDate keeps header keys unique and treats zero mtime as undated`() {
+        val today = LocalDate.of(2026, 6, 15)
+        fun at(day: LocalDate, id: Int) = MediaRecord(
+            index = id,
+            dbId = id,
+            fileMtime = day.atTime(12, 0).toEpochSecond(ZoneOffset.UTC).toDouble(),
+        )
+        val records = listOf(
+            at(today, 1),
+            at(today.minusDays(1), 2),
+            // Non-contiguous same day (e.g. out-of-order input) must still produce unique LazyGrid keys.
+            at(today, 3),
+            MediaRecord(index = 4, dbId = 4, fileMtime = 0.0),
+            MediaRecord(index = 5, dbId = 5, fileMtime = null),
+        )
+
+        val sections = groupByDate(records, startsHere = true, zone = ZoneOffset.UTC, today = today)
+        assertEquals(4, sections.size)
+        // Both 0.0 and null mtime are grouped in the single trailing undated section.
+        assertEquals(listOf(4, 5), sections.last().records.map { it.dbId })
+        // Every headerKey is distinct so LazyVerticalGrid never crashes on duplicate keys.
+        assertEquals(sections.size, sections.map { it.headerKey }.distinct().size)
+    }
+
+    @Test
+    fun `canPopBackStack prevents double pop from emptying the nav graph`() {
+        assertTrue(canPopBackStack(NavRoute.Detail.route, hasPreviousEntry = true, NavRoute.Detail.route, NavRoute.LocalMediaDetail.route))
+        assertTrue(canPopBackStack(NavRoute.LocalMediaDetail.route, hasPreviousEntry = true, NavRoute.Detail.route, NavRoute.LocalMediaDetail.route))
+        // After the first pop already returned to Gallery, a delayed swipe-close must not pop Gallery itself.
+        assertFalse(canPopBackStack(NavRoute.Gallery.route, hasPreviousEntry = true, NavRoute.Detail.route, NavRoute.LocalMediaDetail.route))
+        assertFalse(canPopBackStack(NavRoute.Gallery.route, hasPreviousEntry = false))
     }
 }

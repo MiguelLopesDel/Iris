@@ -153,6 +153,7 @@ internal fun ZoomableMedia(
     var scale by remember(content.key) { mutableFloatStateOf(1f) }
     var offset by remember(content.key) { mutableStateOf(Offset.Zero) }
     var dragY by remember(content.key) { mutableFloatStateOf(0f) }
+    var closing by remember(content.key) { mutableStateOf(false) }
     var size by remember { mutableStateOf(Size.Zero) }
     var playing by remember(content.key) { mutableStateOf(false) }
     // The previous tap, to tell a double tap from two taps.
@@ -305,14 +306,18 @@ internal fun ZoomableMedia(
                             val verdict = ViewerGestures.swipeVerdict(dragY, swipeThreshold)
                             val from = dragY
                             if (verdict == ViewerGestures.Swipe.CLOSE) {
-                                // Carry on down, shrinking and fading, then close.
-                                scope.launch {
-                                    animate(from, size.height * 0.6f, animationSpec = tween(160)) { value, _ -> dragY = value }
-                                    onSwipe(verdict)
-                                    // Closing the information panel keeps this page mounted.
-                                    // Return the image to its resting position after the dismissal.
-                                    ViewerGestures.dragOffsetAfterSwipe(verdict)?.let { target ->
-                                        animate(dragY, target, animationSpec = tween(180)) { value, _ -> dragY = value }
+                                if (!closing) {
+                                    closing = true
+                                    // Carry on down, shrinking and fading, then close.
+                                    scope.launch {
+                                        animate(from, size.height * 0.6f, animationSpec = tween(160)) { value, _ -> dragY = value }
+                                        onSwipe(verdict)
+                                        // Closing the information panel keeps this page mounted.
+                                        // Return the image to its resting position after the dismissal.
+                                        ViewerGestures.dragOffsetAfterSwipe(verdict)?.let { target ->
+                                            animate(dragY, target, animationSpec = tween(180)) { value, _ -> dragY = value }
+                                        }
+                                        closing = false
                                     }
                                 }
                             } else {
