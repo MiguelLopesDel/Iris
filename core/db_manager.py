@@ -1,11 +1,24 @@
 import sqlite3
 import threading
+import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from core.indexer_db import ensure_collection_cover_column
+
+
+def _close_all_connections(connections: list[sqlite3.Connection], lock: threading.Lock) -> None:
+    """Close every SQLite connection opened by a DatabaseManager across worker threads."""
+    with lock:
+        pending = list(connections)
+        connections.clear()
+    for conn in pending:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 class CollectionNameTaken(ValueError):
@@ -41,6 +54,15 @@ class DatabaseManager:
     def __init__(self, db_path: Path | str):
         self.db_path = Path(db_path)
         self._local = threading.local()
+        self._conn_lock = threading.Lock()
+        self._connections: list[sqlite3.Connection] = []
+        # Close every thread-local SQLite connection as soon as an evicted
+        # backend is no longer held by any in-flight request, avoiding FD buildup.
+        # Disabled at interpreter exit: daemon worker threads may still be winding
+        # down when atexit runs, and closing a shared SQLite connection from
+        # another thread during C teardown can segfault; the OS reclaims FDs on exit.
+        self._finalizer = weakref.finalize(self, _close_all_connections, self._connections, self._conn_lock)
+        self._finalizer.atexit = False
         self._known_tables: frozenset[str] = frozenset()
         self._library_roots: dict[int, Path] = {}
         self._table_columns_cache: dict[str, frozenset[str]] = {}
@@ -49,14 +71,23 @@ class DatabaseManager:
             self._library_roots = self._load_libraries()
 
     def get_connection(self) -> sqlite3.Connection:
-        if getattr(self._local, "conn", None) is None:
-            conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.db_path, timeout=15.0, check_same_thread=False)
             conn.row_factory = sqlite3.Row
-            # Enable WAL mode for better concurrency and performance
+            # Enable WAL mode and a generous busy timeout for concurrent multi-user traffic.
+            conn.execute("PRAGMA busy_timeout=15000")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
+            with self._conn_lock:
+                self._connections.append(conn)
             self._local.conn = conn
-        return self._local.conn
+        return conn
+
+    def close(self) -> None:
+        """Close all SQLite connections tracked by this manager."""
+        self._local.conn = None
+        self._finalizer()
 
     def _load_known_tables(self) -> frozenset[str]:
         if not self.db_path.exists():

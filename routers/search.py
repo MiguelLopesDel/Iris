@@ -436,7 +436,6 @@ async def search_face_by_record(
     idx: int, top_k: int = Query(50), light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
-    _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.face.by_record"):
         if not backend.has_face_tables():
@@ -458,7 +457,6 @@ async def search_face_by_face(
     face_id: int, top_k: int = Query(50), light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
-    _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.face.by_face"):
         if not backend.has_face_tables():
