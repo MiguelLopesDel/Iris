@@ -22,10 +22,10 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=71';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=74';
+} from './api.js?v=72';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=75';
 import { openDetail } from './detail.js?v=31';
-import { albumNameError, initCollections } from './collections.js?v=53';
+import { albumNameError, initCollections } from './collections.js?v=54';
 import { initConcepts } from './concepts.js?v=50';
 import { initDuplicates } from './duplicates.js?v=50';
 import { initSystem, uploadDroppedFiles } from './system.js?v=98';

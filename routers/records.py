@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -141,7 +142,7 @@ def narrowed(indices: Sequence[int], mask: np.ndarray) -> Sequence[int]:
     return catalog_views.Positions(order[mask[order]]) if len(order) else []
 
 
-def _album_mask(backend, key: str, sources=None) -> np.ndarray | None:
+def _album_mask(backend, key: str, sources=None, fav_ids=None) -> np.ndarray | None:
     """The smart album ``key`` as a mask (see :func:`_album_filter`); None without columns."""
     if key == "all":
         return keep_mask(backend)
@@ -154,21 +155,24 @@ def _album_mask(backend, key: str, sources=None) -> np.ndarray | None:
     if engine is None:
         mask = keep_mask(backend)
         return None if mask is None else np.zeros_like(mask)
-    if sources is not None and key in sources:
+    if key == "favorites" and fav_ids is not None:
+        allowed = fav_ids
+    elif sources is not None and key in sources:
         allowed = sources[key]
     else:
         allowed = smart_albums.album_ids(engine.db.get_connection(), key) or frozenset()
     return keep_mask(backend, id_sets=(allowed,))
 
 
-def _newest_in(backend, mask: np.ndarray) -> int | None:
+def _newest_in(backend, mask: np.ndarray, dates: np.ndarray | None = None) -> int | None:
     """The first position of ``mask`` in the gallery's date order (newest first), or None.
 
     The order's key is the date (none counts as 0), ties by position.
     """
     if not mask.any():
         return None
-    dates = np.nan_to_num(np.asarray(backend.get_all_records().columns.file_mtime, dtype=np.float64), nan=0.0)
+    if dates is None:
+        dates = np.nan_to_num(np.asarray(backend.get_all_records().columns.file_mtime, dtype=np.float64), nan=0.0)
     best = dates[mask].max()
     return int(np.flatnonzero(mask & (dates == best))[0])
 
@@ -285,6 +289,16 @@ async def get_search_facets(request: Request):
         return await run_in_threadpool(build)
 
 
+_SMART_ALBUMS_LOCK = threading.Lock()
+_SMART_ALBUMS_CACHE: dict[str, tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
+
+
+def invalidate_smart_albums_cache() -> None:
+    """Drop cached smart-album summaries (used when backends are swapped in tests)."""
+    with _SMART_ALBUMS_LOCK:
+        _SMART_ALBUMS_CACHE.clear()
+
+
 @router.get("/api/albums/smart", response_model=SmartAlbumsOut)
 async def get_smart_albums(request: Request):
     """The albums the library makes by itself, each with its size and newest item as cover."""
@@ -293,21 +307,51 @@ async def get_smart_albums(request: Request):
 
     def build() -> list[dict[str, Any]]:
         engine = getattr(backend, "engine", None)
-        sources = smart_albums.source_album_ids(engine.db.get_connection()) if engine is not None else None
+        conn = engine.db.get_connection() if engine is not None else None
+        db_path = str(getattr(engine, "db_path", "") or "")
+        fav_ids = favorites.favorite_ids(conn, db_path) if (conn is not None and db_path) else None
+        cache_key = None
+        if conn is not None and db_path:
+            cat_ver = catalog_changes.current(conn)
+            orig_ver = catalog_changes.origins_version(conn)
+            if cat_ver is not None and orig_ver is not None:
+                cache_key = (cat_ver, orig_ver, fav_ids)
+                with _SMART_ALBUMS_LOCK:
+                    cached = _SMART_ALBUMS_CACHE.get(db_path)
+                if cached is not None and cached[0] == cache_key:
+                    return [dict(item) for item in cached[1]]
+
+        sources = smart_albums.source_album_ids(conn) if conn is not None else None
+        records = backend.get_all_records()
+        columns = getattr(records, "columns", None)
+        dates = (
+            np.nan_to_num(np.asarray(columns.file_mtime, dtype=np.float64), nan=0.0)
+            if columns is not None
+            else None
+        )
         newest_first = None
-        albums = []
+        pending: list[tuple[str, int, int | None]] = []
         # "all" first: the whole library, the card that leads back to the gallery.
         for key in ("all", *smart_albums.SMART_ALBUMS):
-            mask = _album_mask(backend, key, sources)
+            mask = _album_mask(backend, key, sources, fav_ids=fav_ids)
             if mask is not None:
                 count = int(mask.sum())
-                newest = _newest_in(backend, mask)
+                newest = _newest_in(backend, mask, dates=dates)
             else:
                 if newest_first is None:
                     newest_first = operations.sorted_records(backend, "data", 0)
                 belongs = _album_filter(backend, key, sources)
                 members = [index for index in newest_first if belongs(index)]
                 count, newest = len(members), (members[0] if members else None)
+            pending.append((key, count, newest))
+
+        # Prefetch all cover rows in one batch instead of up to 9 separate SQLite reads.
+        cover_positions = [pos for _, _, pos in pending if pos is not None]
+        if cover_positions and hasattr(backend, "prefetch_records"):
+            backend.prefetch_records(cover_positions, text=False)
+
+        albums = []
+        for key, count, newest in pending:
             cover = backend.get_record(newest) if newest is not None else None
             albums.append({
                 "key": key,
@@ -316,6 +360,10 @@ async def get_smart_albums(request: Request):
                     operations.record_to_json(cover, light=True)["thumbnail_url"] if cover is not None else ""
                 ),
             })
+
+        if cache_key is not None and db_path:
+            with _SMART_ALBUMS_LOCK:
+                _SMART_ALBUMS_CACHE[db_path] = (cache_key, [dict(item) for item in albums])
         return albums
 
     with trace("api.albums.smart"):

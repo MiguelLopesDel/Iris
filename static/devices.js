@@ -1,6 +1,6 @@
 // "Dispositivos conectados": every phone and browser signed in to this account.
 // Disconnecting one invalidates its session; disconnecting this browser signs out.
-import { escapeHtml } from './api.js?v=71';
+import { escapeHtml } from './api.js?v=72';
 import { confirmModal } from './ui.js?v=18';
 const { t, tn } = window.irisI18n;
 

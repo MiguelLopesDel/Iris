@@ -2,13 +2,29 @@
    Albums as a grid of covers; an album opens as a grid of its photos, and a
    photo opens the viewer over the album. */
 
-import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=71';
-import { albumLabel, setFilters } from './gallery_filters.js?v=7';
+import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=72';
+import { albumLabel, setFilters } from './gallery_filters.js?v=8';
 import { openDetail } from './detail.js?v=31';
 import { confirmModal, promptModal, toast } from './ui.js?v=18';
 const { t, tn } = window.irisI18n;
 
 let openAlbum = null;  // { id, name, records } while an album is open
+const ALBUMS_CACHE_TTL_MS = 60_000;
+let cachedSmartAlbums = null;
+let cachedSmartAlbumsAt = 0;
+let smartAlbumsInFlight = null;
+let cachedCollections = null;
+let cachedCollectionsAt = 0;
+let collectionsInFlight = null;
+
+function invalidateAlbumsCache() {
+  cachedSmartAlbums = null;
+  cachedSmartAlbumsAt = 0;
+  cachedCollections = null;
+  cachedCollectionsAt = 0;
+}
+
+window.addEventListener('iris:library-changed', invalidateAlbumsCache);
 
 export function initCollections() {
   document.getElementById('btn-new-collection').onclick = createAlbum;
@@ -30,6 +46,7 @@ async function createAlbum() {
     toast(albumNameError(err, name.trim()), 'error');
     return;
   }
+  invalidateAlbumsCache();
   toast(t('albums.created'), 'success');
   loadCollections();
 }
@@ -38,37 +55,75 @@ function countLabel(n) {
   return tn('common.items', n || 0, { count: (n || 0).toLocaleString(window.irisI18n.locale()) });
 }
 
+function renderSmartAlbums(albums) {
+  const section = document.getElementById('smart-albums-section');
+  const grid = document.getElementById('smart-albums');
+  if (!section || !grid) return;
+  const shown = (albums || []).filter((album) => album.key !== 'all' && album.count);
+  section.hidden = !shown.length;
+  grid.innerHTML = shown.map((album) => `
+    <button type="button" class="album-card" data-smart-album="${escapeHtml(album.key)}"
+      aria-label="${escapeHtml(t('common.open_named', { name: albumLabel(album.key) }))}">
+      <span class="album-cover">${album.cover_url
+        ? `<img src="${escapeHtml(album.cover_url)}" alt="" loading="lazy">`
+        : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
+      <span class="album-name">${escapeHtml(albumLabel(album.key))}</span>
+      <span class="album-count">${countLabel(album.count)}</span>
+    </button>`).join('');
+  if (!grid.dataset.bound) {
+    grid.dataset.bound = '1';
+    grid.addEventListener('click', (event) => {
+      const card = event.target.closest('[data-smart-album]');
+      if (!card) return;
+      setFilters({ album: card.dataset.smartAlbum, mediaType: 'all' });
+      window.location.hash = 'gallery';
+    });
+  }
+}
+
 // The albums the library makes by itself (camera, screenshots, videos…), as in
 // the app: opening one shows the gallery through that album's filter.
 async function loadSmartAlbums() {
   const section = document.getElementById('smart-albums-section');
   const grid = document.getElementById('smart-albums');
   if (!section || !grid) return;
-  try {
-    const { albums } = await fetchSmartAlbums();
-    const shown = albums.filter((album) => album.key !== 'all' && album.count);
-    section.hidden = !shown.length;
-    grid.innerHTML = shown.map((album) => `
-      <button type="button" class="album-card" data-smart-album="${escapeHtml(album.key)}"
-        aria-label="${escapeHtml(t('common.open_named', { name: albumLabel(album.key) }))}">
-        <span class="album-cover">${album.cover_url
-          ? `<img src="${escapeHtml(album.cover_url)}" alt="" loading="lazy">`
-          : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
-        <span class="album-name">${escapeHtml(albumLabel(album.key))}</span>
-        <span class="album-count">${countLabel(album.count)}</span>
-      </button>`).join('');
-    if (!grid.dataset.bound) {
-      grid.dataset.bound = '1';
-      grid.addEventListener('click', (event) => {
-        const card = event.target.closest('[data-smart-album]');
-        if (!card) return;
-        setFilters({ album: card.dataset.smartAlbum, mediaType: 'all' });
-        window.location.hash = 'gallery';
-      });
-    }
-  } catch {
-    section.hidden = true;
+  if (cachedSmartAlbums && Date.now() - cachedSmartAlbumsAt < ALBUMS_CACHE_TTL_MS) {
+    renderSmartAlbums(cachedSmartAlbums);
+    return;
   }
+  try {
+    if (!smartAlbumsInFlight) {
+      smartAlbumsInFlight = fetchSmartAlbums()
+        .then(({ albums }) => {
+          cachedSmartAlbums = albums || [];
+          cachedSmartAlbumsAt = Date.now();
+          return cachedSmartAlbums;
+        })
+        .finally(() => { smartAlbumsInFlight = null; });
+    }
+    const albums = await smartAlbumsInFlight;
+    if (!openAlbum) renderSmartAlbums(albums);
+  } catch {
+    if (!cachedSmartAlbums) section.hidden = true;
+  }
+}
+
+function renderCollectionsList(collections) {
+  const container = document.getElementById('collections-tab-list');
+  if (!collections.length) {
+    container.className = 'entity-list';
+    container.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span><p>${t('albums.none')}</p><small>${t('albums.none_hint')}</small></div>`;
+    return;
+  }
+  container.className = 'album-grid';
+  container.innerHTML = collections.map((c) => `
+    <button type="button" class="album-card" data-album="${c.id}" aria-label="${escapeHtml(t('common.open_named', { name: c.name || '' }))}">
+      <span class="album-cover">${c.cover_url
+        ? `<img src="${escapeHtml(c.cover_url)}" alt="" loading="lazy">`
+        : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
+      <span class="album-name">${escapeHtml(c.name || t('common.unnamed'))}</span>
+      <span class="album-count">${countLabel(c.count)}</span>
+    </button>`).join('');
 }
 
 async function loadCollections() {
@@ -76,22 +131,22 @@ async function loadCollections() {
   openAlbum = null;
   const container = document.getElementById('collections-tab-list');
   document.getElementById('btn-new-collection').hidden = false;
+  if (cachedCollections && Date.now() - cachedCollectionsAt < ALBUMS_CACHE_TTL_MS) {
+    renderCollectionsList(cachedCollections);
+    return;
+  }
   try {
-    const data = await listCollections();
-    if (!data.collections.length) {
-      container.className = 'entity-list';
-      container.innerHTML = `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span><p>${t('albums.none')}</p><small>${t('albums.none_hint')}</small></div>`;
-      return;
+    if (!collectionsInFlight) {
+      collectionsInFlight = listCollections()
+        .then((data) => {
+          cachedCollections = data.collections || [];
+          cachedCollectionsAt = Date.now();
+          return cachedCollections;
+        })
+        .finally(() => { collectionsInFlight = null; });
     }
-    container.className = 'album-grid';
-    container.innerHTML = data.collections.map((c) => `
-      <button type="button" class="album-card" data-album="${c.id}" aria-label="${escapeHtml(t('common.open_named', { name: c.name || '' }))}">
-        <span class="album-cover">${c.cover_url
-          ? `<img src="${escapeHtml(c.cover_url)}" alt="" loading="lazy">`
-          : '<span class="album-cover-empty" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-album"/></svg></span>'}</span>
-        <span class="album-name">${escapeHtml(c.name || t('common.unnamed'))}</span>
-        <span class="album-count">${countLabel(c.count)}</span>
-      </button>`).join('');
+    const collections = await collectionsInFlight;
+    if (!openAlbum) renderCollectionsList(collections);
   } catch (err) {
     container.innerHTML = `<p style="color:var(--accent);">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
   }
@@ -159,6 +214,7 @@ async function renameAlbum() {
     return;
   }
   toast(t('albums.renamed'), 'success');
+  invalidateAlbumsCache();
   openAlbum.name = name.trim();
   renderAlbum();
 }
@@ -168,6 +224,7 @@ async function deleteAlbum() {
   if (!ok) return;
   try {
     await deleteCollection(openAlbum.id);
+    invalidateAlbumsCache();
     toast(t('albums.deleted'), 'success');
     loadCollections();
   } catch (err) {
@@ -178,6 +235,7 @@ async function deleteAlbum() {
 async function removeFromAlbum(dbId) {
   try {
     await removeCollectionMembers(openAlbum.id, [dbId]);
+    invalidateAlbumsCache();
     openAlbum.records = openAlbum.records.filter((r) => r.db_id !== dbId);
     renderAlbum();
     toast(t('albums.removed_item'), 'success');

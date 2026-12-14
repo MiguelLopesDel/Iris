@@ -3,7 +3,7 @@
    place, source and a smart album. The state lives here; the gallery asks for
    it (filterParams) and is told when it changes (onFiltersChanged). */
 
-import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=71';
+import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=72';
 import { openModal } from './ui.js?v=18';
 const { t } = window.irisI18n;
 
@@ -160,7 +160,7 @@ function loadNamedPersons() {
   const now = Date.now();
   if (cachedPersons && now - cachedPersonsAt < FACETS_TTL_MS) return Promise.resolve(cachedPersons);
   if (!personsInFlight) {
-    personsInFlight = listPersons()
+    personsInFlight = listPersons({ namedOnly: true })
       .then((data) => {
         cachedPersons = (data.persons || []).filter((p) => p.name);
         cachedPersonsAt = Date.now();
@@ -179,7 +179,8 @@ function openPanel() {
 
   let facets = cachedFacets || { years: [], locations: [], sources: [] };
   let persons = cachedPersons || [];
-  let pendingRemote = (!cachedFacets ? 1 : 0) + (!cachedPersons ? 1 : 0);
+  let loadingFacets = !cachedFacets;
+  let loadingPersons = !cachedPersons;
 
   function option(group, value, label, selected) {
     return `<button type="button" class="filter-option${selected ? ' active' : ''}" data-group="${group}"
@@ -194,7 +195,7 @@ function openPanel() {
     const periods = quickPeriods(facets.years || []);
     const custom = (draft.dateFrom || draft.dateTo)
       && !periods.some(([, f, to]) => f === draft.dateFrom && to === draft.dateTo);
-    const loadingHint = pendingRemote > 0
+    const loadingHint = (loadingFacets || loadingPersons)
       ? `<p class="filter-empty">${escapeHtml(t('common.loading'))}</p>`
       : '';
     body.innerHTML = section(t('filters.period'),
@@ -251,21 +252,32 @@ function openPanel() {
 
   loadFacets().then((data) => {
     facets = data;
-    if (pendingRemote > 0) pendingRemote -= 1;
+    loadingFacets = false;
     if (body.isConnected) draw();
   });
   loadNamedPersons().then((data) => {
     persons = data;
-    if (pendingRemote > 0) pendingRemote -= 1;
+    loadingPersons = false;
     if (body.isConnected) draw();
   });
   return modal;
+}
+
+function warmFilterPanel() {
+  loadFacets();
+  loadNamedPersons();
 }
 
 export function initGalleryFilters() {
   const bar = document.getElementById('gallery-filterbar');
   if (!bar || bar.dataset.bound) return;
   bar.dataset.bound = '1';
+  bar.addEventListener('pointerover', (event) => {
+    if (event.target.closest('[data-open-filters]')) warmFilterPanel();
+  });
+  bar.addEventListener('focusin', (event) => {
+    if (event.target.closest('[data-open-filters]')) warmFilterPanel();
+  });
   bar.addEventListener('click', (event) => {
     const type = event.target.closest('[data-media-type]');
     if (type) { setFilters({ mediaType: type.dataset.mediaType }); return; }

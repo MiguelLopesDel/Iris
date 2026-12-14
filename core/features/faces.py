@@ -621,20 +621,28 @@ def _count_persons(conn: sqlite3.Connection) -> int:
 # ---------------------------------------------------------------------------
 # Consultas / CRUD de pessoas
 # ---------------------------------------------------------------------------
-def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[dict[str, Any]]:
+def list_persons(
+    conn: sqlite3.Connection, include_single: bool = True, *, named_only: bool = False
+) -> list[dict[str, Any]]:
     """People, most photographed first.
 
     Without ``include_single``, someone seen in a single photo and never named
     is left out: in a library of screenshots and memes those are mostly
     strangers, and they buried the people who matter.
+
+    With ``named_only``, only named people are scanned so filter pickers do not
+    count thousands of unnamed single-photo clusters.
     """
     if not has_face_tables(conn):
         return []
     conn.row_factory = sqlite3.Row
     # Counted per person through idx_faces_person_media: a union of every face
     # with a person, grouped and counted distinct, read the whole face table.
+    person_filter = "WHERE COALESCE(TRIM(p.name), '') != ''" if named_only else ""
+    outer_filter = "" if named_only else "WHERE ? OR media_count >= 2 OR COALESCE(TRIM(name), '') != ''"
+    params: tuple[int, ...] = () if named_only else (1 if include_single else 0,)
     rows = conn.execute(
-        """
+        f"""
         SELECT * FROM (
             SELECT p.id, p.name, p.cover_face_id,
                    (SELECT COUNT(*) FROM (
@@ -644,11 +652,12 @@ def list_persons(conn: sqlite3.Connection, include_single: bool = True) -> list[
                    (SELECT COUNT(*) FROM faces f WHERE f.person_id = p.id) AS face_count,
                    (SELECT MIN(meme_id) FROM person_media pm WHERE pm.person_id = p.id) AS cover_media_id
             FROM persons p
+            {person_filter}
         )
-        WHERE ? OR media_count >= 2 OR COALESCE(TRIM(name), '') != ''
+        {outer_filter}
         ORDER BY media_count DESC, id
-        """,
-        (1 if include_single else 0,),
+        """,  # noqa: S608
+        params,
     ).fetchall()
     return [dict(r) for r in rows]
 

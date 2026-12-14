@@ -298,8 +298,8 @@ const GRID = { light: 1 };
 /** A page of the library; ``filters`` takes the endpoint's own parameters
  * (media_type, album, date_from, date_to, location, source, person_id,
  * collection_ids, concept_ids). */
-export async function fetchRecords(page = 1, perPage = 24, sortBy = 'importacao', sortAsc = 0, filters = {}) {
-  return apiGet('/api/records', { page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc, ...filters, ...GRID });
+export async function fetchRecords(page = 1, perPage = 24, sortBy = 'importacao', sortAsc = 0, filters = {}, requestOptions = {}) {
+  return apiGet('/api/records', { page, per_page: perPage, sort_by: sortBy, sort_asc: sortAsc, ...filters, ...GRID }, requestOptions);
 }
 
 /** What the filter panel offers: the library's years, places and sources. */
@@ -458,8 +458,12 @@ export async function rejectConceptMedia(conceptId, dbIds) {
 
 // ── Pessoas (rostos) ──────────────────────────────────────────────────────
 
-export async function listPersons(includeSingle = false) {
-  return apiGet('/api/persons', includeSingle ? { include_single: 'true' } : {});
+export async function listPersons(options = false) {
+  const opts = typeof options === 'object' && options !== null ? options : { includeSingle: Boolean(options) };
+  const params = {};
+  if (opts.includeSingle) params.include_single = 'true';
+  if (opts.namedOnly) params.named_only = 'true';
+  return apiGet('/api/persons', params);
 }
 
 export async function getPersonMedia(id, requestOptions = {}) {

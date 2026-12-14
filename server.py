@@ -363,12 +363,19 @@ _FOLLOWED_VIEWS = (
 )
 
 
+_filtered_media_type_cache: dict[tuple[Any, ...], Sequence[int]] = {}
+_FILTERED_MEDIA_TYPE_MAX = 32
+
+
 def _invalidate_view_caches() -> None:
     from core.search import search_filters
+    from routers import records as records_module
 
     _record_positions_by_db_id_cache.clear()
     _record_sequence_cache.clear()
+    _filtered_media_type_cache.clear()
     search_filters.invalidate_facets_cache()
+    records_module.invalidate_smart_albums_cache()
     for view in _FOLLOWED_VIEWS:
         view.drop()
 
@@ -3336,6 +3343,19 @@ def _filter_records(
     if options.media_type == "all" and not options.collection_ids and not options.concept_ids:
         return record_indices
 
+    media_only = not options.collection_ids and not options.concept_ids
+    cache_key = None
+    if media_only:
+        order_key = (
+            ("range", record_indices.start, record_indices.stop, record_indices.step)
+            if isinstance(record_indices, range)
+            else ("seq", id(record_indices), len(record_indices))
+        )
+        cache_key = (_backend_cache_key(backend), order_key, options.media_type)
+        cached = _filtered_media_type_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     allowed_collections = (
         backend.get_collection_db_ids(options.collection_ids) if options.collection_ids else None
     )
@@ -3349,7 +3369,12 @@ def _filter_records(
         backend, extensions=allowed_extensions or None, id_sets=(allowed_collections, allowed_concepts)
     )
     if mask is not None:
-        return _narrowed(record_indices, mask)
+        result = _narrowed(record_indices, mask)
+        if cache_key is not None:
+            if len(_filtered_media_type_cache) >= _FILTERED_MEDIA_TYPE_MAX:
+                _filtered_media_type_cache.clear()
+            _filtered_media_type_cache[cache_key] = result
+        return result
     # Name and id come from the resident columns: building each record for
     # them made every item of the catalogue a query once paths were read by id.
     records = backend.get_all_records()
