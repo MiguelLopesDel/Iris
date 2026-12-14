@@ -261,14 +261,14 @@ class InterfaceSmokeTest {
 
     @Test
     fun main_routes_and_media_detail_render_with_server_fixtures() {
-        // Gallery and semantic/filename search.
+        // Gallery and fast word / filename search.
         compose.onNodeWithText("Busca").performClick()
-        waitForText("Busca Multimodal")
-        compose.onNodeWithText("Descreva a cena, texto ou meme…").performClick()
-        compose.onNodeWithText("Descreva a cena, texto ou meme…").performTextInput("praia")
+        waitForText("Buscar")
+        compose.onNodeWithText("Descreva uma lembrança, cena ou texto…").performClick()
+        compose.onNodeWithText("Descreva uma lembrança, cena ou texto…").performTextInput("praia")
         compose.onNode(hasSetTextAction()).performImeAction()
         waitForDescription("foto-teste.jpg")
-        compose.onNodeWithText("Nome de Arquivo").performClick()
+        compose.onNodeWithText("Nome do arquivo").performClick()
         waitForDescription("foto-teste.jpg")
 
         // Collections, collection contents, and the people branch.
@@ -806,7 +806,8 @@ class InterfaceSmokeTest {
                 path == "/api/spaces/1/items" || path == "/api/spaces/1/albums/1/items" -> spaceItems
                 path == "/api/spaces/1/members" -> """{"members":[{"user_id":1,"username":"ana","display_name":"Ana Teste","role":"manager","is_you":false}]}"""
                 path == "/api/spaces/1/search" -> """{"items":[{"id":1,"name":"foto-familia.jpg","media_type":"image","added_by_username":"ana","added_at":"2026-09-23T00:00:00Z","can_remove":false}],"next_before":null,"semantic":false}"""
-                path == "/api/search" || path == "/api/search/filename" || path == "/api/search/random" ||
+                path == "/api/search" || path == "/api/search/words" || path == "/api/search/meaning" ||
+                    path == "/api/search/filename" || path == "/api/search/random" ||
                     path.startsWith("/api/search/similar/") -> searchResponse
                 else -> {
                     status = 404

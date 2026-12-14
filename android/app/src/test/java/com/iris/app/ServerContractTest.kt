@@ -131,6 +131,10 @@ class ServerContractTest {
         val decoded = json.decodeFromString<ServerInfo>(fixture("info.json"))
 
         assertEquals(2, decoded.totalRecords)
+        assertEquals(true, decoded.capabilities?.semanticSearch)
+        assertEquals(false, decoded.capabilities?.annotationSynonyms)
+        assertEquals(true, decoded.capabilities?.imageSearch)
+        assertEquals(true, decoded.capabilities?.faceSearch)
     }
 
     @Test

@@ -32,6 +32,10 @@ import com.iris.app.ui.text.appString
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.HttpException
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.data.remote.SessionServerCheck
@@ -366,6 +370,46 @@ class IrisRepository(
         )
     }
 
+    suspend fun searchWords(
+        query: String,
+        fields: String = "all",
+        topK: Int = 50,
+        mediaType: String = "all",
+        collectionIds: String = "",
+        conceptIds: String = "",
+        filters: Map<String, String> = emptyMap()
+    ): Result<SearchResponse> = runCatchingCancellable {
+        apiClient.apiService.searchWords(
+            query = query,
+            fields = fields,
+            topK = topK,
+            mediaType = mediaType,
+            collectionIds = collectionIds,
+            conceptIds = conceptIds,
+            filters = filters
+        )
+    }
+
+    suspend fun searchMeaning(
+        query: String,
+        strict: Boolean = true,
+        topK: Int = 50,
+        mediaType: String = "all",
+        collectionIds: String = "",
+        conceptIds: String = "",
+        filters: Map<String, String> = emptyMap()
+    ): Result<SearchResponse> = runCatchingCancellable {
+        apiClient.apiService.searchMeaning(
+            query = query,
+            strict = strict,
+            topK = topK,
+            mediaType = mediaType,
+            collectionIds = collectionIds,
+            conceptIds = conceptIds,
+            filters = filters
+        )
+    }
+
     suspend fun searchFilename(
         query: String,
         topK: Int = 50,
@@ -381,6 +425,48 @@ class IrisRepository(
             collectionIds = collectionIds,
             conceptIds = conceptIds,
             filters = filters
+        )
+    }
+
+    suspend fun searchImage(
+        imageBytes: ByteArray,
+        filename: String = "query.jpg",
+        mimeType: String = "image/jpeg",
+        topK: Int = 50,
+        threshold: Float = 0.15f,
+        balance: Float = 0.5f,
+        textBonus: Float = 1.0f,
+        lexicalWeight: Float = 0.25f,
+        mediaType: String = "all",
+    ): Result<SearchResponse> = runCatchingCancellable {
+        val textPlain = "text/plain".toMediaType()
+        val media = mimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaType()
+        val part = MultipartBody.Part.createFormData("file", filename, imageBytes.toRequestBody(media))
+        apiClient.apiService.searchImage(
+            file = part,
+            topK = topK.toString().toRequestBody(textPlain),
+            threshold = threshold.toString().toRequestBody(textPlain),
+            balance = balance.toString().toRequestBody(textPlain),
+            textBonus = textBonus.toString().toRequestBody(textPlain),
+            lexicalWeight = lexicalWeight.toString().toRequestBody(textPlain),
+            mediaType = mediaType.toRequestBody(textPlain),
+            light = "true".toRequestBody(textPlain),
+        )
+    }
+
+    suspend fun searchFace(
+        imageBytes: ByteArray,
+        filename: String = "face.jpg",
+        mimeType: String = "image/jpeg",
+        topK: Int = 50,
+    ): Result<SearchResponse> = runCatchingCancellable {
+        val textPlain = "text/plain".toMediaType()
+        val media = mimeType.toMediaTypeOrNull() ?: "image/jpeg".toMediaType()
+        val part = MultipartBody.Part.createFormData("file", filename, imageBytes.toRequestBody(media))
+        apiClient.apiService.searchFace(
+            file = part,
+            topK = topK.toString().toRequestBody(textPlain),
+            light = "true".toRequestBody(textPlain),
         )
     }
 

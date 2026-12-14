@@ -35,6 +35,7 @@ import com.iris.app.data.model.SpaceSearchResponse
 import com.iris.app.data.model.SpaceMembersResponse
 import com.iris.app.data.model.SpaceResponse
 import com.iris.app.data.model.SpacesResponse
+import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Body
@@ -43,8 +44,10 @@ import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Multipart
 import retrofit2.http.POST
 import retrofit2.http.PUT
+import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.QueryMap
@@ -283,6 +286,34 @@ interface IrisApiService {
         @QueryMap filters: Map<String, String> = emptyMap()
     ): SearchResponse
 
+    /** Fast word search over OCR, Iris's notes, and file names (no search model needed). */
+    @GET("api/search/words")
+    suspend fun searchWords(
+        @Query("q") query: String,
+        @Query("fields") fields: String = "all",
+        @Query("top_k") topK: Int = 50,
+        @Query("media_type") mediaType: String = "all",
+        @Query("collection_ids") collectionIds: String = "",
+        @Query("concept_ids") conceptIds: String = "",
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
+        @QueryMap filters: Map<String, String> = emptyMap()
+    ): SearchResponse
+
+    /** Search Iris's notes by meaning (synonyms), when enabled on the server. */
+    @GET("api/search/meaning")
+    suspend fun searchMeaning(
+        @Query("q") query: String,
+        @Query("strict") strict: Boolean = true,
+        @Query("top_k") topK: Int = 50,
+        @Query("media_type") mediaType: String = "all",
+        @Query("collection_ids") collectionIds: String = "",
+        @Query("concept_ids") conceptIds: String = "",
+        /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
+        @Query("light") light: Boolean = true,
+        @QueryMap filters: Map<String, String> = emptyMap()
+    ): SearchResponse
+
     @GET("api/search/filename")
     suspend fun searchFilename(
         @Query("q") query: String,
@@ -293,6 +324,27 @@ interface IrisApiService {
         /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
         @Query("light") light: Boolean = true,
         @QueryMap filters: Map<String, String> = emptyMap()
+    ): SearchResponse
+
+    @Multipart
+    @POST("api/search/image")
+    suspend fun searchImage(
+        @Part file: MultipartBody.Part,
+        @Part("top_k") topK: RequestBody,
+        @Part("threshold") threshold: RequestBody,
+        @Part("balance") balance: RequestBody,
+        @Part("text_bonus") textBonus: RequestBody,
+        @Part("lexical_weight") lexicalWeight: RequestBody,
+        @Part("media_type") mediaType: RequestBody,
+        @Part("light") light: RequestBody,
+    ): SearchResponse
+
+    @Multipart
+    @POST("api/search/face")
+    suspend fun searchFace(
+        @Part file: MultipartBody.Part,
+        @Part("top_k") topK: RequestBody,
+        @Part("light") light: RequestBody,
     ): SearchResponse
 
     @GET("api/search/similar/{idx}")
