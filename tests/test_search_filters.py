@@ -162,3 +162,45 @@ def test_the_panel_offers_years_places_and_origins_with_counts(app):
     ]
     assert facets["locations"] == [{"label": "Paraty, BR", "count": 2}, {"label": "Guarulhos, BR", "count": 1}]
     assert facets["sources"] == [{"key": "camera", "count": 2}, {"key": "screenshots", "count": 1}]
+
+
+def test_facets_cache_reuses_result_until_catalogue_changes(tmp_path):
+    from core.catalog import catalog_changes
+    from core.search import search_filters
+
+    db_path = _seed(tmp_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        catalog_changes.ensure(conn)
+        catalog_changes.ensure_origins(conn)
+        conn.commit()
+        search_filters.invalidate_facets_cache()
+
+        first = search_filters.facets(conn, [], days=np.array([20240115, 20250210], dtype=np.int32))
+        assert first["locations"] == [{"label": "Paraty, BR", "count": 2}, {"label": "Guarulhos, BR", "count": 1}]
+
+        # Re-calling with the same change counters hits the cache even if we pass different days.
+        second = search_filters.facets(conn, [], days=np.array([], dtype=np.int32))
+        assert second == first
+
+        # Inserting a new item bumps the catalogue change counter and invalidates the cache.
+        insert_media(
+            conn,
+            "INSERT INTO media (arquivo, caminho, relative_path, texto_extraido, descricao_ia, tags,"
+            " file_mtime, metadata_json, embedding, desc_embedding) VALUES (?, ?, ?, '', '', '', ?, ?, ?, ?)",
+            (
+                "nova-2026.jpg",
+                str(tmp_path / "media" / "nova-2026.jpg"),
+                "nova-2026.jpg",
+                _epoch("2026-03-01"),
+                json.dumps({"location_label": "Curitiba, BR"}),
+                np.ones(768, dtype=np.float32).tobytes(),
+                np.ones(768, dtype=np.float32).tobytes(),
+            ),
+        )
+        conn.commit()
+        third = search_filters.facets(conn, [], days=np.array([20240115, 20250210, 20260301], dtype=np.int32))
+        assert {"label": "Curitiba, BR", "count": 1} in third["locations"]
+    finally:
+        conn.close()
+        search_filters.invalidate_facets_cache()

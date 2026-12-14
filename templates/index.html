@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=28"></script>
-  <script src="/static/locales/en.js?v=28"></script>
+  <script src="/static/locales/pt.js?v=29"></script>
+  <script src="/static/locales/en.js?v=29"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=104">
+  <link rel="stylesheet" href="/static/style.css?v=105">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -239,16 +239,15 @@
             <span class="switch-control"></span>
             <span data-i18n="page.group_visually_similar_results_image">Agrupar resultados visualmente parecidos (busca por imagem)</span>
           </label>
-          <details class="advanced-disclosure"><summary data-i18n="page.advanced_tuning">Ajuste avançado</summary>
-            <label><span data-i18n="page.minimum_score">Grau mínimo</span> <output id="image-group-threshold-val">0.90</output>
-              <input type="range" id="image-group-threshold" min="0.75" max="0.99" step="0.01" value="0.90">
-            </label>
-          </details>
-          <label class="switch-row">
-            <input type="checkbox" id="image-group-singletons">
-            <span class="switch-control"></span>
-            <span data-i18n="page.show_groups_with_one_item">Mostrar grupos com um item</span>
+          <label class="group-mode-row" for="image-group-mode">
+            <span data-i18n="page.group_similarity">Semelhança dos grupos</span>
+            <select id="image-group-mode">
+              <option value="strict" data-i18n="page.group_mode_strict">Mais rigoroso</option>
+              <option value="balanced" selected data-i18n="page.group_mode_balanced">Equilibrado</option>
+              <option value="broad" data-i18n="page.group_mode_broad">Mais aberto</option>
+            </select>
           </label>
+          <p class="filter-help" data-i18n="page.group_mode_hint">Calibrado automaticamente para o modelo de IA ativo.</p>
         </div>
       </div>
       <div class="gallery-toolbar">
@@ -1174,7 +1173,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=146"></script>
+<script type="module" src="/static/app.js?v=147"></script>
 
 </body>
 </html>

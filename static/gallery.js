@@ -3,7 +3,7 @@
    and days flow side by side so a day with one photo does not take a row. */
 
 import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=71';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=6';
+import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=7';
 import { openDetail } from './detail.js?v=31';
 const { t, tn } = window.irisI18n;
 
@@ -95,11 +95,6 @@ export function initGallery() {
       const open = panel.hidden;
       panel.hidden = !open;
       advancedBtn.setAttribute('aria-expanded', String(open));
-    });
-    const groupThreshold = document.getElementById('image-group-threshold');
-    groupThreshold.addEventListener('input', () => {
-      document.getElementById('image-group-threshold-val').textContent =
-        Number(groupThreshold.value).toFixed(2);
     });
 
     // Drag an image onto the search bar — skips the native file dialog entirely.
@@ -423,6 +418,39 @@ const SEARCH_MODES = [
 const FEW_WORD_RESULTS = 12;
 // At most this many photos close in meaning below the ones found by words.
 const MAX_CLOSE_IN_MEANING = 24;
+// Upper limit accepted by the search endpoints when the user asks for more results.
+const MAX_SEARCH_TOP_K = 500;
+const SEARCH_TOP_K_STEPS = [50, 150, 300, MAX_SEARCH_TOP_K];
+
+function nextSearchTopK(current) {
+  return SEARCH_TOP_K_STEPS.find((step) => step > current) || MAX_SEARCH_TOP_K;
+}
+
+function formatSearchCount(total, requestedTopK) {
+  return total >= requestedTopK && requestedTopK < MAX_SEARCH_TOP_K
+    ? t('gallery.results_more', { count: total })
+    : tn('gallery.results', total);
+}
+
+function appendSearchLoadMore(total, requestedTopK, onLoadMore) {
+  const grid = document.getElementById('gallery-grid');
+  grid.querySelector('.search-load-more-row')?.remove();
+  if (total < requestedTopK || requestedTopK >= MAX_SEARCH_TOP_K) return;
+  const nextTopK = nextSearchTopK(requestedTopK);
+  const row = document.createElement('div');
+  row.className = 'search-load-more-row';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.id = 'gallery-load-more-search';
+  btn.className = 'btn btn-subtle';
+  btn.textContent = t('gallery.load_more_search');
+  btn.addEventListener('click', () => {
+    btn.disabled = true;
+    onLoadMore(nextTopK);
+  });
+  row.appendChild(btn);
+  grid.appendChild(row);
+}
 const SEARCH_MODE_KEY = 'iris.searchMode';
 
 function currentSearchMode() {
@@ -542,22 +570,27 @@ function gallerySearchOptions(mode = currentSearchMode()) {
   };
 }
 
-async function runGalleryTextSearch(query, modeOverride = '') {
+async function runGalleryTextSearch(query, modeOverride = '', topKOverride = null) {
   const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching')}</p>`;
+  if (!topKOverride) {
+    grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching')}</p>`;
+  }
   try {
     const semanticSearch = window.__irisCapabilities?.semantic_search !== false;
     let mode = modeOverride || currentSearchMode();
     if (!modeAvailable(mode)) mode = 'quick';
     const options = gallerySearchOptions(mode);
+    if (topKOverride) options.top_k = Math.min(topKOverride, MAX_SEARCH_TOP_K);
+    const requestedTopK = options.top_k;
     const words = mode === 'quick' || mode === 'written';
     let data;
     if (words) data = await searchWords(query, mode === 'written' ? 'written' : 'all', options, { signal });
     else if (mode === 'description' && synonymsReady()) data = await searchMeaning(query, false, options, { signal });
     else data = await searchText(query, options, { signal });
     if (run !== searchRun) return;
-    document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
+    const countLabel = formatSearchCount(data.total, requestedTopK);
+    document.getElementById('gallery-page-info').textContent = countLabel;
     const modeLabel = SEARCH_MODES.find((item) => item.value === mode)?.label;
     const kind = modeLabel ? `${t('gallery.search')} · ${t(modeLabel)}` : t('gallery.search');
     // An English-only model got the query untranslated: say so, results suffer.
@@ -565,8 +598,11 @@ async function runGalleryTextSearch(query, modeOverride = '') {
     const offerPhoto = mode === 'quick' && semanticSearch && data.total < FEW_WORD_RESULTS
       ? ` <button type="button" class="btn-link search-photo-offer" data-search-photo>${escapeHtml(t('search.search_photo_too'))}</button>`
       : '';
-    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${tn('gallery.results', data.total)}${untranslated}${offerPhoto}`);
+    setGalleryContext(`${kind}: <strong>${escapeHtml(query)}</strong> · ${countLabel}${untranslated}${offerPhoto}`);
     renderGrid(data.results);
+    appendSearchLoadMore(data.results.length, requestedTopK, (nextTopK) => {
+      runGalleryTextSearch(query, modeOverride, nextTopK);
+    });
     if (mode === 'quick' && synonymsReady()) await addCloseInMeaning(query, options, run, signal);
   } catch (error) {
     if (run !== searchRun || error?.name === 'AbortError') return;
@@ -595,23 +631,32 @@ async function addCloseInMeaning(query, options, run, signal) {
   appendRecords(close);
 }
 
-async function runGalleryImageSearch(file) {
+async function runGalleryImageSearch(file, topKOverride = null) {
   const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
-  grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching_image')}</p>`;
+  if (!topKOverride) {
+    grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.searching_image')}</p>`;
+  }
   try {
+    const baseOpts = gallerySearchOptions();
+    if (topKOverride) baseOpts.top_k = Math.min(topKOverride, MAX_SEARCH_TOP_K);
+    const requestedTopK = baseOpts.top_k;
     const opts = {
-      ...gallerySearchOptions(),
+      ...baseOpts,
       group_results: document.getElementById('image-group-enabled').checked,
-      group_threshold: document.getElementById('image-group-threshold').value,
-      show_singletons: document.getElementById('image-group-singletons').checked,
+      group_mode: document.getElementById('image-group-mode')?.value || 'balanced',
+      show_singletons: true,
     };
     const data = await searchImage(file, opts, { signal });
     if (run !== searchRun) return;
-    document.getElementById('gallery-page-info').textContent = tn('gallery.results', data.total);
-    setGalleryContext(`${t('gallery.image_search')} · ${tn('gallery.results', data.total)}`);
+    const countLabel = formatSearchCount(data.total, requestedTopK);
+    document.getElementById('gallery-page-info').textContent = countLabel;
+    setGalleryContext(`${t('gallery.image_search')} · ${countLabel}`);
     if (Array.isArray(data.groups)) renderGroupedGrid(data.groups);
     else renderGrid(data.results);
+    appendSearchLoadMore(data.results.length, requestedTopK, (nextTopK) => {
+      runGalleryImageSearch(file, nextTopK);
+    });
   } catch (error) {
     if (run !== searchRun || error?.name === 'AbortError') return;
     grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
@@ -763,18 +808,34 @@ export async function runGalleryRandom(n = 50) {
 function renderGroupedGrid(groups) {
   const grid = document.getElementById('gallery-grid');
   grid.classList.remove('by-day');
-  currentRecords = groups.flat();
+  const clusters = groups.filter((group) => group.length > 1);
+  const standalone = groups.filter((group) => group.length === 1).flat();
+  const ordered = clusters.flat().concat(standalone);
+  currentRecords = ordered;
   resetRecordIndexes(currentRecords);
-  if (!groups.length) {
+  if (!ordered.length) {
     grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.no_groups')}</p>`;
     return;
   }
-  grid.innerHTML = groups.map((group, i) => `
+  if (!clusters.length) {
+    renderGrid(standalone);
+    return;
+  }
+  const sections = clusters.map((group, i) => `
     <section class="search-result-group">
       <div class="search-result-group-title">${t('gallery.group', { n: i + 1 })} · ${tn('common.items', group.length)}</div>
       <div class="media-grid">${group.map(renderCard).join('')}</div>
     </section>
-  `).join('');
+  `);
+  if (standalone.length) {
+    sections.push(`
+      <section class="search-result-group">
+        <div class="search-result-group-title">${escapeHtml(t('gallery.other_results'))} · ${tn('common.items', standalone.length)}</div>
+        <div class="media-grid">${standalone.map(renderCard).join('')}</div>
+      </section>
+    `);
+  }
+  grid.innerHTML = sections.join('');
 }
 
 function clearGallerySearch() {

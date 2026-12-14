@@ -329,3 +329,17 @@ LOCATION_LABEL_SQL = (
     "(CASE WHEN json_valid(metadata_json)"
     " THEN json_extract(metadata_json, '$.location_label') END)"
 )
+
+# Cosine similarity thresholds for visually grouping image-search results.
+# Calibrated per model family because SigLIP embeddings occupy a narrower
+# raw-cosine range than CLIP ViT-L-14.
+_SIGLIP_PREFIXES = ("google/siglip-", "google/siglip2-")
+_CLIP_GROUP_THRESHOLDS: dict[str, float] = {"strict": 0.94, "balanced": 0.90, "broad": 0.84}
+_SIGLIP_GROUP_THRESHOLDS: dict[str, float] = {"strict": 0.88, "balanced": 0.82, "broad": 0.75}
+
+
+def image_group_threshold(model_name: str | None, mode: str = "balanced") -> float:
+    """Return a model-calibrated cosine similarity threshold for grouping image results."""
+    normalized = (model_name or "").strip().lower()
+    table = _SIGLIP_GROUP_THRESHOLDS if normalized.startswith(_SIGLIP_PREFIXES) else _CLIP_GROUP_THRESHOLDS
+    return table.get((mode or "balanced").strip().lower(), table["balanced"])

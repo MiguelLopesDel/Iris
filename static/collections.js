@@ -3,7 +3,7 @@
    photo opens the viewer over the album. */
 
 import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=71';
-import { albumLabel, setFilters } from './gallery_filters.js?v=6';
+import { albumLabel, setFilters } from './gallery_filters.js?v=7';
 import { openDetail } from './detail.js?v=31';
 import { confirmModal, promptModal, toast } from './ui.js?v=18';
 const { t, tn } = window.irisI18n;
