@@ -17,8 +17,13 @@ import kotlin.math.abs
  * above it: more of that day may come, and a heading already on screen would
  * hold the grid in place while they are inserted under it.
  */
-data class DateSection(val label: String, val records: List<MediaRecord>, val headed: Boolean = true) {
-    val headerKey: String get() = "header-$label"
+data class DateSection(
+    val label: String,
+    val records: List<MediaRecord>,
+    val headed: Boolean = true,
+    val occurrence: Int = 0,
+) {
+    val headerKey: String get() = if (occurrence == 0) "header-$label" else "header-$label-$occurrence"
     val size: Int get() = records.size + if (headed) 1 else 0
 }
 
@@ -56,7 +61,7 @@ internal fun groupByDate(
     val formattedDays = HashMap<LocalDate, String>()
 
     fun labelFor(record: MediaRecord): String {
-        val mtime = record.fileMtime ?: return unknownDate
+        val mtime = record.fileMtime?.takeIf { it > 0.0 } ?: return unknownDate
         val day = Instant.ofEpochSecond(mtime.toLong()).atZone(zone).toLocalDate()
         return when (day) {
             today -> todayLabel
@@ -69,13 +74,20 @@ internal fun groupByDate(
     }
 
     val sections = mutableListOf<DateSection>()
+    val labelCounts = HashMap<String, Int>()
+    fun addSection(label: String, bucket: List<MediaRecord>) {
+        val occurrence = labelCounts[label] ?: 0
+        labelCounts[label] = occurrence + 1
+        sections += DateSection(label, bucket, occurrence = occurrence)
+    }
+
     var currentLabel: String? = null
     var currentBucket = mutableListOf<MediaRecord>()
     for (record in records) {
         val label = labelFor(record)
         if (label != currentLabel) {
             if (currentBucket.isNotEmpty()) {
-                sections += DateSection(currentLabel!!, currentBucket)
+                addSection(currentLabel!!, currentBucket)
             }
             currentLabel = label
             currentBucket = mutableListOf()
@@ -83,7 +95,7 @@ internal fun groupByDate(
         currentBucket += record
     }
     if (currentBucket.isNotEmpty()) {
-        sections += DateSection(currentLabel!!, currentBucket)
+        addSection(currentLabel!!, currentBucket)
     }
     if (!startsHere && sections.isNotEmpty()) sections[0] = sections[0].copy(headed = false)
     return sections

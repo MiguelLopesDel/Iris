@@ -279,4 +279,38 @@ class GalleryViewModelTest {
         assertTrue(vm.uiState.value.records.all { it.mediaType == "video" })
         assertEquals(pageSize, vm.uiState.value.recordPositions.size)
     }
+
+    @Test
+    fun `inserting newer items above a scrolled position anchors the grid to the visible item`() = runTest(mainDispatcher) {
+        val pageSize = GalleryViewModel.PAGE_SIZE
+        val account = FakeAccountSource()
+        val data = FakeGalleryDataSource().apply {
+            serverItems = (1..(pageSize * 2)).map { serverRecord(it) }
+            deviceItems = emptyList()
+        }
+
+        val vm = createViewModel(account, data)
+        advanceUntilIdle()
+        val anchor = vm.uiState.value.records[20]
+        vm.onTopItem(anchor, anchor.gridKey)
+
+        // Appending an older page below must NOT disturb scrolling with a landing.
+        vm.loadNextPage()
+        advanceUntilIdle()
+        assertEquals(null, vm.uiState.value.landing)
+
+        // Now two brand-new items arrive above the anchor (e.g. a screenshot or new upload).
+        val newer = listOf(
+            serverRecord(9001).copy(fileMtime = 2_000_000_000.0),
+            serverRecord(9002).copy(fileMtime = 1_999_999_999.0),
+        )
+        data.serverItems = newer + data.serverItems
+        vm.refresh()
+        advanceUntilIdle()
+
+        val landing = vm.uiState.value.landing
+        assertEquals(anchor.gridKey, landing?.key)
+        assertEquals(false, landing?.exact)
+        assertEquals(anchor.gridKey, landing?.top)
+    }
 }

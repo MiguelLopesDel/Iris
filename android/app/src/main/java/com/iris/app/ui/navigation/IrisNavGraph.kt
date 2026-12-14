@@ -319,7 +319,7 @@ fun IrisNavGraph(
                 )
                 PersonMediaScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.media, index)
                     }
@@ -370,7 +370,7 @@ fun IrisNavGraph(
                 )
                 CollectionMediaScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
@@ -401,7 +401,7 @@ fun IrisNavGraph(
                 )
                 CollectionMediaScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
@@ -432,7 +432,7 @@ fun IrisNavGraph(
                     onSpaceClick = { spaceId, spaceName ->
                         navController.navigate(NavRoute.Space.createRoute(spaceId, spaceName))
                     },
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.safePopBackStack() }
                 )
             }
 
@@ -452,7 +452,7 @@ fun IrisNavGraph(
                     key = "space_$spaceId",
                     factory = SpaceViewModel.Factory(spaceId, spaceName, application.irisRepository)
                 )
-                SpaceScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+                SpaceScreen(viewModel = viewModel, onBack = { navController.safePopBackStack() })
             }
 
             composable(NavRoute.Sync.route) {
@@ -468,7 +468,7 @@ fun IrisNavGraph(
                 SyncScreen(
                     viewModel = viewModel,
                     onConfigureServer = { navController.navigate(NavRoute.Settings.route) },
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.safePopBackStack() }
                 )
             }
 
@@ -485,7 +485,7 @@ fun IrisNavGraph(
                 SyncScreen(
                     viewModel = viewModel,
                     onConfigureServer = { navController.navigate(NavRoute.Settings.route) },
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     openFoldersOnStart = true
                 )
             }
@@ -493,7 +493,7 @@ fun IrisNavGraph(
             composable(NavRoute.Documents.route) {
                 com.iris.app.ui.screens.documents.DocumentsScreen(
                     repository = application.irisRepository,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     onKindClick = { kind, title ->
                         navController.navigate(NavRoute.DocumentKind.createRoute(kind, title))
                     }
@@ -520,7 +520,7 @@ fun IrisNavGraph(
                 )
                 CollectionMediaScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
+                    onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.members, index)
                     }
@@ -533,7 +533,7 @@ fun IrisNavGraph(
                 )
                 com.iris.app.ui.screens.trash.TrashScreen(
                     viewModel = viewModel,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.safePopBackStack() }
                 )
             }
 
@@ -548,7 +548,7 @@ fun IrisNavGraph(
                 SettingsScreen(
                     viewModel = viewModel,
                     performanceMonitor = application.performanceMonitor,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.safePopBackStack() }
                 )
             }
         }
@@ -587,6 +587,22 @@ private fun NavHostController.openServerMedia(
     navigate(NavRoute.Detail.createRoute(index, dbId))
 }
 
+internal fun canPopBackStack(
+    currentRoute: String?,
+    hasPreviousEntry: Boolean,
+    vararg expectedRoutes: String,
+): Boolean {
+    if (!hasPreviousEntry) return false
+    if (expectedRoutes.isEmpty()) return true
+    return currentRoute != null && currentRoute in expectedRoutes
+}
+
+private fun NavHostController.safePopBackStack(vararg expectedRoutes: String) {
+    if (canPopBackStack(currentDestination?.route, previousBackStackEntry != null, *expectedRoutes)) {
+        popBackStack()
+    }
+}
+
 /** The media viewer, opened on [start] and paging through [ViewerSequence]. */
 @Composable
 private fun Viewer(start: ViewerItem, navController: NavHostController, application: IrisApplication) {
@@ -598,7 +614,7 @@ private fun Viewer(start: ViewerItem, navController: NavHostController, applicat
     MediaDetailScreen(
         start = start,
         viewModelFor = { item -> detailPool.get(item) },
-        onBack = { navController.popBackStack() },
+        onBack = { navController.safePopBackStack(NavRoute.Detail.route, NavRoute.LocalMediaDetail.route) },
         onMediaClick = { index, dbId ->
             navController.navigate(NavRoute.Detail.createRoute(index, dbId))
         },

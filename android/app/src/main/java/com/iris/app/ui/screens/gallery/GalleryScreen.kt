@@ -200,10 +200,16 @@ fun GalleryScreen(
     LaunchedEffect(gridState, jumping) {
         if (jumping) return@LaunchedEffect
         snapshotFlow {
-            Triple(gridState.firstVisibleItemIndex, latestRecords.size, latestRecords.firstOrNull()?.gridKey)
+            listOf(
+                gridState.firstVisibleItemIndex,
+                gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.key,
+                latestRecords.size,
+                latestRecords.firstOrNull()?.gridKey,
+            )
         }
             .distinctUntilChanged()
-            .collect { (top, _, _) ->
+            .collect {
+                val top = gridState.firstVisibleItemIndex
                 val records = latestRecords
                 val positions = latestPositions
                 val visible = gridState.layoutInfo.visibleItemsInfo
@@ -308,11 +314,14 @@ fun GalleryScreen(
     uiState.landing?.let { landing ->
         // With the new list, before it is measured: the grid never draws the place it leaves.
         SideEffect {
-            val leading = listOfNotNull("compat".takeIf { showCompat }, "app-update".takeIf { showUpdate }, "on-this-day".takeIf { showMemories })
-            val firstKey = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == gridState.firstVisibleItemIndex }?.key
-            val first = GridScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
-            GalleryGridPlace(leading, sections).scrollFor(landing, firstKey, first)
-                ?.let { gridState.requestScrollToItem(it.index, it.offset) }
+            if (sections.isNotEmpty()) {
+                val leading = listOfNotNull("compat".takeIf { showCompat }, "app-update".takeIf { showUpdate }, "on-this-day".takeIf { showMemories })
+                val firstKey = gridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == gridState.firstVisibleItemIndex }?.key
+                val first = GridScroll(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+                GalleryGridPlace(leading, sections).scrollFor(landing, firstKey, first)
+                    ?.takeIf { it.index >= 0 }
+                    ?.let { gridState.requestScrollToItem(it.index, it.offset) }
+            }
             viewModel.landed(landing)
         }
     }
@@ -363,8 +372,17 @@ fun GalleryScreen(
         if (granted && uiState.isDeviceLoggedIn) MediaRecognitionWorker.schedule(appContext, force = permissionSeen == false)
         permissionSeen = granted
     }
-    // Read the results as they come, and once more when the run ends.
-    LaunchedEffect(recognition?.done?.div(RECOGNITION_REFRESH_STEP), recognizing) { viewModel.refreshOrigins() }
+    // Read the results only when recognition progress actually advances, not every time
+    // the screen re-enters composition after closing the media viewer.
+    val recognitionStep = recognition?.done?.div(RECOGNITION_REFRESH_STEP)
+    val recognitionKey = "$recognitionStep:$recognizing"
+    var lastRecognitionKey by rememberSaveable { mutableStateOf(recognitionKey) }
+    LaunchedEffect(recognitionKey) {
+        if (recognitionKey != lastRecognitionKey) {
+            lastRecognitionKey = recognitionKey
+            viewModel.refreshOrigins()
+        }
+    }
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
     Scaffold(

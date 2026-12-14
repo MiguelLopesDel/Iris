@@ -264,9 +264,13 @@ class GalleryViewModel(
                             )
                         }
                         // Queue changes and server totals may have moved while
-                        // this screen was open. Refresh once per successful
-                        // background cycle, not on every health probe.
-                        if (syncCompletedInBackground && !_uiState.value.isServerChecking) refresh()
+                        // this screen was open. Avoid re-fetching every loaded
+                        // page when scrolled deep in the gallery: updating
+                        // badges alone keeps scroll smooth and prevents jumps.
+                        if (syncCompletedInBackground && !_uiState.value.isServerChecking) {
+                            if (_uiState.value.page > 2 && window == null) refreshOrigins()
+                            else refresh()
+                        }
                     }
                 }
             }
@@ -436,11 +440,33 @@ class GalleryViewModel(
         if (merged.version < appliedMergeVersion) return this
         appliedMergeVersion = merged.version
         if (window != null) return copy(totalRecords = merged.totalEstimate)
+        // If items above the user's current scroll position were inserted, removed,
+        // or deduplicated (e.g. a new screenshot or completed recognition merge),
+        // keep the grid anchored to the visible item instead of shifting to another month.
+        val anchor = windowAnchor
+        val anchorLanding = if (anchor != null && records.isNotEmpty() && merged.records.isNotEmpty()) {
+            val previousIndex = recordPositions[anchor.gridKey]
+            val nextIndex = merged.positions[anchor.gridKey]
+            val shifted = previousIndex != null && previousIndex > 0 && nextIndex != previousIndex
+            if (shifted) {
+                val kept = if (nextIndex != null) {
+                    anchor
+                } else {
+                    merged.records.firstOrNull { it.galleryDate <= anchor.galleryDate }
+                }
+                kept?.let { GalleryLanding(it.gridKey, exact = false, top = windowTop) }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         return copy(
             records = merged.records,
             sections = merged.sections,
             recordPositions = merged.positions,
             totalRecords = merged.totalEstimate,
+            landing = landing ?: anchorLanding,
         )
     }
 
