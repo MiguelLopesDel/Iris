@@ -336,3 +336,99 @@ def test_a_request_after_an_invalidated_preload_builds_its_own(
     preload.join(5)
     request.join(5)
     assert len(built) == 2 and got == [built[1]]
+
+
+def test_database_manager_closes_thread_local_connections_on_gc_and_sets_busy_timeout(tmp_path: Path) -> None:
+    import gc
+    import sqlite3
+    import weakref
+
+    from core.db_manager import DatabaseManager
+
+    db_path = tmp_path / "catalog.db"
+    init_db(db_path).close()
+
+    manager = DatabaseManager(db_path)
+    opened: list[sqlite3.Connection] = []
+
+    def touch(mgr: DatabaseManager) -> None:
+        conn = mgr.get_connection()
+        timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        assert timeout == 15000
+        opened.append(conn)
+
+    threads = [threading.Thread(target=touch, args=(manager,)) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    threads.clear()
+    assert len(opened) == 3
+
+    ref = weakref.ref(manager)
+    del manager
+    gc.collect()
+    assert ref() is None
+
+    for conn in opened:
+        try:
+            conn.execute("SELECT 1")
+            raise AssertionError("Expected SQLite connection to be closed when DatabaseManager was collected")
+        except sqlite3.ProgrammingError:
+            pass
+
+
+def test_face_search_by_stored_embedding_works_when_load_model_is_disabled(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    script = r'''
+import json
+import sqlite3
+from pathlib import Path
+import numpy as np
+from fastapi.testclient import TestClient
+from core.auth import hash_password
+from core.faces import create_face_tables
+from core.indexer_db import init_db
+from core.users_db import create_user
+
+data = Path("data")
+alice = create_user(data / "users.db", data, username="alice", password_hash=hash_password("senha segura 123"))
+conn = init_db(alice.db_path)
+create_face_tables(conn)
+emb = np.ones(512, dtype=np.float32)
+emb /= np.linalg.norm(emb)
+for idx in (1, 2):
+    conn.execute(
+        "INSERT INTO media (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
+        (f"IMG_{idx:04d}.jpg", str(alice.media_root / f"IMG_{idx:04d}.jpg"), 1_700_000_000.0 + idx),
+    )
+    conn.execute(
+        "INSERT INTO faces (meme_id, bbox, det_score, embedding, created_at) VALUES (?, ?, ?, ?, ?)",
+        (idx, json.dumps([0, 0, 10, 10]), 0.99, emb.tobytes(), "2026-01-01T00:00:00Z"),
+    )
+conn.commit()
+conn.close()
+
+import server
+with TestClient(server.app) as client:
+    assert client.post("/api/auth/login", data={"username": "alice", "password": "senha segura 123"}).status_code == 200
+    by_face = client.get("/api/search/face/by-face/1")
+    assert by_face.status_code == 200, by_face.text
+    assert by_face.json()["total"] == 2
+    by_record = client.get("/api/search/face/by-record/0")
+    assert by_record.status_code == 200, by_record.text
+    assert by_record.json()["total"] == 2
+'''
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]), IRIS_LOAD_MODEL="0")
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"

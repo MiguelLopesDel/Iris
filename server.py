@@ -1424,9 +1424,9 @@ app.state.ai_fallback = None
 app.state.translation = None
 if app.state.multiuser_enabled:
     try:
-        engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "1"))
+        engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "4"))
     except ValueError:
-        engine_cache_size = 1
+        engine_cache_size = 4
     app.state.backend_registry = BackendRegistry(
         _USERS_DB,
         cache_size=engine_cache_size,
