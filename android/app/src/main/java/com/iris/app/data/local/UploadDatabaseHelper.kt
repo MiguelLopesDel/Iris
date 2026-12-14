@@ -193,13 +193,63 @@ class UploadDatabaseHelper(
 
     /** Indexed single-row lookup for one device URI's upload job. */
     suspend fun getJobByLocalUri(accountKey: String, localUri: String): LocalUploadJob? =
+        getJobsByLocalUri(accountKey, localUri).firstOrNull()
+
+    /**
+     * Indexed lookup for every upload job matching [localUri] across equivalent
+     * MediaStore URI forms (e.g. `external/file/<id>` vs `images/media/<id>`).
+     */
+    suspend fun getJobsByLocalUri(accountKey: String, localUri: String): List<LocalUploadJob> =
         withContext(Dispatchers.IO) {
             require(accountKey.isNotBlank()) { "An account key is required to inspect upload jobs" }
+            val candidates = com.iris.app.data.model.MediaStoreKey.candidateUris(localUri)
+            val placeholders = candidates.joinToString(",") { "?" }
+            val args = arrayOf(accountKey, *candidates.toTypedArray())
             readableDatabase.rawQuery(
-                "$JOB_COLUMNS WHERE account_key = ? AND local_uri = ? LIMIT 1",
-                arrayOf(accountKey, localUri)
+                "$JOB_COLUMNS WHERE account_key = ? AND local_uri IN ($placeholders) ORDER BY id ASC",
+                args
             ).use { cursor ->
-                if (cursor.moveToFirst()) cursorToJob(cursor) else null
+                buildList {
+                    while (cursor.moveToNext()) add(cursorToJob(cursor))
+                }
+            }
+        }
+
+    /**
+     * Indexed lookup for recognized-media rows matching [localUri] across
+     * equivalent MediaStore URI forms.
+     */
+    suspend fun getRecognizedMediaByLocalUri(
+        accountKey: String,
+        localUri: String,
+    ): List<com.iris.app.data.model.RecognizedMedia> =
+        withContext(Dispatchers.IO) {
+            require(accountKey.isNotBlank()) { "An account key is required to read recognized media" }
+            val candidates = com.iris.app.data.model.MediaStoreKey.candidateUris(localUri)
+            val placeholders = candidates.joinToString(",") { "?" }
+            val args = arrayOf(accountKey, *candidates.toTypedArray())
+            readableDatabase.rawQuery(
+                "SELECT local_uri, sha256, size, date_modified, generation, on_server, checked_at " +
+                    "FROM recognized_media WHERE account_key = ? AND local_uri IN ($placeholders)",
+                args
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        add(
+                            com.iris.app.data.model.RecognizedMedia(
+                                localUri = cursor.getString(0),
+                                sha256 = cursor.getString(1),
+                                fingerprint = com.iris.app.data.sync.MediaFingerprint(
+                                    size = cursor.getLong(2),
+                                    dateModifiedSeconds = if (cursor.isNull(3)) null else cursor.getLong(3),
+                                    generation = cursor.getLong(4),
+                                ),
+                                onServer = cursor.getInt(5) != 0,
+                                checkedAt = cursor.getLong(6),
+                            )
+                        )
+                    }
+                }
             }
         }
 

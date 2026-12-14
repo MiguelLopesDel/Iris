@@ -107,18 +107,44 @@ enum class DeviceBackupState {
     NOT_QUEUED;
 
     companion object {
-        /** The state of the device item at [uri], from this account's upload history. */
-        fun of(uri: String, jobs: List<LocalUploadJob>): DeviceBackupState {
+        /**
+         * The state of the device item at [uri], from this account's upload history
+         * and recognized-media table. Matches [com.iris.app.data.model.MediaOriginIndex]:
+         * a saved/duplicate copy or a server-recognized copy outranks earlier failed attempts.
+         */
+        fun of(
+            uri: String,
+            jobs: List<LocalUploadJob>,
+            recognized: List<com.iris.app.data.model.RecognizedMedia> = emptyList(),
+        ): DeviceBackupState {
             val key = MediaStoreKey.of(uri)
-            val job = jobs.lastOrNull { MediaStoreKey.of(it.localUri) == key } ?: return NOT_QUEUED
-            return when (job.state) {
-                UploadJobState.QUEUED -> QUEUED
-                UploadJobState.UPLOADING -> SENDING
-                UploadJobState.PENDING_PROCESSING, UploadJobState.PROCESSING,
-                UploadJobState.READY, UploadJobState.DUPLICATE -> SAVED
-                UploadJobState.FAILED -> FAILED
-                UploadJobState.FAILED_PROCESSING -> FAILED_PROCESSING
-            }
+            val bestFromJobs = jobs
+                .asSequence()
+                .filter { MediaStoreKey.of(it.localUri) == key }
+                .map { it.state.toBackupState() }
+                .maxByOrNull { it.rank() }
+            if (bestFromJobs == SAVED) return SAVED
+            val recognizedOnServer = recognized.any { it.onServer && MediaStoreKey.of(it.localUri) == key }
+            if (recognizedOnServer) return SAVED
+            return bestFromJobs ?: NOT_QUEUED
+        }
+
+        private fun UploadJobState.toBackupState(): DeviceBackupState = when (this) {
+            UploadJobState.QUEUED -> QUEUED
+            UploadJobState.UPLOADING -> SENDING
+            UploadJobState.PENDING_PROCESSING, UploadJobState.PROCESSING,
+            UploadJobState.READY, UploadJobState.DUPLICATE -> SAVED
+            UploadJobState.FAILED -> FAILED
+            UploadJobState.FAILED_PROCESSING -> FAILED_PROCESSING
+        }
+
+        private fun DeviceBackupState.rank(): Int = when (this) {
+            SAVED -> 5
+            SENDING -> 4
+            QUEUED -> 3
+            FAILED_PROCESSING -> 2
+            FAILED -> 1
+            NOT_QUEUED -> 0
         }
     }
 }
