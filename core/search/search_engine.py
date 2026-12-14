@@ -2099,11 +2099,14 @@ class IrisEngine:
         if allowed_ids is not None and not allowed_ids:
             return []
         keep = self._word_filter(options)
+        word_hits = (
+            text_index.search(conn, words, fields, excluded)
+            if allowed_ids is None
+            else text_index.search(conn, words, fields, excluded, allowed_ids=allowed_ids)
+        )
         hits = (
             (db_id, position, relevance)
-            for db_id, relevance in text_index.search(
-                conn, words, fields, excluded, allowed_ids=allowed_ids
-            )
+            for db_id, relevance in word_hits
             if (position := positions.get(db_id)) is not None and keep(position)
         )
         page = list(itertools.islice(hits, max(options.top_k, 1)))
@@ -2145,11 +2148,14 @@ class IrisEngine:
             return []
         keep = self._word_filter(options)
         results: list[SearchResult] = []
+        phrase_hits = (
+            phrase_index.search(self.db.get_connection(), vector, floor)
+            if allowed_ids is None
+            else phrase_index.search(self.db.get_connection(), vector, floor, allowed_ids=allowed_ids)
+        )
         hits = (
             (position, closeness)
-            for db_id, closeness in phrase_index.search(
-                self.db.get_connection(), vector, floor, allowed_ids=allowed_ids
-            )
+            for db_id, closeness in phrase_hits
             if (position := positions.get(db_id)) is not None and keep(position)
         )
         light = options.light
