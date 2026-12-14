@@ -2088,7 +2088,7 @@ img[data-lightbox-src] {
   display: none;
 }
 
-body.no-image-search .tile-action[data-action="similar"],
+body.no-similar-search .tile-action[data-action="similar"],
 body.no-face-search .tile-action[data-action="face"] {
   display: none;
 }
@@ -2863,6 +2863,49 @@ body.detail-open {
 
 .detail-face-actions {
   display: flex;
+}
+
+.detail-similar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.detail-similar-head h4 {
+  margin: 0;
+}
+
+.detail-similar-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.detail-similar-thumb {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-soft, #1a1d24);
+  cursor: pointer;
+}
+
+.detail-similar-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.detail-similar-thumb:hover,
+.detail-similar-thumb:focus-visible {
+  border-color: var(--accent, #e5a03c);
+  outline: none;
+}
   flex-wrap: wrap;
   gap: 4px 10px;
 }

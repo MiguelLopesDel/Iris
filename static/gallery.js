@@ -4,7 +4,7 @@
 
 import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=72';
 import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=8';
-import { openDetail } from './detail.js?v=31';
+import { openDetail } from './detail.js?v=32';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────

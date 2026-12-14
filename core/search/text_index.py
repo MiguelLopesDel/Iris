@@ -34,7 +34,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import Any
 
 logger = logging.getLogger("iris")
@@ -372,22 +372,44 @@ def holders(conn: sqlite3.Connection, ids: Sequence[int], word: str) -> set[int]
     return found
 
 
+_FTS_IN_LIMIT = 900
+
+
 def search(
-    conn: sqlite3.Connection, words: list[str], fields: str = ALL, excluded: list[str] | None = None
+    conn: sqlite3.Connection,
+    words: list[str],
+    fields: str = ALL,
+    excluded: list[str] | None = None,
+    allowed_ids: Collection[int] | None = None,
 ) -> Iterator[tuple[int, float]]:
     """Matching item ids, best first, with their bm25 relevance (higher is better).
 
     A generator: the caller stops reading once it has enough items that pass
     its filters, so a common word does not build a list of the whole library.
+    When a small ``allowed_ids`` subset is provided, SQLite restricts the FTS5
+    query directly via ``rowid IN (...)`` so common terms do not scan outside
+    the selected album or filter.
     """
     if not words:
         return
+    if allowed_ids is not None and not allowed_ids:
+        return
     weights = ", ".join(str(w) for w in _WEIGHTS)
-    cursor = conn.execute(
-        # Sorted by the value it returns: spelled twice, bm25 was worked out twice per hit.
-        f"SELECT rowid, bm25({TABLE}, {weights}) AS relevance FROM {TABLE}"  # noqa: S608
-        f" WHERE {TABLE} MATCH ? ORDER BY relevance",
-        (match_expression(words, fields, excluded),),
-    )
+    expr = match_expression(words, fields, excluded)
+    if allowed_ids is not None and len(allowed_ids) <= _FTS_IN_LIMIT:
+        ids = [int(x) for x in allowed_ids]
+        placeholders = ",".join("?" * len(ids))
+        cursor = conn.execute(
+            f"SELECT rowid, bm25({TABLE}, {weights}) AS relevance FROM {TABLE}"  # noqa: S608
+            f" WHERE {TABLE} MATCH ? AND rowid IN ({placeholders}) ORDER BY relevance",
+            [expr, *ids],
+        )
+    else:
+        cursor = conn.execute(
+            # Sorted by the value it returns: spelled twice, bm25 was worked out twice per hit.
+            f"SELECT rowid, bm25({TABLE}, {weights}) AS relevance FROM {TABLE}"  # noqa: S608
+            f" WHERE {TABLE} MATCH ? ORDER BY relevance",
+            (expr,),
+        )
     for row in cursor:
         yield int(row[0]), -float(row[1])

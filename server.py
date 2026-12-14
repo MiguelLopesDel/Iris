@@ -2596,6 +2596,22 @@ def _missing_labels(records, positions: np.ndarray) -> list[bool | None]:
     ]
 
 
+def _has_similar_search(backend: SearchBackend) -> bool:
+    """Similar search compares stored vectors and needs no live AI model."""
+    if _LOAD_MODEL and model_host.policy().mode != "off":
+        return True
+    engine = getattr(backend, "engine", None)
+    if engine is None:
+        return False
+    matrix = getattr(engine, "image_matrix", None)
+    if matrix is None:
+        return False
+    present = getattr(matrix, "present", None)
+    if present is not None:
+        return bool(np.any(present))
+    return len(matrix) > 0
+
+
 @app.get("/api/info", response_model=ServerInfoOut)
 def get_info(check_missing: int = Query(0)):
     backend = _get_backend()
@@ -2646,6 +2662,7 @@ def get_info(check_missing: int = Query(0)):
                 "annotation_synonyms": _query_phrase_encoder(backend) is not None,
                 "query_may_leave": _query_may_leave(backend),
                 "image_search": _LOAD_MODEL and model_host.policy().mode != "off",
+                "similar_search": _has_similar_search(backend),
                 "face_search": _LOAD_MODEL and backend.has_face_tables(),
                 "host_administration": not private_library,
                 "folder_import": not private_library,

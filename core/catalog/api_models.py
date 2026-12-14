@@ -113,6 +113,8 @@ class CapabilitiesOut(_Out):
     # This library's annotations can be searched by meaning (core/phrase_index).
     annotation_synonyms: bool = False
     image_search: bool = False
+    # Finding items similar to one already in the library only needs stored vectors, not a live model.
+    similar_search: bool = False
     face_search: bool = False
     host_administration: bool = False
     folder_import: bool = False
