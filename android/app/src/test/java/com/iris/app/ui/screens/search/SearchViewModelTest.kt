@@ -1,0 +1,369 @@
+package com.iris.app.ui.screens.search
+
+import com.iris.app.data.model.MediaRecord
+import com.iris.app.data.model.Person
+import com.iris.app.data.model.RecordsResponse
+import com.iris.app.data.model.SearchFacets
+import com.iris.app.data.model.SearchResponse
+import com.iris.app.data.model.ServerCapabilities
+import com.iris.app.data.model.ServerInfo
+import com.iris.app.data.repository.SearchDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private class FakeSearchDataSource(
+        var capabilities: ServerCapabilities = ServerCapabilities(),
+    ) : SearchDataSource {
+        override val sessionIdentity = MutableStateFlow<String?>("https://iris.test|alice")
+
+        data class WordCall(val query: String, val fields: String, val mediaType: String)
+        data class MeaningCall(val query: String, val strict: Boolean)
+        data class TextCall(
+            val query: String,
+            val balance: Float,
+            val textBonus: Float,
+            val lexicalWeight: Float,
+        )
+        data class VisualCall(val kind: VisualSearchKind, val filename: String, val mediaType: String)
+
+        val wordCalls = mutableListOf<WordCall>()
+        val meaningCalls = mutableListOf<MeaningCall>()
+        val textCalls = mutableListOf<TextCall>()
+        val filenameCalls = mutableListOf<String>()
+        val visualCalls = mutableListOf<VisualCall>()
+
+        var wordsAnswer: (String, String) -> Result<SearchResponse> = { q, _ ->
+            Result.success(SearchResponse(query = q, total = 0, results = emptyList()))
+        }
+        var meaningAnswer: (String, Boolean) -> Result<SearchResponse> = { q, _ ->
+            Result.success(SearchResponse(query = q, total = 0, results = emptyList()))
+        }
+        var textAnswer: (String) -> Result<SearchResponse> = { q ->
+            Result.success(SearchResponse(query = q, total = 0, results = emptyList()))
+        }
+        var imageAnswer: () -> Result<SearchResponse> = {
+            Result.success(SearchResponse(total = 1, results = listOf(record(99))))
+        }
+        var faceAnswer: () -> Result<SearchResponse> = {
+            Result.success(SearchResponse(total = 1, results = listOf(record(88))))
+        }
+
+        override suspend fun getServerInfo(): Result<ServerInfo> =
+            Result.success(ServerInfo(capabilities = capabilities))
+
+        override suspend fun getSearchFacets(): Result<SearchFacets> =
+            Result.success(SearchFacets())
+
+        override suspend fun getPersons(): Result<List<Person>> =
+            Result.success(emptyList())
+
+        override suspend fun getRecords(
+            page: Int,
+            perPage: Int,
+            sortBy: String,
+            mediaType: String,
+            filters: Map<String, String>,
+        ): Result<RecordsResponse> = Result.success(RecordsResponse())
+
+        override suspend fun searchWords(
+            query: String,
+            fields: String,
+            topK: Int,
+            mediaType: String,
+            filters: Map<String, String>,
+        ): Result<SearchResponse> {
+            wordCalls += WordCall(query, fields, mediaType)
+            return wordsAnswer(query, fields)
+        }
+
+        override suspend fun searchMeaning(
+            query: String,
+            strict: Boolean,
+            topK: Int,
+            mediaType: String,
+            filters: Map<String, String>,
+        ): Result<SearchResponse> {
+            meaningCalls += MeaningCall(query, strict)
+            return meaningAnswer(query, strict)
+        }
+
+        override suspend fun searchText(
+            query: String,
+            topK: Int,
+            threshold: Float,
+            balance: Float,
+            textBonus: Float,
+            lexicalWeight: Float,
+            translate: Boolean,
+            mediaType: String,
+            filters: Map<String, String>,
+        ): Result<SearchResponse> {
+            textCalls += TextCall(query, balance, textBonus, lexicalWeight)
+            return textAnswer(query)
+        }
+
+        override suspend fun searchFilename(
+            query: String,
+            topK: Int,
+            mediaType: String,
+            filters: Map<String, String>,
+        ): Result<SearchResponse> {
+            filenameCalls += query
+            return Result.success(SearchResponse(query = query, total = 1, results = listOf(record(1))))
+        }
+
+        override suspend fun searchImage(
+            imageBytes: ByteArray,
+            filename: String,
+            mimeType: String,
+            topK: Int,
+            threshold: Float,
+            balance: Float,
+            textBonus: Float,
+            lexicalWeight: Float,
+            mediaType: String,
+        ): Result<SearchResponse> {
+            visualCalls += VisualCall(VisualSearchKind.IMAGE, filename, mediaType)
+            return imageAnswer()
+        }
+
+        override suspend fun searchFace(
+            imageBytes: ByteArray,
+            filename: String,
+            mimeType: String,
+            topK: Int,
+        ): Result<SearchResponse> {
+            visualCalls += VisualCall(VisualSearchKind.FACE, filename, "all")
+            return faceAnswer()
+        }
+
+        override suspend fun searchRandom(count: Int): Result<SearchResponse> =
+            Result.success(SearchResponse(total = 2, results = listOf(record(1), record(2))))
+    }
+
+    @Test
+    fun `default quick mode uses fast word search and offers photo search on few results`() = runTest {
+        val source = FakeSearchDataSource().apply {
+            wordsAnswer = { q, _ ->
+                Result.success(SearchResponse(query = q, total = 2, results = listOf(record(1), record(2))))
+            }
+            textAnswer = { q ->
+                Result.success(SearchResponse(query = q, total = 5, results = (1..5).map(::record)))
+            }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        assertEquals(SearchMode.QUICK, vm.uiState.value.mode)
+
+        vm.onQueryChange("praia")
+        advanceTimeBy(SearchMode.INSTANT_DEBOUNCE_MS + 10)
+        advanceUntilIdle()
+
+        assertEquals(listOf(FakeSearchDataSource.WordCall("praia", "all", "all")), source.wordCalls)
+        assertTrue(source.textCalls.isEmpty())
+        assertTrue(vm.uiState.value.offerPhotoSearch)
+        assertEquals(SearchMode.QUICK, vm.uiState.value.activeResultMode)
+        assertEquals(2, vm.uiState.value.results.size)
+
+        // One-tap "Search also by what the photo shows" runs Complete once.
+        vm.searchAlsoByPhoto()
+        advanceUntilIdle()
+
+        assertEquals(1, source.textCalls.size)
+        assertEquals(SearchMode.COMPLETE, vm.uiState.value.activeResultMode)
+        assertFalse(vm.uiState.value.offerPhotoSearch)
+        assertEquals(5, vm.uiState.value.results.size)
+    }
+
+    @Test
+    fun `quick mode does not offer photo search when enough word results exist`() = runTest {
+        val source = FakeSearchDataSource().apply {
+            wordsAnswer = { q, _ ->
+                val items = (1..SearchViewModel.FEW_WORD_RESULTS).map(::record)
+                Result.success(SearchResponse(query = q, total = items.size, results = items))
+            }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.onQueryChange("festa")
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.offerPhotoSearch)
+    }
+
+    @Test
+    fun `quick mode appends deduplicated close-in-meaning matches when synonyms are enabled`() = runTest {
+        val source = FakeSearchDataSource(
+            capabilities = ServerCapabilities(semanticSearch = true, annotationSynonyms = true)
+        ).apply {
+            wordsAnswer = { q, _ ->
+                Result.success(SearchResponse(query = q, total = 2, results = listOf(record(1), record(2))))
+            }
+            meaningAnswer = { q, strict ->
+                assertTrue(strict)
+                // Includes duplicate index 2 plus 30 new matches; must dedupe and cap at 24.
+                val items = listOf(record(2)) + (10..39).map(::record)
+                Result.success(SearchResponse(query = q, total = items.size, results = items))
+            }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.onQueryChange("sorriso")
+        advanceUntilIdle()
+
+        assertEquals(listOf(1, 2), vm.uiState.value.results.map { it.index })
+        assertEquals(SearchViewModel.MAX_CLOSE_IN_MEANING, vm.uiState.value.closeInMeaning.size)
+        assertFalse(vm.uiState.value.closeInMeaning.any { it.index == 2 })
+        assertEquals(2 + SearchViewModel.MAX_CLOSE_IN_MEANING, vm.uiState.value.allResults.size)
+
+        vm.dropResults(setOf(1, 10))
+        assertEquals(listOf(2), vm.uiState.value.results.map { it.index })
+        assertFalse(vm.uiState.value.closeInMeaning.any { it.index == 10 })
+    }
+
+    @Test
+    fun `close-in-meaning failure leaves quick word results intact`() = runTest {
+        val source = FakeSearchDataSource(
+            capabilities = ServerCapabilities(semanticSearch = true, annotationSynonyms = true)
+        ).apply {
+            wordsAnswer = { q, _ ->
+                Result.success(SearchResponse(query = q, total = 1, results = listOf(record(7))))
+            }
+            meaningAnswer = { _, _ -> Result.failure(RuntimeException("synonyms busy")) }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.onQueryChange("gato")
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.error)
+        assertEquals(listOf(7), vm.uiState.value.results.map { it.index })
+        assertTrue(vm.uiState.value.closeInMeaning.isEmpty())
+    }
+
+    @Test
+    fun `written scene description and filename modes hit matching endpoints`() = runTest {
+        val source = FakeSearchDataSource(
+            capabilities = ServerCapabilities(semanticSearch = true, annotationSynonyms = false)
+        )
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.onQueryChange("nota")
+        advanceUntilIdle()
+
+        vm.setMode(SearchMode.WRITTEN)
+        advanceUntilIdle()
+        assertEquals("written", source.wordCalls.last().fields)
+
+        vm.setMode(SearchMode.SCENE)
+        advanceUntilIdle()
+        assertEquals(1.0f, source.textCalls.last().balance)
+        assertEquals(0.0f, source.textCalls.last().textBonus)
+        assertEquals(0.0f, source.textCalls.last().lexicalWeight)
+
+        vm.setMode(SearchMode.DESCRIPTION)
+        advanceUntilIdle()
+        assertEquals(0.0f, source.textCalls.last().balance)
+        assertEquals(0.0f, source.textCalls.last().textBonus)
+        assertEquals(0.0f, source.textCalls.last().lexicalWeight)
+
+        vm.setMode(SearchMode.FILENAME)
+        advanceUntilIdle()
+        assertEquals(listOf("nota"), source.filenameCalls)
+    }
+
+    @Test
+    fun `description mode uses meaning endpoint when synonyms are enabled`() = runTest {
+        val source = FakeSearchDataSource(
+            capabilities = ServerCapabilities(semanticSearch = false, annotationSynonyms = true)
+        )
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        assertFalse(SearchMode.COMPLETE.isAvailable(vm.uiState.value.capabilities))
+        assertFalse(SearchMode.SCENE.isAvailable(vm.uiState.value.capabilities))
+        assertTrue(SearchMode.DESCRIPTION.isAvailable(vm.uiState.value.capabilities))
+
+        // Disabled mode cannot be selected.
+        vm.setMode(SearchMode.COMPLETE)
+        assertEquals(SearchMode.QUICK, vm.uiState.value.mode)
+
+        vm.setMode(SearchMode.DESCRIPTION)
+        vm.onQueryChange("por do sol")
+        advanceUntilIdle()
+
+        assertEquals(listOf(FakeSearchDataSource.MeaningCall("por do sol", strict = false)), source.meaningCalls)
+        assertTrue(source.textCalls.isEmpty())
+    }
+
+    @Test
+    fun `visual image and face search set context and support media type change and clearing`() = runTest {
+        val source = FakeSearchDataSource()
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.searchByImage(byteArrayOf(1, 2, 3), "IMG_0001.jpg", "image/jpeg")
+        advanceUntilIdle()
+
+        assertEquals(VisualSearchKind.IMAGE, vm.uiState.value.visualSearch?.kind)
+        assertEquals("IMG_0001.jpg", vm.uiState.value.visualSearch?.label)
+        assertEquals(listOf(99), vm.uiState.value.results.map { it.index })
+
+        // Changing mediaType re-runs image search with the new filter.
+        vm.setMediaType("image")
+        advanceUntilIdle()
+        assertEquals("image", source.visualCalls.last().mediaType)
+
+        vm.searchByFace(byteArrayOf(4, 5, 6), "portrait.jpg", "image/jpeg")
+        advanceUntilIdle()
+        assertEquals(VisualSearchKind.FACE, vm.uiState.value.visualSearch?.kind)
+        assertEquals(listOf(88), vm.uiState.value.results.map { it.index })
+
+        vm.clearVisualSearch()
+        assertNull(vm.uiState.value.visualSearch)
+        assertTrue(vm.uiState.value.results.isEmpty())
+        assertFalse(vm.uiState.value.hasSearched)
+    }
+
+    companion object {
+        private fun record(index: Int) = MediaRecord(
+            index = index,
+            dbId = index,
+            arquivo = "IMG_${index.toString().padStart(4, '0')}.jpg",
+        )
+    }
+}

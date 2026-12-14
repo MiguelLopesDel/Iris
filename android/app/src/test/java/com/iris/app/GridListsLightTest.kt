@@ -42,6 +42,8 @@ class GridListsLightTest {
         assertEquals("true", lightOf("""{"records":[]}""") { api.getCollectionMembers(1) })
         assertEquals("true", lightOf("""{"person_id":1,"results":[]}""") { api.getPersonMedia(1) })
         assertEquals("true", lightOf(search) { api.searchText("praia") })
+        assertEquals("true", lightOf(search) { api.searchWords("praia") })
+        assertEquals("true", lightOf(search) { api.searchMeaning("praia") })
         assertEquals("true", lightOf(search) { api.searchFilename("IMG") })
         assertEquals("true", lightOf(search) { api.searchSimilar(1) })
         assertEquals("true", lightOf(search) { api.searchRandom() })

@@ -10,8 +10,8 @@ tags:
 - assertVisible:
     text: "Sem conexão com a nuvem.*"
 - tapOn: "Busca"
-- assertVisible: "Busca Multimodal"
-- assertVisible: "Busque em seus memes"
+- assertVisible: "Buscar"
+- assertVisible: "Encontre qualquer foto ou vídeo"
 - tapOn: "Álbuns"
 - assertVisible: "Álbuns"
 - assertVisible: "Nenhum álbum"

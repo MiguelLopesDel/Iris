@@ -4,6 +4,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ServerCapabilities(
+    @SerialName("semantic_search") val semanticSearch: Boolean = true,
+    @SerialName("annotation_synonyms") val annotationSynonyms: Boolean = false,
+    @SerialName("image_search") val imageSearch: Boolean = true,
+    @SerialName("face_search") val faceSearch: Boolean = true,
+)
+
+@Serializable
 data class ServerInfo(
     @SerialName("total_records") val totalRecords: Int = 0,
     @SerialName("records") val legacyRecords: Int = 0,
@@ -15,7 +23,8 @@ data class ServerInfo(
     @SerialName("multiuser") val multiuser: Boolean = false,
     @SerialName("faiss_index_exists") val faissIndexExists: Boolean = false,
     @SerialName("florence_model") val florenceModel: String = "",
-    @SerialName("version") val version: String = "1.0.0"
+    @SerialName("version") val version: String = "1.0.0",
+    @SerialName("capabilities") val capabilities: ServerCapabilities? = null
 ) {
     val records: Int
         get() = if (totalRecords > 0) totalRecords else legacyRecords

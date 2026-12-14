@@ -284,7 +284,7 @@ fun IrisNavGraph(
                 SearchScreen(
                     viewModel = viewModel,
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.results, index)
+                        navController.openServerMedia(viewModel.uiState.value.allResults, index)
                     }
                 )
             }
