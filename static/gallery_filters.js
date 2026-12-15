@@ -3,7 +3,7 @@
    place, source and a smart album. The state lives here; the gallery asks for
    it (filterParams) and is told when it changes (onFiltersChanged). */
 
-import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=72';
+import { escapeHtml, fetchSearchFacets, listCollections, listPersons } from './api.js?v=72';
 import { openModal } from './ui.js?v=18';
 const { t } = window.irisI18n;
 
@@ -20,7 +20,10 @@ const ALBUM_LABELS = {
   favorites: 'filters.album_favorites', downloads: 'filters.album_downloads', gifs: 'filters.album_gifs',
 };
 
-const EMPTY = { mediaType: 'all', album: '', dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '' };
+const EMPTY = {
+  mediaType: 'all', album: '', collectionId: 0, collectionName: '',
+  dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '',
+};
 let state = { ...EMPTY };
 const listeners = [];
 
@@ -39,6 +42,11 @@ export function filterParams() {
   };
 }
 
+/** The user's own album chosen in the panel, as ids for `collection_ids`. */
+export function chosenCollectionIds() {
+  return state.collectionId ? [String(state.collectionId)] : [];
+}
+
 export function onFiltersChanged(callback) {
   listeners.push(callback);
 }
@@ -52,7 +60,7 @@ export function setFilters(changes) {
 
 // "Filters" counts what the panel sets, not the media-type chips beside it.
 function activeCount() {
-  return [state.album, state.dateFrom || state.dateTo, state.location, state.source, state.personId]
+  return [state.album || state.collectionId, state.dateFrom || state.dateTo, state.location, state.source, state.personId]
     .filter(Boolean).length;
 }
 
@@ -94,6 +102,7 @@ function render() {
   const count = activeCount();
   const chips = [];
   if (state.album) chips.push(['album', `${albumLabel(state.album)}`]);
+  if (state.collectionId) chips.push(['collection', state.collectionName]);
   if (state.dateFrom || state.dateTo) chips.push(['period', `${periodLabel(state.dateFrom, state.dateTo)}`]);
   if (state.personId) chips.push(['person', `${state.personName || t('persons.unnamed')}`]);
   if (state.location) chips.push(['location', `⌖ ${state.location}`]);
@@ -114,11 +123,15 @@ function render() {
 
 const CLEARS = {
   album: { album: '' },
+  collection: { collectionId: 0, collectionName: '' },
   period: { dateFrom: '', dateTo: '' },
   person: { personId: 0, personName: '' },
   location: { location: '' },
   source: { source: '' },
-  all: { album: '', dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '' },
+  all: {
+    album: '', collectionId: 0, collectionName: '', dateFrom: '', dateTo: '',
+    location: '', source: '', personId: 0, personName: '',
+  },
 };
 
 // ── The panel ─────────────────────────────────────────────────────────────
@@ -130,6 +143,10 @@ let cachedPersons = null;
 let cachedPersonsAt = 0;
 let facetsInFlight = null;
 let personsInFlight = null;
+// The user's albums: shown from the last answer at once, refreshed on every
+// open, since creating or renaming one does not announce a library change.
+let cachedCollections = null;
+let collectionsInFlight = null;
 
 function invalidateFilterPanelCache() {
   cachedFacets = null;
@@ -172,6 +189,19 @@ function loadNamedPersons() {
   return personsInFlight;
 }
 
+function loadCollections() {
+  if (!collectionsInFlight) {
+    collectionsInFlight = listCollections()
+      .then((data) => {
+        cachedCollections = data.collections || [];
+        return cachedCollections;
+      })
+      .catch(() => cachedCollections || [])
+      .finally(() => { collectionsInFlight = null; });
+  }
+  return collectionsInFlight;
+}
+
 function openPanel() {
   const draft = { ...state };
   const body = document.createElement('div');
@@ -179,6 +209,7 @@ function openPanel() {
 
   let facets = cachedFacets || { years: [], locations: [], sources: [] };
   let persons = cachedPersons || [];
+  let collections = cachedCollections || [];
   let loadingFacets = !cachedFacets;
   let loadingPersons = !cachedPersons;
 
@@ -209,7 +240,8 @@ function openPanel() {
       + section(t('filters.place'), (facets.locations || []).map((l) => option('location', l.label, `${l.label} · ${l.count}`, draft.location === l.label)).join(''))
       + section(t('filters.source'), (facets.sources || []).map((s) => option('source', s.key, `${albumLabel(s.key)} · ${s.count}`, draft.source === s.key)).join(''))
       + section(t('view.collections_title'), Object.keys(ALBUM_LABELS).filter((k) => k !== 'all')
-        .map((k) => option('album', k, albumLabel(k), draft.album === k)).join(''))
+        .map((k) => option('album', k, albumLabel(k), draft.album === k)).join('')
+        + collections.map((c) => option('collection', c.id, `${c.name} · ${c.count || 0}`, draft.collectionId === c.id)).join(''))
       + loadingHint;
   }
 
@@ -226,6 +258,12 @@ function openPanel() {
     } else if (group === 'person') {
       const person = persons.find((p) => String(p.id) === value);
       Object.assign(draft, on ? { personId: 0, personName: '' } : { personId: person.id, personName: person.name });
+    } else if (group === 'collection') {
+      // One album at a time, whether the library made it or the user did.
+      const album = collections.find((c) => String(c.id) === value);
+      Object.assign(draft, on ? CLEARS.collection : { album: '', collectionId: album.id, collectionName: album.name });
+    } else if (group === 'album') {
+      Object.assign(draft, CLEARS.collection, { album: on ? '' : value });
     } else {
       draft[group] = on ? '' : value;
     }
@@ -255,6 +293,10 @@ function openPanel() {
     loadingFacets = false;
     if (body.isConnected) draw();
   });
+  loadCollections().then((data) => {
+    collections = data;
+    if (body.isConnected) draw();
+  });
   loadNamedPersons().then((data) => {
     persons = data;
     loadingPersons = false;
@@ -265,6 +307,7 @@ function openPanel() {
 
 function warmFilterPanel() {
   loadFacets();
+  if (!cachedCollections) loadCollections();
   loadNamedPersons();
 }
 

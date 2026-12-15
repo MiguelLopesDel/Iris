@@ -566,6 +566,36 @@ def test_the_gallery_filters_by_kind_and_period_and_clears(server) -> None:
         browser.close()
 
 
+def test_the_filters_panel_offers_the_users_own_albums(server) -> None:
+    """Albums the user made sit beside the smart ones and narrow the grid to their photos."""
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        created = page.request.post(base + "/api/collections", multipart={"name": "Praia"})
+        album = created.json()["collection_id"]
+        page.request.post(f"{base}/api/collections/{album}/members", multipart={"db_ids": "3,4,5"})
+        tiles = page.locator("#gallery-grid .media-card")
+        sync_api.expect(tiles).to_have_count(ITEMS)
+        bar = page.locator("#gallery-filterbar")
+
+        bar.get_by_role("button", name="Filtros").click()
+        panel = page.locator(".app-modal")
+        panel.get_by_role("button", name="Praia · 3").click()
+        panel.get_by_role("button", name="Ver resultados").click()
+        sync_api.expect(tiles).to_have_count(3)
+        sync_api.expect(bar.locator("[data-clear-filter=collection]")).to_contain_text("Praia")
+
+        # A smart album replaces it: one album at a time.
+        bar.get_by_role("button", name="Filtros").click()
+        panel.get_by_role("button", name="Câmera", exact=True).click()
+        sync_api.expect(panel.get_by_role("button", name="Praia · 3")).to_have_attribute("aria-pressed", "false")
+        panel.get_by_role("button", name="Limpar").click()
+        panel.get_by_role("button", name="Ver resultados").click()
+        sync_api.expect(tiles).to_have_count(ITEMS)
+        sync_api.expect(bar.locator(".filter-count")).to_have_count(0)
+        browser.close()
+
+
 def test_the_interface_follows_the_chosen_language(server) -> None:
     base, _ = server
     with sync_api.sync_playwright() as playwright:
