@@ -42,6 +42,7 @@ def server(tmp_path: Path, request):
     items = options.get("items", ITEMS)
     spacing = options.get("spacing", 1)
     computer = options.get("computer", "")
+    embeddings = bool(options.get("embeddings", False))
     env = dict(
         os.environ, PYTHONPATH=str(ROOT), IRIS_SERVER_MODE="private",
         IRIS_SESSION_HTTPS_ONLY="false", IRIS_LOAD_MODEL="0", IRIS_THUMBNAIL_WARMUP="0", IRIS_BACKEND_PRELOAD="0",
@@ -68,9 +69,13 @@ def server(tmp_path: Path, request):
             f"    for i in range({items}):\n"
             "        name = f'IMG_{i:04}.jpg'\n"
             "        Image.new('RGB', (8, 8), (i * 8 % 256, 80, 160)).save(ana.media_root / name)\n"
-            "        conn.execute('INSERT INTO media (arquivo, caminho, file_mtime)'\n"
+            "        cur = conn.execute('INSERT INTO media (arquivo, caminho, file_mtime)'\n"
             "                     ' VALUES (?, ?, ?)',"
             f" (name, str(ana.media_root / name), 1.7e9 + i * {spacing}))\n"
+            f"        if {embeddings!r}:\n"
+            "            import numpy as np\n"
+            "            vec = np.zeros(16, dtype=np.float32); vec[0] = 1.0; vec[1] = 0.01 * i\n"
+            "            conn.execute('INSERT INTO media_vectors (media_id, embedding) VALUES (?, ?)', (cur.lastrowid, vec.tobytes()))\n"
         )],
         cwd=tmp_path, env=env, check=True, timeout=60,
     )
@@ -942,5 +947,34 @@ def test_gallery_tab_is_labeled_midia_and_caches_media_type_and_albums(server) -
         page.wait_for_timeout(300)
         assert len(smart_calls) == 1
         assert len(col_calls) == 1
+
+        browser.close()
+
+
+@pytest.mark.parametrize("server", [{"items": 6, "embeddings": True}], indirect=True)
+def test_detail_shows_similar_section_even_when_search_model_is_off(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.set_default_timeout(15000)
+        page.wait_for_selector("#gallery-grid .media-card")
+
+        # Even with IRIS_LOAD_MODEL=0 (image_search=false), stored vectors enable similar_search.
+        caps = page.evaluate("window.__irisCapabilities")
+        assert caps["image_search"] is False
+        assert caps["similar_search"] is True
+
+        # Opening Detail Info shows both the action button and the inline Similares thumbnail strip.
+        page.locator("#gallery-grid .media-card img").first.click()
+        sync_api.expect(page.locator("#detail-aside [data-detail-action='similar']").first).to_be_visible()
+        similar_section = page.locator("#detail-similar-section")
+        sync_api.expect(similar_section).to_be_visible()
+        thumbs = similar_section.locator(".detail-similar-thumb")
+        sync_api.expect(thumbs.first).to_be_visible()
+        assert thumbs.count() >= 2
+
+        # Clicking a similar thumbnail navigates inside the detail modal.
+        thumbs.first.click()
+        sync_api.expect(page.locator("#detail-modal")).to_be_visible()
 
         browser.close()

@@ -21,6 +21,7 @@ import {
   listSpaces,
   mediaUrl,
   redoMyItem,
+  searchSimilar,
   setFavorite,
   trashRecords,
 } from './api.js?v=72';
@@ -44,6 +45,7 @@ const state = {
   abortController: null,
   preloadTimer: null,
   metadataByIndex: new Map(),
+  similarByIndex: new Map(),
 };
 
 let toggleCatalogCache = null;
@@ -53,6 +55,7 @@ const TOGGLE_CACHE_MS = 30000;
 window.addEventListener('iris:library-changed', () => {
   toggleCatalogCache = null;
   state.metadataByIndex.clear();
+  state.similarByIndex.clear();
 });
 
 function cancelPendingDetailWork() {
@@ -74,6 +77,7 @@ export function openDetail(records, pos) {
   state.pos = Math.max(0, Math.min(pos, records.length - 1));
   state.open = true;
   state.metadataByIndex.clear();
+  state.similarByIndex.clear();
   toggleCatalogCache = null;
   modal.hidden = false;
   modal.classList.remove('immersive');
@@ -298,13 +302,20 @@ function renderAside(r, token, signal) {
       ${hasFile(r) ? '<button class="btn btn-subtle" type="button" data-detail-action="rename">' + t('common.rename') + '</button>' : ''}
       ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="space">' + t('detail.add_to_group') + '</button>' : ''}
       ${r.db_id ? '<button class="btn btn-subtle" type="button" data-detail-action="redo" title="' + t('detail.redo_hint') + '">' + t('detail.redo') + '</button>' : ''}
-      ${r.media_type !== 'audio' && window.__irisCapabilities?.image_search !== false
+      ${r.media_type !== 'audio' && window.__irisCapabilities?.similar_search !== false
         ? '<button class="btn btn-subtle" type="button" data-detail-action="similar">' + t('gallery.similar') + '</button>' : ''}
       ${hasFile(r) && canOpenHostFolder() ? `<button class="btn btn-subtle" data-open-folder="${escapeHtml(r.resolved_path)}">${t('detail.open_folder')}</button>` : ''}
       ${r.db_id ? '<button class="btn btn-subtle btn-danger" type="button" data-detail-action="trash">' + t('detail.trash') + '</button>' : ''}
     </div>
     ${section(t('persons.kicker'), '<div class="detail-faces" id="detail-faces">…</div>')}
     ${section(t('albums.title'), `<div class="detail-chips" id="detail-cols">${t('common.loading')}</div>`)}
+    <section class="detail-section" id="detail-similar-section" hidden>
+      <div class="detail-similar-head">
+        <h4>${escapeHtml(t('duplicates.similar'))}</h4>
+        <button class="btn-link" type="button" data-detail-action="similar">${escapeHtml(t('page.see_all'))}</button>
+      </div>
+      <div class="detail-similar-grid" id="detail-similar"></div>
+    </section>
     ${section(t('detail.extracted_text'), r.texto_extraido ? `<pre class="detail-pre">${escapeHtml(r.texto_extraido)}</pre>` : '', { open: false })}
     ${section(t('detail.ai_description'), r.descricao_ia ? `<pre class="detail-pre">${escapeHtml(r.descricao_ia)}</pre>` : '', { open: false })}
     ${r.tags ? section(t('detail.tags'), `<p class="detail-text">${escapeHtml(r.tags)}</p>`) : ''}
@@ -321,6 +332,39 @@ function renderAside(r, token, signal) {
   loadWhenWhere(r, token, signal);
   loadToggles(r, token, signal);
   loadFaces(r, token, signal);
+  loadSimilar(r, token, signal);
+}
+
+async function loadSimilar(r, token, signal) {
+  if (r.media_type === 'audio' || window.__irisCapabilities?.similar_search === false) return;
+  const host = document.getElementById('detail-similar-section');
+  const grid = document.getElementById('detail-similar');
+  if (!host || !grid) return;
+  let items = state.similarByIndex.get(r.index);
+  if (!items) {
+    try {
+      const data = await searchSimilar(r.index, { top_k: 13, stage: 'first' }, { signal });
+      items = (data.results || []).filter((item) => item.index !== r.index).slice(0, 12);
+      state.similarByIndex.set(r.index, items);
+    } catch (_err) {
+      return;
+    }
+  }
+  if (token !== state.token || !host.isConnected || !items.length) return;
+  grid.innerHTML = items.map((item, pos) => {
+    const src = item.thumbnail_url || (item.resolved_path ? mediaUrl(item.resolved_path) : '');
+    const alt = escapeHtml(item.arquivo || '');
+    return `<button class="detail-similar-thumb" type="button" data-similar-pos="${pos}" title="${alt}" aria-label="${alt}">
+      <img src="${escapeHtml(src)}" alt="${alt}" loading="lazy">
+    </button>`;
+  }).join('');
+  grid.querySelectorAll('[data-similar-pos]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pos = Number(btn.dataset.similarPos);
+      openDetail(items, pos);
+    });
+  });
+  host.hidden = false;
 }
 
 // When and where the photo was taken, from its metadata, in the heading.
@@ -450,13 +494,12 @@ async function trashCurrent(r) {
 }
 
 function wireAsideActions(r) {
-  const similar = asideEl.querySelector('[data-detail-action="similar"]');
-  if (similar) {
+  asideEl.querySelectorAll('[data-detail-action="similar"]').forEach((similar) => {
     similar.addEventListener('click', () => {
       closeDetail();
       window.dispatchEvent(new CustomEvent('iris:similar', { detail: { index: r.index } }));
     });
-  }
+  });
   const metaBtn = asideEl.querySelector('[data-detail-action="metadata"]');
   if (metaBtn) metaBtn.addEventListener('click', () => loadMetadata(r, metaBtn));
   const actions = {

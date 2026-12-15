@@ -204,3 +204,55 @@ def test_facets_cache_reuses_result_until_catalogue_changes(tmp_path):
     finally:
         conn.close()
         search_filters.invalidate_facets_cache()
+
+
+def test_phrase_index_and_text_index_prefilter_by_allowed_ids(tmp_path):
+    from core.catalog import catalog_changes
+    from core.search import phrase_index, text_index
+
+    db_path = _seed(tmp_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        # 1. text_index pre-filtering via rowid IN (...)
+        text_index.ensure(conn)
+        text_index.follow(conn, catalog_changes.current, catalog_changes.since)
+        conn.commit()
+        all_hits = [mid for mid, _ in text_index.search(conn, ["praia"])]
+        assert len(all_hits) == 2
+        restricted = [mid for mid, _ in text_index.search(conn, ["praia"], allowed_ids=frozenset({all_hits[0]}))]
+        assert restricted == [all_hits[0]]
+        assert list(text_index.search(conn, ["praia"], allowed_ids=frozenset())) == []
+
+        # 2. phrase_index pre-filtering (both SQLite and sidecar paths)
+        phrase_index.ensure(conn, "fake-phrase-model")
+        v = np.zeros(32, dtype=np.float32)
+        v[0] = 1.0
+        q_vec = np.round(v * 127).astype(np.int8).tobytes()
+        for mid in all_hits:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {phrase_index.TABLE} (media_id, vector) VALUES (?, ?)",
+                (mid, q_vec),
+            )
+        conn.commit()
+        all_phrase = [mid for mid, _ in phrase_index.search(conn, v, 0.5)]
+        assert set(all_phrase) == set(all_hits)
+
+        target_id = all_hits[1]
+        filtered_sidecar = [mid for mid, _ in phrase_index.search(conn, v, 0.5, allowed_ids=frozenset({target_id}))]
+        assert filtered_sidecar == [target_id]
+        assert phrase_index.search(conn, v, 0.5, allowed_ids=frozenset()) == []
+
+        filtered_sqlite = [
+            mid for mid, _ in phrase_index._search_sqlite(conn, v, 0.5, allowed_ids=frozenset({target_id}))
+        ]
+        assert filtered_sqlite == [target_id]
+        assert phrase_index._search_sqlite(conn, v, 0.5, allowed_ids=frozenset()) == []
+    finally:
+        conn.close()
+
+
+def test_similar_search_applies_filters_before_scoring(app):
+    # Search similar to item 0 restricted to Guarulhos, BR: only cidade-2024.jpg lives there.
+    res = _call(app, "/api/search/similar/0?location=Guarulhos,%20BR")
+    assert res.status_code == 200
+    assert [item["arquivo"] for item in res.json()["results"]] == ["cidade-2024.jpg"]

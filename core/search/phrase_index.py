@@ -32,7 +32,7 @@ import mmap
 import os
 import secrets
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -723,18 +723,42 @@ def _ensure_sidecar(conn: sqlite3.Connection, db_path: Path, token: int, seq: in
         return (built, fresh) if fresh is not None else None
 
 
-def _search_sidecar(path: Path, header: np.void, query: np.ndarray, floor: float) -> list[tuple[int, float]]:
+def _search_sidecar(
+    path: Path,
+    header: np.void,
+    query: np.ndarray,
+    floor: float,
+    allowed_ids: Collection[int] | None = None,
+) -> list[tuple[int, float]]:
     count = int(header["count"])
     capacity = int(header["capacity"])
     width = int(header["width"])
     summary_dims = int(header["summary_dims"])
     if count == 0 or query.size != width:
         return []
+    if allowed_ids is not None and not allowed_ids:
+        return []
 
     layout = _Layout(capacity, width, summary_dims)
     ids = np.memmap(path, dtype=_ID_DTYPE, mode="r", offset=layout.ids, shape=(capacity,))[:count]
     inv_norms = np.memmap(path, dtype=_FLOAT_DTYPE, mode="r", offset=layout.inv_norms, shape=(capacity,))[:count]
     vectors = np.memmap(path, dtype=_INT8_DTYPE, mode="r", offset=layout.vectors, shape=(capacity, width))[:count]
+
+    allowed_sorted: np.ndarray | None = None
+    if allowed_ids is not None:
+        allowed_sorted = np.sort(np.fromiter((int(x) for x in allowed_ids), dtype=np.int64, count=len(allowed_ids)))
+
+    def _chunk_mask(start: int, end: int) -> np.ndarray:
+        alive = inv_norms[start:end] > 0
+        if allowed_sorted is None or not alive.any():
+            return alive
+        chunk_ids = ids[start:end]
+        pos = np.searchsorted(allowed_sorted, chunk_ids)
+        in_bounds = pos < allowed_sorted.size
+        matched = np.zeros(end - start, dtype=bool)
+        if in_bounds.any():
+            matched[in_bounds] = allowed_sorted[pos[in_bounds]] == chunk_ids[in_bounds]
+        return alive & matched
 
     found_ids: list[np.ndarray] = []
     found_scores: list[np.ndarray] = []
@@ -769,17 +793,29 @@ def _search_sidecar(path: Path, header: np.void, query: np.ndarray, floor: float
         cand_chunks: list[np.ndarray] = []
         for start in range(0, count, _SCAN_ROWS):
             end = min(start + _SCAN_ROWS, count)
-            alive = inv_norms[start:end] > 0
+            alive = _chunk_mask(start, end)
             if not alive.any():
                 continue
-            ub = (
-                (head[start:end].astype(np.float32) @ q_head) * head_scale[start:end]
-                + tail_norm[start:end] * q_tail_norm
-                + head_err[start:end] * q_head_norm
-            ) * q_norm
-            near = np.flatnonzero(alive & (ub >= bound_floor))
-            if near.size:
-                cand_chunks.append(near + start)
+            if allowed_sorted is not None:
+                sel = np.flatnonzero(alive)
+                idx = sel + start
+                ub = (
+                    (head[idx].astype(np.float32) @ q_head) * head_scale[idx]
+                    + tail_norm[idx] * q_tail_norm
+                    + head_err[idx] * q_head_norm
+                ) * q_norm
+                near = np.flatnonzero(ub >= bound_floor)
+                if near.size:
+                    cand_chunks.append(idx[near])
+            else:
+                ub = (
+                    (head[start:end].astype(np.float32) @ q_head) * head_scale[start:end]
+                    + tail_norm[start:end] * q_tail_norm
+                    + head_err[start:end] * q_head_norm
+                ) * q_norm
+                near = np.flatnonzero(alive & (ub >= bound_floor))
+                if near.size:
+                    cand_chunks.append(near + start)
 
         if not cand_chunks:
             return []
@@ -794,12 +830,23 @@ def _search_sidecar(path: Path, header: np.void, query: np.ndarray, floor: float
     else:
         for start in range(0, count, _SCAN_ROWS):
             end = min(start + _SCAN_ROWS, count)
-            inv = inv_norms[start:end]
-            scores = (vectors[start:end].astype(np.float32) @ query) * inv
-            near = np.flatnonzero((inv > 0) & (scores >= floor))
-            if near.size:
-                found_ids.append(np.asarray(ids[start + near], dtype=np.int64))
-                found_scores.append(scores[near])
+            alive = _chunk_mask(start, end)
+            if not alive.any():
+                continue
+            if allowed_sorted is not None:
+                idx = np.flatnonzero(alive) + start
+                scores = (vectors[idx].astype(np.float32) @ query) * inv_norms[idx]
+                near = np.flatnonzero(scores >= floor)
+                if near.size:
+                    found_ids.append(np.asarray(ids[idx[near]], dtype=np.int64))
+                    found_scores.append(scores[near])
+            else:
+                inv = inv_norms[start:end]
+                scores = (vectors[start:end].astype(np.float32) @ query) * inv
+                near = np.flatnonzero(alive & (scores >= floor))
+                if near.size:
+                    found_ids.append(np.asarray(ids[start + near], dtype=np.int64))
+                    found_scores.append(scores[near])
 
     if not found_ids:
         return []
@@ -808,11 +855,20 @@ def _search_sidecar(path: Path, header: np.void, query: np.ndarray, floor: float
     return [(int(all_ids[i]), float(all_scores[i])) for i in order]
 
 
-def _search_sqlite(conn: sqlite3.Connection, query: np.ndarray, floor: float) -> list[tuple[int, float]]:
+def _search_sqlite(
+    conn: sqlite3.Connection,
+    query: np.ndarray,
+    floor: float,
+    allowed_ids: Collection[int] | None = None,
+) -> list[tuple[int, float]]:
+    if allowed_ids is not None and not allowed_ids:
+        return []
     found_ids: list[np.ndarray] = []
     found_scores: list[np.ndarray] = []
-    cursor = conn.execute(f"SELECT media_id, vector FROM {TABLE}")  # noqa: S608
-    while rows := cursor.fetchmany(_READ):
+
+    def _score_rows(rows: list[tuple[int, bytes]]) -> None:
+        if not rows:
+            return
         vectors = np.frombuffer(b"".join(row[1] for row in rows), dtype=np.int8)
         vectors = vectors.reshape(len(rows), query.size).astype(np.float32)
         scores = (vectors @ query) / np.sqrt(np.einsum("ij,ij->i", vectors, vectors))
@@ -820,6 +876,22 @@ def _search_sqlite(conn: sqlite3.Connection, query: np.ndarray, floor: float) ->
         if near.size:
             found_ids.append(np.array([rows[i][0] for i in near], dtype=np.int64))
             found_scores.append(scores[near])
+
+    if allowed_ids is not None:
+        id_list = [int(x) for x in allowed_ids]
+        chunk_size = 900
+        for start in range(0, len(id_list), chunk_size):
+            batch = id_list[start : start + chunk_size]
+            placeholders = ",".join("?" * len(batch))
+            rows = conn.execute(
+                f"SELECT media_id, vector FROM {TABLE} WHERE media_id IN ({placeholders})",  # noqa: S608
+                batch,
+            ).fetchall()
+            _score_rows(rows)
+    else:
+        cursor = conn.execute(f"SELECT media_id, vector FROM {TABLE}")  # noqa: S608
+        while rows := cursor.fetchmany(_READ):
+            _score_rows(rows)
     if not found_ids:
         return []
     ids, scores = np.concatenate(found_ids), np.concatenate(found_scores)
@@ -827,9 +899,19 @@ def _search_sqlite(conn: sqlite3.Connection, query: np.ndarray, floor: float) ->
     return [(int(ids[i]), float(scores[i])) for i in order]
 
 
-def search(conn: sqlite3.Connection, query: np.ndarray, floor: float) -> list[tuple[int, float]]:
-    """Items whose annotation is at least ``floor`` close to ``query`` (a unit vector), closest first."""
+def search(
+    conn: sqlite3.Connection,
+    query: np.ndarray,
+    floor: float,
+    allowed_ids: Collection[int] | None = None,
+) -> list[tuple[int, float]]:
+    """Items whose annotation is at least ``floor`` close to ``query`` (a unit vector), closest first.
+
+    When ``allowed_ids`` is given, only those media ids are scored instead of the whole library.
+    """
     if not _has_table(conn, STATE):
+        return []
+    if allowed_ids is not None and not allowed_ids:
         return []
     query = np.asarray(query, dtype=np.float32).reshape(-1)
     db_path = _db_file_path(conn)
@@ -846,5 +928,5 @@ def search(conn: sqlite3.Connection, query: np.ndarray, floor: float) -> list[tu
                     return []
                 path, header = ensured
                 with _locked(db_path, exclusive=False):
-                    return _search_sidecar(path, header, query, floor)
-    return _search_sqlite(conn, query, floor)
+                    return _search_sidecar(path, header, query, floor, allowed_ids=allowed_ids)
+    return _search_sqlite(conn, query, floor, allowed_ids=allowed_ids)

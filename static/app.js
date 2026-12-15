@@ -23,9 +23,9 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=72';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=75';
-import { openDetail } from './detail.js?v=31';
-import { albumNameError, initCollections } from './collections.js?v=54';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord } from './gallery.js?v=76';
+import { openDetail } from './detail.js?v=32';
+import { albumNameError, initCollections } from './collections.js?v=55';
 import { initConcepts } from './concepts.js?v=50';
 import { initDuplicates } from './duplicates.js?v=50';
 import { initSystem, uploadDroppedFiles } from './system.js?v=98';
@@ -518,6 +518,7 @@ function applyCapabilities(capabilities) {
   window.__irisCapabilities = capabilities;
   var semanticSearch = capabilities.semantic_search !== false;
   var imageSearch = capabilities.image_search !== false;
+  var similarSearch = capabilities.similar_search !== false;
   var faceSearch = capabilities.face_search !== false;
 
   document.querySelectorAll('[data-requires-semantic]').forEach(function(element) {
@@ -527,8 +528,9 @@ function applyCapabilities(capabilities) {
   document.querySelectorAll('[data-requires-image]').forEach(function(element) {
     element.hidden = !imageSearch;
   });
-  // Tile shortcuts that would find nothing without the AI (cards already drawn too).
+  // Tile shortcuts that would find nothing without vectors/AI (cards already drawn too).
   document.body.classList.toggle('no-image-search', !imageSearch);
+  document.body.classList.toggle('no-similar-search', !similarSearch);
   document.body.classList.toggle('no-face-search', !faceSearch);
   document.querySelectorAll('[data-requires-face]').forEach(function(element) {
     element.hidden = !faceSearch;

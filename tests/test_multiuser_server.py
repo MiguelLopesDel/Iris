@@ -43,6 +43,7 @@ with TestClient(server.app) as client:
         "annotation_synonyms": False,
         "query_may_leave": False,
         "image_search": False,
+        "similar_search": True,
         "face_search": False,
         "host_administration": False,
         "folder_import": False,

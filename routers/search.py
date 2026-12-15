@@ -375,6 +375,11 @@ async def search_image(
     media_type: str = Form("all"),
     collection_ids: str = Form(""),
     concept_ids: str = Form(""),
+    date_from: str = Form(""),
+    date_to: str = Form(""),
+    location: str = Form(""),
+    source: str = Form(""),
+    person_id: int = Form(0),
     group_results: bool = Form(False),
     group_mode: Literal["strict", "balanced", "broad"] | None = Form(None),
     group_threshold: float | None = Form(None),
@@ -385,6 +390,7 @@ async def search_image(
     _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.image"):
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id)
         img = await run_in_threadpool(ops.open_uploaded_image, file)
         options = ops.options_from_params(
             top_k=top_k,
@@ -396,6 +402,7 @@ async def search_image(
             collection_ids=collection_ids,
             concept_ids=concept_ids,
         )
+        options.allowed_db_ids = allowed
         options.light = light
         results = await _run_search(ops, backend.search_image, img, options)
         response = {
@@ -495,6 +502,13 @@ async def search_similar(
     text_bonus: float = Query(1.0),
     lexical_weight: float = Query(0.25),
     media_type: str = Query("all"),
+    collection_ids: str = Query(""),
+    concept_ids: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    location: str = Query(""),
+    source: str = Query(""),
+    person_id: int = Query(0),
     # "first": a quick answer from the regions of the vector summary nearest
     # the item, for a screen to show while the exact one ("full") is asked.
     stage: Literal["first", "full"] = Query("full"),
@@ -503,6 +517,7 @@ async def search_similar(
 ):
     backend = ops.get_backend()
     with trace(f"api.search.similar.{stage}"):
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id)
         options = ops.options_from_params(
             top_k=top_k,
             threshold=threshold,
@@ -510,8 +525,10 @@ async def search_similar(
             text_bonus=text_bonus,
             lexical_weight=lexical_weight,
             media_type=media_type,
+            collection_ids=collection_ids,
+            concept_ids=concept_ids,
         )
-        options = replace(options, first_stage=stage == "first", light=light)
+        options = replace(options, allowed_db_ids=allowed, first_stage=stage == "first", light=light)
         results = await _run_search(ops, backend.search_similar, idx, options)
         return {
             "source_index": idx,

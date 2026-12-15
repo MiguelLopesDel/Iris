@@ -2095,10 +2095,18 @@ class IrisEngine:
         # What changed since the last search (an import, an AI result): only those items.
         text_index.follow(conn, catalog_changes.current, catalog_changes.since)
         positions = self._id_positions()
+        allowed_ids = self._allowed_db_ids(options)
+        if allowed_ids is not None and not allowed_ids:
+            return []
         keep = self._word_filter(options)
+        word_hits = (
+            text_index.search(conn, words, fields, excluded)
+            if allowed_ids is None
+            else text_index.search(conn, words, fields, excluded, allowed_ids=allowed_ids)
+        )
         hits = (
             (db_id, position, relevance)
-            for db_id, relevance in text_index.search(conn, words, fields, excluded)
+            for db_id, relevance in word_hits
             if (position := positions.get(db_id)) is not None and keep(position)
         )
         page = list(itertools.islice(hits, max(options.top_k, 1)))
@@ -2135,11 +2143,19 @@ class IrisEngine:
             return []
         _positive, negative = parse_query_terms(query)
         positions = self._id_positions()
+        allowed_ids = self._allowed_db_ids(options)
+        if allowed_ids is not None and not allowed_ids:
+            return []
         keep = self._word_filter(options)
         results: list[SearchResult] = []
+        phrase_hits = (
+            phrase_index.search(self.db.get_connection(), vector, floor)
+            if allowed_ids is None
+            else phrase_index.search(self.db.get_connection(), vector, floor, allowed_ids=allowed_ids)
+        )
         hits = (
             (position, closeness)
-            for db_id, closeness in phrase_index.search(self.db.get_connection(), vector, floor)
+            for db_id, closeness in phrase_hits
             if (position := positions.get(db_id)) is not None and keep(position)
         )
         light = options.light
@@ -2152,6 +2168,46 @@ class IrisEngine:
             if len(results) >= options.top_k:
                 break
         return results
+
+    def _allowed_db_ids(self, options: SearchOptions) -> frozenset[int] | None:
+        """Db ids that satisfy all active filters in ``options`` (None when unrestricted)."""
+        restricted = (
+            options.collection_ids or options.concept_ids or options.media_type != "all"
+            or options.allowed_db_ids is not None or options.excluded_db_ids
+        )
+        if not restricted:
+            return None
+        mask = self._restriction_mask(options)
+        if mask is not None:
+            cols = self.records.columns
+            return frozenset(int(x) for x in cols.db_id[mask])
+        allowed = options.allowed_db_ids
+        if options.collection_ids:
+            ids = self.db.get_collection_db_ids(options.collection_ids)
+            allowed = ids if allowed is None else allowed & ids
+        if options.concept_ids:
+            from core.features.concepts import get_concept_meme_ids_for_filter
+
+            ids = frozenset(get_concept_meme_ids_for_filter(self.db.get_connection(), options.concept_ids))
+            allowed = ids if allowed is None else allowed & ids
+        if options.media_type != "all":
+            extensions = media_type_extensions(options.media_type) or IMAGE_EXTENSIONS
+            media_ids = frozenset(
+                self._record_db_id(i)
+                for i in range(len(self.records))
+                if os.path.splitext(self._record_filename(i))[1].lower() in extensions
+            )
+            allowed = media_ids if allowed is None else allowed & media_ids
+        if options.excluded_db_ids:
+            if allowed is None:
+                allowed = frozenset(
+                    self._record_db_id(i)
+                    for i in range(len(self.records))
+                    if self._record_db_id(i) not in options.excluded_db_ids
+                )
+            else:
+                allowed = allowed - options.excluded_db_ids
+        return allowed
 
     def _id_positions(self) -> Mapping[int, int]:
         if isinstance(self.records, RecordCatalog):
