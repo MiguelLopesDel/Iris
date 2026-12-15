@@ -31,6 +31,7 @@ from typing import Any, overload
 import numpy as np
 
 from core.catalog.record_text import TEXT_COLUMNS, TextStore
+from core.library import read_cost
 from core.search import text_index
 from core.search.search_types import (
     AUDIO_FINGERPRINT_INDEX,
@@ -282,28 +283,84 @@ class AlignedVectors:
         """
         base = self.base
         rows = np.asarray(rows, dtype=np.int64)
-        filename = getattr(base, "filename", None)
-        if len(rows) > 1 and isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
+        if len(rows) > 1:
             row_bytes = self.width * base.dtype.itemsize
-            starts = np.unique(base.offset + rows * row_bytes)
-            first = starts - starts % _PAGE
-            last = starts + row_bytes
-            # Runs of overlapping or touching pages become one request.
-            breaks = np.flatnonzero(first[1:] > last[:-1]) + 1
-            try:
-                fd = os.open(filename, os.O_RDONLY)
-            except OSError:
-                fd = -1
-            if fd >= 0:
-                try:
-                    for run_first, run_last in zip(
-                        first[np.r_[0, breaks]].tolist(), last[np.r_[breaks - 1, len(last) - 1]].tolist(),
-                        strict=True,
-                    ):
-                        os.posix_fadvise(fd, run_first, run_last - run_first, os.POSIX_FADV_WILLNEED)
-                finally:
-                    os.close(fd)
+            starts = np.unique(rows * row_bytes)
+            self._will_need(starts, starts + row_bytes)
         return np.asarray(base[rows], dtype=np.float32)
+
+    def _will_need(self, starts: np.ndarray, ends: np.ndarray) -> None:
+        """Ask the kernel for these byte ranges of the mapped rows at once (runs of pages join)."""
+        base = self.base
+        filename = getattr(base, "filename", None)
+        if not (isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise")) or not len(starts):
+            return
+        first = base.offset + np.asarray(starts, dtype=np.int64)
+        first -= first % _PAGE
+        last = base.offset + np.asarray(ends, dtype=np.int64)
+        # Runs of overlapping or touching pages become one request.
+        breaks = np.flatnonzero(first[1:] > last[:-1]) + 1
+        try:
+            fd = os.open(filename, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            for run_first, run_last in zip(
+                first[np.r_[0, breaks]].tolist(), last[np.r_[breaks - 1, len(last) - 1]].tolist(),
+                strict=True,
+            ):
+                os.posix_fadvise(fd, run_first, run_last - run_first, os.POSIX_FADV_WILLNEED)
+        finally:
+            os.close(fd)
+
+    # -- what a read costs here (core.library.read_cost) ---------------------------
+
+    def _costs(self, array: np.ndarray) -> tuple[read_cost.DiskProfile, float]:
+        """The measured disk profile of ``array``'s file and the CPU's scoring rate."""
+        filename = getattr(array, "filename", None)
+        disk = read_cost.profile_for(filename) if isinstance(array, np.memmap) and filename else read_cost.MEMORY
+        return disk, read_cost.cpu_bytes_per_second(self.width)
+
+    def _plan(self, sorted_rows: np.ndarray) -> read_cost.ReadPlan:
+        """How to read these mapped rows (sorted, unique): which join into one span, at what cost."""
+        disk, cpu = self._costs(self.base)
+        row_bytes = self.width * self.base.dtype.itemsize
+        residency = read_cost.resident_pages(self.base)
+        resident, lead = residency if residency is not None else (None, 0)
+        starts = sorted_rows * row_bytes
+        return read_cost.plan(starts, starts + row_bytes, resident, lead, disk, cpu)
+
+    def _scan_is_cheaper(self, rows: np.ndarray, limit: int) -> bool:
+        """Whether scoring every one of these mapped rows costs less than the summary's way.
+
+        The summary's way reads the whole summary, then rereads about twice
+        ``limit`` rows spread over the file; priced with the measured disk, the
+        pages already cached and the CPU, against reading the rows' span once.
+        """
+        summary = self.summary
+        if summary is None or not len(rows) or 2 * limit >= len(rows):
+            return True
+        rows = np.sort(np.asarray(rows, dtype=np.int64))
+        row_bytes = self.width * self.base.dtype.itemsize
+        disk, cpu = self._costs(self.base)
+        residency = read_cost.resident_pages(self.base)
+        resident, lead = residency if residency is not None else (None, 0)
+        scan = read_cost.plan(
+            rows[:1] * row_bytes, (rows[-1:] + 1) * row_bytes, resident, lead, disk, cpu
+        ).seconds
+        codes = summary.codes
+        code_disk, _ = self._costs(codes)
+        code_residency = read_cost.resident_pages(codes)
+        code_resident, code_lead = code_residency if code_residency is not None else (None, 0)
+        # Codes are widened to float32 before scoring: each code byte costs that many scored bytes.
+        widen = np.dtype(np.float32).itemsize / codes.dtype.itemsize
+        summary_cost = read_cost.plan(
+            np.zeros(1, dtype=np.int64), np.full(1, codes.nbytes, dtype=np.int64),
+            code_resident, code_lead, code_disk, cpu / widen,
+        ).seconds
+        sample = rows[np.unique(np.linspace(0, len(rows) - 1, 2 * limit).astype(np.int64))]
+        reread = self._plan(sample).seconds
+        return scan <= summary_cost + reread
 
     # -- what the search engine needs -------------------------------------------
 
@@ -349,8 +406,9 @@ class AlignedVectors:
         positions = self._base_positions[base_keep]
         rows = self._base_rows[base_keep]
         extra_positions = self._extra_positions[allowed[self._extra_positions]]
-        if self.summary is None or len(positions) <= max(4 * limit, _DIRECT_ROWS):
-            # Few rows (or no summary): scoring them all reads no more.
+        if self._scan_is_cheaper(rows, limit):
+            # Scoring them all costs no more here (few rows, a cached file, a
+            # disk where seeks cost more than the reads they skip, or no summary).
             return self._best_of(positions, rows, extra_positions, query, limit)
         approximate = self.summary.approximate(query)[rows]
         bound = np.asarray(self.summary.bound)[rows]
@@ -394,7 +452,7 @@ class AlignedVectors:
         summary = self.summary
         share = _FIRST_SHARE if share is None else share
         candidates = None if summary is None else summary.nearest_regions(query, share)
-        if candidates is None or len(self._base_positions) <= _DIRECT_ROWS:
+        if candidates is None or self._scan_is_cheaper(self._base_rows, limit):
             return self.nearest(query, limit, mask)
         allowed = self.present if mask is None else self.present & np.asarray(mask, dtype=bool)
         positions = self._row_positions()[candidates]
@@ -426,15 +484,30 @@ class AlignedVectors:
         order = np.argsort(rows, kind="stable")
         scores = np.empty(len(rows), dtype=np.float32)
         sorted_rows = rows[order]
-        first, last = int(sorted_rows[0]), int(sorted_rows[-1])
-        if 2 * len(sorted_rows) >= last - first + 1:
-            # Most of a run of the file (a direct scan): scored where the rows
-            # are mapped, and the ones asked for picked out. Gathered, they were
-            # a private copy as large as the vectors scored, held for each search.
+        unique_rows = np.unique(sorted_rows)
+        unique_scores = np.empty(len(unique_rows), dtype=np.float32)
+        layout = self._plan(unique_rows)
+        alone = layout.firsts == layout.lasts
+        # Rows read through to their neighbours: one span each, scored where it
+        # is mapped (no private copy) and the rows asked for picked out.
+        spans = np.flatnonzero(~alone)
+        if len(spans):
+            row_bytes = self.width * self.base.dtype.itemsize
+            self._will_need(
+                unique_rows[layout.firsts[spans]] * row_bytes,
+                (unique_rows[layout.lasts[spans]] + 1) * row_bytes,
+            )
+        for group in spans.tolist():
+            lo, hi = int(layout.firsts[group]), int(layout.lasts[group])
+            first, last = int(unique_rows[lo]), int(unique_rows[hi])
             span = (self.base[first : last + 1] @ query) / self.base_norms[first : last + 1]
-            scores[order] = span[sorted_rows - first]
-        else:
-            scores[order] = (self._take(sorted_rows) @ query) / self.base_norms[sorted_rows]
+            unique_scores[lo : hi + 1] = span[unique_rows[lo : hi + 1] - first]
+        # Rows on their own: asked of the disk together, then gathered.
+        lone = layout.firsts[alone]
+        if len(lone):
+            picked = unique_rows[lone]
+            unique_scores[lone] = (self._take(picked) @ query) / self.base_norms[picked]
+        scores[order] = unique_scores[np.searchsorted(unique_rows, sorted_rows)]
         return scores
 
     def _extra_scores(self, positions: np.ndarray, query: np.ndarray) -> np.ndarray:
@@ -510,8 +583,6 @@ class AlignedVectors:
         return self._moment_fix
 
 
-# Below this many candidate rows a search scores them all directly.
-_DIRECT_ROWS = 20000
 # How much of the summary a first answer reads: the regions nearest the query
 # until they hold this share of the rows. On real CLIP vectors, 10% held all
 # of an image's ten nearest images for most queries (at worst five of them).

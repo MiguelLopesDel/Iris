@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.catalog import media_vectors, record_catalog
+from core.catalog import media_vectors
 from core.catalog.indexer_db import init_db
 from core.catalog.record_catalog import AlignedVectors
 from core.search import vector_sidecar
@@ -61,7 +61,7 @@ def _engine(tmp_path: Path, db: Path) -> IrisEngine:
 @pytest.fixture
 def scan_through_the_summary(monkeypatch):
     """Use the summary even for a catalogue this small, and count the rows read exactly."""
-    monkeypatch.setattr(record_catalog, "_DIRECT_ROWS", 0)
+    monkeypatch.setattr(AlignedVectors, "_scan_is_cheaper", lambda self, rows, limit: False)
     reread: list[int] = []
     original = AlignedVectors._best_of
 
@@ -258,7 +258,7 @@ def test_every_row_sits_in_its_nearest_region_after_a_build_and_after_changes(tm
 
 
 def test_a_first_answer_reads_only_the_nearest_regions(tmp_path, monkeypatch):
-    monkeypatch.setattr(record_catalog, "_DIRECT_ROWS", 0)
+    monkeypatch.setattr(AlignedVectors, "_scan_is_cheaper", lambda self, rows, limit: False)
     engine = _engine(tmp_path, _catalogue(tmp_path))
     matrix = engine.image_matrix
     rng = np.random.default_rng(8)
@@ -275,7 +275,7 @@ def test_a_first_answer_reads_only_the_nearest_regions(tmp_path, monkeypatch):
 
 def test_a_first_answer_over_every_region_is_the_exact_one(tmp_path, monkeypatch):
     """Read whole, the approximate ranking puts each item's own vector first."""
-    monkeypatch.setattr(record_catalog, "_DIRECT_ROWS", 0)
+    monkeypatch.setattr(AlignedVectors, "_scan_is_cheaper", lambda self, rows, limit: False)
     engine = _engine(tmp_path, _catalogue(tmp_path))
     matrix = engine.image_matrix
     for position in (1, 5, 200, 777):
@@ -300,5 +300,5 @@ def test_a_direct_scan_scores_the_mapped_rows_where_they_are(tmp_path, monkeypat
     np.testing.assert_allclose(
         matrix._exact(shuffled, query), gathered[np.argsort(np.argsort(shuffled))], rtol=0, atol=1e-6
     )
-    for limit in (1, 10, 200):  # below _DIRECT_ROWS: the direct scan
+    for limit in (1, 10, 200):  # a small file in memory: the direct scan is the cheaper
         _assert_full_scan_answer(matrix, query, limit)
