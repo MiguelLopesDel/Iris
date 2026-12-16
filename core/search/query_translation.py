@@ -20,13 +20,14 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
 MODEL = "Helsinki-NLP/opus-mt-ROMANCE-en"
 _logger = logging.getLogger("iris")
 _lock = threading.Lock()
 _loaded: tuple | None = None
 _failed = False
-_model_provider: Callable[[], AbstractContextManager[tuple | None]] | None = None
+_model_provider: Callable[[], AbstractContextManager[Any]] | None = None
 _LOCAL_CACHE_SIZE = 512
 _local_cache_lock = threading.Lock()
 _local_cache: OrderedDict[str, str] = OrderedDict()
@@ -160,7 +161,7 @@ def enabled() -> bool:
 
 
 def set_model_provider(
-    provider: Callable[[], AbstractContextManager[tuple | None]] | None,
+    provider: Callable[[], AbstractContextManager[Any]] | None,
 ) -> None:
     """Let an external host (core/model_host) own the local translator's lifecycle."""
     global _model_provider
@@ -178,6 +179,25 @@ def load_local_model() -> tuple:
         tokenizer = MarianTokenizer.from_pretrained(MODEL)
         model = MarianMTModel.from_pretrained(MODEL).eval()
     return tokenizer, model
+
+
+def _generate(tokenizer, model, text: str) -> str:
+    import torch
+
+    with torch.inference_mode():
+        batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
+        output = model.generate(**batch, max_new_tokens=48, num_beams=4)
+    return tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+
+
+class LocalTranslator:
+    """The local model loaded where it runs (core/ai/model_process): text in, English out."""
+
+    def __init__(self) -> None:
+        self._tokenizer, self._model = load_local_model()
+
+    def translate(self, text: str) -> str:
+        return _generate(self._tokenizer, self._model, text)
 
 
 def unload() -> bool:
@@ -222,19 +242,14 @@ def to_english(text: str) -> str:
     with session as loaded:
         if loaded is None:
             return ""
-        tokenizer, model = loaded
-        import torch
-
         if provider is not None:
-            with torch.inference_mode():
-                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
-                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
-            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+            # A host's translator: anything with ``translate`` (core/model_host
+            # runs a LocalTranslator in a process of its own).
+            result = loaded.translate(text)
         else:
-            with _lock, torch.inference_mode():
-                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
-                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
-            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+            tokenizer, model = loaded
+            with _lock:
+                result = _generate(tokenizer, model, text)
     # Only cache real translations: a temporary memory refusal or "off" policy
     # must not poison the cache once the model can load again.
     if result:

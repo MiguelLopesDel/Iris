@@ -1,0 +1,223 @@
+"""Models run in a child process, so letting one go gives all its memory back (core/ai/model_process)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from core.ai import ai_pipeline, model_host, model_process
+from core.search import annotation_translation
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def doubler():
+    child = model_process.Child("tests.fake_model:Doubler", factor=3.0)
+    yield child
+    child.close()
+
+
+def _ended(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    # A zombie still answers kill(0): ended unless it is still running.
+    with open(f"/proc/{pid}/stat") as stat:
+        return stat.read().split(")")[-1].split()[0] == "Z"
+
+
+def test_calls_run_in_another_process_and_return_their_results(doubler):
+    assert doubler.call("pid") == doubler.pid != os.getpid()
+    assert np.array_equal(doubler.encode([1.0, 2.0]), np.array([3.0, 6.0], dtype=np.float32))
+
+
+def test_an_exception_in_the_model_reaches_the_caller(doubler):
+    with pytest.raises(ValueError, match="no such input"):
+        doubler.boom()
+    assert doubler.encode([1.0])[0] == 3.0  # the process goes on serving
+
+
+def test_a_model_that_cannot_be_built_raises_at_start():
+    with pytest.raises(OSError, match="weights missing"):
+        model_process.Child("tests.fake_model:Broken")
+
+
+def test_closing_ends_the_process(doubler):
+    pid = doubler.pid
+    doubler.close()
+    doubler._process.wait(timeout=30)
+    assert _ended(pid)
+    assert not doubler.alive
+    with pytest.raises(model_process.ChildDied):
+        doubler.encode([1.0])
+
+
+def test_a_process_that_died_is_reported_not_waited_for(doubler):
+    doubler._process.kill()
+    doubler._process.wait(timeout=30)
+    with pytest.raises(model_process.ChildDied):
+        doubler.encode([1.0])
+    assert not doubler.alive
+
+
+def test_the_server_process_never_imports_what_the_model_imports():
+    pytest.importorskip("torch")
+    script = (
+        "import sys\n"
+        "from core.ai import model_process\n"
+        "child = model_process.Child('tests.fake_model:TorchUser')\n"
+        "assert child.has_torch()\n"
+        "assert 'torch' not in sys.modules, 'torch was imported by the server process'\n"
+        "child.close()\n"
+        "print('ok')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+# -- the hosts end the process when they let a model go ----------------------------------------
+
+
+class _FakeChild:
+    def __init__(self) -> None:
+        self.alive = True
+        self.closed = 0
+
+    def close(self) -> None:
+        self.closed += 1
+        self.alive = False
+
+    def encode(self, _value):
+        return np.ones(2, dtype=np.float32)
+
+    def translate(self, sentences, _language):
+        return [s.upper() for s in sentences]
+
+
+@pytest.fixture
+def roomy(monkeypatch):
+    monkeypatch.setattr(model_host, "available_bytes", lambda: None)
+    monkeypatch.setattr(model_host, "policy", lambda: model_host.Policy("auto", 600.0))
+
+
+def test_letting_a_tower_go_ends_its_process(roomy, monkeypatch):
+    children: list[_FakeChild] = []
+    monkeypatch.setattr(model_process, "Child", _FakeChild)  # isinstance check in model_host._close
+    host = model_host.ModelHost("m", "cpu", loader=lambda _t: children.append(_FakeChild()) or children[-1],
+                                size_of=lambda _t: None, split=True)
+    host.get(model_host.TEXT)
+    assert host.unload(model_host.TEXT) == [model_host.TEXT]
+    assert children[0].closed == 1
+
+
+def test_a_tower_whose_process_died_is_loaded_again(roomy):
+    children: list[_FakeChild] = []
+    host = model_host.ModelHost("m", "cpu", loader=lambda _t: children.append(_FakeChild()) or children[-1],
+                                size_of=lambda _t: None, split=True)
+    first = host.get(model_host.TEXT)
+    first.alive = False  # killed for memory
+    assert host.get(model_host.TEXT) is not first
+    assert len(children) == 2
+
+
+def test_an_auxiliary_model_whose_process_died_is_loaded_again_and_let_go_ends_it(roomy, monkeypatch):
+    monkeypatch.setattr(model_process, "Child", _FakeChild)
+    children: list[_FakeChild] = []
+    aux = model_host.AuxiliaryHost("t", "cpu", "translator",
+                                   loader=lambda: children.append(_FakeChild()) or children[-1],
+                                   size_of=lambda: None)
+    first = aux.get()
+    first.alive = False
+    second = aux.get()
+    assert second is not first
+    assert aux.unload()
+    assert second.closed == 1
+
+
+def test_the_pipeline_process_starts_on_first_use_and_unload_ends_it():
+    started: list[_FakeChild] = []
+
+    class _Pipeline(_FakeChild):
+        def configure(self, **kwargs):
+            self.settings = kwargs
+
+        def process_batch(self, files, *_args, **_kwargs):
+            return {str(f): {} for f in files}
+
+    pipeline = ai_pipeline.PipelineProcess(start=lambda: started.append(_Pipeline()) or started[-1])
+    assert not pipeline.loaded and not started
+    pipeline.configure(florence_ocr=False, captions=True)
+    assert pipeline.process_batch(["a.jpg"], "m", Path(".")) == {"a.jpg": {}}
+    assert pipeline.loaded and len(started) == 1 and started[0].settings == {"florence_ocr": False, "captions": True}
+    pipeline.unload()
+    assert started[0].closed == 1 and not pipeline.loaded
+    pipeline.process_batch(["b.jpg"], "m", Path("."))
+    assert len(started) == 2
+
+
+def test_the_annotation_translator_pauses_in_the_server_between_chunks():
+    pauses: list[int] = []
+    child = _FakeChild()
+    calls: list[list[str]] = []
+    original = child.translate
+    child.translate = lambda sentences, language: calls.append(list(sentences)) or original(sentences, language)
+    translator = annotation_translation.TranslatorProcess(
+        annotation_translation.MARIAN, pause=lambda: pauses.append(1), chunk=2, start=lambda: child)
+    language = sorted(annotation_translation.TARGETS[annotation_translation.MARIAN])[0]
+
+    out = translator.translate(["a cat. a big dog.", "sun", "a cat."], language)
+
+    assert out == ["A CAT. A BIG DOG.", "SUN", "A CAT."]
+    assert [len(chunk) for chunk in calls] == [2, 1]  # shortest first, two at a time
+    assert len(pauses) == 1
+    translator.unload()
+    assert child.closed == 1 and not translator.loaded
+
+
+def test_a_search_is_tried_again_once_when_the_tower_process_ended(monkeypatch):
+    from core.search import search_engine
+
+    calls = []
+
+    def encode():
+        calls.append(1)
+        if len(calls) == 1:
+            raise model_process.ChildDied("ended")
+        return "vector"
+
+    assert search_engine._once_more_if_ended(encode) == "vector"
+    assert len(calls) == 2
+
+
+def test_letting_models_go_does_not_import_torch_into_the_server():
+    script = (
+        "import sys\n"
+        "from core.ai import model_host\n"
+        "model_host.free_memory()\n"
+        "assert 'torch' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_choosing_the_device_does_not_import_torch_into_the_server():
+    script = (
+        "import sys\n"
+        "from core.ai import compute_device\n"
+        "assert compute_device.resolve('auto') in ('cpu', 'cuda', 'mps')\n"
+        "assert 'torch' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]

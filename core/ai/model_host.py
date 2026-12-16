@@ -14,6 +14,10 @@ first time it is needed. Memory is given back:
   search;
 - on request (Settings › AI and search), or for good with the ``off`` choice.
 
+Each model runs in a process of its own (core/ai/model_process): letting it
+go ends that process, and the memory goes back to the system whole. Loaded in
+the server's process, torch and the leftovers of the load stayed there.
+
 Before a load, the free memory is checked against the tower's size (read from
 the checkpoint): with too little, the other tower is dropped if it is idle and,
 failing that, the search is refused with a clear message instead of pushing the
@@ -25,6 +29,7 @@ import contextlib
 import gc
 import logging
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -33,7 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.ai.embedding_models import IMAGE, TEXT, load_tower, splits_into_towers, tower_bytes
+from core.ai import model_process
+from core.ai.embedding_models import IMAGE, TEXT, splits_into_towers, tower_bytes
 from core.search import query_translation
 
 logger = logging.getLogger("iris")
@@ -168,11 +174,11 @@ def memory_is_short() -> bool:
 def free_memory() -> None:
     """Hand the memory of dropped models back to the system."""
     gc.collect()
-    with contextlib.suppress(Exception):
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+    torch = sys.modules.get("torch")  # never imported here: the models run in their own processes
+    if torch is not None:
+        with contextlib.suppress(Exception):
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
     with contextlib.suppress(Exception):
         import ctypes
 
@@ -181,6 +187,22 @@ def free_memory() -> None:
 
 
 # ── The host ────────────────────────────────────────────────────────────────
+
+
+def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = False) -> Any:
+    """The tower (core/embedding_models.load_tower), run in a process of its own: its ``encode`` is forwarded."""
+    return model_process.Child("core.ai.embedding_models:load_tower", model_name, tower, device=device, half=half)
+
+
+def _alive(model: Any) -> bool:
+    """False for a model whose process ended; a model in this process is always alive."""
+    return bool(getattr(model, "alive", True))
+
+
+def _close(model: Any) -> None:
+    """End the process of a model run in one (core/ai/model_process); nothing for any other."""
+    if isinstance(model, model_process.Child):
+        model.close()
 
 
 class _Slot:
@@ -224,6 +246,8 @@ class ModelHost:
             raise ModelUnavailable("off", "A busca pelo conteúdo está desligada nas configurações de IA")
         tower, slot = self._slot(tower)
         with slot.lock:
+            if slot.encoder is not None and not _alive(slot.encoder):
+                slot.encoder = None  # its process ended (killed for memory): load again
             if slot.encoder is None:
                 self._make_room(tower)
                 try:
@@ -274,6 +298,7 @@ class ModelHost:
                 continue
             try:
                 if slot.encoder is not None and now - slot.last_used >= idle_for:
+                    _close(slot.encoder)
                     slot.encoder = None
                     slot.bytes = 0
                     dropped.append(name)
@@ -346,6 +371,8 @@ class AuxiliaryHost:
         if policy().mode == "off":
             raise ModelUnavailable("off", "A busca pelo conteúdo está desligada nas configurações de IA")
         with self._slot.lock:
+            if self._slot.encoder is not None and not _alive(self._slot.encoder):
+                self._slot.encoder = None  # its process ended (killed for memory): load again
             if self._slot.encoder is None:
                 self._make_room()
                 try:
@@ -373,6 +400,7 @@ class AuxiliaryHost:
         dropped = False
         try:
             if self._slot.encoder is not None and now - self._slot.last_used >= idle_for:
+                _close(self._slot.encoder)
                 self._slot.encoder = None
                 self._slot.bytes = 0
                 dropped = True
@@ -468,6 +496,23 @@ def auxiliary_for(
         return host
 
 
+class ClapText:
+    """CLAP's text side, built in the model's process: a query in, its unit vector out."""
+
+    def __init__(self, device: str):
+        self.device = device
+        self._processor, self._model = _load_clap(device)
+
+    def encode_text(self, query: str) -> Any:
+        import torch
+
+        inputs = self._processor(text=[query], return_tensors="pt", padding=True).to(self.device)
+        with torch.no_grad():
+            vector = self._model.get_text_features(**inputs)
+            vector = vector / vector.norm(dim=-1, keepdim=True)
+        return vector.cpu().float().numpy().reshape(1, -1)
+
+
 def _load_clap(device: str) -> tuple[Any, Any]:
     import torch
     from transformers import ClapModel, ClapProcessor
@@ -489,7 +534,7 @@ def clap_host(device: str) -> AuxiliaryHost:
         AUDIO,
         CLAP_MODEL,
         device,
-        loader=lambda: _load_clap(device),
+        loader=lambda: model_process.Child("core.ai.model_host:ClapText", device),
         size_of=lambda: _checkpoint_bytes(CLAP_MODEL, CLAP_FALLBACK_BYTES),
     )
 
@@ -500,7 +545,7 @@ def query_translator_host() -> AuxiliaryHost:
         TRANSLATOR,
         query_translation.MODEL,
         "cpu",
-        loader=query_translation.load_local_model,
+        loader=lambda: model_process.Child("core.search.query_translation:LocalTranslator"),
         size_of=lambda: _checkpoint_bytes(query_translation.MODEL, TRANSLATOR_FALLBACK_BYTES),
     )
 

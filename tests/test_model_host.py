@@ -289,21 +289,14 @@ def test_query_translation_uses_model_host_and_does_not_poison_cache_when_memory
     _host, clock, _loads, state = world
     loaded_count = 0
 
-    class _FakeTokenizer:
-        def __call__(self, texts, **_kw):
-            return {"input_ids": texts}
-
-        def batch_decode(self, outputs, **_kw):
-            return [f"en:{item}" for item in outputs]
-
-    class _FakeModel:
-        def generate(self, **batch):
-            return batch["input_ids"]
+    class _FakeTranslator:
+        def translate(self, text):
+            return f"en:{text}"
 
     def fake_loader():
         nonlocal loaded_count
         loaded_count += 1
-        return _FakeTokenizer(), _FakeModel()
+        return _FakeTranslator()
 
     translator = model_host.AuxiliaryHost(
         query_translation.MODEL,
@@ -336,24 +329,15 @@ def test_query_translation_uses_model_host_and_does_not_poison_cache_when_memory
 
 def test_audio_search_uses_clap_host_and_propagates_memory_refusal(world):
     import numpy as np
-    import torch
 
     from core.search import search_engine
     from core.search.search_types import IndexRecord
 
     _host, clock, _loads, state = world
 
-    class _FakeInputs(dict):
-        def to(self, _device):
-            return self
-
-    class _FakeProcessor:
-        def __call__(self, text, **_kw):
-            return _FakeInputs(text=text)
-
     class _FakeClap:
-        def get_text_features(self, **_inputs):
-            return torch.tensor([[1.0, 0.0]])
+        def encode_text(self, _query):
+            return np.array([[1.0, 0.0]], dtype=np.float32)
 
     class _FakeAudioIndex:
         def search(self, _vec, _k):
@@ -363,7 +347,7 @@ def test_audio_search_uses_clap_host_and_propagates_memory_refusal(world):
         model_host.CLAP_MODEL,
         "cpu",
         model_host.AUDIO,
-        loader=lambda: (_FakeProcessor(), _FakeClap()),
+        loader=lambda: _FakeClap(),
         size_of=lambda: 600 * MB,
         clock=clock,
     )

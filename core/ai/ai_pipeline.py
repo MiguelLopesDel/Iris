@@ -18,8 +18,13 @@ import gc
 import io
 import sqlite3
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+
+from core.ai import model_process
 
 TEXT_COLUMNS = (
     "texto_extraido", "ocr_normalized", "descricao_ia", "tags", "visual_json",
@@ -83,6 +88,21 @@ class Pipeline:
         # Seconds the last model load took: what letting the models go costs later.
         self.load_seconds = 0.0
         self._onnx_checked = False
+
+    def configure(self, *, florence_ocr: bool, captions: bool) -> None:
+        """Settings for the next runs (set as a call, so it reaches a pipeline in another process)."""
+        self.florence_ocr, self.captions = florence_ocr, captions
+
+    @staticmethod
+    def set_threads(count: int) -> int:
+        """Let torch use ``count`` threads; the count it had (``count`` itself without torch)."""
+        try:
+            import torch
+        except ImportError:
+            return count
+        previous = torch.get_num_threads()
+        torch.set_num_threads(max(1, count))
+        return previous
 
     @property
     def loaded(self) -> bool:
@@ -330,3 +350,48 @@ def read_results(db_path: Path) -> dict[str, dict]:
         return results
     finally:
         conn.close()
+
+
+class PipelineProcess:
+    """The pipeline run in a process of its own (core/ai/model_process), for the server.
+
+    Started by the first call that needs it; ``unload`` ends the process, so
+    the models' memory and torch itself leave the server's process whole.
+    Thread-safe like the pipeline it stands for: one call at a time.
+    """
+
+    def __init__(self, start: Callable[[], Any] | None = None):
+        self._start = start or (lambda: model_process.Child("core.ai.ai_pipeline:Pipeline"))
+        self._child: Any = None
+        self._lock = threading.Lock()
+
+    def _pipeline(self) -> Any:
+        with self._lock:
+            if self._child is None or not getattr(self._child, "alive", True):
+                self._child = self._start()
+            return self._child
+
+    def configure(self, *, florence_ocr: bool, captions: bool) -> None:
+        self._pipeline().configure(florence_ocr=florence_ocr, captions=captions)
+
+    def set_threads(self, count: int) -> int:
+        return self._pipeline().set_threads(count)
+
+    def process_batch(self, *args: Any, **kwargs: Any) -> dict:
+        return self._pipeline().process_batch(*args, **kwargs)
+
+    def process_faces(self, *args: Any, **kwargs: Any) -> dict:
+        return self._pipeline().process_faces(*args, **kwargs)
+
+    @property
+    def loaded(self) -> bool:
+        with self._lock:
+            return self._child is not None and getattr(self._child, "alive", True)
+
+    def unload(self) -> None:
+        with self._lock:
+            child, self._child = self._child, None
+        if child is not None:
+            close = getattr(child, "close", None)
+            if close is not None:
+                close()

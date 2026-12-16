@@ -938,7 +938,8 @@ def _ai_job_models(user: IrisUser) -> tuple[str, str]:
 def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
     """The server's own consumer of the AI queue, for the automatic mode (ADR 0003)."""
     dispatcher: ai_dispatch.Dispatcher = app.state.ai_dispatch
-    pipeline = ai_pipeline.Pipeline()
+    # In a process of its own: letting the models go ends it (core/ai/model_process).
+    pipeline = ai_pipeline.PipelineProcess()
     device = ai_jobs.SERVER_DEVICE
 
     def connect(user: IrisUser) -> sqlite3.Connection:
@@ -975,7 +976,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         except OSError:
             shutil.copy2(original_path, path)
         settings = instance_settings.ai_settings(_USERS_DB)
-        pipeline.florence_ocr, pipeline.captions = settings.florence_ocr, job["captions"]
+        pipeline.configure(florence_ocr=settings.florence_ocr, captions=job["captions"])
         if job["steps"] == list(ai_jobs.STEPS_FACES):
             results = pipeline.process_faces([path], workdir)
         else:
@@ -1026,13 +1027,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         return chosen or max(1, (os.cpu_count() or 2) // 2)
 
     def set_threads(count: int) -> int:
-        try:
-            import torch
-        except ImportError:
-            return count
-        previous = torch.get_num_threads()
-        torch.set_num_threads(max(1, count))
-        return previous
+        return pipeline.set_threads(count)
 
     gate = PressureGate()
     return ai_fallback.ServerFallback(
@@ -1097,16 +1092,17 @@ def _release_phrase_encoder() -> None:
 
 def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
-    translators: dict[str, annotation_translation.Translator] = {}
+    translators: dict[str, annotation_translation.TranslatorProcess] = {}
     gate = PressureGate()
 
-    def translator() -> annotation_translation.Translator:
+    def translator() -> annotation_translation.TranslatorProcess:
         name = instance_settings.ai_settings(_USERS_DB).annotation_translator
         if name not in translators:
             for other in translators.values():
                 other.unload()
             translators.clear()
-            translators[name] = annotation_translation.Translator(
+            # In a process of its own: letting it go ends it (core/ai/model_process).
+            translators[name] = annotation_translation.TranslatorProcess(
                 name, compute_device.resolve("auto"), pause=gate.wait_until_calm
             )
         return translators[name]
