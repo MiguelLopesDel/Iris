@@ -3,7 +3,7 @@
    place, source and a smart album. The state lives here; the gallery asks for
    it (filterParams) and is told when it changes (onFiltersChanged). */
 
-import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=72';
+import { escapeHtml, fetchSearchFacets, listPersons } from './api.js?v=73';
 import { openModal } from './ui.js?v=18';
 const { t } = window.irisI18n;
 
