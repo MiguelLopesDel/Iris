@@ -142,6 +142,15 @@ def release_detector() -> None:
         _detector = None
 
 
+def crop_stored_face(image: Image.Image, bbox: str) -> bytes | None:
+    """The thumbnail of a face as stored (``bbox`` its JSON [x, y, w, h]), cropped from ``image`` again."""
+    try:
+        x, y, w, h = (float(v) for v in json.loads(bbox))
+    except (TypeError, ValueError):
+        return None
+    return _crop_thumb(image.convert("RGB"), x, y, x + w, y + h)
+
+
 def _crop_thumb(rgb: Image.Image, x1: float, y1: float, x2: float, y2: float, pad: float = 0.25) -> bytes:
     w, h = rgb.size
     bw, bh = x2 - x1, y2 - y1
@@ -879,13 +888,6 @@ def get_media_faces(conn: sqlite3.Connection, meme_id: int) -> list[dict[str, An
         (meme_id,),
     ).fetchall()
     return [dict(r) for r in rows]
-
-
-def get_face_thumbnail(conn: sqlite3.Connection, face_id: int) -> bytes | None:
-    row = conn.execute("SELECT thumbnail FROM faces WHERE id = ?", (face_id,)).fetchone()
-    if not row:
-        return None
-    return row[0]
 
 
 def embed_query_face(

@@ -214,6 +214,3 @@ class SearchBackend(ABC):
 
     @abstractmethod
     def get_media_persons(self, meme_ids: list[int]) -> dict[int, list[dict]]: pass
-
-    @abstractmethod
-    def get_face_thumbnail(self, face_id: int) -> bytes | None: pass
