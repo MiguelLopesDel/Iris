@@ -231,6 +231,55 @@ def resident_pages(array: np.ndarray) -> tuple[np.ndarray, int] | None:
     return (np.frombuffer(vector, dtype=np.uint8) & 1).astype(bool), address - start
 
 
+def fetch(array: np.memmap, first: int, last: int, disk: DiskProfile) -> int:
+    """Bring bytes ``[first, last)`` of a mapped array into the page cache, reading what is missing in order.
+
+    A pass over a cold map advised for random access faults in one page at a
+    time: the disk gets thousands of small requests, each waiting for the
+    platter to come round (a scan priced as one 92 MB stream took 22 s as
+    21,000 faults). Read here with plain reads, in file order, the missing
+    runs arrive as a stream; cached gaps shorter than a seek's worth of
+    reading are read through. Nothing is read when the pages are cached, the
+    file is in memory, or the platform cannot tell what is cached. Returns the
+    bytes read.
+    """
+    filename = getattr(array, "filename", None)
+    if not filename or last <= first or math.isinf(disk.bytes_per_second):
+        return 0
+    residency = resident_pages(array)
+    if residency is None:
+        return 0
+    resident, lead = residency
+    page_first = (lead + first) // PAGE
+    page_last = min((lead + last + PAGE - 1) // PAGE, len(resident))
+    missing = page_first + np.flatnonzero(~resident[page_first:page_last])
+    if not len(missing):
+        return 0
+    gap_pages = max(int(disk.break_even_bytes // PAGE), 0)
+    breaks = np.flatnonzero(np.diff(missing) > gap_pages + 1) + 1
+    run_firsts = missing[np.r_[0, breaks]]
+    run_lasts = missing[np.r_[breaks - 1, len(missing) - 1]] + 1
+    # File offset of the mapping's first page: the array starts ``lead`` bytes into it.
+    origin = int(getattr(array, "offset", 0)) - lead
+    # One request per seek's worth of bytes at least, so a run streams.
+    buffer = bytearray(max(PAGE, int(disk.break_even_bytes) // PAGE * PAGE))
+    view = memoryview(buffer)
+    read = 0
+    fd = os.open(filename, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        for run_first, run_last in zip(run_firsts.tolist(), run_lasts.tolist(), strict=True):
+            position, end = origin + run_first * PAGE, origin + run_last * PAGE
+            while position < end:
+                got = os.preadv(fd, [view[: min(len(buffer), end - position)]], position)
+                if got <= 0:
+                    break
+                position += got
+                read += got
+    finally:
+        os.close(fd)
+    return read
+
+
 @dataclass(frozen=True)
 class ReadPlan:
     """Groups of the asked ranges read as one span each, and the estimated seconds.

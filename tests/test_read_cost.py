@@ -101,3 +101,73 @@ def test_the_summary_is_used_only_where_it_reads_less(vectors, monkeypatch):
     assert not matrix._scan_is_cheaper(rows, 1)
     # Asked for most rows, nothing beats reading them all.
     assert matrix._scan_is_cheaper(rows, len(rows) // 2)
+
+
+def _spy_reads(monkeypatch) -> list[tuple[int, int]]:
+    """Record each (offset, length) read_cost.fetch asks of the disk."""
+    reads: list[tuple[int, int]] = []
+    real = read_cost.os.preadv
+
+    def preadv(fd, buffers, offset):
+        got = real(fd, buffers, offset)
+        reads.append((offset, got))
+        return got
+
+    monkeypatch.setattr(read_cost.os, "preadv", preadv)
+    return reads
+
+
+def _mapped(tmp_path, pages: int) -> np.memmap:
+    path = tmp_path / "rows.vec"
+    path.write_bytes(np.arange(pages * PAGE, dtype=np.uint8).tobytes())
+    return np.memmap(path, dtype=np.uint8, mode="r")
+
+
+def test_a_cold_span_is_read_in_order_in_requests_of_a_seeks_worth(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 1000)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(1000, dtype=bool), 0))
+    reads = _spy_reads(monkeypatch)
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == array.nbytes
+    # Not a request per page: one per seek's worth of bytes, each after the last.
+    chunk = int(HDD.break_even_bytes) // PAGE * PAGE
+    assert len(reads) == -(-array.nbytes // chunk)
+    assert [offset for offset, _ in reads] == sorted(offset for offset, _ in reads)
+    assert sum(length for _, length in reads) == array.nbytes
+
+
+def test_cached_pages_are_not_read_and_short_cached_gaps_are_read_through(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 3000)
+    gap = int(HDD.break_even_bytes // PAGE)
+    resident = np.zeros(3000, dtype=bool)
+    resident[100:100 + gap] = True          # shorter than a seek's worth: read through
+    resident[500:500 + 4 * gap] = True      # longer: skipped
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (resident, 0))
+    reads = _spy_reads(monkeypatch)
+    read = read_cost.fetch(array, 0, array.nbytes, HDD)
+    assert read == (3000 - 4 * gap) * PAGE
+    assert not any(500 * PAGE <= offset < (500 + 4 * gap) * PAGE for offset, _ in reads)
+
+
+def test_nothing_is_read_when_cached_in_memory_or_unknown(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 10)
+    reads = _spy_reads(monkeypatch)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.ones(10, dtype=bool), 0))
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == 0
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(10, dtype=bool), 0))
+    assert read_cost.fetch(array, 0, array.nbytes, read_cost.MEMORY) == 0
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: None)
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == 0
+    assert reads == []
+
+
+def test_a_scan_of_the_vectors_reads_its_cold_rows_in_order_before_scoring(vectors, monkeypatch):
+    matrix, rows = vectors
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: HDD)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(-(-a.nbytes // PAGE) + 1, dtype=bool), 0))
+    fetched: list[tuple[int, int]] = []
+    real = read_cost.fetch
+    monkeypatch.setattr(read_cost, "fetch", lambda a, first, last, disk: fetched.append((first, last)) or real(a, first, last, disk))
+    query = rows[3] / np.linalg.norm(rows[3])
+    matrix._exact(np.arange(len(rows)), query)
+    # Every row is in one span, read before it is scored.
+    assert fetched == [(0, rows.nbytes)]

@@ -255,23 +255,14 @@ class AlignedVectors:
 
         The map is advised for random access (no read-ahead), which suits
         picking rows and starves a pass over all of them: a cold pass then
-        faults in one page at a time. Asking for the whole range first lets
-        the kernel read it ahead; already cached, the request costs nothing.
-        (Reading the file in blocks instead copied every row and took 3-4 s
-        per pass where the mapped pass takes 0.1 s.)
+        faults in one page at a time. What is not cached is read in order
+        first (read_cost.fetch); already cached, that costs nothing.
+        (Copying the file into arrays instead took 3-4 s per pass where the
+        mapped pass takes 0.1 s.)
         """
         base = self.base
-        filename = getattr(base, "filename", None)
-        if isinstance(base, np.memmap) and filename and hasattr(os, "posix_fadvise"):
-            try:
-                fd = os.open(filename, os.O_RDONLY)
-            except OSError:
-                fd = -1
-            if fd >= 0:
-                try:
-                    os.posix_fadvise(fd, base.offset, base.nbytes, os.POSIX_FADV_WILLNEED)
-                finally:
-                    os.close(fd)
+        if isinstance(base, np.memmap):
+            read_cost.fetch(base, 0, base.nbytes, self._costs(base)[0])
         return base @ other
 
     def _take(self, rows: np.ndarray) -> np.ndarray:
@@ -491,12 +482,16 @@ class AlignedVectors:
         # Rows read through to their neighbours: one span each, scored where it
         # is mapped (no private copy) and the rows asked for picked out.
         spans = np.flatnonzero(~alone)
-        if len(spans):
+        if len(spans) and isinstance(self.base, np.memmap):
+            # What the plan priced as a stream is read as one: in order, before
+            # scoring, so the pass below finds its pages cached.
             row_bytes = self.width * self.base.dtype.itemsize
-            self._will_need(
-                unique_rows[layout.firsts[spans]] * row_bytes,
-                (unique_rows[layout.lasts[spans]] + 1) * row_bytes,
-            )
+            disk = self._costs(self.base)[0]
+            for group in spans.tolist():
+                read_cost.fetch(
+                    self.base, int(unique_rows[layout.firsts[group]]) * row_bytes,
+                    (int(unique_rows[layout.lasts[group]]) + 1) * row_bytes, disk,
+                )
         for group in spans.tolist():
             lo, hi = int(layout.firsts[group]), int(layout.lasts[group])
             first, last = int(unique_rows[lo]), int(unique_rows[hi])
