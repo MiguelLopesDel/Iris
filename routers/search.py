@@ -75,6 +75,8 @@ class SearchRouteOperations:
     # Searches that run no model: a queue of their own, so a search by words
     # does not wait behind other people's searches by content.
     word_search_executor: Executor | None = None
+    # A search by content ran (server: warm the library's vector files). Never raises.
+    searched_by_content: Callable[[], None] = lambda: None
 
 
 def _ops(request: Request) -> SearchRouteOperations:
@@ -103,7 +105,10 @@ async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any, mo
     loop = asyncio.get_running_loop()
     executor = ops.search_executor if model else (ops.word_search_executor or ops.search_executor)
     with FOREGROUND.active():
-        return await loop.run_in_executor(executor, callable_, *args)
+        result = await loop.run_in_executor(executor, callable_, *args)
+    if model:
+        ops.searched_by_content()
+    return result
 
 
 def _group_search_results(ops: SearchRouteOperations, 

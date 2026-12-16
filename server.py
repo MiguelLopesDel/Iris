@@ -120,7 +120,13 @@ from core.library.backup_scheduler import BackupService
 from core.library.file_durability import FileDurabilityService
 from core.library.file_ops import move_to_trash
 from core.library.instance_backup import iris_version
-from core.search import annotation_translation, phrase_encoder, phrase_index, read_ahead
+from core.search import (
+    annotation_translation,
+    phrase_encoder,
+    phrase_index,
+    read_ahead,
+    vector_sidecar,
+)
 from core.search.backend import create_backend
 from core.search.backend_registry import BackendRegistry
 from core.search.search_backend import SearchBackend
@@ -3727,6 +3733,33 @@ def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: b
     _read_ahead.schedule(session, plan, budget=_READ_AHEAD_PAGE_BYTES)
 
 
+def _warm_search_vectors() -> None:
+    """A search by content ran: bring the library's vector files into memory, in the gaps.
+
+    Each new query rereads other scattered rows of the vectors; on a hard disk
+    that is a seek per row. Read once in order (vector_sidecar.cold_spans: only
+    what is not cached yet, and only when it fits in the memory available), the
+    next searches read memory. Patient: it waits for quiet as long as it takes,
+    and a newer one for the same library replaces it.
+    """
+    if not _read_ahead_enabled():
+        return
+    try:
+        backend = _get_backend()
+    except HTTPException:
+        return  # no library open (yet): nothing to warm
+    db_path = getattr(getattr(backend, "engine", None), "db_path", None)
+    if db_path is None:
+        return
+
+    def plan():
+        for path, offset, length in vector_sidecar.cold_spans(Path(db_path)):
+            yield read_ahead.Read(str(path), offset, length)
+
+    # The plan bounds itself (what is missing, within the memory available).
+    _read_ahead.schedule(("search vectors", str(db_path)), plan, budget=sys.maxsize, patient=True)
+
+
 def _read_ahead_open(position: int, detail: Callable[[int], object] | None = None) -> None:
     """An item was opened: warm its neighbours in the set the session was shown.
 
@@ -4116,6 +4149,7 @@ app.state.search_route_operations = SearchRouteOperations(
     word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
+    searched_by_content=_warm_search_vectors,
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host
