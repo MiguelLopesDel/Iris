@@ -94,7 +94,8 @@ from core.catalog.record_catalog import (
     short_column_reads,
 )
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.features import favorites
+from core.features import face_thumbnails, favorites
+from core.features import faces as faces_mod
 from core.features.web_enrichment import (
     create_web_enrichment_tables,
 )
@@ -3441,9 +3442,34 @@ def _hourly_upkeep() -> None:
         _sweep_trash()
     finally:
         try:
-            _rewrite_idle_catalogues()
+            _move_face_thumbnails()
         finally:
-            _relay_idle_thumbnails()
+            try:
+                _rewrite_idle_catalogues()
+            finally:
+                _relay_idle_thumbnails()
+
+
+def _move_face_thumbnails() -> None:
+    """Move face thumbnails still in a catalogue into its face pack (core.features.face_thumbnails).
+
+    Before the catalogue rewrite of the same upkeep, which then gives their
+    pages back; only while the server is idle and no backup runs.
+    """
+    def proceed() -> bool:
+        return _idle() and not app.state.backup_service.running
+
+    for user in list_users(_USERS_DB):
+        if not proceed() or not user.db_path.exists():
+            return
+        try:
+            with sqlite3.connect(user.db_path, timeout=30) as conn:
+                moved = face_thumbnails.move_out(conn, face_thumbnails.pack_in(user.db_path.parent / "thumbnails"), proceed)
+        except sqlite3.Error as exc:
+            logger.info("face_thumbnails_move_failed error=%s", type(exc).__name__)
+            continue
+        if moved:
+            print(f"[iris] {moved} miniaturas de rosto movidas para fora do catálogo")
 
 
 def _rewrite_idle_catalogues() -> None:
@@ -3775,6 +3801,35 @@ def _thumbnail_pack() -> ThumbnailPack:
     return open_pack(_thumbnail_dir())
 
 
+def _face_thumbnail(face_id: int) -> bytes | None:
+    """A face's thumbnail: from the face pack, the catalogue, or cropped from the original again."""
+    backend = _get_backend()
+    if not backend.has_face_tables():
+        return None
+    return face_thumbnails.read(
+        backend.engine.db.get_connection(),
+        face_thumbnails.pack_in(_thumbnail_dir()),
+        face_id,
+        _crop_face_again,
+    )
+
+
+def _crop_face_again(media_id: int, bbox: str, frame_time: float | None) -> bytes | None:
+    """The face's crop from its original, read as the indexer read it."""
+    from core.indexing.indexer import face_source_image
+
+    record = _record_for_db_id(media_id)
+    path = record.resolved_path if record is not None else None
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        image = face_source_image(Path(path), frame_time)
+    except (OSError, ValueError) as exc:
+        logger.info("face_thumbnail_rebuild_failed error=%s", type(exc).__name__)
+        return None
+    return faces_mod.crop_stored_face(image, bbox) if image is not None else None
+
+
 def _db_id_at(index: int) -> int | None:
     """The media id at a catalogue position, from the resident column: no row is read."""
     backend = _get_backend()
@@ -4075,6 +4130,7 @@ app.state.concept_route_operations = ConceptRouteOperations(
 )
 app.state.person_route_operations = PersonRouteOperations(
     get_backend=_get_backend,
+    face_thumbnail=_face_thumbnail,
     thumbnail_url=_thumbnail_url,
     results_to_json=_results_to_json,
     import_db=_import_db,

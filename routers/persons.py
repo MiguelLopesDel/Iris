@@ -24,6 +24,8 @@ class PersonRouteOperations:
     """What the person endpoints need from the running server."""
 
     get_backend: Callable[[], Any]
+    # A face's thumbnail JPEG, or None (server: core.features.face_thumbnails).
+    face_thumbnail: Callable[[int], bytes | None]
     thumbnail_url: Callable[[Any], str]
     # light=True: the grid's fields only, no text read (server._record_to_json).
     results_to_json: Callable[..., Awaitable[list[dict[str, Any]]]]
@@ -244,9 +246,8 @@ def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
 
 @router.get("/api/faces/{face_id}/thumb")
 def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS):
-    backend = ops.get_backend()
     with trace("api.faces.thumb"):
-        blob = backend.get_face_thumbnail(face_id) if backend.has_face_tables() else None
+        blob = ops.face_thumbnail(face_id)
         if not blob:
             raise HTTPException(404, "Rosto não encontrado.")
         return cached_bytes_response(

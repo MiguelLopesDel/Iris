@@ -281,11 +281,6 @@ class LocalBackend(SearchBackend):
         import core.features.faces as faces
         return faces.get_media_faces(conn, meme_id)
 
-    def get_face_thumbnail(self, face_id: int) -> bytes | None:
-        conn = self.engine.db.get_connection()
-        import core.features.faces as faces
-        return faces.get_face_thumbnail(conn, face_id)
-
     def create_person(self, name: str) -> int:
         conn = self.engine.db.get_connection()
         import core.features.faces as faces

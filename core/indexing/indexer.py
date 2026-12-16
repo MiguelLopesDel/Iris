@@ -1864,6 +1864,33 @@ def load_media_preview(
     return img, ""
 
 
+class _NoAudioModels:
+    whisper_model = None
+
+
+def face_source_image(path: Path, frame_time: float | None) -> Image.Image | None:
+    """The picture faces were found on, as the indexer read it: a face box is in its pixels.
+
+    A photo as ``load_media_preview`` gives it (upright, capped); a video's
+    frame at ``frame_time`` capped like ``_sample_video_frames``'s.
+    """
+    if path.suffix.lower() not in _VIDEO_EXTS:
+        image, _audio = load_media_preview(path, _NoAudioModels(), None)  # type: ignore[arg-type]
+        return image
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if frame_time is not None:
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(frame_time) * 1000.0)
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    if not ok:
+        return None
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    _cap_image_size(image)
+    return image
+
+
 _MAX_DIM = 1024  # limite para evitar OOM — reduzido para suportar GPU compartilhada com o engine
 
 
