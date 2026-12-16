@@ -1036,7 +1036,8 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         wake=dispatcher.notify, next_deadline=dispatcher.next_deadline, sweep=dispatcher.sweep,
         polite=make_current_thread_polite, calm=gate.wait_until_calm, threads=threads,
         set_threads=set_threads,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         unload=pipeline.unload, loaded=lambda: pipeline.loaded,
     )
 
@@ -1084,9 +1085,8 @@ def _annotation_phrases() -> Callable[[sqlite3.Connection], int] | None:
 
 
 def _release_phrase_encoder() -> None:
-    """Give the model's memory back once idle, or as soon as the option is off."""
-    idle = 60.0 * instance_settings.ai_settings(_USERS_DB).search_model_idle_minutes
-    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= idle):
+    """Give the model's memory back once memory is short and it sits idle, or as soon as the option is off."""
+    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= model_host.idle_limit()):
         _phrase_encoder.unload()
 
 
@@ -1126,7 +1126,8 @@ def _build_translation(handoff: annotation_translation.Handoff) -> annotation_tr
     return annotation_translation.TranslationRunner(
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         phrases=_annotation_phrases, tidy=_release_phrase_encoder, handoff=handoff,
     )
 
@@ -1375,7 +1376,7 @@ model_migration.set_next_model_provider(
 
 def _search_model_policy() -> model_host.Policy:
     settings = instance_settings.ai_settings(_USERS_DB)
-    return model_host.Policy(settings.search_model, 60.0 * settings.search_model_idle_minutes)
+    return model_host.Policy(settings.search_model)
 
 
 model_host.set_policy_provider(_search_model_policy)
@@ -4112,6 +4113,7 @@ app.state.search_route_operations = SearchRouteOperations(
     word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
+    warm_search_model=lambda backend: getattr(backend, "warm_text_search", lambda: False)(),
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host

@@ -2,21 +2,35 @@
 
 A typed search needs only the text tower of the model and a search by image
 only the image tower (core/embedding_models.load_tower), so each is loaded the
-first time it is needed. Memory is given back:
+first time it is needed. A loaded model stays while memory is free: memory
+nobody else wants costs nothing, and reading the model again costs the next
+search seconds. It is given back:
 
-- after ``idle`` without use (the ``search_model_idle_minutes`` setting);
-- when memory runs short or the process is being paged out now: a tower
-  unused for half a minute is dropped rather than paged out and back in at the
-  next search, which is slower than reading it again and slows everything else.
-  What the process already has in swap is no sign of that: a machine with
+- when memory runs short or the process is being paged out now: a model
+  unused for half a minute (``PRESSURE_IDLE_SECONDS``) is let go rather than
+  paged out and back in at the next search, which is slower than reading it
+  again and slows everything else. One in use is never let go under it. What
+  the process already has in swap is no sign of that: a machine with
   compressed swap (zram) moves idle pages there on purpose, with gigabytes
   still available, and reading that as "short" dropped the tower after every
   search;
 - on request (Settings › AI and search), or for good with the ``off`` choice.
 
+The same rule holds for the server's other models (its AI pipeline, the
+annotation translator, the annotations' phrase encoder): ``idle_limit`` is
+how long they may sit unused before they go.
+
 Each model runs in a process of its own (core/ai/model_process): letting it
 go ends that process, and the memory goes back to the system whole. Loaded in
-the server's process, torch and the leftovers of the load stayed there.
+the server's process, torch and the leftovers of the load stayed there. Those
+processes are forked from a template that has the libraries imported already;
+the template goes when memory runs short or every model is let go, and the
+next load starts another.
+
+A text search that translates the query needs the tower and the translator:
+both start loading at once (``prefetch_query_translator``), and the search
+box asks for them when it gets the focus (``warm_text_search``), so the
+first search finds them loaded or on the way.
 
 Before a load, the free memory is checked against the tower's size (read from
 the checkpoint): with too little, the other tower is dropped if it is idle and,
@@ -28,6 +42,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
+import math
 import os
 import sys
 import threading
@@ -80,8 +95,9 @@ class ModelUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class Policy:
-    mode: str = "auto"  # auto: on demand | always: keep the text tower | off: never
-    idle_seconds: float = 600.0
+    # auto: loaded on demand | always: the text tower loaded ahead too | off: never.
+    # Either of the first two keeps what is loaded while memory is free.
+    mode: str = "auto"
 
 
 _policy_provider: Callable[[], Policy] = Policy
@@ -169,6 +185,11 @@ def memory_is_short() -> bool:
         or swap_growth_bytes() > SWAP_GROWTH_BYTES
         or memory_stall_percent() > PRESSURE_STALL_PERCENT
     )
+
+
+def idle_limit() -> float:
+    """Seconds a loaded model may sit unused: forever while memory is free, PRESSURE_IDLE_SECONDS when short."""
+    return PRESSURE_IDLE_SECONDS if memory_is_short() else math.inf
 
 
 def free_memory() -> None:
@@ -576,6 +597,7 @@ def unload_all() -> list[str]:
     for aux in auxiliary_hosts():
         if aux.unload():
             dropped.append(f"{aux.model_name}: {aux.role}")
+    model_process.end_template()
     return dropped
 
 
@@ -592,7 +614,10 @@ def status() -> list[dict]:
 
 
 def reap(now: float | None = None) -> None:
-    """One round of upkeep: drop what the choice, idleness or memory say to drop."""
+    """One round of upkeep: drop what the choice or short memory say to drop.
+
+    Idleness alone drops nothing: while memory is free, a loaded model stays.
+    """
     chosen = policy()
     short = memory_is_short()
     for host in hosts():
@@ -602,8 +627,6 @@ def reap(now: float | None = None) -> None:
         elif short:
             if host.unload(idle_for=PRESSURE_IDLE_SECONDS):
                 host.dropped_for_memory_at = clock
-        elif chosen.mode == "auto":
-            host.unload(idle_for=chosen.idle_seconds)
         elif (chosen.mode == "always" and TEXT not in host.loaded()
               and clock - host.dropped_for_memory_at >= RELOAD_BACKOFF_SECONDS):
             # Kept ready for the first search; a failure is retried next round.
@@ -616,8 +639,11 @@ def reap(now: float | None = None) -> None:
             aux.unload()
         elif short:
             aux.unload(idle_for=PRESSURE_IDLE_SECONDS)
-        else:
-            aux.unload(idle_for=chosen.idle_seconds)
+    if chosen.mode == "off":
+        model_process.end_template()
+    elif short:
+        # Only a shortcut for the next load: its imports' memory goes too.
+        model_process.end_template(idle_for=PRESSURE_IDLE_SECONDS)
 
 
 @contextlib.contextmanager
@@ -638,6 +664,116 @@ def _query_translator_session() -> Iterator[tuple | None]:
 
 
 query_translation.set_model_provider(_query_translator_session)
+
+
+def _watch_template() -> None:
+    with _hosts_lock:
+        _ensure_reaper_locked()  # it ends the template when memory runs short
+
+
+# What the model processes import before reading weights, imported once in the
+# template they are forked from (core/ai/model_process); none of it runs torch.
+model_process.warm_in_template((
+    "torch",
+    "transformers",
+    *(f"transformers:{name}" for name in (
+        "AutoConfig", "AutoProcessor", "AutoTokenizer",
+        "SiglipTextModel", "SiglipVisionModel", "Siglip2TextModel", "Siglip2VisionModel",
+        "CLIPTextModelWithProjection", "CLIPVisionModelWithProjection",
+        "MarianMTModel", "MarianTokenizer", "ClapModel", "ClapProcessor",
+    )),
+    "core.ai.embedding_models",
+    "core.search.query_translation",
+))
+model_process.on_template_start(_watch_template)
+
+
+# ── Loading ahead of the search ─────────────────────────────────────────────
+
+_prefetch_lock = threading.Lock()
+_prefetching: set[str] = set()
+
+
+def _in_background(key: str, work: Callable[[], None]) -> bool:
+    """Run ``work`` in a thread unless one for ``key`` still runs; True if started."""
+    with _prefetch_lock:
+        if key in _prefetching:
+            return False
+        _prefetching.add(key)
+
+    def run() -> None:
+        try:
+            work()
+        except ModelUnavailable:
+            pass  # the search that needs it says why
+        except Exception:  # noqa: BLE001 - loading ahead must never break anything
+            logger.exception("loading %s ahead failed", key)
+        finally:
+            with _prefetch_lock:
+                _prefetching.discard(key)
+
+    threading.Thread(target=run, name=f"iris-model-ahead-{key}", daemon=True).start()
+    return True
+
+
+def _bytes_to_load(host: Any, translator: AuxiliaryHost) -> int:
+    """Memory the text tower (if not loaded) and the translator need together."""
+    needed = 0
+    if isinstance(host, ModelHost) and TEXT not in host.loaded():
+        tower = host._size_of(TEXT) if host._split else None
+        needed += int((tower or 0) * LOAD_FACTOR)
+    needed += int((translator._size_of() or 0) * LOAD_FACTOR)
+    return needed + RESERVE_BYTES
+
+
+def _translator_wanted(text: str | None = None) -> AuxiliaryHost | None:
+    """The translator's host when it is to be loaded now, None when it is loaded or not needed."""
+    if not query_translation.enabled() or policy().mode == "off":
+        return None
+    if text is not None and query_translation.cached(text):
+        return None  # the search will not ask the model
+    translator = query_translator_host()
+    if translator.loaded() or translator._clock() < _translator_error_until:
+        return None
+    return translator
+
+
+def prefetch_query_translator(host: Any, text: str | None = None) -> bool:
+    """Start loading the query translator beside the text tower; True if started.
+
+    Loading one after the other made the first search wait for both, one
+    after the other. Both are loaded at once only if memory holds both: with
+    less, the translator waits for the tower as before, and its own memory
+    check decides.
+    """
+    translator = _translator_wanted(text)
+    if translator is None:
+        return False
+    available = available_bytes()
+    if available is not None and available < _bytes_to_load(host, translator):
+        return False
+
+    def load() -> None:
+        with _query_translator_session():
+            pass
+
+    return _in_background(TRANSLATOR, load)
+
+
+def warm_text_search(host: Any, *, translate: bool = True) -> bool:
+    """Start loading what a text search needs, in the background; True if anything started.
+
+    Nothing when content search is off, everything is loaded already, or memory
+    is short; it never raises: the search itself reports why it cannot run.
+    """
+    if host is None or policy().mode == "off" or memory_is_short():
+        return False
+    started = False
+    if isinstance(host, ModelHost) and TEXT not in host.loaded():
+        started = _in_background(f"{TEXT}:{host.model_name}", lambda: host.get(TEXT))
+    if translate:
+        started = prefetch_query_translator(host) or started
+    return started
 
 
 def _reap_forever() -> None:

@@ -227,6 +227,15 @@ def _clear_local_cache() -> None:
         _local_cache.clear()
 
 
+def cached(text: str) -> bool:
+    """Whether ``to_english`` would answer ``text`` without asking the model."""
+    text = text.strip()
+    if not text:
+        return True
+    with _local_cache_lock:
+        return text in _local_cache
+
+
 def to_english(text: str) -> str:
     """English rendering of ``text``, or "" if none is available."""
     text = text.strip()

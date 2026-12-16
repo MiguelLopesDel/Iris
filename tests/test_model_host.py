@@ -20,7 +20,7 @@ class Clock:
 @pytest.fixture
 def world(monkeypatch):
     """A host with fake towers, a clock, and memory readings the test sets."""
-    state = {"policy": Policy("auto", 600.0), "available": 8 * 1024 * MB, "short": False}
+    state = {"policy": Policy("auto"), "available": 8 * 1024 * MB, "short": False}
     monkeypatch.setattr(model_host, "_policy_provider", lambda: state["policy"])
     monkeypatch.setattr(model_host, "available_bytes", lambda: state["available"])
     monkeypatch.setattr(model_host, "memory_is_short", lambda: state["short"])
@@ -59,17 +59,20 @@ def test_a_model_that_does_not_split_is_loaded_once_for_both_kinds(world):
     assert loads == [TEXT]
 
 
-def test_an_idle_tower_is_let_go_after_the_chosen_minutes(world):
+def test_an_idle_tower_stays_while_memory_is_free(world):
     host, clock, _loads, _state = world
     host.get(TEXT)
 
-    clock.now += 599
+    clock.now += 24 * 3600  # a day without a search
     model_host.reap()
     assert TEXT in host.loaded()
 
-    clock.now += 2
-    model_host.reap()
-    assert host.loaded() == {}
+
+def test_idle_limit_is_forever_while_memory_is_free_and_half_a_minute_when_short(world):
+    _host, _clock, _loads, state = world
+    assert model_host.idle_limit() == float("inf")
+    state["short"] = True
+    assert model_host.idle_limit() == model_host.PRESSURE_IDLE_SECONDS
 
 
 def test_short_memory_lets_go_of_a_tower_idle_for_half_a_minute(world):
@@ -88,7 +91,7 @@ def test_short_memory_lets_go_of_a_tower_idle_for_half_a_minute(world):
 
 def test_always_ready_keeps_the_text_tower_and_backs_off_after_a_memory_drop(world):
     host, clock, loads, state = world
-    state["policy"] = Policy("always", 600.0)
+    state["policy"] = Policy("always")
 
     model_host.reap()
     assert loads == [TEXT]
@@ -111,7 +114,7 @@ def test_always_ready_keeps_the_text_tower_and_backs_off_after_a_memory_drop(wor
 def test_off_refuses_to_load_and_lets_go_of_what_is_loaded(world):
     host, _clock, loads, state = world
     host.get(TEXT)
-    state["policy"] = Policy("off", 600.0)
+    state["policy"] = Policy("off")
 
     with pytest.raises(ModelUnavailable) as refused:
         host.get(IMAGE)
@@ -211,7 +214,7 @@ def test_auxiliary_models_follow_idle_pressure_off_and_unload_all(world):
     model_host._aux_hosts[(model_host.TRANSLATOR, translator.model_name, "cpu")] = translator
 
     # "always" keeps the text tower ready, but never pre-loads CLAP or translator.
-    state["policy"] = Policy("always", 600.0)
+    state["policy"] = Policy("always")
     model_host.reap()
     assert aux_loads == []
 
@@ -222,11 +225,12 @@ def test_auxiliary_models_follow_idle_pressure_off_and_unload_all(world):
     assert towers[model_host.AUDIO] == 600 * MB
     assert towers[model_host.TRANSLATOR] == 300 * MB
 
-    # Dropped after idle minutes even in "always" mode.
-    clock.now += 601
+    # Kept however long they sit idle while memory is free.
+    clock.now += 24 * 3600
     model_host.reap()
-    assert clap.loaded() == {} and translator.loaded() == {}
+    assert model_host.AUDIO in clap.loaded() and model_host.TRANSLATOR in translator.loaded()
     assert model_host.TEXT in host.loaded()
+    translator.unload()
 
     # Dropped under short memory once idle for PRESSURE_IDLE_SECONDS.
     clap.get()
@@ -248,7 +252,7 @@ def test_auxiliary_models_follow_idle_pressure_off_and_unload_all(world):
     assert model_host.status() == []
 
     # Refused when search model policy is "off".
-    state["policy"] = Policy("off", 600.0)
+    state["policy"] = Policy("off")
     with pytest.raises(ModelUnavailable) as refused:
         clap.get()
     assert refused.value.reason == "off"
@@ -389,3 +393,145 @@ def test_audio_search_uses_clap_host_and_propagates_memory_refusal(world):
 
     model_host.unload_all()
     assert clap.loaded() == {}
+
+
+# -- loading ahead of the search --------------------------------------------------------------
+
+
+def _translator(world, loader):
+    from core.search import query_translation
+
+    _host, clock, _loads, _state = world
+    translator = model_host.AuxiliaryHost(
+        query_translation.MODEL, "cpu", model_host.TRANSLATOR,
+        loader=loader, size_of=lambda: 300 * MB, clock=clock,
+    )
+    model_host._aux_hosts[(model_host.TRANSLATOR, query_translation.MODEL, "cpu")] = translator
+    query_translation.to_english.cache_clear()
+    return translator
+
+
+class _English:
+    def translate(self, text):
+        return f"en:{text}"
+
+
+def _settled(*_hosts) -> None:
+    """Wait for the loads running in the background."""
+    import threading
+
+    for thread in threading.enumerate():
+        if thread.name.startswith("iris-model-ahead"):
+            thread.join(30)
+
+
+def test_the_translator_loads_while_the_tower_loads_not_after_it(world):
+    import threading
+
+    host, _clock, _loads, _state = world
+    translator_started = threading.Event()
+    tower_done = threading.Event()
+
+    def translator_loader():
+        translator_started.set()
+        tower_done.wait(30)
+        return _English()
+
+    translator = _translator(world, translator_loader)
+    seen = []
+
+    def tower_loader(tower):
+        # The tower is still loading: the translator must be loading already.
+        seen.append(translator_started.wait(30))
+        tower_done.set()
+        return f"{tower}-encoder"
+
+    host._loader = tower_loader
+    assert model_host.prefetch_query_translator(host, "gato preto")
+    assert host.get(TEXT) == "text-encoder"
+    _settled(translator)
+    assert seen == [True]
+    assert model_host.TRANSLATOR in translator.loaded()
+
+
+def test_the_translator_waits_for_the_tower_when_memory_holds_only_one(world):
+    host, _clock, _loads, state = world
+    loads = []
+    translator = _translator(world, lambda: loads.append(1) or _English())
+    # Enough for the tower (500 MB) or the translator (300 MB), not both.
+    state["available"] = int(700 * MB * model_host.LOAD_FACTOR) + model_host.RESERVE_BYTES
+    assert not model_host.prefetch_query_translator(host, "gato")
+    assert loads == [] and translator.loaded() == {}
+
+
+def test_no_translator_is_loaded_ahead_when_the_query_is_translated_already_or_it_is_loaded(world, monkeypatch):
+    from core.search import query_translation
+
+    host, _clock, _loads, _state = world
+    loads = []
+    translator = _translator(world, lambda: loads.append(1) or _English())
+    monkeypatch.setattr(query_translation, "_local_cache", query_translation.OrderedDict({"gato": "cat"}))
+    assert not model_host.prefetch_query_translator(host, "gato")
+    assert model_host.prefetch_query_translator(host, "cachorro")
+    _settled(translator)
+    assert not model_host.prefetch_query_translator(host, "peixe")
+    assert loads == [1]
+
+
+def test_warming_up_loads_the_text_tower_and_the_translator_in_the_background(world):
+    host, _clock, loads, _state = world
+    translator = _translator(world, _English)
+    assert model_host.warm_text_search(host)
+    _settled()
+    assert loads == [TEXT]
+    assert model_host.TRANSLATOR in translator.loaded()
+    assert not model_host.warm_text_search(host)  # everything is loaded: nothing to do
+
+
+def test_warming_up_does_nothing_when_off_or_memory_is_short(world):
+    host, _clock, loads, state = world
+    translator = _translator(world, _English)
+    state["policy"] = Policy("off")
+    assert not model_host.warm_text_search(host)
+    state["policy"] = Policy("auto")
+    state["short"] = True
+    assert not model_host.warm_text_search(host)
+    assert loads == [] and translator.loaded() == {}
+
+
+def test_warming_up_never_raises_when_the_load_is_refused(world):
+    host, _clock, loads, state = world
+    _translator(world, _English)
+    state["available"] = 100 * MB  # the tower's own check refuses it, in the background
+    assert model_host.warm_text_search(host, translate=False)
+    _settled()
+    assert loads == [] and host.loaded() == {}
+
+
+def test_a_text_search_starts_the_translator_before_it_waits_for_the_tower(world):
+    import threading
+
+    import numpy as np
+
+    from core.search.search_engine import IrisEngine
+
+    host, _clock, _loads, _state = world
+    translator_started = threading.Event()
+    _translator(world, lambda: translator_started.set() or _English())
+    seen = []
+
+    class Tower:
+        def encode(self, text):
+            return np.array([1.0, 0.0] if text.startswith("en:") else [0.0, 1.0], dtype=np.float32)
+
+    def tower_loader(_tower):
+        seen.append(translator_started.wait(30))
+        return Tower()
+
+    host._loader = tower_loader
+    engine = IrisEngine.__new__(IrisEngine)
+    engine._load_model, engine._host, engine.model_name = True, host, "google/siglip2-base-patch16-224"
+    vector, shown = engine._encode_text("gato", True)
+    assert seen == [True]
+    assert shown == "en:gato"
+    assert np.allclose(vector, np.array([[1.0, 1.0]]) / np.sqrt(2))  # typed and English, averaged

@@ -648,6 +648,19 @@ class IrisEngine:
         self._host = model_host.FixedHost(value) if value is not None else None
         self._load_model = False
 
+    def warm_text_search(self) -> bool:
+        """Start loading what a text search needs, in the background (core/ai/model_host).
+
+        True if anything started; never raises.
+        """
+        if not self._load_model:
+            return False
+        try:
+            return model_host.warm_text_search(self.host)
+        except Exception:  # noqa: BLE001 - a warm-up must never fail the request
+            logger.exception("search model warm-up failed")
+            return False
+
     def _preload_text_tower(self) -> None:
         try:
             self.tower(model_host.TEXT)
@@ -2012,6 +2025,9 @@ class IrisEngine:
         return _once_more_if_ended(lambda: self._encode_text(query, translate))
 
     def _encode_text(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
+        if translate and query and self._load_model:
+            # The translator loads while the tower does, not after it.
+            model_host.prefetch_query_translator(self.host, query)
         model = self.tower(model_host.TEXT)
         if is_siglip(self.model_name):
             return self._encode_multilingual(model, query, translate)

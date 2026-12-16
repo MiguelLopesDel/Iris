@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -23,14 +24,31 @@ def doubler():
     child.close()
 
 
-def _ended(pid: int) -> bool:
+def _ended(pid: int, within: float = 30.0) -> bool:
+    """Whether ``pid`` ended, waiting up to ``within`` seconds.
+
+    A child forked by the template closes its socket a moment before it is
+    gone; its parent is the template, so it cannot be waited for here.
+    """
+    deadline = time.monotonic() + within
+    while not _gone(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _gone(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
     # A zombie still answers kill(0): ended unless it is still running.
-    with open(f"/proc/{pid}/stat") as stat:
-        return stat.read().split(")")[-1].split()[0] == "Z"
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().split(")")[-1].split()[0] == "Z"
+    except FileNotFoundError:
+        return True
 
 
 def test_calls_run_in_another_process_and_return_their_results(doubler):
@@ -105,7 +123,7 @@ class _FakeChild:
 @pytest.fixture
 def roomy(monkeypatch):
     monkeypatch.setattr(model_host, "available_bytes", lambda: None)
-    monkeypatch.setattr(model_host, "policy", lambda: model_host.Policy("auto", 600.0))
+    monkeypatch.setattr(model_host, "policy", lambda: model_host.Policy("auto"))
 
 
 def test_letting_a_tower_go_ends_its_process(roomy, monkeypatch):
@@ -221,3 +239,150 @@ def test_choosing_the_device_does_not_import_torch_into_the_server():
     done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True,
                           env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=300)
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+# -- the template the children are forked from -----------------------------------------------
+
+forking = pytest.mark.skipif(not model_process._can_fork(), reason="the template needs fork (Linux)")
+
+
+@pytest.fixture
+def template(monkeypatch):
+    """A fresh template that imports nothing, ended afterwards."""
+    model_process.end_template()
+    monkeypatch.setattr(model_process, "_template_modules", ())
+    monkeypatch.setattr(model_process, "_template_broken", False)
+    monkeypatch.setattr(model_process, "_on_template_start", None)
+    yield
+    model_process.end_template()
+
+
+def _template_running(pid: int) -> bool:
+    return not _gone(pid)
+
+
+@forking
+def test_a_child_is_forked_from_the_template_and_closing_it_ends_only_the_child(template):
+    child = model_process.Child("tests.fake_model:Doubler", factor=3.0)
+    other = model_process.Child("tests.fake_model:Doubler", factor=2.0)
+    template_pid = model_process.template_pid()
+    assert isinstance(child._process, model_process._Forked)
+    assert template_pid is not None and child.pid != template_pid != os.getpid()
+    assert child.call("pid") == child.pid
+    assert child.encode([1.0])[0] == 3.0
+    child.close()
+    assert _ended(child.pid)
+    assert not child.alive
+    assert model_process.template_pid() == template_pid and _template_running(template_pid)
+    assert other.encode([1.0])[0] == 2.0  # its sibling goes on
+    other.close()
+
+
+@forking
+def test_the_kernel_kills_the_template_first_then_a_model_then_the_server(template):
+    child = model_process.Child("tests.fake_model:Doubler")
+    own = Path("/proc/self/oom_score_adj").read_text().strip()
+    template_pid = model_process.template_pid()
+    assert Path(f"/proc/{template_pid}/oom_score_adj").read_text().strip() == "1000"
+    # A model is killed before the server, after the template.
+    assert Path(f"/proc/{child.pid}/oom_score_adj").read_text().strip() == str(max(int(own), 500))
+    child.close()
+
+
+@forking
+def test_a_killed_child_is_reported_and_reaped_by_the_template(template):
+    child = model_process.Child("tests.fake_model:Doubler")
+    child._process.kill()
+    child._process.wait(timeout=30)
+    assert not child.alive
+    with pytest.raises(model_process.ChildDied):
+        child.encode([1.0])
+    assert _ended(child.pid)  # not left as a zombie
+
+
+@forking
+def test_after_the_template_ends_or_dies_the_next_child_still_starts(template):
+    first = model_process.Child("tests.fake_model:Doubler")
+    ended = model_process.template_pid()
+    assert model_process.end_template()
+    assert _ended(ended)
+    assert first.encode([1.0])[0] == 2.0  # a child outlives its template
+    second = model_process.Child("tests.fake_model:Doubler")
+    killed = model_process.template_pid()
+    assert killed not in (None, ended)
+    os.kill(killed, 9)
+    assert _ended(killed)
+    third = model_process.Child("tests.fake_model:Doubler")
+    assert third.encode([1.0])[0] == 2.0
+    for child in (first, second, third):
+        child.close()
+
+
+@forking
+def test_a_template_that_cannot_start_falls_back_to_starting_the_child(template, monkeypatch):
+    monkeypatch.setattr(model_process, "_template_modules", ("tests.fake_template_crash",))
+    child = model_process.Child("tests.fake_model:Doubler")
+    assert isinstance(child._process, subprocess.Popen)
+    assert child.encode([1.0])[0] == 2.0
+    assert model_process._template_broken  # not tried again for every model
+    assert isinstance(model_process.Child("tests.fake_model:Doubler")._process, subprocess.Popen)
+    child.close()
+
+
+def test_without_fork_the_child_is_started_directly(template, monkeypatch):
+    monkeypatch.setattr(model_process, "_can_fork", lambda: False)
+    child = model_process.Child("tests.fake_model:Doubler")
+    assert isinstance(child._process, subprocess.Popen)
+    assert model_process.template_pid() is None
+    assert child.encode([1.0])[0] == 2.0
+    child.close()
+
+
+@forking
+def test_the_template_imports_for_its_children_and_the_server_still_never_imports_torch():
+    pytest.importorskip("torch")
+    script = (
+        "import sys\n"
+        "from core.ai import model_process\n"
+        "model_process.warm_in_template(['torch', 'transformers'])\n"
+        "child = model_process.Child('tests.fake_model:Doubler')\n"
+        "assert isinstance(child._process, model_process._Forked)\n"
+        "assert 'torch' in child.modules(), 'the child was not forked from a warm template'\n"
+        "assert 'torch' not in sys.modules and 'transformers' not in sys.modules\n"
+        "child.close()\n"
+        "print('ok')\n"
+    )
+    done = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True,
+                          env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=300)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+@forking
+def test_the_hosts_end_the_template_when_memory_runs_short_and_on_unload_all(template, monkeypatch):
+    monkeypatch.setattr(model_host, "_hosts", {})
+    monkeypatch.setattr(model_host, "_aux_hosts", {})
+    monkeypatch.setattr(model_host, "_policy_provider", lambda: model_host.Policy("auto"))
+    short = [False]
+    monkeypatch.setattr(model_host, "memory_is_short", lambda: short[0])
+    now = [1000.0]
+    monkeypatch.setattr(model_process, "_clock", lambda: now[0])
+    model_process.Child("tests.fake_model:Doubler").close()
+    pid = model_process.template_pid()
+    now[0] += 24 * 3600
+    model_host.reap()
+    assert model_process.template_pid() == pid  # memory is free: it stays, however idle
+    short[0] = True
+    model_process.Child("tests.fake_model:Doubler").close()
+    now[0] += model_host.PRESSURE_IDLE_SECONDS - 1
+    model_host.reap()
+    assert model_process.template_pid() == pid  # it just forked a child: not idle yet
+    now[0] += 1
+    model_host.reap()
+    assert model_process.template_pid() is None and _ended(pid)
+    child = model_process.Child("tests.fake_model:Doubler")  # a new template
+    pid = model_process.template_pid()
+    assert pid is not None and child.encode([1.0])[0] == 2.0
+    model_host.unload_all()
+    assert model_process.template_pid() is None and _ended(pid)
+    assert child.encode([1.0])[0] == 2.0
+    child.close()
