@@ -184,6 +184,18 @@ def cpu_bytes_per_second(width: int) -> float:
     return rate
 
 
+def available_memory_bytes() -> int | None:
+    """Memory the kernel could give without swapping (MemAvailable); None where it does not say."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 _libc_mincore: list = []
 
 
