@@ -88,8 +88,13 @@ def test_the_summary_is_used_only_where_it_reads_less(vectors, monkeypatch):
     codes = np.zeros((len(matrix.base), 64), dtype=np.int8)
     matrix.summary = type("Summary", (), {"codes": codes})()
     rows = np.arange(len(matrix.base))
-    # In memory, the summary scores as many bytes once widened: the scan wins.
+    # In memory, where a code row costs as much to score as a vector row once
+    # widened, the summary scores as many rows as the scan and rereads more: the scan wins.
     monkeypatch.setattr(read_cost, "profile_for", lambda path: read_cost.MEMORY)
+    monkeypatch.setattr(
+        AlignedVectors, "_costs",
+        lambda self, array: (read_cost.MEMORY, CPU * array.dtype.itemsize / np.dtype(np.float32).itemsize),
+    )
     assert matrix._scan_is_cheaper(rows, 10)
     monkeypatch.setattr(read_cost, "resident_pages", lambda array: None)
     # Uncached on a hard disk, a file this small (1 MB) is cheaper read whole than sought through.

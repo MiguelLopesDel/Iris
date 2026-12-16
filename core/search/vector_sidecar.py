@@ -57,18 +57,24 @@ logger = logging.getLogger(__name__)
 COLUMNS = ("embedding", "desc_embedding")
 
 # Layout, every region sized for ``capacity`` rows so that appending never
-# moves anything: header | vectors (capacity x width float32) | norms
+# moves anything: header | vectors (capacity x width float16) | norms
 # (capacity float32) | ids (capacity int64) | flags (capacity uint8, 1 where
 # the row holds a vector of the file's width). Rows past ``count`` are a hole
 # in the file and take no disk.
 # Version 3 was packed to ``count`` rows, so it could only be written whole;
 # it also kept no norms, which every load then computed by reading every vector.
-_MAGIC = b"IRISVEC4"
+# Version 4 kept the vectors as float32: twice the bytes every cold search
+# reads, for differences in the scores (about 1e-4 on unit vectors) that only
+# swap near-ties. The norms stay float32, worked out from the catalogue's
+# float32 vectors, so a score's length division adds no rounding of its own.
+# A file of another version is not read: it is written again from the catalogue.
+_MAGIC = b"IRISVEC5"
 _HEADER_DTYPE = np.dtype([
     ("magic", "S8"), ("count", "<i8"), ("capacity", "<i8"), ("width", "<i8"),
     ("seq", "<i8"), ("token", "<i8"), ("dead", "<i8"), ("sorted", "<i8"),
 ])
-_VECTOR_DTYPE = np.dtype("<f4")
+_VECTOR_DTYPE = np.dtype("<f2")
+_NORM_DTYPE = np.dtype("<f4")
 _ID_DTYPE = np.dtype("<i8")
 _FLAG_DTYPE = np.dtype("u1")
 # The name the sidecars' mark has in the catalogue (core/catalog_changes.set_mark).
@@ -129,7 +135,7 @@ class _Layout:
 
     @property
     def ids(self) -> int:
-        return self.norms + self.capacity * _VECTOR_DTYPE.itemsize
+        return self.norms + self.capacity * _NORM_DTYPE.itemsize
 
     @property
     def flags(self) -> int:
@@ -364,7 +370,7 @@ def open_set(conn: sqlite3.Connection, db_path: Path) -> MappedSet | None:
             # Mapped too: opening the files costs the same whatever their size.
             # A later update writes into these in place, only on rows whose items
             # changed, which the reader then reads again anyway.
-            norms = _region(path, layout.norms, count, _VECTOR_DTYPE)
+            norms = _region(path, layout.norms, count, _NORM_DTYPE)
             valid = _region(path, layout.flags, count, _FLAG_DTYPE).view(bool)
             if ids is None:
                 ids = _region(path, layout.ids, count, _ID_DTYPE)
@@ -425,14 +431,15 @@ def build(conn: sqlite3.Connection, db_path: Path) -> bool:
                         # Absent, malformed or from another model: a zero row keeps
                         # every sidecar the same length and order, so one row is
                         # one item across all of them.
-                        vector = np.zeros(widths[column], dtype=_VECTOR_DTYPE)
+                        vector = np.zeros(widths[column], dtype=np.float32)
                     # Positive everywhere, so readers divide without a floored copy.
+                    # Taken from the float32 vector, before it is narrowed.
                     norms[column].append(float(np.linalg.norm(vector)) or 1.0)
-                    handles[column].write(vector.tobytes())
+                    handles[column].write(vector.astype(_VECTOR_DTYPE).tobytes())
             for column, handle in handles.items():
                 layout = layouts[column]
                 handle.seek(layout.norms)
-                handle.write(np.asarray(norms[column], dtype=_VECTOR_DTYPE).tobytes())
+                handle.write(np.asarray(norms[column], dtype=_NORM_DTYPE).tobytes())
                 handle.seek(layout.ids)
                 handle.write(np.asarray(ids, dtype=_ID_DTYPE).tobytes())
                 handle.seek(layout.flags)
@@ -563,7 +570,7 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
     staged: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for position, column in enumerate(COLUMNS):
         width = layouts[column].width
-        vectors = np.zeros((len(write_rows), width), dtype=_VECTOR_DTYPE)
+        vectors = np.zeros((len(write_rows), width), dtype=np.float32)
         valid = np.zeros(len(write_rows), dtype=bool)
         for index, row_id in enumerate(write_ids.tolist()):
             vector = as_vector(blobs.get(row_id, (None, None))[position], width)
@@ -573,9 +580,11 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
         old_flags = np.fromfile(paths[column], dtype=_FLAG_DTYPE, count=count, offset=layouts[column].flags)
         alive_before[existing] |= old_flags[write_rows[existing]].astype(bool)
         alive_after |= valid
-        norms = np.linalg.norm(vectors, axis=1).astype(_VECTOR_DTYPE)
+        # Norms from the float32 vectors, as a whole write takes them; the rows
+        # staged as the file will hold them, so the summary codes what is read.
+        norms = np.linalg.norm(vectors, axis=1).astype(_NORM_DTYPE)
         norms[norms == 0] = 1.0
-        staged[column] = (vectors, norms, valid)
+        staged[column] = (vectors.astype(_VECTOR_DTYPE), norms, valid)
     dead += int(np.count_nonzero(existing & alive_before & ~alive_after))
     dead -= int(np.count_nonzero(existing & ~alive_before & alive_after))
     new_count = count + len(new_ids)
@@ -592,7 +601,7 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
         vectors, norms, valid = staged[column]
         layout = layouts[column]
         _scatter(paths[column], layout.vectors, (capacity, layout.width), _VECTOR_DTYPE, write_rows, vectors)
-        _scatter(paths[column], layout.norms, (capacity,), _VECTOR_DTYPE, write_rows, norms)
+        _scatter(paths[column], layout.norms, (capacity,), _NORM_DTYPE, write_rows, norms)
         _scatter(paths[column], layout.flags, (capacity,), _FLAG_DTYPE, write_rows, valid.astype(_FLAG_DTYPE))
         if new_ids:
             _scatter(paths[column], layout.ids, (capacity,), _ID_DTYPE,
@@ -635,8 +644,8 @@ def _scatter(path: Path, offset: int, shape: tuple[int, ...], dtype: np.dtype,
 # ---------------------------------------------------------------------------
 # The summary: each sidecar in a quarter of the space, for exact search
 # ---------------------------------------------------------------------------
-# Finding a query's nearest items read every vector: two float32 matrices,
-# about 6 GB for a million items, on every search. The summary keeps each
+# Finding a query's nearest items read every vector: two float16 matrices,
+# about 3 GB for a million items, on every search. The summary keeps each
 # unit vector as one signed byte per dimension, in a basis rotated so the
 # dimensions carry decreasing variance (they then quantize far better: on real
 # CLIP vectors a reread of 0.6-0.8% of the rows, against 2-5% unrotated), and
@@ -666,6 +675,7 @@ _SUMMARY_HEADER = np.dtype([
     ("seq", "<i8"), ("token", "<i8"), ("counted", "<i8"), ("regions", "<i8"),
 ])
 _REGION_DTYPE = np.dtype("<i4")
+_FLOAT_DTYPE = np.dtype("<f4")
 # Regions are told apart in the first rotated dimensions (those of most
 # variance): the whole width would make assigning a million rows cost a
 # minute, these a few seconds.
@@ -696,11 +706,11 @@ class _SummaryLayout:
 
     @property
     def scale(self) -> int:
-        return self.rotation + self.width * self.width * _VECTOR_DTYPE.itemsize
+        return self.rotation + self.width * self.width * _FLOAT_DTYPE.itemsize
 
     @property
     def sum(self) -> int:
-        return self.scale + self.width * _VECTOR_DTYPE.itemsize
+        return self.scale + self.width * _FLOAT_DTYPE.itemsize
 
     @property
     def outer(self) -> int:
@@ -716,7 +726,7 @@ class _SummaryLayout:
 
     @property
     def counted(self) -> int:
-        return self.bound + self.capacity * _VECTOR_DTYPE.itemsize
+        return self.bound + self.capacity * _FLOAT_DTYPE.itemsize
 
     @property
     def region(self) -> int:
@@ -732,7 +742,7 @@ class _SummaryLayout:
 
     @property
     def size(self) -> int:
-        return self.centres + self.regions * self.dims * _VECTOR_DTYPE.itemsize
+        return self.centres + self.regions * self.dims * _FLOAT_DTYPE.itemsize
 
 
 def summary_path(db_path: Path, column: str) -> Path:
@@ -814,12 +824,8 @@ class VectorSummary:
 
     def approximate(self, query: np.ndarray) -> np.ndarray:
         """Each row's approximate cosine with a unit ``query``, a block at a time."""
-        weights = self._weights(query)
-        out = np.empty(len(self.codes), dtype=np.float32)
-        for start in range(0, len(self.codes), _SCAN_ROWS):
-            block = self.codes[start : start + _SCAN_ROWS]
-            out[start : start + len(block)] = block.astype(np.float32) @ weights
-        return out
+        # Widened a cache-sized block at a time, as the cost model prices it.
+        return read_cost.scored_product(self.codes, self._weights(query))
 
     def approximate_rows(self, query: np.ndarray, rows: np.ndarray) -> np.ndarray:
         """The approximate cosine of these rows only."""
@@ -885,10 +891,10 @@ def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSumm
         codes = np.memmap(path, dtype=_CODE_DTYPE, mode="r", offset=layout.codes, shape=(count, width))
         return VectorSummary(
             codes=codes,
-            bound=_region(path, layout.bound, count, _VECTOR_DTYPE),
+            bound=_region(path, layout.bound, count, _FLOAT_DTYPE),
             counted=_region(path, layout.counted, count, _FLAG_DTYPE).view(bool),
-            rotation=np.memmap(path, dtype=_VECTOR_DTYPE, mode="r", offset=layout.rotation, shape=(width, width)),
-            scale=np.fromfile(path, dtype=_VECTOR_DTYPE, count=width, offset=layout.scale),
+            rotation=np.memmap(path, dtype=_FLOAT_DTYPE, mode="r", offset=layout.rotation, shape=(width, width)),
+            scale=np.fromfile(path, dtype=_FLOAT_DTYPE, count=width, offset=layout.scale),
             # Copied: a later update writes them in place, and the rows this
             # state reads are the ones they describe.
             sum=np.fromfile(path, dtype=_SUM_DTYPE, count=width, offset=layout.sum),
@@ -896,7 +902,7 @@ def _open_summary(db_path: Path, column: str, vec_header: np.void) -> VectorSumm
             total=int(header["counted"]),
             region=_region(path, layout.region, count, _REGION_DTYPE),
             centres=np.fromfile(
-                path, dtype=_VECTOR_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
+                path, dtype=_FLOAT_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
             ).reshape(layout.regions, layout.dims),
         )
     except (OSError, ValueError):
@@ -962,12 +968,12 @@ def _quantize(units: np.ndarray, rotation: np.ndarray, scale: np.ndarray) -> tup
     rotated = np.asarray(units, dtype=np.float32) @ np.asarray(rotation, dtype=np.float32).T
     codes = np.clip(np.rint(rotated / scale), -_LEVELS, _LEVELS)
     error = np.linalg.norm(rotated - codes * scale, axis=1)
-    return codes.astype(_CODE_DTYPE), (error + _BOUND_SLACK).astype(_VECTOR_DTYPE)
+    return codes.astype(_CODE_DTYPE), (error + _BOUND_SLACK).astype(_FLOAT_DTYPE)
 
 
 def _units(vectors: np.ndarray, norms: np.ndarray) -> np.ndarray:
     """Rows divided by the norms the sidecar keeps, as every score divides them."""
-    return np.asarray(vectors, dtype=np.float32) / np.asarray(norms, dtype=np.float32)[:, None]
+    return read_cost.widened(np.asarray(vectors)) / np.asarray(norms, dtype=np.float32)[:, None]
 
 
 def _informative(conn: sqlite3.Connection, ids: np.ndarray) -> np.ndarray:
@@ -1028,7 +1034,7 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
             offset=vec_layout.vectors + start * width * _VECTOR_DTYPE.itemsize,
         ).reshape(end - start, width)
 
-    norms = np.array(_region(vec_path, vec_layout.norms, count, _VECTOR_DTYPE))
+    norms = np.array(_region(vec_path, vec_layout.norms, count, _NORM_DTYPE))
     valid = np.array(_region(vec_path, vec_layout.flags, count, _FLAG_DTYPE)).astype(bool)
     ids = np.array(_region(vec_path, vec_layout.ids, count, _ID_DTYPE))
     counted = _counted(conn, column, ids, valid)
@@ -1050,9 +1056,9 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
         with temporary.open("wb") as handle:
             handle.truncate(layout.size)
             handle.seek(layout.rotation)
-            handle.write(rotation.astype(_VECTOR_DTYPE).tobytes())
-            handle.write(scale.astype(_VECTOR_DTYPE).tobytes())
-            bounds = np.empty(count, dtype=_VECTOR_DTYPE)
+            handle.write(rotation.astype(_FLOAT_DTYPE).tobytes())
+            handle.write(scale.astype(_FLOAT_DTYPE).tobytes())
+            bounds = np.empty(count, dtype=_FLOAT_DTYPE)
             regions = np.empty(count, dtype=_REGION_DTYPE)
             handle.seek(layout.codes)
             for start in range(0, count, _SCAN_ROWS * 4):
@@ -1081,7 +1087,7 @@ def _build_summary(conn: sqlite3.Connection, db_path: Path, column: str, vec_hea
             handle.seek(layout.region)
             handle.write(regions.tobytes())
             handle.seek(layout.centres)
-            handle.write(centres.astype(_VECTOR_DTYPE).tobytes())
+            handle.write(centres.astype(_FLOAT_DTYPE).tobytes())
         _write_summary_header(temporary, vec_header, int(np.count_nonzero(counted)), regions=len(centres))
         temporary.replace(path)
     except BaseException:
@@ -1159,21 +1165,21 @@ class _SummaryUpdate:
                         vec_path = sidecar_path(db_path, column)
                         old = np.memmap(vec_path, dtype=_VECTOR_DTYPE, mode="r", offset=vec_layout.vectors,
                                         shape=(count, width))[rows[was]]
-                        old_norms = np.fromfile(vec_path, dtype=_VECTOR_DTYPE, count=count,
+                        old_norms = np.fromfile(vec_path, dtype=_NORM_DTYPE, count=count,
                                                 offset=vec_layout.norms)[rows[was]]
                         units = _units(old, old_norms).astype(np.float64)
                         total -= units.sum(axis=0)
                         outer -= units.T @ units
                         counted_total -= len(units)
-                rotation = np.fromfile(path, dtype=_VECTOR_DTYPE, count=width * width,
+                rotation = np.fromfile(path, dtype=_FLOAT_DTYPE, count=width * width,
                                        offset=layout.rotation).reshape(width, width)
-                scale = np.fromfile(path, dtype=_VECTOR_DTYPE, count=width, offset=layout.scale)
+                scale = np.fromfile(path, dtype=_FLOAT_DTYPE, count=width, offset=layout.scale)
                 units = _units(vectors, norms)
                 codes, bound = _quantize(units, rotation, scale)
                 codes[~valid] = 0
                 bound[~valid] = np.inf
                 centres = np.fromfile(
-                    path, dtype=_VECTOR_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
+                    path, dtype=_FLOAT_DTYPE, count=layout.regions * layout.dims, offset=layout.centres,
                 ).reshape(layout.regions, layout.dims)
                 region = _assign(codes, scale, centres)
                 region[~valid] = -1
@@ -1193,7 +1199,7 @@ class _SummaryUpdate:
         ):
             if codes is not None:
                 _scatter(path, layout.codes, (layout.capacity, layout.width), _CODE_DTYPE, self.rows, codes)
-                _scatter(path, layout.bound, (layout.capacity,), _VECTOR_DTYPE, self.rows, bound)
+                _scatter(path, layout.bound, (layout.capacity,), _FLOAT_DTYPE, self.rows, bound)
                 _scatter(path, layout.counted, (layout.capacity,), _FLAG_DTYPE, self.rows,
                          counted.astype(_FLAG_DTYPE))
                 _scatter(path, layout.region, (layout.capacity,), _REGION_DTYPE, self.rows, region)

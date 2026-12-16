@@ -72,8 +72,9 @@ def test_mapped_vectors_load_the_same_catalogue_as_vectors_read_from_sqlite(tmp_
     read = _engine(tmp_path, db)
     assert read.image_matrix.base is None and len(read.image_matrix.extra) == 6
 
-    np.testing.assert_array_equal(np.asarray(mapped.image_matrix), np.asarray(read.image_matrix))
-    np.testing.assert_array_equal(np.asarray(mapped.desc_matrix), np.asarray(read.desc_matrix))
+    # The sidecars hold the vectors as float16 (vector_sidecar): the catalogue's, rounded.
+    np.testing.assert_array_equal(np.asarray(mapped.image_matrix), _as_float16(np.asarray(read.image_matrix)))
+    np.testing.assert_array_equal(np.asarray(mapped.desc_matrix), _as_float16(np.asarray(read.desc_matrix)))
     np.testing.assert_array_equal(mapped._image_present(), read._image_present())
     np.testing.assert_array_equal(mapped._desc_present, read._desc_present)
     assert list(mapped._desc_present) == [False, True] * 3
@@ -216,8 +217,13 @@ def test_rows_still_without_vectors_leave_the_sidecars_in_use(tmp_path):
     assert isinstance(engine.image_matrix.base, np.memmap)
     assert len(engine.image_matrix.extra) == 0
     for position, vector in enumerate(vectors):
-        np.testing.assert_array_equal(engine.image_matrix[position], vector)
+        np.testing.assert_array_equal(engine.image_matrix[position], _as_float16(vector))
     assert list(engine._image_present()) == [True, True, True, False]
+
+
+def _as_float16(vectors: np.ndarray) -> np.ndarray:
+    """Vectors as a float16 sidecar gives them back: rounded to float16, read as float32."""
+    return np.asarray(vectors, dtype=np.float16).astype(np.float32)
 
 
 def test_paths_and_hashes_are_read_by_id_with_the_values_the_rows_hold(tmp_path):

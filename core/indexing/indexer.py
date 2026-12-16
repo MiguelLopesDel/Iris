@@ -60,6 +60,7 @@ from core.imaging.thumb_hash import encode_thumb_hash
 from core.indexing import import_review
 from core.indexing.media_dates import metadata_capture_timestamp
 from core.indexing.media_metadata import extract_metadata
+from core.library import read_cost
 from core.search import fingerprint_index, vector_sidecar
 from core.search.search_engine import LOW_RESOURCE_MODEL, normalize_text
 
@@ -635,7 +636,7 @@ class _MappedClip:
             usable = self._valid[start:stop] & (norms > 0)
             if not usable.any():
                 continue
-            scores = np.where(usable, (np.asarray(self._vectors[start:stop]) @ query) / np.where(usable, norms, 1), -np.inf)
+            scores = np.where(usable, (read_cost.widened(np.asarray(self._vectors[start:stop])) @ query) / np.where(usable, norms, 1), -np.inf)
             j = int(scores.argmax())
             if scores[j] > best:
                 best_id, best = int(self._ids[start + j]), float(scores[j])
