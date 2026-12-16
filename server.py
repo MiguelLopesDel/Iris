@@ -68,6 +68,7 @@ from core.ai import (
     ai_pipeline,
     ai_policy,
     compute_device,
+    memory_release,
     model_host,
     model_migration,
 )
@@ -1093,6 +1094,7 @@ def _release_phrase_encoder() -> None:
     idle = 60.0 * instance_settings.ai_settings(_USERS_DB).search_model_idle_minutes
     if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= idle):
         _phrase_encoder.unload()
+        memory_release.release_freed_memory()
 
 
 def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:

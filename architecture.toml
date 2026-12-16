@@ -33,7 +33,8 @@ util = [
     "core.ai.compute_device",    # which device a model runs on, from the instance's GPU choice
     "core.library.file_digest",       # hashing a file in chunks
     "core.ai.florence_decoder",  # Florence-2's text written by our own loop, or by generate
-    "core.ai.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
+    "core.ai.gpu_batch",
+    "core.ai.memory_release",    # handing a released model's heap pages back to the system (malloc_trim)         # how many inputs one GPU call takes, from free and observed memory
     "core.imaging.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.imaging.image_orientation", # EXIF orientation reading, display dimensions and transposing
     "core.catalog.page_delta",        # a database as a full copy plus the pages that changed since
