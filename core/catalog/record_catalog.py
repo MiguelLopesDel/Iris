@@ -234,7 +234,8 @@ class AlignedVectors:
             dense = self.base
         else:
             dense = self.gather(np.arange(len(self), dtype=np.int64))
-        return np.asarray(dense, dtype=dtype) if dtype is not None else np.asarray(dense)
+        # float32 whatever the mapped rows are stored as (``dtype`` says so).
+        return np.asarray(dense, dtype=np.float32 if dtype is None else dtype)
 
     def __matmul__(self, other):
         """Raw dot products of every position with ``other`` (width,) or (width, k)."""
@@ -258,7 +259,9 @@ class AlignedVectors:
         faults in one page at a time. Asking for the whole range first lets
         the kernel read it ahead; already cached, the request costs nothing.
         (Reading the file in blocks instead copied every row and took 3-4 s
-        per pass where the mapped pass takes 0.1 s.)
+        per pass where the mapped pass takes 0.1 s.) Rows narrower than
+        float32 are widened a cache-sized block at a time
+        (read_cost.scored_product), never the whole column at once.
         """
         base = self.base
         filename = getattr(base, "filename", None)
@@ -272,7 +275,7 @@ class AlignedVectors:
                     os.posix_fadvise(fd, base.offset, base.nbytes, os.POSIX_FADV_WILLNEED)
                 finally:
                     os.close(fd)
-        return base @ other
+        return read_cost.scored_product(base, other)
 
     def _take(self, rows: np.ndarray) -> np.ndarray:
         """These mapped rows, asked of the disk together before any is read.
@@ -316,10 +319,15 @@ class AlignedVectors:
     # -- what a read costs here (core.library.read_cost) ---------------------------
 
     def _costs(self, array: np.ndarray) -> tuple[read_cost.DiskProfile, float]:
-        """The measured disk profile of ``array``'s file and the CPU's scoring rate."""
+        """The measured disk profile of ``array``'s file and the CPU's rate of scoring its rows.
+
+        The rate is in bytes of the rows as stored: rows narrower than float32
+        (float16 vectors, int8 codes) are widened before scoring, and that is
+        measured with the product.
+        """
         filename = getattr(array, "filename", None)
         disk = read_cost.profile_for(filename) if isinstance(array, np.memmap) and filename else read_cost.MEMORY
-        return disk, read_cost.cpu_bytes_per_second(self.width)
+        return disk, read_cost.cpu_bytes_per_second(self.width, array.dtype)
 
     def _plan(self, sorted_rows: np.ndarray) -> read_cost.ReadPlan:
         """How to read these mapped rows (sorted, unique): which join into one span, at what cost."""
@@ -349,14 +357,12 @@ class AlignedVectors:
             rows[:1] * row_bytes, (rows[-1:] + 1) * row_bytes, resident, lead, disk, cpu
         ).seconds
         codes = summary.codes
-        code_disk, _ = self._costs(codes)
+        code_disk, code_cpu = self._costs(codes)
         code_residency = read_cost.resident_pages(codes)
         code_resident, code_lead = code_residency if code_residency is not None else (None, 0)
-        # Codes are widened to float32 before scoring: each code byte costs that many scored bytes.
-        widen = np.dtype(np.float32).itemsize / codes.dtype.itemsize
         summary_cost = read_cost.plan(
             np.zeros(1, dtype=np.int64), np.full(1, codes.nbytes, dtype=np.int64),
-            code_resident, code_lead, code_disk, cpu / widen,
+            code_resident, code_lead, code_disk, code_cpu,
         ).seconds
         sample = rows[np.unique(np.linspace(0, len(rows) - 1, 2 * limit).astype(np.int64))]
         reread = self._plan(sample).seconds
@@ -500,7 +506,7 @@ class AlignedVectors:
         for group in spans.tolist():
             lo, hi = int(layout.firsts[group]), int(layout.lasts[group])
             first, last = int(unique_rows[lo]), int(unique_rows[hi])
-            span = (self.base[first : last + 1] @ query) / self.base_norms[first : last + 1]
+            span = read_cost.scored_product(self.base[first : last + 1], query) / self.base_norms[first : last + 1]
             unique_scores[lo : hi + 1] = span[unique_rows[lo : hi + 1] - first]
         # Rows on their own: asked of the disk together, then gathered.
         lone = layout.firsts[alone]
