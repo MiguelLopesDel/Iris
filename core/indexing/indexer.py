@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import gc
 import json
 import os
 import shutil
@@ -25,7 +24,7 @@ from tqdm import tqdm
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 from transformers import logging as transformers_logging
 
-from core.ai import compute_device
+from core.ai import compute_device, memory_release
 from core.ai.embedding_models import (
     DEFAULT_MODEL,
     EmbeddingEncoder,
@@ -1489,9 +1488,7 @@ def process_images(
         # Release all model weights from VRAM now that indexing is done.
         # Critical when indexing runs in a background thread beside the application server.
         del models
-        gc.collect()
-        if config.device == "cuda":
-            torch.cuda.empty_cache()
+        memory_release.release_freed_memory()
         if _failed_entries:
             with _failed_log.open("a", encoding="utf-8") as fh:
                 fh.write(f"\n# Sessao {dt.datetime.now().isoformat(timespec='seconds')}\n")
