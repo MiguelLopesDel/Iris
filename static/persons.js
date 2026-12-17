@@ -11,7 +11,7 @@ import {
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=72';
+} from './api.js?v=73';
 import { confirmModal, openModal, promptModal, toast } from './ui.js?v=18';
 const { t, tn } = window.irisI18n;
 

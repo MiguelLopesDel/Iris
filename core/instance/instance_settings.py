@@ -166,9 +166,11 @@ SETTINGS: dict[str, Setting] = {
         # this server when none can; ADR 0003), or nowhere.
         Setting("ai_processing", "IRIS_AI_PROCESSING", _AI_DEFAULT, _choice("server", "worker", "auto", "off")),
         # In the automatic mode, the most threads the server's own AI may use
-        # (0: half of this machine's cores), and the minutes without work after
-        # which it unloads the models to give their memory back.
+        # (0: half of this machine's cores).
         Setting("ai_server_threads", "IRIS_AI_SERVER_THREADS", 0, _count(256)),
+        # No longer read: the server's models stay while memory is free and go
+        # when it runs short (core/ai/model_host.idle_limit). Kept so a saved
+        # value or the environment variable still validates and nothing breaks.
         Setting("ai_server_idle_minutes", "IRIS_AI_SERVER_IDLE_MINUTES", 10, _positive_int(24 * 60)),
         # Stop handing work to processing computers for now, keeping everything:
         # resuming continues where it stopped (ADR 0002, decision 3).
@@ -184,10 +186,11 @@ SETTINGS: dict[str, Setting] = {
         # A model libraries are being moved to, without a search outage.
         Setting("ai_model_next", "IRIS_MODEL_NEXT", "", _next_model),
         # The search model in this server's memory (core/model_host): loaded by
-        # halves when a search needs it and let go after these minutes unused
-        # ("auto"), its text half kept ready ("always"), or never loaded ("off").
-        # Both give memory back when it runs short.
+        # halves when a search needs it ("auto"), its text half loaded ahead too
+        # ("always"), or never loaded ("off"). Both keep what is loaded while
+        # memory is free and give it back when memory runs short.
         Setting("search_model", "IRIS_SEARCH_MODEL", "auto", _choice("auto", "always", "off")),
+        # No longer read (see ai_server_idle_minutes): kept so saved values validate.
         Setting("search_model_idle_minutes", "IRIS_SEARCH_MODEL_IDLE_MINUTES", 10, _positive_int(24 * 60)),
         # The model that translates Iris's annotations into each account's
         # language (core/annotation_translation): MarianMT, small and fast, for
@@ -408,9 +411,9 @@ class AiSettings:
     paused: bool = False
     member_workers: bool = True
     server_threads: int = 0
-    server_idle_minutes: int = 10
+    server_idle_minutes: int = 10  # not read: models go when memory is short (model_host.idle_limit)
     search_model: str = "auto"
-    search_model_idle_minutes: int = 10
+    search_model_idle_minutes: int = 10  # not read, as above
     annotation_translator: str = "marian"
     annotation_synonyms: str = "off"
 

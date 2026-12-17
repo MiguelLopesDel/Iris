@@ -2,17 +2,36 @@
 
 A typed search needs only the text tower of the model and a search by image
 only the image tower (core/embedding_models.load_tower), so each is loaded the
-first time it is needed. Memory is given back:
+first time it is needed. A loaded model stays while memory is free: memory
+nobody else wants costs nothing, and reading the model again costs the next
+search seconds. It is given back:
 
-- after ``idle`` without use (the ``search_model_idle_minutes`` setting);
-- when memory runs short or the process is being paged out now: a tower
-  unused for half a minute is dropped rather than paged out and back in at the
-  next search, which is slower than reading it again and slows everything else.
-  What the process already has in swap is no sign of that: a machine with
+- when memory runs short or the process is being paged out now: a model
+  unused for half a minute (``PRESSURE_IDLE_SECONDS``) is let go rather than
+  paged out and back in at the next search, which is slower than reading it
+  again and slows everything else. One in use is never let go under it. What
+  the process already has in swap is no sign of that: a machine with
   compressed swap (zram) moves idle pages there on purpose, with gigabytes
   still available, and reading that as "short" dropped the tower after every
   search;
 - on request (Settings › AI and search), or for good with the ``off`` choice.
+
+The same rule holds for the server's other models (its AI pipeline, the
+annotation translator, the annotations' phrase encoder): ``idle_limit`` is
+how long they may sit unused before they go.
+
+Each model runs in a process of its own (core/ai/model_process): letting it
+go ends that process, and the memory goes back to the system whole. Loaded in
+the server's process, torch and the leftovers of the load stayed there. Those
+processes are forked from a template that has the libraries imported already;
+the template stays while models may be loaded (it is the kernel's first
+choice to kill), and goes when every model is let go or content search is
+turned off; the next load starts another.
+
+A text search that translates the query needs the tower and the translator:
+both start loading at once (``prefetch_query_translator``), and the search
+box asks for them when it gets the focus (``warm_text_search``), so the
+first search finds them loaded or on the way.
 
 Before a load, the free memory is checked against the tower's size (read from
 the checkpoint): with too little, the other tower is dropped if it is idle and,
@@ -24,16 +43,19 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
+import math
 import os
+import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.ai.embedding_models import IMAGE, TEXT, load_tower, splits_into_towers, tower_bytes
+from core.ai import model_process
+from core.ai.embedding_models import IMAGE, TEXT, splits_into_towers, tower_bytes
 from core.search import query_translation
 
 logger = logging.getLogger("iris")
@@ -74,8 +96,9 @@ class ModelUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class Policy:
-    mode: str = "auto"  # auto: on demand | always: keep the text tower | off: never
-    idle_seconds: float = 600.0
+    # auto: loaded on demand | always: the text tower loaded ahead too | off: never.
+    # Either of the first two keeps what is loaded while memory is free.
+    mode: str = "auto"
 
 
 _policy_provider: Callable[[], Policy] = Policy
@@ -165,14 +188,19 @@ def memory_is_short() -> bool:
     )
 
 
+def idle_limit() -> float:
+    """Seconds a loaded model may sit unused: forever while memory is free, PRESSURE_IDLE_SECONDS when short."""
+    return PRESSURE_IDLE_SECONDS if memory_is_short() else math.inf
+
+
 def free_memory() -> None:
     """Hand the memory of dropped models back to the system."""
     gc.collect()
-    with contextlib.suppress(Exception):
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+    torch = sys.modules.get("torch")  # never imported here: the models run in their own processes
+    if torch is not None:
+        with contextlib.suppress(Exception):
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
     with contextlib.suppress(Exception):
         import ctypes
 
@@ -181,6 +209,22 @@ def free_memory() -> None:
 
 
 # ── The host ────────────────────────────────────────────────────────────────
+
+
+def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = False) -> Any:
+    """The tower (core/embedding_models.load_tower), run in a process of its own: its ``encode`` is forwarded."""
+    return model_process.Child("core.ai.embedding_models:load_tower", model_name, tower, device=device, half=half)
+
+
+def _alive(model: Any) -> bool:
+    """False for a model whose process ended; a model in this process is always alive."""
+    return bool(getattr(model, "alive", True))
+
+
+def _close(model: Any) -> None:
+    """End the process of a model run in one (core/ai/model_process); nothing for any other."""
+    if isinstance(model, model_process.Child):
+        model.close()
 
 
 class _Slot:
@@ -224,6 +268,8 @@ class ModelHost:
             raise ModelUnavailable("off", "A busca pelo conteúdo está desligada nas configurações de IA")
         tower, slot = self._slot(tower)
         with slot.lock:
+            if slot.encoder is not None and not _alive(slot.encoder):
+                slot.encoder = None  # its process ended (killed for memory): load again
             if slot.encoder is None:
                 self._make_room(tower)
                 try:
@@ -274,6 +320,7 @@ class ModelHost:
                 continue
             try:
                 if slot.encoder is not None and now - slot.last_used >= idle_for:
+                    _close(slot.encoder)
                     slot.encoder = None
                     slot.bytes = 0
                     dropped.append(name)
@@ -285,8 +332,12 @@ class ModelHost:
         return dropped
 
     def loaded(self) -> dict[str, int]:
-        """The towers in memory and their approximate size in bytes."""
-        return {name: slot.bytes for name, slot in self._slots.items() if slot.encoder is not None}
+        """The towers in memory and their approximate size in bytes (a process that ended holds none)."""
+        return {
+            name: slot.bytes
+            for name, slot in self._slots.items()
+            if slot.encoder is not None and _alive(slot.encoder)
+        }
 
 
 class AuxiliaryHost:
@@ -346,6 +397,8 @@ class AuxiliaryHost:
         if policy().mode == "off":
             raise ModelUnavailable("off", "A busca pelo conteúdo está desligada nas configurações de IA")
         with self._slot.lock:
+            if self._slot.encoder is not None and not _alive(self._slot.encoder):
+                self._slot.encoder = None  # its process ended (killed for memory): load again
             if self._slot.encoder is None:
                 self._make_room()
                 try:
@@ -373,6 +426,7 @@ class AuxiliaryHost:
         dropped = False
         try:
             if self._slot.encoder is not None and now - self._slot.last_used >= idle_for:
+                _close(self._slot.encoder)
                 self._slot.encoder = None
                 self._slot.bytes = 0
                 dropped = True
@@ -384,7 +438,8 @@ class AuxiliaryHost:
         return dropped
 
     def loaded(self) -> dict[str, int]:
-        return {self.role: self._slot.bytes} if self._slot.encoder is not None else {}
+        encoder = self._slot.encoder
+        return {self.role: self._slot.bytes} if encoder is not None and _alive(encoder) else {}
 
 
 class FixedHost:
@@ -468,6 +523,23 @@ def auxiliary_for(
         return host
 
 
+class ClapText:
+    """CLAP's text side, built in the model's process: a query in, its unit vector out."""
+
+    def __init__(self, device: str):
+        self.device = device
+        self._processor, self._model = _load_clap(device)
+
+    def encode_text(self, query: str) -> Any:
+        import torch
+
+        inputs = self._processor(text=[query], return_tensors="pt", padding=True).to(self.device)
+        with torch.no_grad():
+            vector = self._model.get_text_features(**inputs)
+            vector = vector / vector.norm(dim=-1, keepdim=True)
+        return vector.cpu().float().numpy().reshape(1, -1)
+
+
 def _load_clap(device: str) -> tuple[Any, Any]:
     import torch
     from transformers import ClapModel, ClapProcessor
@@ -489,7 +561,7 @@ def clap_host(device: str) -> AuxiliaryHost:
         AUDIO,
         CLAP_MODEL,
         device,
-        loader=lambda: _load_clap(device),
+        loader=lambda: model_process.Child("core.ai.model_host:ClapText", device),
         size_of=lambda: _checkpoint_bytes(CLAP_MODEL, CLAP_FALLBACK_BYTES),
     )
 
@@ -500,7 +572,7 @@ def query_translator_host() -> AuxiliaryHost:
         TRANSLATOR,
         query_translation.MODEL,
         "cpu",
-        loader=query_translation.load_local_model,
+        loader=lambda: model_process.Child("core.search.query_translation:LocalTranslator"),
         size_of=lambda: _checkpoint_bytes(query_translation.MODEL, TRANSLATOR_FALLBACK_BYTES),
     )
 
@@ -531,6 +603,7 @@ def unload_all() -> list[str]:
     for aux in auxiliary_hosts():
         if aux.unload():
             dropped.append(f"{aux.model_name}: {aux.role}")
+    model_process.end_template()
     return dropped
 
 
@@ -547,7 +620,10 @@ def status() -> list[dict]:
 
 
 def reap(now: float | None = None) -> None:
-    """One round of upkeep: drop what the choice, idleness or memory say to drop."""
+    """One round of upkeep: drop what the choice or short memory say to drop.
+
+    Idleness alone drops nothing: while memory is free, a loaded model stays.
+    """
     chosen = policy()
     short = memory_is_short()
     for host in hosts():
@@ -557,8 +633,6 @@ def reap(now: float | None = None) -> None:
         elif short:
             if host.unload(idle_for=PRESSURE_IDLE_SECONDS):
                 host.dropped_for_memory_at = clock
-        elif chosen.mode == "auto":
-            host.unload(idle_for=chosen.idle_seconds)
         elif (chosen.mode == "always" and TEXT not in host.loaded()
               and clock - host.dropped_for_memory_at >= RELOAD_BACKOFF_SECONDS):
             # Kept ready for the first search; a failure is retried next round.
@@ -571,8 +645,12 @@ def reap(now: float | None = None) -> None:
             aux.unload()
         elif short:
             aux.unload(idle_for=PRESSURE_IDLE_SECONDS)
-        else:
-            aux.unload(idle_for=chosen.idle_seconds)
+    if chosen.mode == "off":
+        model_process.end_template()
+    # Short memory leaves the template alone: ended, its libraries' file pages
+    # leave memory first under pressure, and on a hard disk the next import
+    # read them back in about a minute. Idle it holds little (its own memory
+    # goes to swap), and the kernel kills it before any model.
 
 
 @contextlib.contextmanager
@@ -595,6 +673,119 @@ def _query_translator_session() -> Iterator[tuple | None]:
 query_translation.set_model_provider(_query_translator_session)
 
 
+def _watch_template() -> None:
+    with _hosts_lock:
+        _ensure_reaper_locked()  # it ends the template when content search is turned off
+
+
+# What the model processes import before reading weights, imported once in the
+# template they are forked from (core/ai/model_process); none of it runs torch.
+model_process.warm_in_template((
+    "torch",
+    "transformers",
+    *(f"transformers:{name}" for name in (
+        "AutoConfig", "AutoProcessor", "AutoTokenizer",
+        "SiglipTextModel", "SiglipVisionModel", "Siglip2TextModel", "Siglip2VisionModel",
+        "CLIPTextModelWithProjection", "CLIPVisionModelWithProjection",
+        "MarianMTModel", "MarianTokenizer", "ClapModel", "ClapProcessor",
+    )),
+    "core.ai.embedding_models",
+    "core.search.query_translation",
+    "onnxruntime",
+    "tokenizers",
+    "core.search.phrase_encoder",
+))
+model_process.on_template_start(_watch_template)
+
+
+# ── Loading ahead of the search ─────────────────────────────────────────────
+
+_prefetch_lock = threading.Lock()
+_prefetching: set[str] = set()
+
+
+def _in_background(key: str, work: Callable[[], None]) -> bool:
+    """Run ``work`` in a thread unless one for ``key`` still runs; True if started."""
+    with _prefetch_lock:
+        if key in _prefetching:
+            return False
+        _prefetching.add(key)
+
+    def run() -> None:
+        try:
+            work()
+        except ModelUnavailable:
+            pass  # the search that needs it says why
+        except Exception:  # noqa: BLE001 - loading ahead must never break anything
+            logger.exception("loading %s ahead failed", key)
+        finally:
+            with _prefetch_lock:
+                _prefetching.discard(key)
+
+    threading.Thread(target=run, name=f"iris-model-ahead-{key}", daemon=True).start()
+    return True
+
+
+def _bytes_to_load(host: Any, translator: AuxiliaryHost) -> int:
+    """Memory the text tower (if not loaded) and the translator need together."""
+    needed = 0
+    if isinstance(host, ModelHost) and TEXT not in host.loaded():
+        tower = host._size_of(TEXT) if host._split else None
+        needed += int((tower or 0) * LOAD_FACTOR)
+    needed += int((translator._size_of() or 0) * LOAD_FACTOR)
+    return needed + RESERVE_BYTES
+
+
+def _translator_wanted(text: str | None = None) -> AuxiliaryHost | None:
+    """The translator's host when it is to be loaded now, None when it is loaded or not needed."""
+    if not query_translation.enabled() or policy().mode == "off":
+        return None
+    if text is not None and query_translation.cached(text):
+        return None  # the search will not ask the model
+    translator = query_translator_host()
+    if translator.loaded() or translator._clock() < _translator_error_until:
+        return None
+    return translator
+
+
+def prefetch_query_translator(host: Any, text: str | None = None) -> bool:
+    """Start loading the query translator beside the text tower; True if started.
+
+    Loading one after the other made the first search wait for both, one
+    after the other. Both are loaded at once only if memory holds both: with
+    less, the translator waits for the tower as before, and its own memory
+    check decides.
+    """
+    translator = _translator_wanted(text)
+    if translator is None:
+        return False
+    available = available_bytes()
+    if available is not None and available < _bytes_to_load(host, translator):
+        return False
+
+    def load() -> None:
+        with _query_translator_session():
+            pass
+
+    return _in_background(TRANSLATOR, load)
+
+
+def warm_text_search(host: Any, *, translate: bool = True) -> bool:
+    """Start loading what a text search needs, in the background; True if anything started.
+
+    Nothing when content search is off, everything is loaded already, or memory
+    is short; it never raises: the search itself reports why it cannot run.
+    """
+    if host is None or policy().mode == "off" or memory_is_short():
+        return False
+    started = False
+    if isinstance(host, ModelHost) and TEXT not in host.loaded():
+        started = _in_background(f"{TEXT}:{host.model_name}", lambda: host.get(TEXT))
+    if translate:
+        started = prefetch_query_translator(host) or started
+    return started
+
+
 def _reap_forever() -> None:
     while True:
         time.sleep(CHECK_SECONDS)
@@ -602,3 +793,102 @@ def _reap_forever() -> None:
             reap()
         except Exception:  # noqa: BLE001 - upkeep must outlive one bad round
             logger.exception("search model upkeep failed")
+
+
+class PhraseEncoderService:
+    """The phrase encoder (core/search/phrase_encoder) as built in its model process.
+
+    ONNX Runtime runs a call on the calling thread (one intra-op thread), so a
+    call runs on one of two threads here: one at normal priority for searches,
+    one made polite (core/instance/polite) for background indexing, as the
+    server's own threads were before the encoder moved out.
+    """
+
+    def __init__(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from core.instance.polite import make_current_thread_polite
+        from core.search.phrase_encoder import PhraseEncoder
+
+        self._encoder = PhraseEncoder()
+        self._normal = ThreadPoolExecutor(max_workers=1, thread_name_prefix="phrases")
+        self._polite = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="phrases-polite", initializer=make_current_thread_polite
+        )
+
+    def encode(self, texts: list[str], polite: bool = False) -> Any:
+        pool = self._polite if polite else self._normal
+        return pool.submit(self._encoder.encode, texts).result()
+
+
+def _thread_is_polite() -> bool:
+    """Whether the calling thread runs below normal CPU priority (background work)."""
+    try:
+        return os.getpriority(os.PRIO_PROCESS, threading.get_native_id()) > 0
+    except (AttributeError, OSError):
+        return False
+
+
+class PhraseEncoderProcess:
+    """The phrase encoder run in a model process, for the server.
+
+    Loaded at the first encode, kept while memory is free, ended by ``unload``
+    (core/ai/model_process): what ONNX Runtime and its tokenizer held leaves
+    with the process. Texts go a batch per call, so a search waits behind one
+    batch of background work at most, as it did in the server's process; a
+    caller running polite (background indexing) is served at low priority.
+    """
+
+    def __init__(
+        self, start: Callable[[], Any] | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._start = start or (lambda: model_process.Child("core.ai.model_host:PhraseEncoderService"))
+        self._clock = clock
+        self._child: Any = None
+        self._lock = threading.Lock()
+        self._last_use = clock()
+
+    @property
+    def loaded(self) -> bool:
+        with self._lock:
+            return self._child is not None and _alive(self._child)
+
+    def idle_seconds(self) -> float:
+        return self._clock() - self._last_use
+
+    def _encoder(self) -> Any:
+        with self._lock:
+            if self._child is None or not _alive(self._child):
+                self._child = self._start()
+            return self._child
+
+    def unload(self) -> None:
+        with self._lock:
+            child, self._child = self._child, None
+        if child is not None:
+            close = getattr(child, "close", None)
+            if close is not None:
+                close()
+
+    def encode(self, texts: Sequence[str]) -> Any:
+        import numpy as np
+
+        from core.search import phrase_encoder
+
+        items = list(texts)
+        polite = _thread_is_polite()
+        batch = max(phrase_encoder.BATCH, 1)
+        parts = []
+        for start in range(0, len(items), batch):
+            parts.append(self._encode_batch(items[start:start + batch], polite))
+            self._last_use = self._clock()
+        if not parts:
+            return np.zeros((0, phrase_encoder.DIMENSION), dtype=np.float32)
+        return np.concatenate(parts)
+
+    def _encode_batch(self, texts: list[str], polite: bool) -> Any:
+        try:
+            return self._encoder().encode(texts, polite)
+        except model_process.ChildDied:
+            logger.warning("phrase encoder process ended; loading it again")
+            return self._encoder().encode(texts, polite)

@@ -29,7 +29,7 @@ DIMENSION = 384
 NAME = f"{MODEL}@{REVISION[:12]}"
 # The model was trained on sentences up to this long; the rest is cut.
 MAX_TOKENS = 128
-_BATCH = 16
+BATCH = 16
 
 
 def quantized_file() -> str:
@@ -96,8 +96,8 @@ class PhraseEncoder:
         out = np.zeros((len(texts), DIMENSION), dtype=np.float32)
         # Texts of about the same length together: less padding to compute.
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
-        for start in range(0, len(order), _BATCH):
-            chunk = order[start:start + _BATCH]
+        for start in range(0, len(order), BATCH):
+            chunk = order[start:start + BATCH]
             # Locked per batch, so a search waits for one batch of background work at most.
             with self._lock:
                 if self._session is None:

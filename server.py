@@ -938,7 +938,8 @@ def _ai_job_models(user: IrisUser) -> tuple[str, str]:
 def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
     """The server's own consumer of the AI queue, for the automatic mode (ADR 0003)."""
     dispatcher: ai_dispatch.Dispatcher = app.state.ai_dispatch
-    pipeline = ai_pipeline.Pipeline()
+    # In a process of its own: letting the models go ends it (core/ai/model_process).
+    pipeline = ai_pipeline.PipelineProcess()
     device = ai_jobs.SERVER_DEVICE
 
     def connect(user: IrisUser) -> sqlite3.Connection:
@@ -975,7 +976,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         except OSError:
             shutil.copy2(original_path, path)
         settings = instance_settings.ai_settings(_USERS_DB)
-        pipeline.florence_ocr, pipeline.captions = settings.florence_ocr, job["captions"]
+        pipeline.configure(florence_ocr=settings.florence_ocr, captions=job["captions"])
         if job["steps"] == list(ai_jobs.STEPS_FACES):
             results = pipeline.process_faces([path], workdir)
         else:
@@ -1026,13 +1027,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         return chosen or max(1, (os.cpu_count() or 2) // 2)
 
     def set_threads(count: int) -> int:
-        try:
-            import torch
-        except ImportError:
-            return count
-        previous = torch.get_num_threads()
-        torch.set_num_threads(max(1, count))
-        return previous
+        return pipeline.set_threads(count)
 
     gate = PressureGate()
     return ai_fallback.ServerFallback(
@@ -1041,14 +1036,16 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         wake=dispatcher.notify, next_deadline=dispatcher.next_deadline, sweep=dispatcher.sweep,
         polite=make_current_thread_polite, calm=gate.wait_until_calm, threads=threads,
         set_threads=set_threads,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         unload=pipeline.unload, loaded=lambda: pipeline.loaded,
     )
 
 
 # The small model behind the search by meaning in the annotations, shared by the
 # searches and the background work; loaded when one of them needs it.
-_phrase_encoder = phrase_encoder.PhraseEncoder()
+# In a model process of its own, kept while memory is free (core/ai/model_host).
+_phrase_encoder = model_host.PhraseEncoderProcess()
 
 
 def _synonyms_on() -> bool:
@@ -1089,24 +1086,24 @@ def _annotation_phrases() -> Callable[[sqlite3.Connection], int] | None:
 
 
 def _release_phrase_encoder() -> None:
-    """Give the model's memory back once idle, or as soon as the option is off."""
-    idle = 60.0 * instance_settings.ai_settings(_USERS_DB).search_model_idle_minutes
-    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= idle):
+    """Give the model's memory back once memory is short and it sits idle, or as soon as the option is off."""
+    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= model_host.idle_limit()):
         _phrase_encoder.unload()
 
 
 def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
-    translators: dict[str, annotation_translation.Translator] = {}
+    translators: dict[str, annotation_translation.TranslatorProcess] = {}
     gate = PressureGate()
 
-    def translator() -> annotation_translation.Translator:
+    def translator() -> annotation_translation.TranslatorProcess:
         name = instance_settings.ai_settings(_USERS_DB).annotation_translator
         if name not in translators:
             for other in translators.values():
                 other.unload()
             translators.clear()
-            translators[name] = annotation_translation.Translator(
+            # In a process of its own: letting it go ends it (core/ai/model_process).
+            translators[name] = annotation_translation.TranslatorProcess(
                 name, compute_device.resolve("auto"), pause=gate.wait_until_calm
             )
         return translators[name]
@@ -1130,7 +1127,8 @@ def _build_translation(handoff: annotation_translation.Handoff) -> annotation_tr
     return annotation_translation.TranslationRunner(
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         phrases=_annotation_phrases, tidy=_release_phrase_encoder, handoff=handoff,
     )
 
@@ -1379,7 +1377,7 @@ model_migration.set_next_model_provider(
 
 def _search_model_policy() -> model_host.Policy:
     settings = instance_settings.ai_settings(_USERS_DB)
-    return model_host.Policy(settings.search_model, 60.0 * settings.search_model_idle_minutes)
+    return model_host.Policy(settings.search_model)
 
 
 model_host.set_policy_provider(_search_model_policy)
@@ -4116,6 +4114,7 @@ app.state.search_route_operations = SearchRouteOperations(
     word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
+    warm_search_model=lambda backend: getattr(backend, "warm_text_search", lambda: False)(),
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host
