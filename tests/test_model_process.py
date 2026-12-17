@@ -358,34 +358,33 @@ def test_the_template_imports_for_its_children_and_the_server_still_never_import
 
 
 @forking
-def test_the_hosts_end_the_template_when_memory_runs_short_and_on_unload_all(template, monkeypatch):
+def test_short_memory_ends_the_models_but_keeps_the_template_until_unload_all_or_off(template, monkeypatch):
+    # Ending the template lets its libraries' file pages go from memory: on a
+    # hard disk under memory pressure the next import read them back in about
+    # a minute. It costs little memory idle, and the kernel kills it first.
     monkeypatch.setattr(model_host, "_hosts", {})
     monkeypatch.setattr(model_host, "_aux_hosts", {})
-    monkeypatch.setattr(model_host, "_policy_provider", lambda: model_host.Policy("auto"))
-    short = [False]
-    monkeypatch.setattr(model_host, "memory_is_short", lambda: short[0])
+    chosen = [model_host.Policy("auto")]
+    monkeypatch.setattr(model_host, "_policy_provider", lambda: chosen[0])
+    monkeypatch.setattr(model_host, "memory_is_short", lambda: True)
     now = [1000.0]
     monkeypatch.setattr(model_process, "_clock", lambda: now[0])
     model_process.Child("tests.fake_model:Doubler").close()
     pid = model_process.template_pid()
     now[0] += 24 * 3600
     model_host.reap()
-    assert model_process.template_pid() == pid  # memory is free: it stays, however idle
-    short[0] = True
-    model_process.Child("tests.fake_model:Doubler").close()
-    now[0] += model_host.PRESSURE_IDLE_SECONDS - 1
-    model_host.reap()
-    assert model_process.template_pid() == pid  # it just forked a child: not idle yet
-    now[0] += 1
-    model_host.reap()
-    assert model_process.template_pid() is None and _ended(pid)
-    child = model_process.Child("tests.fake_model:Doubler")  # a new template
-    pid = model_process.template_pid()
-    assert pid is not None and child.encode([1.0])[0] == 2.0
+    assert model_process.template_pid() == pid  # memory is short and it is idle: it stays
+    child = model_process.Child("tests.fake_model:Doubler")
     model_host.unload_all()
     assert model_process.template_pid() is None and _ended(pid)
-    assert child.encode([1.0])[0] == 2.0
+    assert child.encode([1.0])[0] == 2.0  # a child it forked goes on
     child.close()
+
+    model_process.Child("tests.fake_model:Doubler").close()  # a new template
+    pid = model_process.template_pid()
+    chosen[0] = model_host.Policy("off")
+    model_host.reap()
+    assert model_process.template_pid() is None and _ended(pid)
 
 
 def test_model_processes_never_ask_the_hub_for_a_safetensors_conversion():

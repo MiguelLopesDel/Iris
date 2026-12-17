@@ -24,8 +24,9 @@ Each model runs in a process of its own (core/ai/model_process): letting it
 go ends that process, and the memory goes back to the system whole. Loaded in
 the server's process, torch and the leftovers of the load stayed there. Those
 processes are forked from a template that has the libraries imported already;
-the template goes when memory runs short or every model is let go, and the
-next load starts another.
+the template stays while models may be loaded (it is the kernel's first
+choice to kill), and goes when every model is let go or content search is
+turned off; the next load starts another.
 
 A text search that translates the query needs the tower and the translator:
 both start loading at once (``prefetch_query_translator``), and the search
@@ -331,8 +332,12 @@ class ModelHost:
         return dropped
 
     def loaded(self) -> dict[str, int]:
-        """The towers in memory and their approximate size in bytes."""
-        return {name: slot.bytes for name, slot in self._slots.items() if slot.encoder is not None}
+        """The towers in memory and their approximate size in bytes (a process that ended holds none)."""
+        return {
+            name: slot.bytes
+            for name, slot in self._slots.items()
+            if slot.encoder is not None and _alive(slot.encoder)
+        }
 
 
 class AuxiliaryHost:
@@ -433,7 +438,8 @@ class AuxiliaryHost:
         return dropped
 
     def loaded(self) -> dict[str, int]:
-        return {self.role: self._slot.bytes} if self._slot.encoder is not None else {}
+        encoder = self._slot.encoder
+        return {self.role: self._slot.bytes} if encoder is not None and _alive(encoder) else {}
 
 
 class FixedHost:
@@ -641,9 +647,10 @@ def reap(now: float | None = None) -> None:
             aux.unload(idle_for=PRESSURE_IDLE_SECONDS)
     if chosen.mode == "off":
         model_process.end_template()
-    elif short:
-        # Only a shortcut for the next load: its imports' memory goes too.
-        model_process.end_template(idle_for=PRESSURE_IDLE_SECONDS)
+    # Short memory leaves the template alone: ended, its libraries' file pages
+    # leave memory first under pressure, and on a hard disk the next import
+    # read them back in about a minute. Idle it holds little (its own memory
+    # goes to swap), and the kernel kills it before any model.
 
 
 @contextlib.contextmanager
@@ -668,7 +675,7 @@ query_translation.set_model_provider(_query_translator_session)
 
 def _watch_template() -> None:
     with _hosts_lock:
-        _ensure_reaper_locked()  # it ends the template when memory runs short
+        _ensure_reaper_locked()  # it ends the template when content search is turned off
 
 
 # What the model processes import before reading weights, imported once in the

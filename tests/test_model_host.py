@@ -488,6 +488,27 @@ def test_warming_up_loads_the_text_tower_and_the_translator_in_the_background(wo
     assert not model_host.warm_text_search(host)  # everything is loaded: nothing to do
 
 
+class _Ended:
+    """A model whose process ended (killed for memory, or by hand)."""
+
+    alive = False
+
+    def translate(self, text):
+        raise AssertionError("an ended process is never asked")
+
+
+def test_warming_up_reloads_a_model_whose_process_ended(world):
+    host, _clock, loads, _state = world
+    translator = _translator(world, _English)
+    host._slots[TEXT].encoder = _Ended()
+    translator._slot.encoder = _Ended()
+    assert host.loaded() == {} and translator.loaded() == {}
+    assert model_host.warm_text_search(host)
+    _settled()
+    assert loads == [TEXT]
+    assert model_host.TRANSLATOR in translator.loaded()
+
+
 def test_warming_up_does_nothing_when_off_or_memory_is_short(world):
     host, _clock, loads, state = world
     translator = _translator(world, _English)
