@@ -38,3 +38,8 @@ class TorchUser:
 
     def has_torch(self) -> bool:
         return "torch" in sys.modules
+
+
+class Environment:
+    def get(self, name: str) -> str | None:
+        return os.environ.get(name)

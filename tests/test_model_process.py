@@ -386,3 +386,89 @@ def test_the_hosts_end_the_template_when_memory_runs_short_and_on_unload_all(tem
     assert model_process.template_pid() is None and _ended(pid)
     assert child.encode([1.0])[0] == 2.0
     child.close()
+
+
+def test_model_processes_never_ask_the_hub_for_a_safetensors_conversion():
+    child = model_process.Child("tests.fake_model:Environment")
+    try:
+        assert child.get("DISABLE_SAFETENSORS_CONVERSION") == "1"
+    finally:
+        child.close()
+
+
+# -- the phrase encoder runs in a model process too ---------------------------------------------
+
+
+class _FakePhrases:
+    def __init__(self) -> None:
+        self.alive = True
+        self.closed = 0
+        self.calls: list[tuple[list[str], bool]] = []
+
+    def close(self) -> None:
+        self.closed += 1
+        self.alive = False
+
+    def encode(self, texts, polite=False):
+        self.calls.append((list(texts), polite))
+        return np.ones((len(texts), 384), dtype=np.float32)
+
+
+def test_phrases_go_a_batch_per_call_so_a_search_waits_one_batch_at_most():
+    from core.search import phrase_encoder
+
+    fake = _FakePhrases()
+    encoder = model_host.PhraseEncoderProcess(start=lambda: fake)
+    texts = [f"t{i}" for i in range(phrase_encoder.BATCH * 2 + 1)]
+
+    vectors = encoder.encode(texts)
+
+    assert vectors.shape == (len(texts), 384)
+    assert [len(batch) for batch, _polite in fake.calls] == [phrase_encoder.BATCH, phrase_encoder.BATCH, 1]
+    assert encoder.encode([]).shape == (0, 384)
+
+
+def test_background_phrase_work_is_served_politely():
+    import threading
+
+    fake = _FakePhrases()
+    encoder = model_host.PhraseEncoderProcess(start=lambda: fake)
+
+    def background():
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        encoder.encode(["indexed in the background"])
+
+    thread = threading.Thread(target=background)
+    thread.start()
+    thread.join()
+    encoder.encode(["a search"])
+
+    assert [polite for _texts, polite in fake.calls] == [True, False]
+
+
+def test_the_phrase_encoder_process_is_started_again_and_ended_on_unload():
+    started: list[_FakePhrases] = []
+    encoder = model_host.PhraseEncoderProcess(start=lambda: started.append(_FakePhrases()) or started[-1])
+    assert not encoder.loaded
+    encoder.encode(["a"])
+    started[0].alive = False  # killed for memory
+    encoder.encode(["b"])
+    assert len(started) == 2 and encoder.loaded
+    encoder.unload()
+    assert started[1].closed == 1 and not encoder.loaded
+
+
+def test_the_phrase_encoder_service_runs_background_work_on_a_polite_thread(monkeypatch):
+    import threading
+
+    from core.search import phrase_encoder
+
+    class _Encoder:
+        def encode(self, texts):
+            return os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
+
+    monkeypatch.setattr(phrase_encoder, "PhraseEncoder", _Encoder)
+    service = model_host.PhraseEncoderService()
+
+    assert service.encode(["x"], polite=False) == os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
+    assert service.encode(["x"], polite=True) > 0

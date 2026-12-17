@@ -1044,7 +1044,8 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
 
 # The small model behind the search by meaning in the annotations, shared by the
 # searches and the background work; loaded when one of them needs it.
-_phrase_encoder = phrase_encoder.PhraseEncoder()
+# In a model process of its own, kept while memory is free (core/ai/model_host).
+_phrase_encoder = model_host.PhraseEncoderProcess()
 
 
 def _synonyms_on() -> bool:

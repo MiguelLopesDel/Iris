@@ -168,6 +168,11 @@ def _start(child_end: socket.socket) -> subprocess.Popen:
 def _child_environment() -> dict[str, str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_PROJECT_ROOT), env.get("PYTHONPATH")]))
+    # A checkpoint stored only as pytorch_model.bin (the query translator's)
+    # made transformers look on the Hub for a safetensors conversion at every
+    # load, even when loading from the local copy: requests that slowed the
+    # load and fail offline. The models are read as they were downloaded.
+    env.setdefault("DISABLE_SAFETENSORS_CONVERSION", "1")
     return env
 
 

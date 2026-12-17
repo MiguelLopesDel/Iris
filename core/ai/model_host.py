@@ -48,7 +48,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -684,6 +684,9 @@ model_process.warm_in_template((
     )),
     "core.ai.embedding_models",
     "core.search.query_translation",
+    "onnxruntime",
+    "tokenizers",
+    "core.search.phrase_encoder",
 ))
 model_process.on_template_start(_watch_template)
 
@@ -783,3 +786,102 @@ def _reap_forever() -> None:
             reap()
         except Exception:  # noqa: BLE001 - upkeep must outlive one bad round
             logger.exception("search model upkeep failed")
+
+
+class PhraseEncoderService:
+    """The phrase encoder (core/search/phrase_encoder) as built in its model process.
+
+    ONNX Runtime runs a call on the calling thread (one intra-op thread), so a
+    call runs on one of two threads here: one at normal priority for searches,
+    one made polite (core/instance/polite) for background indexing, as the
+    server's own threads were before the encoder moved out.
+    """
+
+    def __init__(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from core.instance.polite import make_current_thread_polite
+        from core.search.phrase_encoder import PhraseEncoder
+
+        self._encoder = PhraseEncoder()
+        self._normal = ThreadPoolExecutor(max_workers=1, thread_name_prefix="phrases")
+        self._polite = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="phrases-polite", initializer=make_current_thread_polite
+        )
+
+    def encode(self, texts: list[str], polite: bool = False) -> Any:
+        pool = self._polite if polite else self._normal
+        return pool.submit(self._encoder.encode, texts).result()
+
+
+def _thread_is_polite() -> bool:
+    """Whether the calling thread runs below normal CPU priority (background work)."""
+    try:
+        return os.getpriority(os.PRIO_PROCESS, threading.get_native_id()) > 0
+    except (AttributeError, OSError):
+        return False
+
+
+class PhraseEncoderProcess:
+    """The phrase encoder run in a model process, for the server.
+
+    Loaded at the first encode, kept while memory is free, ended by ``unload``
+    (core/ai/model_process): what ONNX Runtime and its tokenizer held leaves
+    with the process. Texts go a batch per call, so a search waits behind one
+    batch of background work at most, as it did in the server's process; a
+    caller running polite (background indexing) is served at low priority.
+    """
+
+    def __init__(
+        self, start: Callable[[], Any] | None = None, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._start = start or (lambda: model_process.Child("core.ai.model_host:PhraseEncoderService"))
+        self._clock = clock
+        self._child: Any = None
+        self._lock = threading.Lock()
+        self._last_use = clock()
+
+    @property
+    def loaded(self) -> bool:
+        with self._lock:
+            return self._child is not None and _alive(self._child)
+
+    def idle_seconds(self) -> float:
+        return self._clock() - self._last_use
+
+    def _encoder(self) -> Any:
+        with self._lock:
+            if self._child is None or not _alive(self._child):
+                self._child = self._start()
+            return self._child
+
+    def unload(self) -> None:
+        with self._lock:
+            child, self._child = self._child, None
+        if child is not None:
+            close = getattr(child, "close", None)
+            if close is not None:
+                close()
+
+    def encode(self, texts: Sequence[str]) -> Any:
+        import numpy as np
+
+        from core.search import phrase_encoder
+
+        items = list(texts)
+        polite = _thread_is_polite()
+        batch = max(phrase_encoder.BATCH, 1)
+        parts = []
+        for start in range(0, len(items), batch):
+            parts.append(self._encode_batch(items[start:start + batch], polite))
+            self._last_use = self._clock()
+        if not parts:
+            return np.zeros((0, phrase_encoder.DIMENSION), dtype=np.float32)
+        return np.concatenate(parts)
+
+    def _encode_batch(self, texts: list[str], polite: bool) -> Any:
+        try:
+            return self._encoder().encode(texts, polite)
+        except model_process.ChildDied:
+            logger.warning("phrase encoder process ended; loading it again")
+            return self._encoder().encode(texts, polite)
