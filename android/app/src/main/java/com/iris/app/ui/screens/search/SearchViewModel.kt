@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iris.app.R
+import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.Person
 import com.iris.app.data.model.SearchFacets
@@ -90,12 +91,14 @@ data class SearchUiState(
     val isSearching: Boolean = false,
     val error: String? = null,
     val hasSearched: Boolean = false,
-    /** Period, place, origin and person; they narrow the search, or list the library without text. */
+    /** Period, place, origin, person and album; they narrow the search, or list the library without text. */
     val filters: SearchFilters = SearchFilters(),
     val showFilterPanel: Boolean = false,
     /** What the panel offers; null until it is first opened. */
     val facets: SearchFacets? = null,
-    val persons: List<Person> = emptyList()
+    val persons: List<Person> = emptyList(),
+    /** The user's albums, refreshed on every opening (making one does not announce it). */
+    val albums: List<IrisCollection> = emptyList()
 ) {
     /** A search runs with text or, without it, with at least one filter. */
     val canSearch: Boolean get() = query.trim().length >= MIN_QUERY_LENGTH || !filters.isEmpty
@@ -252,6 +255,9 @@ class SearchViewModel(
 
     fun openFilterPanel() {
         _uiState.update { it.copy(showFilterPanel = true) }
+        viewModelScope.launch {
+            dataSource.getCollections().onSuccess { albums -> _uiState.update { it.copy(albums = albums) } }
+        }
         if (_uiState.value.facets != null) return
         viewModelScope.launch {
             val facets = dataSource.getSearchFacets().getOrNull()

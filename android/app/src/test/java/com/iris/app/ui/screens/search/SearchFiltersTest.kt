@@ -2,6 +2,7 @@ package com.iris.app.ui.screens.search
 
 import com.iris.app.data.model.SearchFacets
 import com.iris.app.data.model.SearchFilters
+import com.iris.app.data.model.mergeCollectionIds
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +51,22 @@ class SearchFiltersTest {
         )
         assertEquals(4, filters.activeCount)
         assertTrue(SearchFilters().toQuery().isEmpty())
+    }
+
+    @Test
+    fun `an album is a filter of its own and reaches the API once`() {
+        val filters = SearchFilters(location = "Paraty, BR", collectionId = 4, collectionName = "Praia")
+        assertEquals(mapOf("location" to "Paraty, BR", "collection_ids" to "4"), filters.toQuery())
+        assertEquals(2, filters.activeCount)
+        assertFalse(filters.isEmpty)
+        assertFalse(SearchFilters(collectionId = 4).copy(collectionId = null).toQuery().containsKey("collection_ids"))
+
+        // The API declares collection_ids itself: the chosen album joins it instead of repeating the key.
+        assertEquals("2,4" to mapOf("location" to "Paraty, BR"), mergeCollectionIds("2", filters.toQuery()))
+        assertEquals("4" to emptyMap<String, String>(), mergeCollectionIds("", mapOf("collection_ids" to "4")))
+        assertEquals("4", mergeCollectionIds("4", mapOf("collection_ids" to "4")).first)
+        val untouched = mapOf("source" to "camera")
+        assertEquals("" to untouched, mergeCollectionIds("", untouched))
     }
 
     @Test
