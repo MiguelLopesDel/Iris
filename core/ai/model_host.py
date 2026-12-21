@@ -56,6 +56,7 @@ from typing import Any
 
 from core.ai import model_process
 from core.ai.embedding_models import IMAGE, TEXT, splits_into_towers, tower_bytes
+from core.instance import polite
 from core.search import query_translation
 
 logger = logging.getLogger("iris")
@@ -211,9 +212,40 @@ def free_memory() -> None:
 # ── The host ────────────────────────────────────────────────────────────────
 
 
+# A search runs the text tower and the query translator at the same time
+# (query_translation.encode_multilingual): two processes, sharing the cores.
+_SEARCH_MODELS_AT_ONCE = 2
+
+
+def search_model_threads() -> int:
+    """Threads torch gets in each of the two processes a search runs at once.
+
+    Each gets its share of the CPUs. Measured on a 4-core server: the
+    translator took 294 ms with 4 threads and 396 ms with 1, for 2.2 times the
+    CPU; with every core asked of two processes, their threads wait on each
+    other besides.
+    """
+    return max(1, (os.cpu_count() or 1) // _SEARCH_MODELS_AT_ONCE)
+
+
 def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = False) -> Any:
-    """The tower (core/embedding_models.load_tower), run in a process of its own: its ``encode`` is forwarded."""
-    return model_process.Child("core.ai.embedding_models:load_tower", model_name, tower, device=device, half=half)
+    """The tower (core/embedding_models.load_tower), run in a process of its own: its ``encode`` is forwarded.
+
+    The text tower runs beside the translator in a search, so it gets its
+    share of the cores (``search_model_threads``); the image tower keeps them all.
+    """
+    child = model_process.BatchingChild(
+        "core.ai.embedding_models:load_tower", model_name, tower, device=device, half=half
+    )
+    if tower == TEXT and device == "cpu":
+        child.set_threads(search_model_threads())
+    return child
+
+
+def _query_translator() -> Any:
+    child = model_process.Child("core.search.query_translation:LocalTranslator")
+    child.set_threads(search_model_threads())
+    return child
 
 
 def _alive(model: Any) -> bool:
@@ -572,7 +604,7 @@ def query_translator_host() -> AuxiliaryHost:
         TRANSLATOR,
         query_translation.MODEL,
         "cpu",
-        loader=lambda: model_process.Child("core.search.query_translation:LocalTranslator"),
+        loader=_query_translator,
         size_of=lambda: _checkpoint_bytes(query_translation.MODEL, TRANSLATOR_FALLBACK_BYTES),
     )
 
@@ -695,7 +727,27 @@ model_process.warm_in_template((
     "tokenizers",
     "core.search.phrase_encoder",
 ))
+# Optional packages a library imports only when installed, that no model here
+# uses: triton (torch's GPU compiler, reached through transformers' masking
+# helpers) and scikit-learn with scipy (transformers' candidate generation).
+# On a hard disk they were about a sixth of a cold start's reads.
+model_process.keep_out_of_template(("triton", "sklearn"))
 model_process.on_template_start(_watch_template)
+# A child waits on the template: from now on it is that child's work, at the normal disk priority.
+model_process.on_first_fork(lambda pid: polite.set_idle_io(pid, idle=False))
+
+
+def warm_template_in_background() -> bool:
+    """Start the template now, at the idle disk priority, so the first search does not wait for its imports.
+
+    On a hard disk those imports are thousands of small reads that took most
+    of a minute cold; at the idle class they give way to everything else, and
+    a search that needs a model first takes the idle class off (see
+    ``on_first_fork``). Nothing when content search is off. True if started.
+    """
+    if policy().mode == "off":
+        return False
+    return model_process.start_template(prepare=polite.set_idle_io) is not None
 
 
 # ── Loading ahead of the search ─────────────────────────────────────────────

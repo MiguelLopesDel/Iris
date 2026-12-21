@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -54,6 +55,53 @@ def _gone(pid: int) -> bool:
 def test_calls_run_in_another_process_and_return_their_results(doubler):
     assert doubler.call("pid") == doubler.pid != os.getpid()
     assert np.array_equal(doubler.encode([1.0, 2.0]), np.array([3.0, 6.0], dtype=np.float32))
+
+
+def test_texts_encoded_while_a_call_runs_go_to_the_process_as_one_list(tmp_path):
+    import threading
+
+    child = model_process.BatchingChild("tests.fake_model:GatedTextEncoder", str(tmp_path))
+    try:
+        answers: dict[str, float] = {}
+
+        def search(text: str) -> None:
+            answers[text] = float(child.encode(text)[0])
+
+        first = threading.Thread(target=search, args=("a",))
+        first.start()
+        deadline = time.monotonic() + 30
+        while not (tmp_path / "started").exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        others = [threading.Thread(target=search, args=("b" * n,)) for n in (2, 3, 4, 5)]
+        for thread in others:
+            thread.start()
+        while len(child._queue) < len(others):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        (tmp_path / "go").touch()
+        for thread in [first, *others]:
+            thread.join(30)
+        # Each caller gets its own row; the four that waited went in one call.
+        assert answers == {"a": 1.0, "bb": 2.0, "bbb": 3.0, "bbbb": 4.0, "bbbbb": 5.0}
+        assert child.call("batch_sizes") == [1, 4]
+        # Anything else is passed as it is.
+        assert child.encode(["xy", "z"]).tolist() == [[2.0], [1.0]]
+    finally:
+        child.close()
+
+
+def test_a_model_process_is_told_how_many_threads_torch_uses(doubler):
+    doubler.set_threads(1)
+    assert doubler.set_threads(2) == 1
+    assert doubler.encode([1.0]).tolist() == [3.0]
+
+
+def test_the_text_tower_and_the_translator_share_the_cpus(monkeypatch):
+    monkeypatch.setattr(model_host.os, "cpu_count", lambda: 8)
+    assert model_host.search_model_threads() == 4
+    monkeypatch.setattr(model_host.os, "cpu_count", lambda: 1)
+    assert model_host.search_model_threads() == 1
 
 
 def test_an_exception_in_the_model_reaches_the_caller(doubler):
@@ -253,6 +301,8 @@ def template(monkeypatch):
     monkeypatch.setattr(model_process, "_template_modules", ())
     monkeypatch.setattr(model_process, "_template_broken", False)
     monkeypatch.setattr(model_process, "_on_template_start", None)
+    monkeypatch.setattr(model_process, "_template_kept_out", ())
+    monkeypatch.setattr(model_process, "_template_files", None)
     yield
     model_process.end_template()
 
@@ -385,6 +435,81 @@ def test_short_memory_ends_the_models_but_keeps_the_template_until_unload_all_or
     chosen[0] = model_host.Policy("off")
     model_host.reap()
     assert model_process.template_pid() is None and _ended(pid)
+
+
+_IOPRIO_GET = {"x86_64": 252, "aarch64": 31}
+
+
+def _io_class(pid: int) -> int:
+    import ctypes
+    import platform
+
+    value = ctypes.CDLL(None, use_errno=True).syscall(_IOPRIO_GET[platform.machine()], 1, pid)
+    assert value >= 0
+    return value >> 13
+
+
+@forking
+@pytest.mark.skipif(__import__("platform").machine() not in _IOPRIO_GET, reason="ioprio_get number unknown here")
+def test_a_template_started_ahead_imports_idle_until_a_child_waits_on_it(template, monkeypatch):
+    # Started with the server, its imports (most of a minute cold on a hard
+    # disk) give way to everything else; the first search takes that back.
+    chosen = [model_host.Policy("auto")]
+    monkeypatch.setattr(model_host, "_policy_provider", lambda: chosen[0])
+    assert model_host.warm_template_in_background()
+    pid = model_process.template_pid()
+    assert pid is not None and _io_class(pid) == 3  # idle
+    assert not model_host.warm_template_in_background()  # one is running already
+
+    child = model_process.Child("tests.fake_model:Doubler")
+    assert model_process.template_pid() == pid  # forked from the one started ahead
+    assert _io_class(pid) != 3 and _io_class(child.pid) != 3
+    assert child.encode([1.0])[0] == 2.0
+    child.close()
+
+    model_process.end_template()
+    chosen[0] = model_host.Policy("off")
+    assert not model_host.warm_template_in_background()
+    assert model_process.template_pid() is None
+
+
+@forking
+def test_the_template_keeps_packages_out_and_lists_its_files_with_their_disk_positions(template, monkeypatch, tmp_path):
+    listed = tmp_path / "template_files.json"
+    model_process.keep_out_of_template(["fractions"])  # stdlib, not imported at start
+    model_process.remember_template_files(listed)
+    monkeypatch.setattr(model_process, "_template_modules", ("tests.fake_model",))
+    child = model_process.Child("tests.fake_model:Doubler")
+    try:
+        assert not child.call("importable", "fractions")  # inherited from the template
+        assert child.call("importable", "decimal")
+    finally:
+        child.close()
+    entries = json.loads(listed.read_text())
+    paths = [path for path, _ in entries]
+    assert any(path.endswith(("fake_model.py", ".pyc")) and "fake_model" in path for path in paths)
+    assert all(isinstance(position, int) and position >= 0 for _, position in entries)
+    assert model_process._read_list(listed) == [tuple(entry) for entry in entries]
+
+
+def test_the_listed_files_are_asked_for_in_disk_order_and_missing_ones_skipped(tmp_path, monkeypatch):
+    files = {name: tmp_path / name for name in ("a", "b", "c")}
+    for file in files.values():
+        file.write_bytes(b"x")
+    asked = []
+    monkeypatch.setattr(model_process.os, "posix_fadvise",
+                        lambda fd, offset, length, advice: asked.append(Path(os.readlink(f"/proc/self/fd/{fd}")).name))
+    model_process._read_ahead([(str(files["a"]), 30), (str(tmp_path / "gone"), 5),
+                               (str(files["b"]), 10), (str(files["c"]), 20)])
+    assert asked == ["b", "c", "a"]
+
+
+def test_a_damaged_file_list_reads_as_empty(tmp_path):
+    listed = tmp_path / "template_files.json"
+    for text in ("not json", '{"a": 1}', '[["ok", 3], ["no position"], [4, 5]]'):
+        listed.write_text(text)
+        assert model_process._read_list(listed) in ([], [("ok", 3)])
+    assert model_process._read_list(tmp_path / "missing.json") == []
 
 
 def test_model_processes_never_ask_the_hub_for_a_safetensors_conversion():

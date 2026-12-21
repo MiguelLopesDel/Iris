@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -23,6 +25,35 @@ class Doubler:
 
     def modules(self) -> list[str]:
         return sorted(sys.modules)
+
+    def importable(self, name: str) -> bool:
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            return False
+        return True
+
+
+class GatedTextEncoder:
+    """Encodes a text as its length; the first call waits for a gate file, and every call's size is kept."""
+
+    def __init__(self, folder: str):
+        self.folder = folder
+        self.sizes: list[int] = []
+
+    def encode(self, texts):
+        single = isinstance(texts, str)
+        items = [texts] if single else list(texts)
+        if not self.sizes:
+            open(os.path.join(self.folder, "started"), "w").close()
+            while not os.path.exists(os.path.join(self.folder, "go")):
+                time.sleep(0.01)
+        self.sizes.append(len(items))
+        matrix = np.array([[float(len(text))] for text in items], dtype=np.float32)
+        return matrix[0] if single else matrix
+
+    def batch_sizes(self) -> list[int]:
+        return self.sizes
 
 
 class Broken:

@@ -70,6 +70,7 @@ from core.ai import (
     compute_device,
     model_host,
     model_migration,
+    model_process,
 )
 from core.ai.embedding_models import is_siglip, resolve_embedding_model
 from core.catalog import catalog_layout, catalog_views, equivalence_graph, space_catalog
@@ -1176,6 +1177,12 @@ async def lifespan(app: FastAPI):
     else:
         backend = _backend
         print(f"[iris] Ready — {backend.get_total_records()} records")
+    if _LOAD_MODEL:
+        # The models' imports read thousands of small files; begun now in the
+        # background, the first search does not wait for them, and read ahead
+        # from the list the last template left, they come in far fewer reads.
+        model_process.remember_template_files(_DATA_DIR / "model_template_files.json")
+        model_host.warm_template_in_background()
     perf_probe_task = None
     if perf_probe.enabled():
         app.state.perf_probe = perf_probe.LoopLagProbe()

@@ -38,7 +38,9 @@ template that cannot start) a child is started directly, as before.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib
+import json
 import logging
 import os
 import pickle
@@ -107,6 +109,10 @@ class Child:
         """The result of ``method(*args, **kwargs)`` on the object; its exception if it raised."""
         return self._exchange((method, args, kwargs))
 
+    def set_threads(self, count: int) -> int:
+        """Let torch use ``count`` threads in the process; the count it had (``count`` without torch)."""
+        return self._exchange((_SET_THREADS, (count,), {}))
+
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -114,18 +120,22 @@ class Child:
 
     def _exchange(self, message: tuple) -> Any:
         with self._lock:
-            if self._closed:
-                raise ChildDied(f"{self.factory}: closed")
-            try:
-                self._connection.send(message)
-                status, value = self._connection.recv()
-            except (EOFError, OSError) as exc:
-                self._closed = True
-                self._process.poll()
-                raise ChildDied(f"{self.factory}: the model process ended ({self._process.returncode})") from exc
+            status, value = self._exchange_locked(message)
         if status == "error":
             raise value
         return value
+
+    def _exchange_locked(self, message: tuple) -> tuple[str, Any]:
+        """Send ``message`` and wait for the answer; the caller holds ``_lock``."""
+        if self._closed:
+            raise ChildDied(f"{self.factory}: closed")
+        try:
+            self._connection.send(message)
+            return self._connection.recv()
+        except (EOFError, OSError) as exc:
+            self._closed = True
+            self._process.poll()
+            raise ChildDied(f"{self.factory}: the model process ended ({self._process.returncode})") from exc
 
     def close(self) -> None:
         """End the process: what the model held goes back to the system.
@@ -236,12 +246,15 @@ class _Forked:
 # ── The template that forks the children ────────────────────────────────────
 
 _template_modules: tuple[str, ...] = ()
+_template_kept_out: tuple[str, ...] = ()
+_template_files: Path | None = None
 _template_lock = threading.Lock()
 _template: _Template | None = None
 # The template exited with an error before it was ready (not killed): it would
 # fail again, so children are started directly for the rest of the process.
 _template_broken = False
 _on_template_start: Callable[[], None] | None = None
+_on_first_fork: Callable[[int], None] | None = None
 
 
 def warm_in_template(names: Iterable[str]) -> None:
@@ -260,6 +273,75 @@ def on_template_start(callback: Callable[[], None] | None) -> None:
     """Called when a template starts (core/ai/model_host watches memory to end it)."""
     global _on_template_start
     _on_template_start = callback
+
+
+def keep_out_of_template(names: Iterable[str]) -> None:
+    """Packages the template and its children treat as not installed.
+
+    For optional packages a library imports only if they are there, and that
+    no model needs: on a hard disk each costs its files' reads on a cold start.
+    Takes effect for the next template; a child started without one is unchanged.
+    """
+    global _template_kept_out
+    with _template_lock:
+        _template_kept_out = tuple(dict.fromkeys((*_template_kept_out, *names)))
+
+
+def remember_template_files(path: Path | None) -> None:
+    """Where the template lists the files its imports opened, to read them ahead next time.
+
+    A cold start reads them as thousands of small reads in import order; read
+    ahead whole, in disk order, they come in a fraction of that on a hard disk
+    (see ``_read_ahead``). None: neither listed nor read ahead.
+    """
+    global _template_files
+    with _template_lock:
+        _template_files = path
+
+
+def on_first_fork(callback: Callable[[int], None] | None) -> None:
+    """Called with a template's pid when a child first waits on it, before it forks anything.
+
+    A template started ahead in the background may still be importing at a
+    lower disk priority; core/ai/model_host gives it back the normal one here,
+    so a waiting search does not wait behind it and the children, which
+    inherit the template's priority, start with the normal one.
+    """
+    global _on_first_fork
+    _on_first_fork = callback
+
+
+def start_template(prepare: Callable[[int], None] | None = None) -> int | None:
+    """Start the template now, so a later child does not wait for its imports; its pid if started.
+
+    ``prepare`` gets the pid before any child can be forked from it (and so
+    before ``on_first_fork``). None when one already runs, or no template can
+    be used here (no fork, or one failed before). Returns at once: the
+    template imports on its own.
+    """
+    if not _can_fork() or _template_broken:
+        return None
+    with _template_lock:
+        if _template is not None and _template.alive:
+            return None
+        template = _start_template_locked()
+        if template is not None and prepare is not None:
+            prepare(template.pid)
+    if template is None:
+        return None
+    if _on_template_start is not None:
+        _on_template_start()
+    return template.pid
+
+
+def _start_template_locked() -> _Template | None:
+    global _template
+    try:
+        _template = _Template(_template_modules, _template_kept_out, _template_files)
+    except OSError:
+        logger.exception("model template could not start; starting the model directly")
+        _template = None
+    return _template
 
 
 def template_pid() -> int | None:
@@ -290,6 +372,63 @@ def _can_fork() -> bool:
     return hasattr(os, "fork") and hasattr(socket, "send_fds") and sys.platform.startswith("linux")
 
 
+class _Waiter:
+    """One caller's text, and its answer once a batch has carried it."""
+
+    __slots__ = ("done", "error", "text", "value")
+
+    def __init__(self, text: str):
+        self.text = text
+        self.done = False
+        self.value: Any = None
+        self.error: BaseException | None = None
+
+
+class BatchingChild(Child):
+    """A Child whose one-text ``encode`` calls, made while another is running, go as one list.
+
+    The process answers one call at a time, so concurrent searches used to
+    queue a call each behind the encoder. Texts that arrive while a call runs
+    wait together; the next caller to get the process takes them all in one
+    ``encode`` of a list (one row each), which costs little more than one
+    text. Nothing waits on a timer: a text alone goes at once.
+    """
+
+    def __init__(self, factory: str, *args: Any, **kwargs: Any):
+        self._queue: list[_Waiter] = []
+        self._queue_lock = threading.Lock()
+        super().__init__(factory, *args, **kwargs)
+
+    def call(self, method: str, *args: Any, **kwargs: Any) -> Any:
+        if method == "encode" and len(args) == 1 and isinstance(args[0], str) and not kwargs:
+            return self._encode_together(args[0])
+        return super().call(method, *args, **kwargs)
+
+    def _encode_together(self, text: str) -> Any:
+        waiter = _Waiter(text)
+        with self._queue_lock:
+            self._queue.append(waiter)
+        with self._lock:
+            # A caller before us may have carried our text already.
+            if not waiter.done:
+                with self._queue_lock:
+                    batch, self._queue = self._queue, []
+                try:
+                    status, value = self._exchange_locked(("encode", ([w.text for w in batch],), {}))
+                    if status == "error":
+                        raise value
+                    for row, carried in zip(value, batch, strict=True):
+                        carried.value = row
+                except BaseException as exc:  # every text of the batch sees what went wrong
+                    for carried in batch:
+                        carried.error = exc
+                for carried in batch:
+                    carried.done = True
+        if waiter.error is not None:
+            raise waiter.error
+        return waiter.value
+
+
 def _fork(parent_end: socket.socket, child_end: socket.socket) -> _Forked | None:
     """A child forked by the template, or None when there is no usable template."""
     global _template, _template_broken
@@ -299,10 +438,8 @@ def _fork(parent_end: socket.socket, child_end: socket.socket) -> _Forked | None
     with _template_lock:
         template = _template
         if template is None or not template.alive:
-            try:
-                template = _template = _Template(_template_modules)
-            except OSError:
-                logger.exception("model template could not start; starting the model directly")
+            template = _start_template_locked()
+            if template is None:
                 return None
             started = True
     if started and _on_template_start is not None:
@@ -324,14 +461,17 @@ def _fork(parent_end: socket.socket, child_end: socket.socket) -> _Forked | None
 class _Template:
     """The server's side of the template process: one fork request at a time."""
 
-    def __init__(self, modules: tuple[str, ...]):
+    def __init__(self, modules: tuple[str, ...], kept_out: tuple[str, ...] = (), files: Path | None = None):
         parent_end, child_end = socket.socketpair()
+        env = _child_environment()
+        env[_KEPT_OUT_ENV] = ",".join(kept_out)
+        env[_FILES_ENV] = str(files or "")
         try:
             self._process = subprocess.Popen(
                 [sys.executable, "-m", "core.ai.model_process", "template", str(child_end.fileno()), *modules],
                 pass_fds=(child_end.fileno(),),
                 cwd=_PROJECT_ROOT,
-                env=_child_environment(),
+                env=env,
             )
         except BaseException:
             parent_end.close()
@@ -377,6 +517,8 @@ class _Template:
         with self._lock:
             self._last_used = _clock()
             if not self.was_ready:
+                if _on_first_fork is not None:
+                    _on_first_fork(self.pid)
                 self._receive_pid()  # sent once its imports are done
                 self.was_ready = True
             socket.send_fds(self._socket, [b"F"], [child_end.fileno()])
@@ -432,8 +574,126 @@ def _warm(names: Iterable[str]) -> None:
             logger.info("model template: %s not imported (%s)", name, type(exc).__name__)
 
 
+_KEPT_OUT_ENV = "IRIS_TEMPLATE_KEPT_OUT"
+_FILES_ENV = "IRIS_TEMPLATE_FILES"
+
+
+def _keep_out(names: Iterable[str]) -> None:
+    # None in sys.modules: importing it raises ImportError and importlib finds no
+    # spec, which is how libraries probe for an optional package.
+    for name in filter(None, names):
+        sys.modules.setdefault(name, None)  # type: ignore[assignment]
+
+
+def _recording_opens() -> Callable[[], list[str]]:
+    """Start noting every file this process opens; the returned call stops and lists them.
+
+    The mapped files (shared libraries) are listed too: they are read by page
+    faults, not opened through Python. An audit hook cannot be removed, so it
+    stays as a check of one flag.
+    """
+    opened: dict[str, None] = {}
+    recording = [True]
+
+    def hook(event: str, args: tuple) -> None:
+        if recording[0] and event == "open" and args and isinstance(args[0], str):
+            opened[args[0]] = None
+
+    sys.addaudithook(hook)
+
+    def stop() -> list[str]:
+        recording[0] = False
+        with contextlib.suppress(OSError), open("/proc/self/maps") as maps:
+            for line in maps:
+                path = line.rstrip("\n").split(maxsplit=5)[-1]
+                if path.startswith("/"):
+                    opened[path] = None
+        return [path for path in opened if os.path.isfile(path)]
+
+    return stop
+
+
+_FS_IOC_FIEMAP = 0xC020660B  # ioctl(2) number, from linux/fs.h
+_FIEMAP_HEADER = struct.Struct("=QQIIII")  # start, length, flags, mapped extents, extent count, reserved
+_FIEMAP_EXTENT = struct.Struct("=QQQ2QI3I")  # logical, physical, length, reserved, flags, reserved
+
+
+def _disk_position(path: str) -> int:
+    """Where the file's first byte lies on its device; 0 when the filesystem does not say.
+
+    Some filesystems keep small files inside their own metadata and report no
+    position: those sort first, which costs nothing much.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return 0
+    try:
+        request = bytearray(_FIEMAP_HEADER.pack(0, 2**64 - 1, 0, 0, 1, 0) + bytes(_FIEMAP_EXTENT.size))
+        fcntl.ioctl(fd, _FS_IOC_FIEMAP, request)
+        if _FIEMAP_HEADER.unpack_from(request)[3] == 0:
+            return 0
+        return _FIEMAP_EXTENT.unpack_from(request, _FIEMAP_HEADER.size)[1]
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+
+
+def _write_list(path: Path, files: list[str]) -> None:
+    """The files with their disk positions, read now that the filesystem's own records are in memory."""
+    with contextlib.suppress(OSError):
+        temporary = path.with_name(path.name + ".tmp")
+        temporary.write_text(json.dumps([[f, _disk_position(f)] for f in files]))
+        temporary.replace(path)
+
+
+def _read_list(path: Path) -> list[tuple[str, int]]:
+    try:
+        entries = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    if not isinstance(entries, list):
+        return []
+    return [(e[0], e[1]) for e in entries
+            if isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], int)]
+
+
+def _read_ahead(entries: list[tuple[str, int]]) -> None:
+    """Ask the kernel to read these files whole, in the order they lie on the disk.
+
+    Imported cold, they were thousands of small reads made one after another,
+    in import order: on a hard disk each waited for the head and the platter,
+    about a minute in all. Asked for in disk order and without waiting for
+    each, the requests fill the device's queue and the disk serves them along
+    its way; the imports that follow find them in memory. Measured on a hard
+    disk, the reading ahead and the imports together took about a third of
+    the time of the imports alone. Positions come from the list (taken when
+    it was written): asking for them now would read the disk cold as well.
+    A file that changed or went away is only a wasted request.
+    """
+    for path, _ in sorted(entries, key=lambda entry: entry[1]):
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_WILLNEED)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
 def _template_main(fd: int, modules: list[str]) -> None:
     control = socket.socket(fileno=fd)
+    # Its children inherit what is kept out, not the variables.
+    _keep_out(os.environ.pop(_KEPT_OUT_ENV, "").split(","))
+    listed = os.environ.pop(_FILES_ENV, "")
+    files = Path(listed) if listed else None
+    if files is not None:
+        _read_ahead(_read_list(files))
+        stop = _recording_opens()
     original_oom = _oom_score_adj()
     _set_oom_score_adj(_OOM_FIRST)
     # Should an import ask whether CUDA exists, NVML answers without creating a
@@ -442,6 +702,8 @@ def _template_main(fd: int, modules: list[str]) -> None:
     if nvml_check:
         os.environ["PYTORCH_NVML_BASED_CUDA_CHECK"] = "1"
     _warm(modules)
+    if files is not None:
+        _write_list(files, stop())
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # the kernel reaps the forked children
     control.sendall(_PID.pack(os.getpid()))
     while True:
@@ -497,6 +759,20 @@ def _failure(exc: BaseException) -> tuple[str, BaseException]:
     return "error", exc
 
 
+# A message to the process itself, not to its object: no object method starts with "__".
+_SET_THREADS = "__set_threads__"
+
+
+def _set_threads(count: int) -> int:
+    try:
+        import torch
+    except ImportError:
+        return count
+    previous = torch.get_num_threads()
+    torch.set_num_threads(max(1, int(count)))
+    return previous
+
+
 def _serve(fd: int) -> None:
     connection = Connection(fd)
     try:
@@ -519,7 +795,8 @@ def _serve(fd: int) -> None:
             return
         method, args, kwargs = message
         try:
-            reply = _answer(getattr(target, method)(*args, **kwargs))
+            call = _set_threads if method == _SET_THREADS else getattr(target, method)
+            reply = _answer(call(*args, **kwargs))
         except BaseException as exc:  # noqa: BLE001 - reported to the parent
             reply = _failure(exc)
         connection.send(reply)
