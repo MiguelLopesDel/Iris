@@ -382,12 +382,17 @@ def fetch(array: np.memmap, first: int, last: int, disk: DiskProfile) -> int:
     filename = getattr(array, "filename", None)
     if not filename or last <= first or math.isinf(disk.bytes_per_second):
         return 0
-    residency = resident_pages(array)
+    # Ask which pages are cached only for the range read: over a whole large
+    # file, once per span of a scan, mincore cost more than the reading.
+    asked, skipped = array, 0
+    if array.flags.c_contiguous:
+        asked, skipped = array.reshape(-1).view(np.uint8)[first:last], first
+    residency = resident_pages(asked)
     if residency is None:
         return 0
     resident, lead = residency
-    page_first = (lead + first) // PAGE
-    page_last = min((lead + last + PAGE - 1) // PAGE, len(resident))
+    page_first = (lead + first - skipped) // PAGE
+    page_last = min((lead + last - skipped + PAGE - 1) // PAGE, len(resident))
     missing = page_first + np.flatnonzero(~resident[page_first:page_last])
     if not len(missing):
         return 0
@@ -395,8 +400,8 @@ def fetch(array: np.memmap, first: int, last: int, disk: DiskProfile) -> int:
     breaks = np.flatnonzero(np.diff(missing) > gap_pages + 1) + 1
     run_firsts = missing[np.r_[0, breaks]]
     run_lasts = missing[np.r_[breaks - 1, len(missing) - 1]] + 1
-    # File offset of the mapping's first page: the array starts ``lead`` bytes into it.
-    origin = int(getattr(array, "offset", 0)) - lead
+    # File offset of the first page asked about: the range starts ``lead`` bytes into it.
+    origin = int(getattr(array, "offset", 0)) + skipped - lead
     # One request per seek's worth of bytes at least, so a run streams.
     buffer = bytearray(max(PAGE, int(disk.break_even_bytes) // PAGE * PAGE))
     view = memoryview(buffer)
