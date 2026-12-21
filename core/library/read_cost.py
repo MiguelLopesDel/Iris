@@ -24,6 +24,7 @@ Self-contained (no module of the project): anyone may import it.
 from __future__ import annotations
 
 import ctypes
+import functools
 import math
 import mmap
 import os
@@ -152,8 +153,13 @@ def _measure(path: str) -> DiskProfile | None:
         os.close(fd)
 
 
+@functools.cache
 def _largest_cache_bytes() -> int:
-    """The largest CPU cache the system reports, in bytes (0 when it reports none)."""
+    """The largest CPU cache the system reports, in bytes (0 when it reports none).
+
+    Read once: the cache does not change while the process runs, and reading
+    it from sysfs on every product cost more than the product itself.
+    """
     sizes = []
     for name in ("SC_LEVEL4_CACHE_SIZE", "SC_LEVEL3_CACHE_SIZE", "SC_LEVEL2_CACHE_SIZE"):
         try:
@@ -201,8 +207,13 @@ def cpu_bytes_per_second(width: int, dtype: np.dtype | type = np.float32) -> flo
     return rate
 
 
+@functools.cache
 def _core_cache_bytes() -> int:
-    """The CPU's level-2 cache in bytes, as the system reports it (0 when it does not)."""
+    """The CPU's level-2 cache in bytes, as the system reports it (0 when it does not).
+
+    Read once: the cache does not change while the process runs, and reading
+    it from sysfs on every product cost more than the product itself.
+    """
     try:
         size = int(os.sysconf("SC_LEVEL2_CACHE_SIZE"))
         if size > 0:
