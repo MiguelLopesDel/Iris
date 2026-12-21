@@ -723,6 +723,7 @@
     <string name="search_filters_apply">Show results</string>
     <string name="search_filters_period">Period</string>
     <string name="search_filters_location">Place</string>
+    <string name="search_filters_albums">Albums</string>
     <string name="search_filters_source">Source</string>
     <string name="search_filters_person">People</string>
     <string name="search_filters_more">More…</string>

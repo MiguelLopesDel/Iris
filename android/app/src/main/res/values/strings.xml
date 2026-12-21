@@ -723,6 +723,7 @@
     <string name="search_filters_apply">Ver resultados</string>
     <string name="search_filters_period">Período</string>
     <string name="search_filters_location">Local</string>
+    <string name="search_filters_albums">Álbuns</string>
     <string name="search_filters_source">Origem</string>
     <string name="search_filters_person">Pessoas</string>
     <string name="search_filters_more">Mais…</string>

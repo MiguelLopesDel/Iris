@@ -199,3 +199,60 @@ def test_the_hint_says_the_query_may_leave_only_for_a_model_that_reads_english_a
     monkeypatch.setattr(server, "_LOAD_MODEL", False)
     monkeypatch.setenv("IRIS_TRANSLATE_QUERIES", "1")
     assert not may_leave("sentence-transformers/clip-ViT-L-14")
+
+
+def test_the_query_is_translated_while_the_typed_words_are_encoded(monkeypatch):
+    import threading
+
+    translating = threading.Event()
+
+    def to_english(text):
+        translating.set()
+        return "dog on the beach"
+
+    class Model:
+        def __init__(self):
+            self.saw_translation_running = []
+
+        def encode(self, text):
+            # Waits for the translation to start: done in turn, it never would.
+            self.saw_translation_running.append(translating.wait(timeout=5))
+            return np.ones(4, dtype=np.float32)
+
+    monkeypatch.setattr(query_translation, "to_english", to_english)
+    model = Model()
+    _vector, shown = query_translation.encode_multilingual(model, "cachorro na praia")
+    assert shown == "dog on the beach"
+    assert model.saw_translation_running[0] is True
+
+
+def test_a_failed_translation_reaches_the_caller(monkeypatch):
+    import pytest
+
+    def to_english(text):
+        raise RuntimeError("translator gone")
+
+    class Model:
+        def encode(self, text):
+            return np.ones(4, dtype=np.float32)
+
+    monkeypatch.setattr(query_translation, "to_english", to_english)
+    with pytest.raises(RuntimeError, match="translator gone"):
+        query_translation.encode_multilingual(Model(), "cachorro")
+
+
+def test_the_local_translator_uses_the_precision_chooser_it_is_given(monkeypatch):
+    from core.ai import precision_choice
+
+    monkeypatch.setattr(query_translation, "load_local_model", lambda: ("tokenizer", "float32 model"))
+    monkeypatch.setattr(query_translation, "_generate", lambda tokenizer, model, text: f"{model}: {text}")
+    chosen = []
+    monkeypatch.setattr(
+        precision_choice, "faster_of", lambda model, name, run: chosen.append(name) or "int8 model"
+    )
+    plain = query_translation.LocalTranslator()
+    assert plain.translate("gato") == "float32 model: gato"  # no chooser: float32, nothing timed
+    chooser = query_translation.LocalTranslator(choose_precision="core.ai.precision_choice:faster_of")
+    assert chooser.translate("gato") == "int8 model: gato"
+    assert chooser.translate("cão") == "int8 model: cão"
+    assert chosen == [query_translation.MODEL]  # chosen once

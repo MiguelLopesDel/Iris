@@ -1,5 +1,6 @@
 package com.iris.app.data.repository
 
+import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.Person
 import com.iris.app.data.model.RecordsResponse
 import com.iris.app.data.model.SearchFacets
@@ -18,6 +19,8 @@ interface SearchDataSource {
     suspend fun getServerInfo(): Result<ServerInfo>
     suspend fun getSearchFacets(): Result<SearchFacets>
     suspend fun getPersons(): Result<List<Person>>
+    /** The user's own albums, offered by the filter panel. */
+    suspend fun getCollections(): Result<List<IrisCollection>> = Result.success(emptyList())
     suspend fun getRecords(
         page: Int,
         perPage: Int,
@@ -94,6 +97,8 @@ class RepositorySearchDataSource(
     override suspend fun getSearchFacets(): Result<SearchFacets> = repository.getSearchFacets()
 
     override suspend fun getPersons(): Result<List<Person>> = repository.getPersons()
+
+    override suspend fun getCollections(): Result<List<IrisCollection>> = repository.getCollections()
 
     override suspend fun getRecords(
         page: Int,

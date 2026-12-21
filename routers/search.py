@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import Awaitable, Callable
 from concurrent.futures import Executor
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     UploadFile,
 )
 from starlette.concurrency import run_in_threadpool
@@ -77,6 +79,9 @@ class SearchRouteOperations:
     word_search_executor: Executor | None = None
     # A search by content ran (server: warm the library's vector files). Never raises.
     searched_by_content: Callable[[], None] = lambda: None
+    # Start loading what a text search of this library needs, in the
+    # background (IrisEngine.warm_text_search); must not raise.
+    warm_search_model: Callable[[Any], Any] = lambda _backend: False
 
 
 def _ops(request: Request) -> SearchRouteOperations:
@@ -245,6 +250,29 @@ async def search_text(
             "results": await ops.results_to_json(results, light=light),
             "untranslated": options.untranslated,
         }
+
+
+@router.post("/api/search/warm", status_code=202)
+async def warm_search_model(ops: SearchRouteOperations = _OPS) -> Response:
+    """The search box got the focus: start loading the model a search will need.
+
+    Answers at once. The loading runs in the background and does nothing when
+    content search is off, the model is loaded, or memory is short; a search
+    still reports why it cannot run.
+    """
+    if not ops.load_model or ops.search_model_off():
+        return Response(status_code=204)
+    backend = ops.get_backend()
+
+    def warm() -> None:
+        try:
+            ops.warm_search_model(backend)
+        except Exception:  # noqa: BLE001 - nobody waits for this answer
+            logger.exception("search model warm-up failed")
+
+    # A thread of its own: no queue of searches waits behind it, nobody awaits it.
+    threading.Thread(target=warm, name="iris-search-warm", daemon=True).start()
+    return Response(status_code=202)
 
 
 @router.get("/api/search/words", response_model=SearchResponseOut)

@@ -171,3 +171,25 @@ def test_a_scan_of_the_vectors_reads_its_cold_rows_in_order_before_scoring(vecto
     matrix._exact(np.arange(len(rows)), query)
     # Every row is in one span, read before it is scored.
     assert fetched == [(0, rows.nbytes)]
+
+
+def test_what_cannot_be_timed_leaves_the_device_to_be_measured_later(tmp_path, monkeypatch):
+    # A directory or a file of a page holds nothing to time: answered as memory,
+    # but not remembered, or a hard disk would be priced as memory from then on.
+    monkeypatch.setattr(read_cost, "_profiles", {})
+    timed = []
+    measure = read_cost._measure
+
+    def recording(path):
+        timed.append(path)
+        return measure(path)
+
+    monkeypatch.setattr(read_cost, "_measure", recording)
+    (tmp_path / "page.bin").write_bytes(b"\0" * PAGE)
+    assert read_cost.profile_for(tmp_path) == read_cost.MEMORY
+    assert read_cost.profile_for(tmp_path / "page.bin") == read_cost.MEMORY
+    assert read_cost._profiles == {}
+    rows = tmp_path / "rows.bin"
+    rows.write_bytes(b"\0" * (64 * PAGE))
+    read_cost.profile_for(rows)
+    assert timed[-1] == str(rows)

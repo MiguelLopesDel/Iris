@@ -68,8 +68,10 @@ from core.ai import (
     ai_pipeline,
     ai_policy,
     compute_device,
+    memory_release,
     model_host,
     model_migration,
+    model_process,
 )
 from core.ai.embedding_models import is_siglip, resolve_embedding_model
 from core.catalog import catalog_layout, catalog_views, equivalence_graph, space_catalog
@@ -94,7 +96,8 @@ from core.catalog.record_catalog import (
     short_column_reads,
 )
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
-from core.features import favorites
+from core.features import face_thumbnails, favorites
+from core.features import faces as faces_mod
 from core.features.web_enrichment import (
     create_web_enrichment_tables,
 )
@@ -248,12 +251,19 @@ _request_client: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 def _search_worker_count() -> int:
-    """Keep CPU search responsive without oversubscribing small machines."""
+    """Searches run at once: one per CPU, unless ``IRIS_SEARCH_WORKERS`` sets another number.
+
+    A search spends much of its time waiting (for the model's process, which
+    encodes the texts that arrive together in one call, and for the disk), and
+    its products already use every core; fewer workers than CPUs made
+    concurrent searches queue behind each other while the machine idled.
+    """
     try:
-        configured = int(os.environ.get("IRIS_SEARCH_WORKERS", "2"))
+        configured = int(os.environ.get("IRIS_SEARCH_WORKERS") or 0)
     except ValueError:
-        configured = 2
-    return max(1, min(configured, os.cpu_count() or 1))
+        configured = 0
+    cpus = os.cpu_count() or 1
+    return max(1, configured or cpus)
 
 
 class _LazyThreadPoolExecutor(Executor):
@@ -944,7 +954,8 @@ def _ai_job_models(user: IrisUser) -> tuple[str, str]:
 def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
     """The server's own consumer of the AI queue, for the automatic mode (ADR 0003)."""
     dispatcher: ai_dispatch.Dispatcher = app.state.ai_dispatch
-    pipeline = ai_pipeline.Pipeline()
+    # In a process of its own: letting the models go ends it (core/ai/model_process).
+    pipeline = ai_pipeline.PipelineProcess()
     device = ai_jobs.SERVER_DEVICE
 
     def connect(user: IrisUser) -> sqlite3.Connection:
@@ -981,7 +992,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         except OSError:
             shutil.copy2(original_path, path)
         settings = instance_settings.ai_settings(_USERS_DB)
-        pipeline.florence_ocr, pipeline.captions = settings.florence_ocr, job["captions"]
+        pipeline.configure(florence_ocr=settings.florence_ocr, captions=job["captions"])
         if job["steps"] == list(ai_jobs.STEPS_FACES):
             results = pipeline.process_faces([path], workdir)
         else:
@@ -1032,13 +1043,7 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         return chosen or max(1, (os.cpu_count() or 2) // 2)
 
     def set_threads(count: int) -> int:
-        try:
-            import torch
-        except ImportError:
-            return count
-        previous = torch.get_num_threads()
-        torch.set_num_threads(max(1, count))
-        return previous
+        return pipeline.set_threads(count)
 
     gate = PressureGate()
     return ai_fallback.ServerFallback(
@@ -1047,14 +1052,16 @@ def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
         wake=dispatcher.notify, next_deadline=dispatcher.next_deadline, sweep=dispatcher.sweep,
         polite=make_current_thread_polite, calm=gate.wait_until_calm, threads=threads,
         set_threads=set_threads,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         unload=pipeline.unload, loaded=lambda: pipeline.loaded,
     )
 
 
 # The small model behind the search by meaning in the annotations, shared by the
 # searches and the background work; loaded when one of them needs it.
-_phrase_encoder = phrase_encoder.PhraseEncoder()
+# In a model process of its own, kept while memory is free (core/ai/model_host).
+_phrase_encoder = model_host.PhraseEncoderProcess()
 
 
 def _synonyms_on() -> bool:
@@ -1095,24 +1102,25 @@ def _annotation_phrases() -> Callable[[sqlite3.Connection], int] | None:
 
 
 def _release_phrase_encoder() -> None:
-    """Give the model's memory back once idle, or as soon as the option is off."""
-    idle = 60.0 * instance_settings.ai_settings(_USERS_DB).search_model_idle_minutes
-    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= idle):
+    """Give the model's memory back once memory is short and it sits idle, or as soon as the option is off."""
+    if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= model_host.idle_limit()):
         _phrase_encoder.unload()
+        memory_release.release_freed_memory()
 
 
 def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:
     """Translates the accounts' annotations into their languages, in the background."""
-    translators: dict[str, annotation_translation.Translator] = {}
+    translators: dict[str, annotation_translation.TranslatorProcess] = {}
     gate = PressureGate()
 
-    def translator() -> annotation_translation.Translator:
+    def translator() -> annotation_translation.TranslatorProcess:
         name = instance_settings.ai_settings(_USERS_DB).annotation_translator
         if name not in translators:
             for other in translators.values():
                 other.unload()
             translators.clear()
-            translators[name] = annotation_translation.Translator(
+            # In a process of its own: letting it go ends it (core/ai/model_process).
+            translators[name] = annotation_translation.TranslatorProcess(
                 name, compute_device.resolve("auto"), pause=gate.wait_until_calm
             )
         return translators[name]
@@ -1136,7 +1144,8 @@ def _build_translation(handoff: annotation_translation.Handoff) -> annotation_tr
     return annotation_translation.TranslationRunner(
         libraries=libraries, translator=translator, polite=make_current_thread_polite,
         calm=gate.wait_until_calm,
-        idle_unload=lambda: 60.0 * instance_settings.ai_settings(_USERS_DB).server_idle_minutes,
+        # Kept while memory is free, let go once short and idle (core/ai/model_host).
+        idle_unload=model_host.idle_limit,
         phrases=_annotation_phrases, tidy=_release_phrase_encoder, handoff=handoff,
     )
 
@@ -1177,6 +1186,12 @@ async def lifespan(app: FastAPI):
     else:
         backend = _backend
         print(f"[iris] Ready — {backend.get_total_records()} records")
+    if _LOAD_MODEL:
+        # The models' imports read thousands of small files; begun now in the
+        # background, the first search does not wait for them, and read ahead
+        # from the list the last template left, they come in far fewer reads.
+        model_process.remember_template_files(_DATA_DIR / "model_template_files.json")
+        model_host.warm_template_in_background()
     perf_probe_task = None
     if perf_probe.enabled():
         app.state.perf_probe = perf_probe.LoopLagProbe()
@@ -1385,7 +1400,7 @@ model_migration.set_next_model_provider(
 
 def _search_model_policy() -> model_host.Policy:
     settings = instance_settings.ai_settings(_USERS_DB)
-    return model_host.Policy(settings.search_model, 60.0 * settings.search_model_idle_minutes)
+    return model_host.Policy(settings.search_model)
 
 
 model_host.set_policy_provider(_search_model_policy)
@@ -3447,9 +3462,34 @@ def _hourly_upkeep() -> None:
         _sweep_trash()
     finally:
         try:
-            _rewrite_idle_catalogues()
+            _move_face_thumbnails()
         finally:
-            _relay_idle_thumbnails()
+            try:
+                _rewrite_idle_catalogues()
+            finally:
+                _relay_idle_thumbnails()
+
+
+def _move_face_thumbnails() -> None:
+    """Move face thumbnails still in a catalogue into its face pack (core.features.face_thumbnails).
+
+    Before the catalogue rewrite of the same upkeep, which then gives their
+    pages back; only while the server is idle and no backup runs.
+    """
+    def proceed() -> bool:
+        return _idle() and not app.state.backup_service.running
+
+    for user in list_users(_USERS_DB):
+        if not proceed() or not user.db_path.exists():
+            return
+        try:
+            with sqlite3.connect(user.db_path, timeout=30) as conn:
+                moved = face_thumbnails.move_out(conn, face_thumbnails.pack_in(user.db_path.parent / "thumbnails"), proceed)
+        except sqlite3.Error as exc:
+            logger.info("face_thumbnails_move_failed error=%s", type(exc).__name__)
+            continue
+        if moved:
+            print(f"[iris] {moved} miniaturas de rosto movidas para fora do catálogo")
 
 
 def _rewrite_idle_catalogues() -> None:
@@ -3808,6 +3848,35 @@ def _thumbnail_pack() -> ThumbnailPack:
     return open_pack(_thumbnail_dir())
 
 
+def _face_thumbnail(face_id: int) -> bytes | None:
+    """A face's thumbnail: from the face pack, the catalogue, or cropped from the original again."""
+    backend = _get_backend()
+    if not backend.has_face_tables():
+        return None
+    return face_thumbnails.read(
+        backend.engine.db.get_connection(),
+        face_thumbnails.pack_in(_thumbnail_dir()),
+        face_id,
+        _crop_face_again,
+    )
+
+
+def _crop_face_again(media_id: int, bbox: str, frame_time: float | None) -> bytes | None:
+    """The face's crop from its original, read as the indexer read it."""
+    from core.indexing.indexer import face_source_image
+
+    record = _record_for_db_id(media_id)
+    path = record.resolved_path if record is not None else None
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        image = face_source_image(Path(path), frame_time)
+    except (OSError, ValueError) as exc:
+        logger.info("face_thumbnail_rebuild_failed error=%s", type(exc).__name__)
+        return None
+    return faces_mod.crop_stored_face(image, bbox) if image is not None else None
+
+
 def _db_id_at(index: int) -> int | None:
     """The media id at a catalogue position, from the resident column: no row is read."""
     backend = _get_backend()
@@ -4108,6 +4177,7 @@ app.state.concept_route_operations = ConceptRouteOperations(
 )
 app.state.person_route_operations = PersonRouteOperations(
     get_backend=_get_backend,
+    face_thumbnail=_face_thumbnail,
     thumbnail_url=_thumbnail_url,
     results_to_json=_results_to_json,
     import_db=_import_db,
@@ -4150,6 +4220,7 @@ app.state.search_route_operations = SearchRouteOperations(
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
     searched_by_content=_warm_search_vectors,
+    warm_search_model=lambda backend: getattr(backend, "warm_text_search", lambda: False)(),
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host

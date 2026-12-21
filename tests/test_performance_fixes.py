@@ -256,6 +256,7 @@ def test_list_persons_route_queries_backend_only_once(tmp_path: Path) -> None:
 
     ops = PersonRouteOperations(
         get_backend=lambda: _FakeBackend(),
+        face_thumbnail=lambda _face_id: None,
         thumbnail_url=lambda _r: "",
         results_to_json=lambda r: r,  # type: ignore[arg-type]
         import_db=lambda: sqlite3.connect(":memory:"),
@@ -314,6 +315,7 @@ def test_list_persons_named_only_skips_unnamed_clusters() -> None:
 
     ops = PersonRouteOperations(
         get_backend=lambda: _FakeBackend(),
+        face_thumbnail=lambda _face_id: None,
         thumbnail_url=lambda _r: "",
         results_to_json=lambda r: r,  # type: ignore[arg-type]
         import_db=lambda: sqlite3.connect(":memory:"),

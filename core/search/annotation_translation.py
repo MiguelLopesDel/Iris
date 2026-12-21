@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import core.search.text_index as text_index
+from core.ai import memory_release, model_process
 from core.search.annotation_languages import (
     MARIAN,
     MARIAN_TARGETS,
@@ -108,8 +109,11 @@ class Translator:
 
     def unload(self) -> None:
         with self._lock:
+            dropped = self._model is not None or self._tokenizer is not None
             self._model = None
             self._tokenizer = None
+        if dropped:
+            memory_release.release_freed_memory()
 
     def translate(self, texts: list[str], language: str) -> list[str]:
         """``texts`` from English into ``language``, in order; each sentence apart.
@@ -120,8 +124,7 @@ class Translator:
         targets = TARGETS[self.translator]
         if language not in targets:
             raise ValueError(f"{self.translator} does not translate into {language}")
-        pieces = [[part for part in _SENTENCE_END.split(text.strip()) if part] for text in texts]
-        unique = list(dict.fromkeys(part for parts in pieces for part in parts))
+        pieces, unique = _sentences(texts)
         done = dict(zip(unique, self._generate(unique, language), strict=True)) if unique else {}
         return [" ".join(done[part] for part in parts) for parts in pieces]
 
@@ -156,6 +159,71 @@ class Translator:
                                    strict=True):
                     out[k] = text.strip()
             return out
+
+
+def _sentences(texts: list[str]) -> tuple[list[list[str]], list[str]]:
+    """Each text's sentences, and every sentence once."""
+    pieces = [[part for part in _SENTENCE_END.split(text.strip()) if part] for text in texts]
+    return pieces, list(dict.fromkeys(part for parts in pieces for part in parts))
+
+
+class TranslatorProcess:
+    """A :class:`Translator` run in a process of its own (core/ai/model_process), for the server.
+
+    The model loads in that process at the first translation and ``unload``
+    ends the process, so its memory and torch itself leave the server's process
+    whole. The chunks are cut here, shortest sentences first as the translator
+    does, so ``pause`` still runs in the server between them.
+    """
+
+    def __init__(
+        self, translator: str = MARIAN, device: str = "cpu", *,
+        pause: Callable[[], Any] = lambda: None, chunk: int = _CHUNK,
+        start: Callable[[], Any] | None = None,
+    ) -> None:
+        if translator not in MODELS:
+            raise ValueError(f"unknown translator: {translator}")
+        self.translator = translator
+        self._pause = pause
+        self._chunk = chunk
+        self._start = start or (
+            lambda: model_process.Child(
+                "core.search.annotation_translation:Translator", translator, device, chunk=chunk
+            )
+        )
+        self._child: Any = None
+        self._lock = threading.Lock()
+
+    @property
+    def loaded(self) -> bool:
+        with self._lock:
+            return self._child is not None and getattr(self._child, "alive", True)
+
+    def _model(self) -> Any:
+        with self._lock:
+            if self._child is None or not getattr(self._child, "alive", True):
+                self._child = self._start()
+            return self._child
+
+    def unload(self) -> None:
+        with self._lock:
+            child, self._child = self._child, None
+        close = getattr(child, "close", None)
+        if close is not None:
+            close()
+
+    def translate(self, texts: list[str], language: str) -> list[str]:
+        if language not in TARGETS[self.translator]:
+            raise ValueError(f"{self.translator} does not translate into {language}")
+        pieces, unique = _sentences(texts)
+        order = sorted(unique, key=len)
+        done: dict[str, str] = {}
+        for start in range(0, len(order), self._chunk):
+            if start:
+                self._pause()
+            chunk = order[start:start + self._chunk]
+            done.update(zip(chunk, self._model().translate(chunk, language), strict=True))
+        return [" ".join(done[part] for part in parts) for parts in pieces]
 
 
 @dataclass(frozen=True)
@@ -329,7 +397,7 @@ class TranslationRunner:
         self,
         *,
         libraries: Callable[[], Iterable[Library]],
-        translator: Callable[[], Translator],
+        translator: Callable[[], Translator | TranslatorProcess],
         polite: Callable[[], Any] = lambda: None,
         calm: Callable[[threading.Event], Any] = lambda _stop: None,
         idle_unload: Callable[[], float] = lambda: 600.0,
@@ -355,7 +423,7 @@ class TranslationRunner:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_work = clock()
-        self._in_use: Translator | None = None
+        self._in_use: Translator | TranslatorProcess | None = None
 
     def start(self) -> None:
         if self._thread is None:
@@ -396,13 +464,13 @@ class TranslationRunner:
                 conn.close()
         return done
 
-    def _translator_for(self, language: str) -> Translator | None:
+    def _translator_for(self, language: str) -> Translator | TranslatorProcess | None:
         if language in (OFF, SOURCE_LANGUAGE):
             return None
         translator = self._translator()
         return translator if translates_into(translator.translator, language) else None
 
-    def _translate(self, library: Library, conn: sqlite3.Connection, translator: Translator) -> int:
+    def _translate(self, library: Library, conn: sqlite3.Connection, translator: Translator | TranslatorProcess) -> int:
         done = 0
         try:
             while not self._stop.is_set():

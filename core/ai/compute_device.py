@@ -8,9 +8,13 @@ in System > Installation (setting ``gpu``).
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 _lock = threading.Lock()
 _gpu_allowed = True
@@ -36,31 +40,61 @@ class GpuStatus:
     reason: str | None
 
 
-@lru_cache(maxsize=1)
-def gpu_status() -> GpuStatus:
-    """Probed once per process: the hardware a container sees does not change while it runs."""
+_CPU_ONLY = {"cuda": [False, None, "cpu_image"], "mps": False}
+
+
+def _torch_view() -> dict:
+    """What torch sees: the CUDA status as [available, name, reason] and whether MPS is there."""
     try:
         import torch
     except Exception:
-        return GpuStatus(False, None, "cpu_image")
-    if torch.version.cuda is None:
-        return GpuStatus(False, None, "cpu_image")
-    if not torch.cuda.is_available():
-        return GpuStatus(False, None, "not_visible")
+        return dict(_CPU_ONLY)
+    status: list = [False, None, "cpu_image"]
+    if torch.version.cuda is not None:
+        status = [False, None, "not_visible"]
+        if torch.cuda.is_available():
+            try:
+                name = torch.cuda.get_device_name(0)
+            except Exception:
+                name = None
+            status = [True, name, None]
+    mps = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+    return {"cuda": status, "mps": bool(mps)}
+
+
+@lru_cache(maxsize=1)
+def _probe() -> dict:
+    """``_torch_view`` here when torch is loaded already, else in a short-lived Python.
+
+    Importing torch to answer leaves about 150 MB in the process for good, and
+    the server runs its models in processes of their own (core/ai/model_process).
+    """
+    if "torch" in sys.modules:
+        return _torch_view()
+    root = str(Path(__file__).resolve().parents[2])
+    code = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); "
+        "from core.ai.compute_device import _torch_view; print(json.dumps(_torch_view()))"
+    )
     try:
-        name = torch.cuda.get_device_name(0)
-    except Exception:
-        name = None
-    return GpuStatus(True, name, None)
+        done = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, check=True)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.CalledProcessError, ValueError, IndexError):
+        return dict(_CPU_ONLY)
+
+
+@lru_cache(maxsize=1)
+def gpu_status() -> GpuStatus:
+    """Probed once per process: the hardware a container sees does not change while it runs."""
+    available, name, reason = _probe()["cuda"]
+    return GpuStatus(bool(available), name, reason)
 
 
 @lru_cache(maxsize=1)
 def _mps_available() -> bool:
-    try:
-        import torch
-    except Exception:
+    if sys.platform != "darwin":
         return False
-    return hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+    return bool(_probe()["mps"])
 
 
 def resolve(requested: str = "auto") -> str:

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import gc
 import json
 import os
 import shutil
@@ -25,7 +24,7 @@ from tqdm import tqdm
 from transformers import AutoProcessor, Florence2ForConditionalGeneration
 from transformers import logging as transformers_logging
 
-from core.ai import compute_device
+from core.ai import compute_device, memory_release
 from core.ai.embedding_models import (
     DEFAULT_MODEL,
     EmbeddingEncoder,
@@ -1489,9 +1488,7 @@ def process_images(
         # Release all model weights from VRAM now that indexing is done.
         # Critical when indexing runs in a background thread beside the application server.
         del models
-        gc.collect()
-        if config.device == "cuda":
-            torch.cuda.empty_cache()
+        memory_release.release_freed_memory()
         if _failed_entries:
             with _failed_log.open("a", encoding="utf-8") as fh:
                 fh.write(f"\n# Sessao {dt.datetime.now().isoformat(timespec='seconds')}\n")
@@ -1862,6 +1859,33 @@ def load_media_preview(
         img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
     _cap_image_size(img)
     return img, ""
+
+
+class _NoAudioModels:
+    whisper_model = None
+
+
+def face_source_image(path: Path, frame_time: float | None) -> Image.Image | None:
+    """The picture faces were found on, as the indexer read it: a face box is in its pixels.
+
+    A photo as ``load_media_preview`` gives it (upright, capped); a video's
+    frame at ``frame_time`` capped like ``_sample_video_frames``'s.
+    """
+    if path.suffix.lower() not in _VIDEO_EXTS:
+        image, _audio = load_media_preview(path, _NoAudioModels(), None)  # type: ignore[arg-type]
+        return image
+    cap = cv2.VideoCapture(str(path))
+    try:
+        if frame_time is not None:
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(frame_time) * 1000.0)
+        ok, frame = cap.read()
+    finally:
+        cap.release()
+    if not ok:
+        return None
+    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    _cap_image_size(image)
+    return image
 
 
 _MAX_DIM = 1024  # limite para evitar OOM — reduzido para suportar GPU compartilhada com o engine
