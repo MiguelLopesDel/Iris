@@ -198,3 +198,25 @@ def test_what_cannot_be_timed_leaves_the_device_to_be_measured_later(tmp_path, m
     rows.write_bytes(b"\0" * (64 * PAGE))
     read_cost.profile_for(rows)
     assert timed[-1] == str(rows)
+
+
+def test_cache_sizes_are_read_once(monkeypatch):
+    read_cost._core_cache_bytes.cache_clear()
+    read_cost._largest_cache_bytes.cache_clear()
+    calls = []
+
+    def sysconf(name):
+        calls.append(name)
+        raise ValueError(name)  # as on a CPU whose cache the C library does not report
+
+    monkeypatch.setattr(read_cost.os, "sysconf", sysconf)
+    monkeypatch.setattr(read_cost.os, "listdir", lambda path: [])
+    try:
+        read_cost.block_rows(768)
+        first = len(calls)
+        for _ in range(5):
+            read_cost.block_rows(768)
+        assert first > 0 and len(calls) == first
+    finally:
+        read_cost._core_cache_bytes.cache_clear()
+        read_cost._largest_cache_bytes.cache_clear()
