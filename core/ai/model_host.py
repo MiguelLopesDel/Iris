@@ -95,7 +95,8 @@ class ModelUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class Policy:
-    # auto: loaded on demand | always: the text tower loaded ahead too | off: never.
+    # auto: loaded on demand | always: the text tower and the query translator
+    # loaded ahead too | off: never.
     # Either of the first two keeps what is loaded while memory is free.
     mode: str = "auto"
 
@@ -656,6 +657,40 @@ def status() -> list[dict]:
     return items
 
 
+# When the translator was last dropped for lack of memory (see RELOAD_BACKOFF_SECONDS).
+_translator_dropped_at = -math.inf
+# What the translator renders once when loaded ahead: any short phrase will do.
+_WARM_UP_TEXT = "bom dia"
+
+
+def _keep_translator_ready(now: float | None) -> None:
+    """With "always", the query translator is kept ready beside the text tower.
+
+    A search that translates needs both, and loading the translator only when
+    it came made the first search wait for the load and for its first run,
+    which reads from disk the code a translation imports the first time. It
+    is loaded in the background and run once, so the first search finds it
+    warm. Nothing when it is loaded, not wanted, failing, recently dropped for
+    lack of memory, or when memory does not hold it.
+    """
+    translator = _translator_wanted()
+    if translator is None:
+        return
+    clock = translator._clock() if now is None else now
+    if clock - _translator_dropped_at < RELOAD_BACKOFF_SECONDS:
+        return
+    available = available_bytes()
+    if available is not None and available < _bytes_to_load(None, translator):
+        return
+
+    def warm() -> None:
+        with _query_translator_session() as loaded:
+            if loaded is not None:
+                loaded.translate(_WARM_UP_TEXT)
+
+    _in_background(TRANSLATOR, warm)
+
+
 def reap(now: float | None = None) -> None:
     """One round of upkeep: drop what the choice or short memory say to drop.
 
@@ -677,11 +712,16 @@ def reap(now: float | None = None) -> None:
             # look in use and never idle enough to give way when memory runs short.
             with contextlib.suppress(ModelUnavailable):
                 host.get(TEXT)
+    global _translator_dropped_at
     for aux in auxiliary_hosts():
         if chosen.mode == "off":
             aux.unload()
         elif short:
-            aux.unload(idle_for=PRESSURE_IDLE_SECONDS)
+            was_translator = TRANSLATOR in aux.loaded()
+            if aux.unload(idle_for=PRESSURE_IDLE_SECONDS) and was_translator:
+                _translator_dropped_at = aux._clock() if now is None else now
+    if chosen.mode == "always" and not short and hosts():
+        _keep_translator_ready(now)
     if chosen.mode == "off":
         model_process.end_template()
     # Short memory leaves the template alone: ended, its libraries' file pages

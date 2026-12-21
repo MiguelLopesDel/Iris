@@ -2022,7 +2022,23 @@ class IrisEngine:
         return self._dados_cache
 
     def encode_text(self, query: str, translate: bool = True) -> tuple[np.ndarray, str]:
-        return _once_more_if_ended(lambda: self._encode_text(query, translate))
+        """Unit vector for ``query`` and the text shown for it.
+
+        The last answer is kept: "load more", a changed filter or another
+        ordering search the same words again, and encoding them anew cost the
+        tower one or two passes each time. An engine is rebuilt when its model
+        or device changes, so the answer cannot outlive the tower that gave it.
+        A query searched untranslated because the translator was not available
+        is not kept, so the next search tries the translation again.
+        """
+        key = (query, translate, translate and query_translation.enabled())
+        last = getattr(self, "_last_query", None)
+        if last is not None and last[0] == key:
+            return last[1].copy(), last[2]
+        vector, shown = _once_more_if_ended(lambda: self._encode_text(query, translate))
+        if not key[2] or query_translation.cached(query):
+            self._last_query = (key, vector.copy(), shown)
+        return vector, shown
 
     def _encode_text(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
         if translate and query and self._load_model:

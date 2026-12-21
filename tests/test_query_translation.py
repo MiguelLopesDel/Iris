@@ -256,3 +256,31 @@ def test_the_local_translator_uses_the_precision_chooser_it_is_given(monkeypatch
     assert chooser.translate("gato") == "int8 model: gato"
     assert chooser.translate("cão") == "int8 model: cão"
     assert chosen == [query_translation.MODEL]  # chosen once
+
+
+def test_the_same_query_again_is_not_encoded_again(monkeypatch):
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "dog")
+    monkeypatch.setattr(query_translation, "cached", lambda text: True)
+    engine = _engine("google/siglip2-base-patch16-224")
+
+    first, _ = engine.encode_text("cachorro")
+    first[0][0] = 9.0  # a caller's change must not reach the kept answer
+    again, shown = engine.encode_text("cachorro")
+    other, _ = engine.encode_text("gato")
+
+    assert engine.model.calls == ["cachorro", "dog", "gato", "dog"]
+    assert np.allclose(again[0][:2], [2 ** -0.5, 2 ** -0.5])
+    assert shown == "dog"
+    assert not np.allclose(other, again)
+
+
+def test_an_untranslated_answer_is_not_kept(monkeypatch):
+    # The translator was not available: the next search tries it again.
+    monkeypatch.setattr(query_translation, "to_english", lambda text: "")
+    monkeypatch.setattr(query_translation, "cached", lambda text: False)
+    engine = _engine("google/siglip2-base-patch16-224")
+
+    engine.encode_text("cachorro")
+    engine.encode_text("cachorro")
+
+    assert engine.model.calls == ["cachorro", "cachorro"]

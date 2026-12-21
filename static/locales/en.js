@@ -825,7 +825,7 @@
   "page.search_model_auto": "On demand (recommended)",
   "page.search_model_always": "Always ready",
   "page.search_model_off": "Off",
-  "page.search_model_hint": "On demand loads only the half a search uses. Always ready loads the text half ahead. Off never loads it: searches go by text and name only. In the first two, models stay loaded while memory is free and go when it runs short, if idle.",
+  "page.search_model_hint": "On demand loads only the half a search uses. Always ready loads the text half and the query translator ahead. Off never loads it: searches go by text and name only. In the first two, models stay loaded while memory is free and go when it runs short, if idle.",
   "page.search_model_unload": "Free the memory now",
   "ai.search_model_text": "text half",
   "ai.search_model_image": "image half",
