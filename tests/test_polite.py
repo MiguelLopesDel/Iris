@@ -126,7 +126,7 @@ def test_a_search_route_counts_as_foreground_work_while_it_runs():
 
     seen = []
     with ThreadPoolExecutor(1) as executor:
-        asyncio.run(_run_search(SimpleNamespace(search_executor=executor), lambda: seen.append(FOREGROUND.busy())))
+        asyncio.run(_run_search(SimpleNamespace(search_executor=executor, searched_by_content=lambda: None), lambda: seen.append(FOREGROUND.busy())))
 
     assert seen == [True]
     assert FOREGROUND._running == 0

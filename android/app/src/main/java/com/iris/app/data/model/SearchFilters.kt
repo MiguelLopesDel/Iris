@@ -32,7 +32,8 @@ data class SearchFacets(
 
 /**
  * The search filters: a period (either end may be open), a place, an origin
- * ("camera", "screenshots", "whatsapp", "downloads") and a person. They combine.
+ * ("camera", "screenshots", "whatsapp", "downloads"), a person and one of the
+ * user's own albums. They combine.
  */
 data class SearchFilters(
     val dateFrom: LocalDate? = null,
@@ -40,14 +41,16 @@ data class SearchFilters(
     val location: String? = null,
     val source: String? = null,
     val personId: Int? = null,
-    val personName: String = ""
+    val personName: String = "",
+    val collectionId: Int? = null,
+    val collectionName: String = ""
 ) {
     val hasPeriod: Boolean get() = dateFrom != null || dateTo != null
-    val isEmpty: Boolean get() = !hasPeriod && location == null && source == null && personId == null
+    val isEmpty: Boolean get() = !hasPeriod && location == null && source == null && personId == null && collectionId == null
 
     /** How many filters are on (a period counts once), for the button's badge. */
     val activeCount: Int
-        get() = listOf(hasPeriod, location != null, source != null, personId != null).count { it }
+        get() = listOf(hasPeriod, location != null, source != null, personId != null, collectionId != null).count { it }
 
     /** The query parameters the server reads. */
     fun toQuery(): Map<String, String> = buildMap {
@@ -56,5 +59,19 @@ data class SearchFilters(
         location?.let { put("location", it) }
         source?.let { put("source", it) }
         personId?.let { put("person_id", it.toString()) }
+        collectionId?.let { put(COLLECTION_IDS, it.toString()) }
     }
+}
+
+/** The query key of the album filter, which the API also declares as its own parameter. */
+const val COLLECTION_IDS = "collection_ids"
+
+/**
+ * Moves the album from [filters] into the explicit `collection_ids` value, so the
+ * request carries that key once (an album chosen elsewhere and in the filters both count).
+ */
+fun mergeCollectionIds(explicit: String, filters: Map<String, String>): Pair<String, Map<String, String>> {
+    val chosen = filters[COLLECTION_IDS] ?: return explicit to filters
+    val ids = (explicit.split(',') + chosen.split(',')).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    return ids.joinToString(",") to (filters - COLLECTION_IDS)
 }

@@ -42,6 +42,7 @@ _NICE = 19
 # ioprio_set(2): class in the top bits, IDLE = 3.
 _IOPRIO_CLASS_SHIFT = 13
 _IOPRIO_CLASS_IDLE = 3
+_IOPRIO_CLASS_NONE = 0  # the default: derived from the CPU nice level
 _IOPRIO_WHO_PROCESS = 1
 _IOPRIO_SET = {"x86_64": 251, "aarch64": 30, "armv7l": 314, "i686": 289}
 
@@ -51,22 +52,32 @@ def make_current_thread_polite() -> bool:
     if not hasattr(os, "setpriority") or not hasattr(threading, "get_native_id"):
         return False
     tid = threading.get_native_id()
-    cpu = io = False
+    cpu = False
     try:
         # On Linux a thread id is a process id for setpriority: only this thread changes.
         os.setpriority(os.PRIO_PROCESS, tid, _NICE)
         cpu = True
     except OSError:
         pass
-    number = _IOPRIO_SET.get(platform.machine())
-    if number is not None:
-        try:
-            libc = ctypes.CDLL(None, use_errno=True)
-            value = _IOPRIO_CLASS_IDLE << _IOPRIO_CLASS_SHIFT
-            io = libc.syscall(number, _IOPRIO_WHO_PROCESS, tid, value) == 0
-        except Exception:
-            io = False
+    io = set_idle_io(tid)
     return cpu and io
+
+
+def set_idle_io(tid: int, idle: bool = True) -> bool:
+    """The idle I/O class for thread ``tid`` (a process's pid is its main thread), or back to the default.
+
+    Unlike the CPU nice level, a process may take the idle class off its own
+    threads again. True if applied.
+    """
+    number = _IOPRIO_SET.get(platform.machine())
+    if number is None:
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        value = _IOPRIO_CLASS_IDLE << _IOPRIO_CLASS_SHIFT if idle else _IOPRIO_CLASS_NONE
+        return libc.syscall(number, _IOPRIO_WHO_PROCESS, tid, value) == 0
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True)

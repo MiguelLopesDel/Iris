@@ -374,6 +374,10 @@ from tests.test_ai_jobs import _result
 class FakePipeline:
     loaded = False
     florence_ocr = captions = True
+    def configure(self, *, florence_ocr, captions):
+        self.florence_ocr, self.captions = florence_ocr, captions
+    def set_threads(self, count):
+        return count
     def process_batch(self, files, model_name, workdir, *, faces=True):
         assert files[0].parent == workdir and files[0].resolve() == path.resolve()
         self.loaded = True
@@ -381,7 +385,7 @@ class FakePipeline:
     def unload(self):
         self.loaded = False
 
-server.ai_pipeline.Pipeline = FakePipeline
+server.ai_pipeline.PipelineProcess = FakePipeline
 fallback = server._build_ai_fallback(server.app)
 assert fallback.step() is True
 fallback.step()

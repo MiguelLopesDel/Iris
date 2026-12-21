@@ -2,8 +2,9 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { debounce, escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords } from './api.js?v=72';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=8';
+import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=73';
+import { onTypingPause } from './typing_pause.js?v=1';
+import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=10';
 import { openDetail } from './detail.js?v=32';
 const { t, tn } = window.irisI18n;
 
@@ -30,10 +31,11 @@ let browseToken = 0;
 
 // ── Filter helpers ──────────────────────────────────────────────────────
 
-// The filter bar (kind, period, person, place, source, smart album) plus the
+// The filter bar (kind, period, person, place, source, album) plus the
 // sidebar's album and concept checkboxes.
 function getFilterParams() {
-  const collections = [...document.querySelectorAll('.collection-filter:checked')].map(cb => cb.value).join(',');
+  const checked = [...document.querySelectorAll('.collection-filter:checked')].map(cb => cb.value);
+  const collections = [...new Set([...checked, ...chosenCollectionIds()])].join(',');
   const concepts = [...document.querySelectorAll('.concept-filter:checked')].map(cb => cb.value).join(',');
   return { ...filterParams(), collection_ids: collections, concept_ids: concepts };
 }
@@ -70,11 +72,13 @@ export function initGallery() {
   const clearButton = document.getElementById('gallery-clear-search');
   if (searchInput.dataset.initialized !== 'true') {
     searchInput.dataset.initialized = 'true';
-    searchInput.addEventListener('input', debounce(() => {
-      const query = searchInput.value.trim();
+    // Sent when the user pauses typing (their own rhythm), or at once on Enter.
+    onTypingPause(searchInput, (value) => {
+      const query = value.trim();
       if (query) runGalleryTextSearch(query);
       else if (searchActive) clearGallerySearch();
-    }, 350));
+    });
+    warmSearchOnFocus(searchInput);
     imageInput.addEventListener('change', () => {
       const file = imageInput.files[0];
       imageInput.value = '';
@@ -495,6 +499,32 @@ function appendSearchLoadMore(total, requestedTopK, onLoadMore) {
 }
 const SEARCH_MODE_KEY = 'iris.searchMode';
 
+// ── Loading the model ahead of the search ────────────────────────────────
+// Focusing the box starts loading the model a search by content needs, so the
+// first search does not wait for it. Once per search: focusing again before a
+// search by content was made asks nothing more.
+let warmArmed = true;
+
+function modeUsesModel(mode) {
+  if (mode === 'description' && synonymsReady()) return false;  // a small model of its own
+  return Boolean(SEARCH_MODES.find((item) => item.value === mode)?.model);
+}
+
+function warmSearchModelOnce() {
+  if (!warmArmed || window.__irisCapabilities?.semantic_search === false) return;
+  const saved = localStorage.getItem(SEARCH_MODE_KEY);
+  const mode = SEARCH_MODES.some((item) => item.value === saved) ? saved : currentSearchMode();
+  if (!modeUsesModel(mode)) return;
+  warmArmed = false;
+  warmSearchModel();  // 204 (off, loaded) or a failure: asked again after the next search
+}
+
+export function warmSearchOnFocus(input) {
+  if (!input || input.dataset.warmBound === 'true') return;
+  input.dataset.warmBound = 'true';
+  input.addEventListener('focus', warmSearchModelOnce);
+}
+
 function currentSearchMode() {
   return document.getElementById('search-mode')?.value || 'quick';
 }
@@ -629,7 +659,10 @@ async function runGalleryTextSearch(query, modeOverride = '', topKOverride = nul
     let data;
     if (words) data = await searchWords(query, mode === 'written' ? 'written' : 'all', options, { signal });
     else if (mode === 'description' && synonymsReady()) data = await searchMeaning(query, false, options, { signal });
-    else data = await searchText(query, options, { signal });
+    else {
+      data = await searchText(query, options, { signal });
+      warmArmed = true;  // the model may be let go after this one: the next focus asks again
+    }
     if (run !== searchRun) return;
     const countLabel = formatSearchCount(data.total, requestedTopK);
     document.getElementById('gallery-page-info').textContent = countLabel;

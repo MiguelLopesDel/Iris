@@ -412,6 +412,7 @@ fun SearchScreen(
                     current = uiState.filters,
                     facets = uiState.facets,
                     persons = uiState.persons,
+                    albums = uiState.albums,
                     onApply = viewModel::applyFilters,
                     onDismiss = viewModel::closeFilterPanel
                 )

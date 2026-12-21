@@ -20,13 +20,14 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
 MODEL = "Helsinki-NLP/opus-mt-ROMANCE-en"
 _logger = logging.getLogger("iris")
 _lock = threading.Lock()
 _loaded: tuple | None = None
 _failed = False
-_model_provider: Callable[[], AbstractContextManager[tuple | None]] | None = None
+_model_provider: Callable[[], AbstractContextManager[Any]] | None = None
 _LOCAL_CACHE_SIZE = 512
 _local_cache_lock = threading.Lock()
 _local_cache: OrderedDict[str, str] = OrderedDict()
@@ -160,7 +161,7 @@ def enabled() -> bool:
 
 
 def set_model_provider(
-    provider: Callable[[], AbstractContextManager[tuple | None]] | None,
+    provider: Callable[[], AbstractContextManager[Any]] | None,
 ) -> None:
     """Let an external host (core/model_host) own the local translator's lifecycle."""
     global _model_provider
@@ -178,6 +179,47 @@ def load_local_model() -> tuple:
         tokenizer = MarianTokenizer.from_pretrained(MODEL)
         model = MarianMTModel.from_pretrained(MODEL).eval()
     return tokenizer, model
+
+
+def _generate(tokenizer, model, text: str) -> str:
+    import torch
+
+    with torch.inference_mode():
+        batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
+        output = model.generate(**batch, max_new_tokens=48, num_beams=4)
+    return tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+
+
+class LocalTranslator:
+    """The local model loaded where it runs (core/ai/model_process): text in, English out."""
+
+    def __init__(self, choose_precision: str | None = None) -> None:
+        """``choose_precision``: the "module:function" that picks a model's precision, as
+        core/ai/precision_choice's ``faster_of`` does; None keeps float32."""
+        self._tokenizer, self._model = load_local_model()
+        self._choose_precision = choose_precision
+        self._precision_chosen = choose_precision is None
+
+    def translate(self, text: str) -> str:
+        if not self._precision_chosen:
+            # Chosen on the first translation, once the process has its thread
+            # count: int8 or float32, whichever this machine runs faster
+            # (core/ai/precision_choice). int8 kept the translations of 24 of
+            # 30 test queries word for word, the rest differing in case or by
+            # a synonym; the search's ranking barely moved.
+            import importlib
+
+            module, _, function = self._choose_precision.partition(":")
+            faster_of = getattr(importlib.import_module(module), function)
+            self._model = faster_of(
+                self._model, MODEL, lambda model: _generate(self._tokenizer, model, _PRECISION_SAMPLE)
+            )
+            self._precision_chosen = True
+        return _generate(self._tokenizer, self._model, text)
+
+
+# What the translator is timed on when its precision is chosen: a typical query.
+_PRECISION_SAMPLE = "cachorro correndo na praia ao pôr do sol"
 
 
 def unload() -> bool:
@@ -207,6 +249,15 @@ def _clear_local_cache() -> None:
         _local_cache.clear()
 
 
+def cached(text: str) -> bool:
+    """Whether ``to_english`` would answer ``text`` without asking the model."""
+    text = text.strip()
+    if not text:
+        return True
+    with _local_cache_lock:
+        return text in _local_cache
+
+
 def to_english(text: str) -> str:
     """English rendering of ``text``, or "" if none is available."""
     text = text.strip()
@@ -222,19 +273,14 @@ def to_english(text: str) -> str:
     with session as loaded:
         if loaded is None:
             return ""
-        tokenizer, model = loaded
-        import torch
-
         if provider is not None:
-            with torch.inference_mode():
-                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
-                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
-            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+            # A host's translator: anything with ``translate`` (core/model_host
+            # runs a LocalTranslator in a process of its own).
+            result = loaded.translate(text)
         else:
-            with _lock, torch.inference_mode():
-                batch = tokenizer([text], return_tensors="pt", truncation=True, max_length=64)
-                output = model.generate(**batch, max_new_tokens=48, num_beams=4)
-            result = tokenizer.batch_decode(output, skip_special_tokens=True)[0].strip()
+            tokenizer, model = loaded
+            with _lock:
+                result = _generate(tokenizer, model, text)
     # Only cache real translations: a temporary memory refusal or "off" policy
     # must not poison the cache once the model can load again.
     if result:
@@ -262,8 +308,28 @@ def encode_multilingual(model, query: str, translate: bool = True):
     The query as typed, plus its local English rendering when there is one,
     averaged (see the module docstring for why both).
     """
-    vectors = [_unit(model.encode(query))]
-    english = to_english(query) if translate and query else ""
+    english = ""
+    failure: BaseException | None = None
+    translation = None
+    if translate and query:
+        # The translator runs in a process of its own: it translates while the
+        # tower encodes the query as typed, instead of after it.
+        def run() -> None:
+            nonlocal english, failure
+            try:
+                english = to_english(query)
+            except BaseException as exc:  # noqa: BLE001 - raised in the caller's thread below
+                failure = exc
+
+        translation = threading.Thread(target=run, name="iris-query-translation", daemon=True)
+        translation.start()
+    try:
+        vectors = [_unit(model.encode(query))]
+    finally:
+        if translation is not None:
+            translation.join()
+    if failure is not None:
+        raise failure
     if english and english.casefold() != query.casefold():
         vectors.append(_unit(model.encode(english)))
     return _unit(sum(vectors)), english or query

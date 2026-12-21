@@ -81,7 +81,13 @@ def profile_for(path: str | os.PathLike[str]) -> DiskProfile:
     with _lock:
         known = _profiles.get(device)
         if known is None:
-            known = _profiles[device] = _measure(os.fspath(path))
+            known = _measure(os.fspath(path))
+            if known is None:
+                # Nothing to time here (a directory, a file of a page or less, a
+                # failed read): no answer for the device, so a later file on it
+                # is still measured.
+                return MEMORY
+            _profiles[device] = known
         return known
 
 
@@ -93,10 +99,13 @@ def _settled(samples: list[float]) -> bool:
     return whole > 0 and abs(half - whole) <= _SETTLED * whole
 
 
-def _measure(path: str) -> DiskProfile:
+def _measure(path: str) -> DiskProfile | None:
+    """The device's profile timed on ``path``; MEMORY where reads cannot bypass the cache, None if not timed."""
     direct = getattr(os, "O_DIRECT", 0)
     if not direct:
         return MEMORY
+    if not os.path.isfile(path):
+        return None
     try:
         size = os.path.getsize(path)
         fd = os.open(path, os.O_RDONLY | direct)
@@ -105,7 +114,7 @@ def _measure(path: str) -> DiskProfile:
     try:
         pages = size // PAGE
         if pages < 2:
-            return MEMORY
+            return None
         page = mmap.mmap(-1, PAGE)  # page-aligned, as O_DIRECT asks
         spread = random.Random(pages)
         samples: list[float] = []
@@ -116,7 +125,7 @@ def _measure(path: str) -> DiskProfile:
                 os.preadv(fd, [page], offset)
                 samples.append(time.perf_counter() - start)
         except OSError:
-            return MEMORY
+            return None
         finally:
             page.close()
         seek = statistics.median(samples)
@@ -131,7 +140,7 @@ def _measure(path: str) -> DiskProfile:
                 read = os.preadv(fd, [block], 0)
                 spent = time.perf_counter() - start
             except OSError:
-                return MEMORY
+                return None
             finally:
                 block.close()
             if spent > seek:

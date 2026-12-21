@@ -649,6 +649,17 @@ export async function rejectEnrichmentSuggestion(id) {
 
 // ── Utilities ─────────────────────────────────────────────────────────────
 
+// The search box got the focus: the server starts loading the search model in
+// the background (or does nothing when it is loaded, off, or memory is short).
+// True when it started; never throws: it is only a head start.
+export async function warmSearchModel() {
+  try {
+    return (await fetch('/api/search/warm', { method: 'POST' })).status === 202;
+  } catch {
+    return false;
+  }
+}
+
 export function debounce(fn, ms) {
   let timer;
   return (...args) => {

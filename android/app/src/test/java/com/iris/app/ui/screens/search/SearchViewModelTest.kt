@@ -1,9 +1,11 @@
 package com.iris.app.ui.screens.search
 
+import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.Person
 import com.iris.app.data.model.RecordsResponse
 import com.iris.app.data.model.SearchFacets
+import com.iris.app.data.model.SearchFilters
 import com.iris.app.data.model.SearchResponse
 import com.iris.app.data.model.ServerCapabilities
 import com.iris.app.data.model.ServerInfo
@@ -86,13 +88,20 @@ class SearchViewModelTest {
         override suspend fun getPersons(): Result<List<Person>> =
             Result.success(emptyList())
 
+        var albums = emptyList<IrisCollection>()
+        override suspend fun getCollections(): Result<List<IrisCollection>> = Result.success(albums)
+
+        val recordFilters = mutableListOf<Map<String, String>>()
         override suspend fun getRecords(
             page: Int,
             perPage: Int,
             sortBy: String,
             mediaType: String,
             filters: Map<String, String>,
-        ): Result<RecordsResponse> = Result.success(RecordsResponse())
+        ): Result<RecordsResponse> {
+            recordFilters += filters
+            return Result.success(RecordsResponse())
+        }
 
         override suspend fun searchWords(
             query: String,
@@ -168,6 +177,28 @@ class SearchViewModelTest {
 
         override suspend fun searchRandom(count: Int): Result<SearchResponse> =
             Result.success(SearchResponse(total = 2, results = listOf(record(1), record(2))))
+    }
+
+    @Test
+    fun `the filter panel offers the user's albums, fresh on every opening, and narrows to one`() = runTest {
+        val source = FakeSearchDataSource().apply { albums = listOf(IrisCollection(id = 4, name = "Praia", count = 3)) }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+
+        vm.openFilterPanel()
+        advanceUntilIdle()
+        assertEquals(listOf("Praia"), vm.uiState.value.albums.map { it.name })
+
+        // An album made since then shows on the next opening.
+        source.albums = source.albums + IrisCollection(id = 9, name = "Viagem", count = 1)
+        vm.closeFilterPanel()
+        vm.openFilterPanel()
+        advanceUntilIdle()
+        assertEquals(listOf("Praia", "Viagem"), vm.uiState.value.albums.map { it.name })
+
+        vm.applyFilters(SearchFilters(collectionId = 4, collectionName = "Praia"))
+        advanceUntilIdle()
+        assertEquals("4", source.recordFilters.last()["collection_ids"])
     }
 
     @Test
