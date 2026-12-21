@@ -243,7 +243,9 @@ def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = Fa
 
 
 def _query_translator() -> Any:
-    child = model_process.Child("core.search.query_translation:LocalTranslator")
+    child = model_process.Child(
+        "core.search.query_translation:LocalTranslator", choose_precision="core.ai.precision_choice:faster_of"
+    )
     child.set_threads(search_model_threads())
     return child
 

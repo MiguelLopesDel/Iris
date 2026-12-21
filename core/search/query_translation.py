@@ -193,11 +193,33 @@ def _generate(tokenizer, model, text: str) -> str:
 class LocalTranslator:
     """The local model loaded where it runs (core/ai/model_process): text in, English out."""
 
-    def __init__(self) -> None:
+    def __init__(self, choose_precision: str | None = None) -> None:
+        """``choose_precision``: the "module:function" that picks a model's precision, as
+        core/ai/precision_choice's ``faster_of`` does; None keeps float32."""
         self._tokenizer, self._model = load_local_model()
+        self._choose_precision = choose_precision
+        self._precision_chosen = choose_precision is None
 
     def translate(self, text: str) -> str:
+        if not self._precision_chosen:
+            # Chosen on the first translation, once the process has its thread
+            # count: int8 or float32, whichever this machine runs faster
+            # (core/ai/precision_choice). int8 kept the translations of 24 of
+            # 30 test queries word for word, the rest differing in case or by
+            # a synonym; the search's ranking barely moved.
+            import importlib
+
+            module, _, function = self._choose_precision.partition(":")
+            faster_of = getattr(importlib.import_module(module), function)
+            self._model = faster_of(
+                self._model, MODEL, lambda model: _generate(self._tokenizer, model, _PRECISION_SAMPLE)
+            )
+            self._precision_chosen = True
         return _generate(self._tokenizer, self._model, text)
+
+
+# What the translator is timed on when its precision is chosen: a typical query.
+_PRECISION_SAMPLE = "cachorro correndo na praia ao pôr do sol"
 
 
 def unload() -> bool:
@@ -286,8 +308,28 @@ def encode_multilingual(model, query: str, translate: bool = True):
     The query as typed, plus its local English rendering when there is one,
     averaged (see the module docstring for why both).
     """
-    vectors = [_unit(model.encode(query))]
-    english = to_english(query) if translate and query else ""
+    english = ""
+    failure: BaseException | None = None
+    translation = None
+    if translate and query:
+        # The translator runs in a process of its own: it translates while the
+        # tower encodes the query as typed, instead of after it.
+        def run() -> None:
+            nonlocal english, failure
+            try:
+                english = to_english(query)
+            except BaseException as exc:  # noqa: BLE001 - raised in the caller's thread below
+                failure = exc
+
+        translation = threading.Thread(target=run, name="iris-query-translation", daemon=True)
+        translation.start()
+    try:
+        vectors = [_unit(model.encode(query))]
+    finally:
+        if translation is not None:
+            translation.join()
+    if failure is not None:
+        raise failure
     if english and english.casefold() != query.casefold():
         vectors.append(_unit(model.encode(english)))
     return _unit(sum(vectors)), english or query

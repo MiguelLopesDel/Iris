@@ -36,6 +36,7 @@ util = [
     "core.ai.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
     "core.imaging.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.imaging.image_orientation", # EXIF orientation reading, display dimensions and transposing
+    "core.ai.precision_choice",  # int8 or float32, whichever this machine runs a model faster
     "core.catalog.page_delta",        # a database as a full copy plus the pages that changed since
     "core.search.phrase_encoder",    # a sentence as a vector of its meaning, in any language
     "core.search.phrase_index",      # the annotations' vectors beside the catalogue, searched by meaning
