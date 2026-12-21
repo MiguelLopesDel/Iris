@@ -182,3 +182,14 @@ def test_a_large_photo_is_read_as_the_indexer_read_it(tmp_path):
     jpeg = faces.crop_stored_face(image, "[400, 200, 200, 200]")
     crop = Image.open(io.BytesIO(jpeg)).convert("RGB")
     assert crop.getpixel((crop.width // 2, crop.height // 2))[0] > 200
+
+
+def test_moving_out_times_the_catalogue_not_the_packs_folder(conn, pack, tmp_path, monkeypatch):
+    # The pack's folder cannot be timed (and its files may not exist yet); the
+    # catalogue sits beside it on the library's disk.
+    asked = []
+    profile = read_cost.DiskProfile(seek_seconds=1.0, bytes_per_second=1e9)
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: asked.append(str(path)) or profile)
+    _face(conn, _media(conn), b"\xff\xd8thumb")
+    assert face_thumbnails.move_out(conn, pack, lambda: True) == 1
+    assert asked == [str(tmp_path / "iris.db")]

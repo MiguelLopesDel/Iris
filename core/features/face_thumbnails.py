@@ -76,7 +76,10 @@ def move_out(conn: sqlite3.Connection, pack: ThumbnailPack, proceed: Callable[[]
     if not ids:
         return 0
     pack.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    batch_bytes = max(read_cost.profile_for(pack.directory).break_even_bytes, 1.0)
+    # Timed on the catalogue, beside the pack on the library's disk: the pack's
+    # own files may not exist yet, and a directory cannot be timed.
+    catalogue = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
+    batch_bytes = max(read_cost.profile_for(catalogue or pack.directory).break_even_bytes, 1.0)
     moved = 0
     batch: list[tuple[int, bytes, bytes]] = []
     gathered = 0
