@@ -320,6 +320,17 @@ class AlignedVectors:
         disk = read_cost.profile_for(filename) if isinstance(array, np.memmap) and filename else read_cost.MEMORY
         return disk, read_cost.cpu_bytes_per_second(self.width, array.dtype)
 
+    def measure_costs(self) -> None:
+        """Measure now what pricing this matrix's reads needs (``_costs``).
+
+        Each is measured once in a process, on first use; asked ahead, after
+        the catalogue loads, the first search does not wait for the timings.
+        """
+        if self.base is not None:
+            self._costs(self.base)
+            if self.summary is not None:
+                self._costs(self.summary.codes)
+
     def _plan(self, sorted_rows: np.ndarray) -> read_cost.ReadPlan:
         """How to read these mapped rows (sorted, unique): which join into one span, at what cost."""
         disk, cpu = self._costs(self.base)

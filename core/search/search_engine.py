@@ -603,6 +603,8 @@ class IrisEngine:
             # and assembling weights is Python work that holds the GIL, and
             # running it alongside the catalogue load made both slow.
             threading.Thread(target=self._preload_text_tower, name="iris-model", daemon=True).start()
+        if self._load_model:
+            threading.Thread(target=self._measure_read_costs, name="iris-read-costs", daemon=True).start()
         self._clap_model = None
         self._clap_processor = None
 
@@ -660,6 +662,21 @@ class IrisEngine:
         except Exception:  # noqa: BLE001 - a warm-up must never fail the request
             logger.exception("search model warm-up failed")
             return False
+
+    def _measure_read_costs(self) -> None:
+        """Time the disk and the CPU a content search prices its reads with, ahead of it.
+
+        The host is resolved first, as a search does: the CPU's rate is kept
+        apart for when torch is loaded in this process (core/library/read_cost),
+        so it is measured in the state the search will find.
+        """
+        try:
+            _ = self.host
+            for matrix in (self.image_matrix, self.desc_matrix):
+                if isinstance(matrix, AlignedVectors):
+                    matrix.measure_costs()
+        except Exception:  # noqa: BLE001 - a search measures them itself
+            logger.exception("measuring the read costs ahead failed")
 
     def _preload_text_tower(self) -> None:
         try:

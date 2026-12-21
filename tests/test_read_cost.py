@@ -239,3 +239,24 @@ def test_cache_sizes_are_read_once(monkeypatch):
     finally:
         read_cost._core_cache_bytes.cache_clear()
         read_cost._largest_cache_bytes.cache_clear()
+
+
+def test_measuring_ahead_leaves_nothing_for_the_first_search_to_time(vectors, monkeypatch):
+    matrix, rows = vectors
+    matrix.summary = type("Summary", (), {"codes": np.zeros((len(rows), 64), dtype=np.int8)})()
+    timed: list[tuple] = []
+    monkeypatch.setattr(read_cost, "_profiles", {})
+    monkeypatch.setattr(read_cost, "_cpu_rates", {})
+    real_measure = read_cost._measure
+    monkeypatch.setattr(read_cost, "_measure", lambda path: timed.append(("disk",)) or real_measure(path))
+    real_rate = read_cost.scored_product
+    monkeypatch.setattr(read_cost, "scored_product", lambda m, v: timed.append(("cpu", m.dtype.str)) or real_rate(m, v))
+
+    matrix.measure_costs()
+    assert ("disk",) in timed
+    assert {entry[1] for entry in timed if entry[0] == "cpu"} == {np.dtype(np.float32).str, np.dtype(np.int8).str}
+
+    timed.clear()
+    matrix._costs(matrix.base)
+    matrix._costs(matrix.summary.codes)
+    assert timed == []
