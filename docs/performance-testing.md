@@ -334,7 +334,8 @@ done
 ```
 
 Depois execute busca semântica. Use no máximo 1, 2 e 4 clientes inicialmente; o Iris
-tem por padrão dois workers de busca (`IRIS_SEARCH_WORKERS=2`).
+roda por padrão uma busca por CPU ao mesmo tempo (`IRIS_SEARCH_WORKERS` vazio;
+um número fixa outro limite).
 
 ```bash
 for n in 1 2 4; do
@@ -354,9 +355,9 @@ com a credencial de uma conta. Compare os relatórios e `docker stats`.
 
 - Se p95 da galeria sobe com CPU baixa mas disco ocupado, use SSD/NVMe e investigue
   miniaturas/SQLite; não aumente workers de IA.
-- Se busca p95 cresce depois de duas requisições simultâneas e CPU/GPU fica ocupada,
-  a fila de busca é o limitador esperado. Aumentar `IRIS_SEARCH_WORKERS` só faz
-  sentido depois de medir; em CPU fraca, 1 ou 2 costuma ser melhor.
+- Se busca p95 cresce com mais requisições simultâneas que CPUs e CPU/GPU fica
+  ocupada, a fila de busca é o limitador esperado. Fixar `IRIS_SEARCH_WORKERS`
+  só faz sentido depois de medir.
 - Se há RAM/VRAM crescente ao alternar usuários, o problema é o cache de engines:
   cada engine hoje pode carregar seu próprio modelo. Não aumente
   `IRIS_ENGINE_CACHE_SIZE` até medir memória.

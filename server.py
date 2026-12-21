@@ -242,12 +242,19 @@ _request_client: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 
 def _search_worker_count() -> int:
-    """Keep CPU search responsive without oversubscribing small machines."""
+    """Searches run at once: one per CPU, unless ``IRIS_SEARCH_WORKERS`` sets another number.
+
+    A search spends much of its time waiting (for the model's process, which
+    encodes the texts that arrive together in one call, and for the disk), and
+    its products already use every core; fewer workers than CPUs made
+    concurrent searches queue behind each other while the machine idled.
+    """
     try:
-        configured = int(os.environ.get("IRIS_SEARCH_WORKERS", "2"))
+        configured = int(os.environ.get("IRIS_SEARCH_WORKERS") or 0)
     except ValueError:
-        configured = 2
-    return max(1, min(configured, os.cpu_count() or 1))
+        configured = 0
+    cpus = os.cpu_count() or 1
+    return max(1, configured or cpus)
 
 
 class _LazyThreadPoolExecutor(Executor):
