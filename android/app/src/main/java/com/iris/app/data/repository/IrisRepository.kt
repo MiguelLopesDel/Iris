@@ -44,6 +44,7 @@ import com.iris.app.data.sync.MediaStoreScanner
 import com.iris.app.data.sync.SyncQueueCoordinator
 import com.iris.app.data.sync.AccountSyncSession
 import com.iris.app.data.sync.SyncUploadManager
+import com.iris.app.data.model.mergeCollectionIds
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
 import java.util.concurrent.atomic.AtomicBoolean
@@ -256,16 +257,17 @@ class IrisRepository(
     ): Result<RecordsResponse> = runCatchingCancellable {
         val safePage = maxOf(1, page)
         val safePerPage = perPage.coerceIn(12, 500)
+        val merged = mergeCollectionIds(collectionIds, filters)
         apiClient.apiService.getRecords(
             page = safePage,
             perPage = safePerPage,
             sortBy = sortBy,
             sortAsc = sortAsc,
             mediaType = mediaType,
-            collectionIds = collectionIds,
+            collectionIds = merged.first,
             conceptIds = conceptIds,
             album = album,
-            filters = filters
+            filters = merged.second
         )
     }
 
@@ -355,6 +357,7 @@ class IrisRepository(
         conceptIds: String = "",
         filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
+        val merged = mergeCollectionIds(collectionIds, filters)
         apiClient.apiService.searchText(
             query = query,
             topK = topK,
@@ -364,9 +367,9 @@ class IrisRepository(
             lexicalWeight = lexicalWeight,
             translate = translate,
             mediaType = mediaType,
-            collectionIds = collectionIds,
+            collectionIds = merged.first,
             conceptIds = conceptIds,
-            filters = filters
+            filters = merged.second
         )
     }
 
@@ -379,14 +382,15 @@ class IrisRepository(
         conceptIds: String = "",
         filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
+        val merged = mergeCollectionIds(collectionIds, filters)
         apiClient.apiService.searchWords(
             query = query,
             fields = fields,
             topK = topK,
             mediaType = mediaType,
-            collectionIds = collectionIds,
+            collectionIds = merged.first,
             conceptIds = conceptIds,
-            filters = filters
+            filters = merged.second
         )
     }
 
@@ -399,14 +403,15 @@ class IrisRepository(
         conceptIds: String = "",
         filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
+        val merged = mergeCollectionIds(collectionIds, filters)
         apiClient.apiService.searchMeaning(
             query = query,
             strict = strict,
             topK = topK,
             mediaType = mediaType,
-            collectionIds = collectionIds,
+            collectionIds = merged.first,
             conceptIds = conceptIds,
-            filters = filters
+            filters = merged.second
         )
     }
 
@@ -418,13 +423,14 @@ class IrisRepository(
         conceptIds: String = "",
         filters: Map<String, String> = emptyMap()
     ): Result<SearchResponse> = runCatchingCancellable {
+        val merged = mergeCollectionIds(collectionIds, filters)
         apiClient.apiService.searchFilename(
             query = query,
             topK = topK,
             mediaType = mediaType,
-            collectionIds = collectionIds,
+            collectionIds = merged.first,
             conceptIds = conceptIds,
-            filters = filters
+            filters = merged.second
         )
     }
 
