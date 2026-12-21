@@ -1,0 +1,173 @@
+"""How a read is planned follows the disk, the cache and the CPU it runs on, measured.
+
+Nothing in the plan is a row count written for one machine: on a hard disk a
+gap is read through when that is cheaper than the seek over it; in memory, or
+on pages the kernel already holds, nothing is read that was not asked for.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from core.catalog.record_catalog import AlignedVectors
+from core.library import read_cost
+from core.library.read_cost import PAGE, DiskProfile
+
+HDD = DiskProfile(seek_seconds=0.008, bytes_per_second=150e6)  # ~1.2 MB costs one seek
+SSD = DiskProfile(seek_seconds=0.0001, bytes_per_second=2e9)
+CPU = 4e9
+
+
+def _rows(*rows: int, row_bytes: int = 3072) -> tuple[np.ndarray, np.ndarray]:
+    starts = np.asarray(rows, dtype=np.int64) * row_bytes
+    return starts, starts + row_bytes
+
+
+def test_on_a_hard_disk_gaps_cheaper_than_a_seek_are_read_through():
+    near = _rows(0, 100, 200)  # 300 KB apart: far cheaper to read than to seek over
+    far = _rows(0, 2000, 4000)  # 6 MB apart: a seek is cheaper
+    assert read_cost.plan(*near, None, 0, HDD, CPU).firsts.tolist() == [0]
+    assert read_cost.plan(*far, None, 0, HDD, CPU).firsts.tolist() == [0, 1, 2]
+
+
+def test_where_seeks_cost_little_only_what_is_asked_is_read():
+    near = _rows(0, 100, 200)
+    assert read_cost.plan(*near, None, 0, SSD, CPU).firsts.tolist() == [0, 1, 2]
+    assert read_cost.plan(*near, None, 0, read_cost.MEMORY, CPU).firsts.tolist() == [0, 1, 2]
+
+
+def test_cached_pages_cost_no_seek():
+    near = _rows(0, 100, 200)
+    cached = np.ones(200 * 3072 // PAGE + 2, dtype=bool)
+    layout = read_cost.plan(*near, cached, 0, HDD, CPU)
+    assert layout.firsts.tolist() == [0, 1, 2]
+    assert layout.seconds < HDD.seek_seconds
+
+
+def test_touching_rows_are_one_read_anywhere():
+    for disk in (HDD, SSD, read_cost.MEMORY):
+        assert read_cost.plan(*_rows(4, 5, 6, 7), None, 0, disk, CPU).firsts.tolist() == [0]
+
+
+def test_a_device_that_cannot_be_measured_is_priced_as_memory(tmp_path):
+    path = tmp_path / "rows.bin"
+    path.write_bytes(b"\0" * (64 * PAGE))
+    profile = read_cost.profile_for(path)
+    assert profile.seek_seconds >= 0 and profile.bytes_per_second > 0
+    assert read_cost.profile_for(tmp_path / "missing") == read_cost.MEMORY
+    assert math.isfinite(read_cost.cpu_bytes_per_second(8)) and read_cost.cpu_bytes_per_second(8) > 0
+
+
+@pytest.fixture
+def vectors(tmp_path):
+    rng = np.random.default_rng(2)
+    rows = rng.standard_normal((4000, 64)).astype(np.float32)
+    path = tmp_path / "base.vec"
+    rows.tofile(path)
+    base = np.memmap(path, dtype=np.float32, mode="r", shape=rows.shape)
+    norms = np.linalg.norm(rows, axis=1).astype(np.float32)
+    present = np.ones(len(rows), dtype=bool)
+    return AlignedVectors(64, present, base=base, base_norms=norms), rows
+
+
+def test_exact_scores_are_the_same_whatever_the_plan(vectors, monkeypatch):
+    matrix, rows = vectors
+    query = rows[7] / np.linalg.norm(rows[7])
+    asked = np.random.default_rng(3).choice(len(rows), 300, replace=False)
+    expected = (rows[asked] @ query) / np.linalg.norm(rows[asked], axis=1)
+    for disk in (HDD, SSD, read_cost.MEMORY):
+        monkeypatch.setattr(read_cost, "profile_for", lambda path, disk=disk: disk)
+        np.testing.assert_allclose(matrix._exact(asked, query), expected, rtol=0, atol=1e-5)
+
+
+def test_the_summary_is_used_only_where_it_reads_less(vectors, monkeypatch):
+    matrix, _ = vectors
+
+    codes = np.zeros((len(matrix.base), 64), dtype=np.int8)
+    matrix.summary = type("Summary", (), {"codes": codes})()
+    rows = np.arange(len(matrix.base))
+    # In memory, the summary scores as many bytes once widened: the scan wins.
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: read_cost.MEMORY)
+    assert matrix._scan_is_cheaper(rows, 10)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda array: None)
+    # Uncached on a hard disk, a file this small (1 MB) is cheaper read whole than sought through.
+    monkeypatch.setattr(AlignedVectors, "_costs", lambda self, array: (HDD if array is matrix.base else read_cost.MEMORY, CPU))
+    assert matrix._scan_is_cheaper(rows, 1)
+    # Where the whole file takes many seeks' time to stream, a few rows reread win.
+    slow = DiskProfile(seek_seconds=0.008, bytes_per_second=10e6)
+    monkeypatch.setattr(AlignedVectors, "_costs", lambda self, array: (slow if array is matrix.base else read_cost.MEMORY, CPU))
+    assert not matrix._scan_is_cheaper(rows, 1)
+    # Asked for most rows, nothing beats reading them all.
+    assert matrix._scan_is_cheaper(rows, len(rows) // 2)
+
+
+def _spy_reads(monkeypatch) -> list[tuple[int, int]]:
+    """Record each (offset, length) read_cost.fetch asks of the disk."""
+    reads: list[tuple[int, int]] = []
+    real = read_cost.os.preadv
+
+    def preadv(fd, buffers, offset):
+        got = real(fd, buffers, offset)
+        reads.append((offset, got))
+        return got
+
+    monkeypatch.setattr(read_cost.os, "preadv", preadv)
+    return reads
+
+
+def _mapped(tmp_path, pages: int) -> np.memmap:
+    path = tmp_path / "rows.vec"
+    path.write_bytes(np.arange(pages * PAGE, dtype=np.uint8).tobytes())
+    return np.memmap(path, dtype=np.uint8, mode="r")
+
+
+def test_a_cold_span_is_read_in_order_in_requests_of_a_seeks_worth(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 1000)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(1000, dtype=bool), 0))
+    reads = _spy_reads(monkeypatch)
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == array.nbytes
+    # Not a request per page: one per seek's worth of bytes, each after the last.
+    chunk = int(HDD.break_even_bytes) // PAGE * PAGE
+    assert len(reads) == -(-array.nbytes // chunk)
+    assert [offset for offset, _ in reads] == sorted(offset for offset, _ in reads)
+    assert sum(length for _, length in reads) == array.nbytes
+
+
+def test_cached_pages_are_not_read_and_short_cached_gaps_are_read_through(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 3000)
+    gap = int(HDD.break_even_bytes // PAGE)
+    resident = np.zeros(3000, dtype=bool)
+    resident[100:100 + gap] = True          # shorter than a seek's worth: read through
+    resident[500:500 + 4 * gap] = True      # longer: skipped
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (resident, 0))
+    reads = _spy_reads(monkeypatch)
+    read = read_cost.fetch(array, 0, array.nbytes, HDD)
+    assert read == (3000 - 4 * gap) * PAGE
+    assert not any(500 * PAGE <= offset < (500 + 4 * gap) * PAGE for offset, _ in reads)
+
+
+def test_nothing_is_read_when_cached_in_memory_or_unknown(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 10)
+    reads = _spy_reads(monkeypatch)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.ones(10, dtype=bool), 0))
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == 0
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(10, dtype=bool), 0))
+    assert read_cost.fetch(array, 0, array.nbytes, read_cost.MEMORY) == 0
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: None)
+    assert read_cost.fetch(array, 0, array.nbytes, HDD) == 0
+    assert reads == []
+
+
+def test_a_scan_of_the_vectors_reads_its_cold_rows_in_order_before_scoring(vectors, monkeypatch):
+    matrix, rows = vectors
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: HDD)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.zeros(-(-a.nbytes // PAGE) + 1, dtype=bool), 0))
+    fetched: list[tuple[int, int]] = []
+    real = read_cost.fetch
+    monkeypatch.setattr(read_cost, "fetch", lambda a, first, last, disk: fetched.append((first, last)) or real(a, first, last, disk))
+    query = rows[3] / np.linalg.norm(rows[3])
+    matrix._exact(np.arange(len(rows)), query)
+    # Every row is in one span, read before it is scored.
+    assert fetched == [(0, rows.nbytes)]

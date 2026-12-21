@@ -41,11 +41,9 @@ server into swap.
 from __future__ import annotations
 
 import contextlib
-import gc
 import logging
 import math
 import os
-import sys
 import threading
 import time
 from collections import deque
@@ -54,7 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.ai import model_process
+from core.ai import memory_release, model_process
 from core.ai.embedding_models import IMAGE, TEXT, splits_into_towers, tower_bytes
 from core.instance import polite
 from core.search import query_translation
@@ -196,17 +194,7 @@ def idle_limit() -> float:
 
 def free_memory() -> None:
     """Hand the memory of dropped models back to the system."""
-    gc.collect()
-    torch = sys.modules.get("torch")  # never imported here: the models run in their own processes
-    if torch is not None:
-        with contextlib.suppress(Exception):
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-    with contextlib.suppress(Exception):
-        import ctypes
-
-        # Without this, glibc keeps the freed pages and the process stays as large.
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    memory_release.release_freed_memory()
 
 
 # ── The host ────────────────────────────────────────────────────────────────

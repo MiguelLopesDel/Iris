@@ -2320,6 +2320,10 @@ class IrisEngine:
             or options.allowed_db_ids is not None
         )
         mask = self._restriction_mask(options) if restricted else None
+        visual = self._visual_only(options, text_query, negative_terms)
+        # Ranked by the image alone, only the top_k nearest images can be shown:
+        # a larger pool rereads thousands of rows, one disk seek each on a hard disk.
+        pool = min(self._pool(options), max(options.top_k, 1)) if visual else self._pool(options)
         if restricted and mask is None:
             candidate_indices = list(range(len(self.records)))
         elif mask is not None:
@@ -2327,15 +2331,14 @@ class IrisEngine:
             # the pool; scoring every item that passes it (the previous way)
             # gathered their vectors and text and cost the library's size.
             candidate_indices = self._candidate_indices(
-                query_embedding, self._pool(options), mask, first=options.first_stage
+                query_embedding, pool, mask, first=options.first_stage, visual=visual
             )
-            if text_query:
+            if text_query and not visual:
                 # Items without vectors are found by their text alone; bound the
                 # pool when many items lack vectors so TextStore's LRU isn't thrashed.
                 unvectored = mask & ~self._vector_present()
                 unvectored_count = int(unvectored.sum())
                 if unvectored_count > 0:
-                    pool = self._pool(options)
                     if unvectored_count <= pool:
                         extra = np.flatnonzero(unvectored).tolist()
                     else:
@@ -2358,7 +2361,8 @@ class IrisEngine:
         else:
             # Exclusions remove items from the pool, so ask for that many more.
             candidate_indices = self._candidate_indices(
-                query_embedding, self._pool(options) + len(options.excluded_db_ids), first=options.first_stage
+                query_embedding, pool + len(options.excluded_db_ids),
+                first=options.first_stage, visual=visual,
             )
         if not candidate_indices:
             return []
@@ -2416,6 +2420,7 @@ class IrisEngine:
             text_query=text_query,
             translated_query=translated_query,
             negative_terms=list(negative_terms),
+            visual=visual,
         )
         ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
         kept: list[tuple[int, float]] = []
@@ -2522,11 +2527,28 @@ class IrisEngine:
             return min(options.candidate_pool, max(2 * options.top_k, _FIRST_STAGE_POOL))
         return options.candidate_pool
 
+    @staticmethod
+    def _visual_only(options: SearchOptions, text_query: str, negative_terms: Iterable[str]) -> bool:
+        """Whether only the image vectors can move this search's ranking (the Scene search).
+
+        With the whole balance on the image, no word weight and no word bonus,
+        an item's score is its image score: the description vectors and the
+        item text cannot change it. Excluded words still need the text.
+        """
+        if options.balance < 1.0:
+            return False
+        if not text_query:
+            return True
+        return options.lexical_weight == 0.0 and options.text_bonus == 0.0 and not any(negative_terms)
+
     def _candidate_indices(
         self, query_embedding: np.ndarray, candidate_pool: int, mask: np.ndarray | None = None,
-        first: bool = False,
+        first: bool = False, visual: bool = False,
     ) -> list[int]:
         """The nearest items by image, joined with the nearest by description.
+
+        A ``visual`` search ranks by the image alone, so an item found only by its
+        description would score below every image candidate: that scan is skipped.
 
         Exact cosine over the catalogue's matrices, the same answer a flat FAISS
         index gave. The matrices are memory maps the kernel owns; a FAISS index
@@ -2539,7 +2561,7 @@ class IrisEngine:
         limit = min(max(candidate_pool, 1), len(self.records))
 
         candidates = set(self._nearest("image", query_embedding, limit, mask, first))
-        if self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
+        if not visual and self.desc_matrix is not None and self.desc_matrix.shape[1] == query_embedding.shape[1]:
             candidates.update(self._nearest("desc", query_embedding, limit, mask, first))
         return sorted(candidates)
 
@@ -2598,6 +2620,7 @@ class IrisEngine:
         text_query: str,
         translated_query: str,
         negative_terms: list[str],
+        visual: bool = False,
     ) -> tuple[dict[int, float], dict[int, dict[str, float | str]]]:
         # A few thousand rows: plain numpy, whatever the device. Choosing the
         # device imported torch on the first search (about a second) to save
@@ -2611,7 +2634,7 @@ class IrisEngine:
             image_scores = (candidate_image_matrix @ query_vector) / np.maximum(
                 np.linalg.norm(candidate_image_matrix, axis=1) * query_norm, 1e-12
             )
-            if self.desc_matrix is not None:
+            if self.desc_matrix is not None and not visual:
                 candidate_desc_matrix = np.asarray(self.desc_matrix[candidate_indices], dtype=np.float32)
                 desc_scores = (candidate_desc_matrix @ query_vector) / np.maximum(
                     np.linalg.norm(candidate_desc_matrix, axis=1) * query_norm, 1e-12
@@ -2624,8 +2647,9 @@ class IrisEngine:
 
         query_text = self._prepare_query_text(text_query, translated_query)
         # The word score from the word index when it can answer; otherwise
-        # from the text, read in batches, one statement each.
-        hits = self._word_hits(candidate_indices, query_text, negative_terms)
+        # from the text, read in batches, one statement each. A visual search
+        # gives words no weight, so neither is read.
+        hits = {} if visual else self._word_hits(candidate_indices, query_text, negative_terms)
         if hits is None:
             self._prefetch_text(candidate_indices)
 
@@ -2647,7 +2671,7 @@ class IrisEngine:
                     (1.0 - options.balance, has_description, desc_score),
                 ]
             )
-            if not text_query:
+            if not text_query or visual:
                 lexical_score = 0.0
             elif record is not None:
                 lexical_score = self._lexical_score(record, query_text)
@@ -2666,7 +2690,8 @@ class IrisEngine:
                 if semantic_score is not None:
                     score += lexical_score * options.lexical_weight
                 score *= (
-                    self._text_multiplier(record, query_text, options.text_bonus) if record is not None
+                    1.0 if visual
+                    else self._text_multiplier(record, query_text, options.text_bonus) if record is not None
                     else self._multiplier_from_hits(hits.get(record_idx), query_text, options.text_bonus)
                 )
             scores[record_idx] = score

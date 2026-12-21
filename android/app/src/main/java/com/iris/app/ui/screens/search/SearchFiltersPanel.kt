@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoAlbum
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.iris.app.IrisApplication
 import com.iris.app.R
+import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.Person
 import com.iris.app.data.model.SearchFacets
 import com.iris.app.data.model.SearchFilters
@@ -172,6 +174,11 @@ fun ActiveFilterChips(filters: SearchFilters, onChange: (SearchFilters) -> Unit,
                 onChange(filters.copy(personId = null, personName = ""))
             }
         }
+        filters.collectionId?.let {
+            RemovableChip(Icons.Outlined.PhotoAlbum, filters.collectionName) {
+                onChange(filters.copy(collectionId = null, collectionName = ""))
+            }
+        }
     }
 }
 
@@ -204,6 +211,7 @@ fun SearchFiltersSheet(
     current: SearchFilters,
     facets: SearchFacets?,
     persons: List<Person>,
+    albums: List<IrisCollection> = emptyList(),
     onApply: (SearchFilters) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -285,6 +293,19 @@ fun SearchFiltersSheet(
                         val selected = draft.source == source.key
                         OptionChip(sourceName(source.key), selected, count = source.count) {
                             draft = draft.copy(source = if (selected) null else source.key)
+                        }
+                    }
+                }
+            }
+
+            if (albums.isNotEmpty()) {
+                SectionLabel(stringResource(R.string.search_filters_albums))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    albums.forEach { album ->
+                        val selected = draft.collectionId == album.id
+                        OptionChip(album.name, selected, count = album.count) {
+                            draft = if (selected) draft.copy(collectionId = null, collectionName = "")
+                            else draft.copy(collectionId = album.id, collectionName = album.name)
                         }
                     }
                 }

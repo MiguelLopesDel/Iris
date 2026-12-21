@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import core.search.text_index as text_index
-from core.ai import model_process
+from core.ai import memory_release, model_process
 from core.search.annotation_languages import (
     MARIAN,
     MARIAN_TARGETS,
@@ -109,8 +109,11 @@ class Translator:
 
     def unload(self) -> None:
         with self._lock:
+            dropped = self._model is not None or self._tokenizer is not None
             self._model = None
             self._tokenizer = None
+        if dropped:
+            memory_release.release_freed_memory()
 
     def translate(self, texts: list[str], language: str) -> list[str]:
         """``texts`` from English into ``language``, in order; each sentence apart.

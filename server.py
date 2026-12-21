@@ -68,6 +68,7 @@ from core.ai import (
     ai_pipeline,
     ai_policy,
     compute_device,
+    memory_release,
     model_host,
     model_migration,
     model_process,
@@ -1097,6 +1098,7 @@ def _release_phrase_encoder() -> None:
     """Give the model's memory back once memory is short and it sits idle, or as soon as the option is off."""
     if _phrase_encoder.loaded and (not _synonyms_on() or _phrase_encoder.idle_seconds() >= model_host.idle_limit()):
         _phrase_encoder.unload()
+        memory_release.release_freed_memory()
 
 
 def _build_translation(handoff: annotation_translation.Handoff) -> annotation_translation.TranslationRunner:

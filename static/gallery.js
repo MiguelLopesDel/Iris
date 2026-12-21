@@ -4,7 +4,7 @@
 
 import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=73';
 import { onTypingPause } from './typing_pause.js?v=1';
-import { filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=8';
+import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=10';
 import { openDetail } from './detail.js?v=32';
 const { t, tn } = window.irisI18n;
 
@@ -31,10 +31,11 @@ let browseToken = 0;
 
 // ── Filter helpers ──────────────────────────────────────────────────────
 
-// The filter bar (kind, period, person, place, source, smart album) plus the
+// The filter bar (kind, period, person, place, source, album) plus the
 // sidebar's album and concept checkboxes.
 function getFilterParams() {
-  const collections = [...document.querySelectorAll('.collection-filter:checked')].map(cb => cb.value).join(',');
+  const checked = [...document.querySelectorAll('.collection-filter:checked')].map(cb => cb.value);
+  const collections = [...new Set([...checked, ...chosenCollectionIds()])].join(',');
   const concepts = [...document.querySelectorAll('.concept-filter:checked')].map(cb => cb.value).join(',');
   return { ...filterParams(), collection_ids: collections, concept_ids: concepts };
 }
