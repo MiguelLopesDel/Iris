@@ -300,5 +300,7 @@ def test_a_direct_scan_scores_the_mapped_rows_where_they_are(tmp_path, monkeypat
     np.testing.assert_allclose(
         matrix._exact(shuffled, query), gathered[np.argsort(np.argsort(shuffled))], rtol=0, atol=1e-6
     )
-    for limit in (1, 10, 200):  # a small file in memory: the direct scan is the cheaper
+    # The direct scan itself, whichever way the measured costs would choose here.
+    monkeypatch.setattr(AlignedVectors, "_scan_is_cheaper", lambda self, rows, limit: True)
+    for limit in (1, 10, 200):
         _assert_full_scan_answer(matrix, query, limit)

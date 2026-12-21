@@ -29,8 +29,10 @@ import mmap
 import os
 import random
 import statistics
+import sys
 import threading
 import time
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -67,7 +69,7 @@ MEMORY = DiskProfile(0.0, math.inf)
 
 _lock = threading.Lock()
 _profiles: dict[int, DiskProfile] = {}
-_cpu_rates: dict[int, float] = {}
+_cpu_rates: dict[tuple[int, str, bool], float] = {}
 
 
 def profile_for(path: str | os.PathLike[str]) -> DiskProfile:
@@ -169,28 +171,153 @@ _PAST_CACHE = 4
 _UNREPORTED_CACHE = 32 * 1024 * 1024
 
 
-def cpu_bytes_per_second(width: int) -> float:
-    """Bytes of float32 rows a matrix-vector product consumes per second, measured once per width.
+def cpu_bytes_per_second(width: int, dtype: np.dtype | type = np.float32) -> float:
+    """Bytes of stored rows (of ``dtype``) a matrix-vector product consumes per second.
 
-    Timed on an array larger than the CPU's caches, as the scans it prices are.
+    Measured once per width and type, on an array larger than the CPU's caches,
+    as the scans it prices are, and through ``scored_product``: rows narrower
+    than float32 are widened block by block, and that costs too. Kept apart
+    for the numpy and the torch way of widening (``_loaded_torch``): the rate
+    is the one of the way a scan takes now.
     """
+    dtype = np.dtype(dtype)
+    key = (width, dtype.str, _loaded_torch() is not None)
     with _lock:
-        known = _cpu_rates.get(width)
+        known = _cpu_rates.get(key)
     if known is not None:
         return known
     sample_bytes = _PAST_CACHE * (_largest_cache_bytes() or _UNREPORTED_CACHE)
-    rows = max(1, int(sample_bytes // (4 * width)))
-    matrix = np.ones((rows, width), dtype=np.float32)
+    rows = max(1, int(sample_bytes // (dtype.itemsize * width)))
+    matrix = np.ones((rows, width), dtype=dtype)
     vector = np.ones(width, dtype=np.float32)
     samples: list[float] = []
     while not _settled(samples):
         start = time.perf_counter()
-        matrix @ vector
+        scored_product(matrix, vector)
         samples.append(time.perf_counter() - start)
     rate = matrix.nbytes / max(statistics.median(samples), 1e-9)
     with _lock:
-        _cpu_rates[width] = rate
+        _cpu_rates[key] = rate
     return rate
+
+
+def _core_cache_bytes() -> int:
+    """The CPU's level-2 cache in bytes, as the system reports it (0 when it does not)."""
+    try:
+        size = int(os.sysconf("SC_LEVEL2_CACHE_SIZE"))
+        if size > 0:
+            return size
+    except (ValueError, OSError):
+        pass
+    try:
+        for index in sorted(os.listdir("/sys/devices/system/cpu/cpu0/cache")):
+            folder = f"/sys/devices/system/cpu/cpu0/cache/{index}"
+            if not index.startswith("index"):
+                continue
+            with open(f"{folder}/level", encoding="ascii") as level:
+                if level.read().strip() != "2":
+                    continue
+            with open(f"{folder}/size", encoding="ascii") as size_file:
+                text = size_file.read().strip().upper()
+            units = {"K": 1024, "M": 1024 * 1024}
+            return int(text[:-1]) * units[text[-1]] if text[-1] in units else int(text)
+    except (OSError, ValueError, KeyError, IndexError):
+        pass
+    return 0
+
+
+def block_rows(width: int) -> int:
+    """Rows a narrow matrix is widened by at once: they and their float32 copy fit in the core's cache.
+
+    Widening in blocks that stay in the cache measured several times faster
+    than in blocks that spill out of it. Sized from the largest cache only
+    when the system reports no level-2 cache.
+    """
+    cache = _core_cache_bytes() or _largest_cache_bytes() or _UNREPORTED_CACHE
+    # Half the cache: the block read and its float32 copy share it.
+    return max(1, int(cache // (2 * np.dtype(np.float32).itemsize * max(int(width), 1))))
+
+
+def _loaded_torch():
+    """torch, when this process has already imported it; None otherwise.
+
+    Never imported here: loading it costs hundreds of megabytes, far more
+    than the conversion it would speed up. Where it is loaded (a model
+    encoded the query) it widens float16 several times faster than numpy.
+    """
+    return sys.modules.get("torch")
+
+
+def _as_tensor(torch, array: np.ndarray):
+    """``array`` as a torch tensor sharing its memory, or None when torch cannot take it as is.
+
+    Read-only maps are taken too: torch warns that writing to them is not
+    allowed, and nothing here writes to them.
+    """
+    if array.dtype not in _TORCH_WIDENS or not array.flags.c_contiguous:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return torch.from_numpy(array)
+
+
+# The narrow types torch converts (numpy types it maps to a tensor type).
+_TORCH_WIDENS = frozenset(np.dtype(name) for name in ("float16", "int8", "uint8", "int16"))
+
+
+def widened(block: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
+    """``block`` as float32, written into ``out`` when given (a buffer of at least its shape).
+
+    float32 blocks are returned as they are. Narrower ones are converted by
+    torch when it is loaded (``_loaded_torch``), by numpy otherwise; both
+    give the same values (the conversion to float32 is exact).
+    """
+    if block.dtype == np.float32:
+        return block
+    target = np.empty(block.shape, dtype=np.float32) if out is None else out[: len(block)]
+    torch = _loaded_torch()
+    source = None if torch is None else _as_tensor(torch, block)
+    if source is not None:
+        torch.from_numpy(target).copy_(source)
+    else:
+        np.copyto(target, block)
+    return target
+
+
+def scored_product(matrix: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """``matrix @ other`` in float32, for rows stored as float32 or narrower.
+
+    float32 rows are multiplied where they lie. Narrower rows (float16
+    sidecars) are widened a block at a time into one reused buffer, so the
+    product never holds a float32 copy of the whole matrix; numpy, given
+    mixed types, would make one. With torch loaded, torch widens and
+    multiplies (several times faster); otherwise numpy does. Both give the
+    float32 product of the same widened rows.
+    """
+    other = np.ascontiguousarray(other, dtype=np.float32)
+    if matrix.dtype == np.float32:
+        return matrix @ other
+    rows, width = matrix.shape
+    out = np.empty((rows, *other.shape[1:]), dtype=np.float32)
+    torch = _loaded_torch()
+    source = None if torch is None else _as_tensor(torch, matrix)
+    if source is not None:
+        # Each of torch's threads widens its share of a block in its own cache.
+        step = min(block_rows(width) * max(torch.get_num_threads(), 1), max(rows, 1))
+        buffer = torch.empty((step, width), dtype=torch.float32)
+        weights, product = torch.from_numpy(other), torch.from_numpy(out)
+        for start in range(0, rows, step):
+            block = source[start : start + step]
+            wide = buffer[: len(block)]
+            wide.copy_(block)
+            torch.matmul(wide, weights, out=product[start : start + len(block)])
+        return out
+    step = min(block_rows(width), max(rows, 1))
+    buffer = np.empty((step, width), dtype=np.float32)
+    for start in range(0, rows, step):
+        block = widened(matrix[start : start + step], buffer)
+        out[start : start + len(block)] = block @ other
+    return out
 
 
 def available_memory_bytes() -> int | None:
