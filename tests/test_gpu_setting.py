@@ -69,7 +69,10 @@ with TestClient(server.app) as root, TestClient(server.app) as ana:
         assert client.post("/api/auth/login", data={"username": name, "password": "synthetic password 1"}).status_code == 200
     state = root.get("/api/admin/settings").json()
     assert state["settings"]["gpu"]["value"] == "on"
-    assert state["gpu"] == {"available": False, "name": None, "reason": "cpu_image", "in_use": False}
+    assert state["gpu"] == {
+        "available": False, "name": None, "reason": "cpu_image", "in_use": False,
+        "runtime": {"state": "disabled"},  # IRIS_GPU_RUNTIME=off, from conftest
+    }
     assert compute_device.gpu_allowed() is True
 
     # Engines built before the change must not survive it.

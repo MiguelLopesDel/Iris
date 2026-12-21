@@ -34,6 +34,7 @@ util = [
     "core.library.file_digest",       # hashing a file in chunks
     "core.ai.florence_decoder",  # Florence-2's text written by our own loop, or by generate
     "core.ai.gpu_batch",         # how many inputs one GPU call takes, from free and observed memory
+    "core.ai.gpu_runtime",       # the ROCm torch an AMD GPU needs, downloaded and checked on demand
     "core.imaging.http_cache",        # ETag / If-None-Match / If-Modified-Since -> 304
     "core.imaging.image_orientation", # EXIF orientation reading, display dimensions and transposing
     "core.ai.precision_choice",  # int8 or float32, whichever this machine runs a model faster

@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -50,7 +51,9 @@ def _torch_view() -> dict:
     except Exception:
         return dict(_CPU_ONLY)
     status: list = [False, None, "cpu_image"]
-    if torch.version.cuda is not None:
+    # ROCm builds (AMD GPUs) answer through the same torch.cuda API, with
+    # torch.version.hip set instead of torch.version.cuda.
+    if torch.version.cuda is not None or getattr(torch.version, "hip", None) is not None:
         status = [False, None, "not_visible"]
         if torch.cuda.is_available():
             try:
@@ -69,6 +72,13 @@ def _probe() -> dict:
     Importing torch to answer leaves about 150 MB in the process for good, and
     the server runs its models in processes of their own (core/ai/model_process).
     """
+    # A downloaded runtime that passed its check (core/ai/gpu_runtime) is
+    # answered from that check's record: the models run in processes that
+    # import it, whatever torch this one holds, and starting torch here
+    # would touch the GPU on every reprobe, a settings read included.
+    runtime = _gpu_runtime_record()
+    if runtime is not None:
+        return {"cuda": [True, runtime.get("device"), None], "mps": False}
     if "torch" in sys.modules:
         return _torch_view()
     root = str(Path(__file__).resolve().parents[2])
@@ -77,7 +87,12 @@ def _probe() -> dict:
         "from core.ai.compute_device import _torch_view; print(json.dumps(_torch_view()))"
     )
     try:
-        done = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, check=True)
+        # Asked of the torch the model processes import: a downloaded GPU
+        # runtime (core/ai/gpu_runtime) when there is one.
+        done = subprocess.run(
+            [sys.executable, "-c", code, root],
+            capture_output=True, text=True, check=True, env=_probe_environment(),
+        )
         return json.loads(done.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.CalledProcessError, ValueError, IndexError):
         return dict(_CPU_ONLY)
@@ -88,6 +103,35 @@ def gpu_status() -> GpuStatus:
     """Probed once per process: the hardware a container sees does not change while it runs."""
     available, name, reason = _probe()["cuda"]
     return GpuStatus(bool(available), name, reason)
+
+
+# Set by the composition root (server.py) when the deployment may download a
+# GPU runtime: the record of one that passed its check, and the environment
+# the model processes run in.
+def _no_runtime() -> dict | None:
+    return None
+
+
+def _inherited_environment() -> dict[str, str] | None:
+    return None  # subprocess's default: this process's environment
+
+
+_gpu_runtime_record: Callable[[], dict | None] = _no_runtime
+_probe_environment: Callable[[], dict[str, str] | None] = _inherited_environment
+
+
+def use_gpu_runtime(record: Callable[[], dict | None], environment: Callable[[], dict[str, str]]) -> None:
+    """Answer from ``record()`` when it has a checked runtime; probe torch in ``environment()`` otherwise."""
+    global _gpu_runtime_record, _probe_environment
+    _gpu_runtime_record, _probe_environment = record, environment
+    forget_probe()
+
+
+def forget_probe() -> None:
+    """Ask torch again on the next call: a GPU runtime (core/ai/gpu_runtime) was just installed."""
+    _probe.cache_clear()
+    gpu_status.cache_clear()
+    _mps_available.cache_clear()
 
 
 @lru_cache(maxsize=1)
