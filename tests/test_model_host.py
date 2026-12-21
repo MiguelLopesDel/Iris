@@ -556,3 +556,36 @@ def test_a_text_search_starts_the_translator_before_it_waits_for_the_tower(world
     assert seen == [True]
     assert shown == "en:gato"
     assert np.allclose(vector, np.array([[1.0, 1.0]]) / np.sqrt(2))  # typed and English, averaged
+
+
+def _fake_memory_files(monkeypatch, files: dict[str, str]) -> None:
+    monkeypatch.setattr(model_host, "_read", lambda path: files.get(path, ""))
+
+
+def test_container_page_cache_counts_as_available(monkeypatch):
+    # 6 GiB limit, 4.5 GiB charged, of which 2 GiB is inactive page cache.
+    _fake_memory_files(monkeypatch, {
+        "/proc/meminfo": f"MemAvailable: {8 * 1024 * 1024} kB\n",
+        "/sys/fs/cgroup/memory.max": str(6144 * MB),
+        "/sys/fs/cgroup/memory.current": str(4608 * MB),
+        "/sys/fs/cgroup/memory.stat": f"anon {900 * MB}\nactive_file {1600 * MB}\ninactive_file {2048 * MB}\n",
+    })
+    assert model_host.available_bytes() == (6144 - 4608 + 2048) * MB
+
+
+def test_machine_memory_still_bounds_the_container(monkeypatch):
+    _fake_memory_files(monkeypatch, {
+        "/proc/meminfo": "MemAvailable: 1024 kB\n",
+        "/sys/fs/cgroup/memory.max": str(6144 * MB),
+        "/sys/fs/cgroup/memory.current": str(1024 * MB),
+    })
+    assert model_host.available_bytes() == 1024 * 1024
+
+
+def test_unlimited_container_uses_the_machine(monkeypatch):
+    _fake_memory_files(monkeypatch, {
+        "/proc/meminfo": "MemAvailable: 2048 kB\n",
+        "/sys/fs/cgroup/memory.max": "max",
+        "/sys/fs/cgroup/memory.current": str(1024 * MB),
+    })
+    assert model_host.available_bytes() == 2048 * 1024

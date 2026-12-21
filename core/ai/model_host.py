@@ -134,14 +134,29 @@ def _meminfo(key: str) -> int | None:
     return None
 
 
+def _cgroup_stat(key: str) -> int:
+    for line in _read("/sys/fs/cgroup/memory.stat").splitlines():
+        name, _, value = line.partition(" ")
+        if name == key and value.strip().isdigit():
+            return int(value)
+    return 0
+
+
 def available_bytes() -> int | None:
-    """Memory a load can take without swapping: the machine's, or the container's if lower."""
+    """Memory a load can take without swapping: the machine's, or the container's if lower.
+
+    The container's ``memory.current`` counts its page cache too. Inactive file
+    pages are dropped before the limit makes anything swap, so they count as
+    free, as MemAvailable does for the machine; otherwise a container that has
+    read its library refuses a load it has room for.
+    """
     values = []
     if (machine := _meminfo("MemAvailable")) is not None:
         values.append(machine)
     limit, used = _read("/sys/fs/cgroup/memory.max").strip(), _read("/sys/fs/cgroup/memory.current").strip()
     if limit.isdigit() and used.isdigit():
-        values.append(max(0, int(limit) - int(used)))
+        held = max(0, int(used) - _cgroup_stat("inactive_file"))
+        values.append(max(0, int(limit) - held))
     return min(values) if values else None
 
 
