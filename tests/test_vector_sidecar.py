@@ -68,13 +68,19 @@ def _random_catalogue(tmp_path: Path, rows: int, seed: int = 0) -> tuple[Path, n
     return db, vectors
 
 
+@pytest.fixture
+def float16_files(monkeypatch):
+    """Files written whole as float16, whatever this machine would choose (see _vector_dtype)."""
+    monkeypatch.setattr(vector_sidecar, "_vector_dtype", lambda db_path, rows, widths: np.dtype("<f2"))
+
+
 def _vectors_region(path: Path, layout) -> bytes:
     with path.open("rb") as handle:
         handle.seek(layout.vectors)
         return handle.read(layout.norms - layout.vectors)
 
 
-def test_sidecars_hold_float16_vectors_with_float32_norms_of_the_catalogue(tmp_path):
+def test_sidecars_hold_float16_vectors_with_float32_norms_of_the_catalogue(tmp_path, float16_files):
     db, vectors = _random_catalogue(tmp_path, 50)
     assert vector_sidecar.refresh(db)
     conn = sqlite3.connect(db)
@@ -89,31 +95,73 @@ def test_sidecars_hold_float16_vectors_with_float32_norms_of_the_catalogue(tmp_p
     path = vector_sidecar.sidecar_path(db, "embedding")
     header = vector_sidecar._read_header(path)
     assert bytes(header["magic"]) == b"IRISVEC5"
-    layout = vector_sidecar._Layout(int(header["capacity"]), F16_WIDTH)
+    layout = vector_sidecar._vector_layout(header)
     # Half the bytes float32 rows took, for the same capacity.
     assert len(_vectors_region(path, layout)) == int(header["capacity"]) * F16_WIDTH * 2
     assert path.stat().st_size == layout.size
     conn.close()
 
 
-def test_a_sidecar_of_the_float32_version_is_written_again(tmp_path):
+def test_float32_files_are_read_as_they_are_and_updates_keep_their_type(tmp_path, monkeypatch):
+    # IRISVEC4 (float32) is the format float16 files sit beside: a library whose
+    # files are float32 keeps them, and an update in place never changes the type.
+    monkeypatch.setattr(vector_sidecar, "_vector_dtype", lambda db_path, rows, widths: np.dtype("<f4"))
     db, vectors = _random_catalogue(tmp_path, 20)
     assert vector_sidecar.refresh(db)
-    for column in vector_sidecar.COLUMNS:
-        # What the previous version wrote: its magic (and float32 rows) in the same place.
-        with vector_sidecar.sidecar_path(db, column).open("r+b") as handle:
-            handle.write(b"IRISVEC4")
+    path = vector_sidecar.sidecar_path(db, "embedding")
+    assert bytes(vector_sidecar._read_header(path)["magic"]) == b"IRISVEC4"
     conn = sqlite3.connect(db)
-    assert vector_sidecar.open_set(conn, db) is None
+    mapped = vector_sidecar.open_set(conn, db)
+    assert mapped.columns["embedding"].vectors.dtype == np.float32
+    np.testing.assert_array_equal(mapped.columns["embedding"].vectors, vectors)
 
+    monkeypatch.setattr(vector_sidecar, "_vector_dtype", lambda db_path, rows, widths: np.dtype("<f2"))
+    monkeypatch.setattr(vector_sidecar, "build", lambda conn, path: pytest.fail("written whole"))
+    changed = np.random.default_rng(9).standard_normal(F16_WIDTH).astype(np.float32)
+    media_vectors.store(conn, 3, {"embedding": changed.tobytes()})
+    conn.commit()
     assert vector_sidecar.refresh(db, conn)
     mapped = vector_sidecar.open_set(conn, db)
-    assert mapped is not None
-    np.testing.assert_array_equal(mapped.columns["embedding"].vectors, vectors.astype(np.float16))
+    assert mapped.columns["embedding"].vectors.dtype == np.float32
+    np.testing.assert_array_equal(mapped.columns["embedding"].vectors[2], changed)
     conn.close()
 
 
-def test_a_change_followed_in_place_is_written_as_float16(tmp_path, monkeypatch):
+def _choice(monkeypatch, *, disk: read_cost.DiskProfile, available: int | None, widening: float):
+    """The type chosen for 1000 rows of width 8, on ``disk``, with ``available`` bytes of memory,
+    float16 rows scored ``widening`` times slower than float32 ones."""
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: disk)
+    monkeypatch.setattr(read_cost, "available_memory_bytes", lambda: available)
+    monkeypatch.setattr(
+        read_cost, "cpu_bytes_per_second",
+        lambda width, dtype=np.float32: 1e9 / (widening if np.dtype(dtype).itemsize == 2 else 1.0),
+    )
+    return vector_sidecar._vector_dtype(Path("iris.db"), 1000, {"embedding": 8, "desc_embedding": 8})
+
+
+HARD_DISK = read_cost.DiskProfile(seek_seconds=0.01, bytes_per_second=1e6)
+
+
+def test_files_that_stay_in_memory_are_float32(monkeypatch):
+    # Read from memory, a scan pays only the CPU, where float32 is faster.
+    assert _choice(monkeypatch, disk=HARD_DISK, available=10**9, widening=7.0) == np.float32
+    assert _choice(monkeypatch, disk=read_cost.MEMORY, available=0, widening=7.0) == np.float32
+
+
+def test_files_read_from_a_slow_disk_are_float16(monkeypatch):
+    # No room to keep them: every scan reads them from disk, and half the bytes win.
+    assert _choice(monkeypatch, disk=HARD_DISK, available=0, widening=7.0) == np.float16
+    assert _choice(monkeypatch, disk=HARD_DISK, available=None, widening=7.0) == np.float16
+
+
+def test_float16_is_chosen_only_where_it_costs_less(monkeypatch):
+    # The rates are bytes of stored rows per second: float16 rows consumed at half
+    # float32's byte rate take the same time, a tie, which keeps float32.
+    assert _choice(monkeypatch, disk=read_cost.MEMORY, available=0, widening=1.5) == np.float16
+    assert _choice(monkeypatch, disk=read_cost.MEMORY, available=0, widening=2.0) == np.float32
+
+
+def test_a_change_followed_in_place_is_written_as_float16(tmp_path, monkeypatch, float16_files):
     db, vectors = _random_catalogue(tmp_path, 10)
     assert vector_sidecar.refresh(db)
     monkeypatch.setattr(vector_sidecar, "build", lambda conn, path: pytest.fail("written whole"))
@@ -144,7 +192,7 @@ def test_a_change_followed_in_place_is_written_as_float16(tmp_path, monkeypatch)
     conn.close()
 
 
-def test_nearest_on_float16_sidecars_is_the_float32_answer_without_near_ties(tmp_path, monkeypatch):
+def test_nearest_on_float16_sidecars_is_the_float32_answer_without_near_ties(tmp_path, monkeypatch, float16_files):
     from core.search.search_engine import IrisEngine
 
     db, vectors = _random_catalogue(tmp_path, 1500, seed=3)
