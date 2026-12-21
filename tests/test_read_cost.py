@@ -153,6 +153,25 @@ def test_cached_pages_are_not_read_and_short_cached_gaps_are_read_through(tmp_pa
     assert not any(500 * PAGE <= offset < (500 + 4 * gap) * PAGE for offset, _ in reads)
 
 
+def test_only_the_asked_range_is_checked_and_read(tmp_path, monkeypatch):
+    array = _mapped(tmp_path, 1000)
+    asked: list[int] = []
+
+    def cold(a):
+        asked.append(a.nbytes)
+        lead = a.ctypes.data % PAGE
+        return np.zeros(-(-(lead + a.nbytes) // PAGE), dtype=bool), lead
+
+    monkeypatch.setattr(read_cost, "resident_pages", cold)
+    reads = _spy_reads(monkeypatch)
+    first, last = 10 * PAGE + 100, 20 * PAGE + 5
+    assert read_cost.fetch(array, first, last, HDD) == 11 * PAGE
+    # mincore over the range, not the whole file; the reads cover its pages exactly.
+    assert asked == [last - first]
+    assert reads[0][0] == 10 * PAGE
+    assert sum(length for _, length in reads) == 11 * PAGE
+
+
 def test_nothing_is_read_when_cached_in_memory_or_unknown(tmp_path, monkeypatch):
     array = _mapped(tmp_path, 10)
     reads = _spy_reads(monkeypatch)
