@@ -318,6 +318,58 @@ class ThumbnailPack:
                 return False
         return True
 
+    def put_many(self, items: list[tuple[int, bytes, bytes]]) -> bool:
+        """Append several thumbnails (id, key, data) with one sync and one commit.
+
+        ``put`` syncs each record before its row: right for one thumbnail
+        built for a request, but moving thousands would wait for the disk
+        thousands of times. Here the records go in one write and one sync,
+        then their rows in one transaction, with the same guarantee: no row
+        points at bytes that did not reach the disk. False when nothing was
+        stored.
+        """
+        if not items:
+            return True
+        for _id, key, _data in items:
+            if len(key) != 16:
+                raise ValueError("a thumbnail key is 16 bytes")
+        with self._write_lock:
+            try:
+                self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                records = [pack_record(key, data) if data else b"" for _id, key, data in items]
+                if not self._room_for(sum(len(record) for record in records)):
+                    return False
+                fd = self._locked_for_append().fd
+                try:
+                    start = os.fstat(fd).st_size
+                    blob = b"".join(records)
+                    if blob:
+                        try:
+                            if os.pwrite(fd, blob, start) != len(blob):
+                                raise OSError("short write")
+                            os.fdatasync(fd)
+                        except OSError:
+                            with contextlib.suppress(OSError):
+                                os.ftruncate(fd, start)
+                            raise
+                    rows = []
+                    offset = start
+                    for (media_id, key, data), record in zip(items, records, strict=True):
+                        rows.append((int(media_id), key, offset if data else 0, len(data)))
+                        offset += len(record)
+                    writer = self._writing()
+                    with writer:
+                        writer.executemany(
+                            "INSERT OR REPLACE INTO thumbnails (media_id, key, offset, length)"
+                            " VALUES (?, ?, ?, ?)",
+                            rows,
+                        )
+                finally:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except (OSError, sqlite3.Error):
+                return False
+        return True
+
     def _room_for(self, size: int) -> bool:
         stats = os.statvfs(self.directory)
         return stats.f_bavail * stats.f_frsize - size >= self.min_free_bytes
