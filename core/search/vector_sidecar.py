@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 
 import core.catalog.catalog_changes as catalog_changes
+from core.library import read_cost
 from core.search.search_types import INFORMATIVE_DESCRIPTION
 
 logger = logging.getLogger(__name__)
@@ -736,6 +737,61 @@ class _SummaryLayout:
 
 def summary_path(db_path: Path, column: str) -> Path:
     return db_path.with_name(f"{db_path.stem}.{column}.sq8")
+
+
+def cold_spans(db_path: Path) -> list[tuple[Path, int, int]]:
+    """The parts of a library's vector files the kernel does not hold: (path, offset, length).
+
+    A search by content scans the summaries and rereads scattered rows of the
+    vectors; on a hard disk each of those rows is a seek, and a new query
+    asks for other rows than the last one. Read once in order, the files cost
+    about as much as one such search, and every search after it reads memory.
+
+    Cached runs shorter than the device's break-even gap (a seek's worth of
+    reading, measured by core.library.read_cost) are read through, so the
+    pieces left are long runs. Nothing is returned when the platform cannot
+    tell what is cached, or when what is missing would not fit in the memory
+    the machine has available: reading it would only push out other pages.
+    """
+    spans: list[tuple[Path, int, int]] = []
+    for column in COLUMNS:
+        for path in (sidecar_path(db_path, column), summary_path(db_path, column)):
+            try:
+                if path.stat().st_size == 0:
+                    continue
+                mapped = np.memmap(path, mode="r", dtype=np.uint8)
+            except (OSError, ValueError):
+                continue
+            seen = read_cost.resident_pages(mapped)
+            del mapped
+            if seen is None:
+                return []
+            resident, _ = seen
+            gap = read_cost.profile_for(path).break_even_bytes
+            spans.extend((path, first, last - first) for first, last in _missing_runs(resident, gap))
+    available = read_cost.available_memory_bytes()
+    if available is None or sum(length for _, _, length in spans) > available:
+        return []
+    return spans
+
+
+def _missing_runs(resident: np.ndarray, gap_bytes: float) -> list[tuple[int, int]]:
+    """Byte ranges of the pages not resident, joined across cached runs shorter than ``gap_bytes``."""
+    page = read_cost.PAGE
+    missing = np.flatnonzero(~resident)
+    if missing.size == 0:
+        return []
+    # A run starts where the previous missing page is not the one just before.
+    breaks = np.flatnonzero(np.diff(missing) > 1) + 1
+    firsts = missing[np.concatenate(([0], breaks))]
+    lasts = missing[np.concatenate((breaks - 1, [missing.size - 1]))] + 1
+    runs: list[tuple[int, int]] = []
+    for first, last in zip(firsts.tolist(), lasts.tolist(), strict=True):
+        if runs and (first - runs[-1][1]) * page <= gap_bytes:
+            runs[-1] = (runs[-1][0], last)
+        else:
+            runs.append((first, last))
+    return [(first * page, last * page) for first, last in runs]
 
 
 @dataclass(frozen=True)
