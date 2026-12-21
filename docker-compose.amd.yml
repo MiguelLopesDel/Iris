@@ -1,0 +1,15 @@
+# AMD GPU override, layered on docker-compose.yml:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.amd.yml   (in .env)
+# The image stays the CPU one: Iris reads the GPU's architecture and downloads
+# the torch build for ROCm that serves it into the data folder on its own
+# (core/ai/gpu_runtime), only the files that GPU uses. This file only gives
+# the container the GPU's device nodes and the groups that may open them.
+# IRIS_RENDER_GID is the host's "render" group (getent group render).
+services:
+  iris:
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - "${IRIS_RENDER_GID:?set IRIS_RENDER_GID to the host's render group id}"
+      - video

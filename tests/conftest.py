@@ -126,6 +126,19 @@ def pytest_sessionfinish(session, exitstatus) -> None:
         print(f"\nERRO: os testes alteraram bancos reais em data/: {changed}", flush=True)
 
 
+# Inherited by every server the tests start in a process of their own.
+os.environ["IRIS_GPU_RUNTIME"] = "off"
+
+
+@pytest.fixture(autouse=True)
+def _no_gpu_runtime_download(monkeypatch):
+    """A test machine with an AMD GPU must never start a multi-gigabyte download
+    (core/ai/gpu_runtime) because a test started the server."""
+    from core.ai import gpu_runtime
+
+    monkeypatch.setattr(gpu_runtime, "amd_gpus", lambda nodes=None: [])
+
+
 @pytest.fixture(autouse=True)
 def _no_search_just_ran():
     """A search another test ran leaves the process's foreground busy for a few

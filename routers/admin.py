@@ -35,6 +35,11 @@ def _spaces_dir(request: Request) -> Path:
     return Path(request.app.state.data_dir) / "spaces"
 
 
+def _gpu_runtime(request: Request) -> Any:
+    """The GPU runtime's ``start`` and ``status``, set by the server (app.state.gpu_runtime); None without one."""
+    return getattr(request.app.state, "gpu_runtime", None)
+
+
 def _apply(request: Request) -> None:
     """Recompute the effective policy; new shared copies use it immediately."""
     policy = instance_settings.space_storage_policy(
@@ -50,6 +55,9 @@ def _apply(request: Request) -> None:
         registry = getattr(request.app.state, "backend_registry", None)
         if registry is not None:
             registry.clear()
+        runtime = _gpu_runtime(request)
+        if gpu and runtime is not None:
+            runtime.start()
         faces.set_detector(None)
 
 
@@ -67,7 +75,11 @@ def _state(request: Request) -> dict[str, Any]:
             for key, item in resolved.items()
         },
         "storage": {**asdict(policy.report), "warning": policy.warning},
-        "gpu": {**asdict(compute_device.gpu_status()), "in_use": compute_device.resolve("auto") == "cuda"},
+        "gpu": {
+            **asdict(compute_device.gpu_status()),
+            "in_use": compute_device.resolve("auto") == "cuda",
+            "runtime": runtime.status() if (runtime := _gpu_runtime(request)) else {"state": "disabled"},
+        },
         "strategies": list(fs_clone.STRATEGIES),
     }
 

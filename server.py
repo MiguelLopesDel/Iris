@@ -31,6 +31,7 @@ from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 import numpy as np
@@ -68,6 +69,7 @@ from core.ai import (
     ai_pipeline,
     ai_policy,
     compute_device,
+    gpu_runtime,
     memory_release,
     model_host,
     model_migration,
@@ -1162,6 +1164,10 @@ async def lifespan(app: FastAPI):
             print(f"[iris] Limpou {killed} navegador(es) orfao(s) de execucao anterior")
     except Exception:
         pass
+    if compute_device.gpu_allowed():
+        # A GPU whose runtime is not in the image (an AMD one) gets it now, in
+        # the background: the server serves on the CPU until it is ready.
+        app.state.gpu_runtime.start()
     # Maintenance commands (scripts/attach_library.py) refuse while this is held.
     server_lock = instance_lock.hold_for_server(_DATA_DIR) if app.state.multiuser_enabled else None
     if app.state.multiuser_enabled:
@@ -4224,3 +4230,28 @@ app.state.search_route_operations = SearchRouteOperations(
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).
 app.state.search_models = model_host
+
+
+# An AMD GPU's runtime, downloaded on demand into the data folder
+# (core/ai/gpu_runtime): the model processes and the GPU probe import its torch.
+model_process.add_child_environment(gpu_runtime.child_environment)
+compute_device.use_gpu_runtime(gpu_runtime.installed, model_process._child_environment)
+
+
+def _start_gpu_runtime() -> bool:
+    """Download and check the GPU runtime this machine needs, if any, then move the models onto it."""
+
+    def ready() -> None:
+        compute_device.forget_probe()
+        # The models and the template process ran on the CPU torch until now.
+        model_host.unload_all()
+        registry = getattr(app.state, "backend_registry", None)
+        if registry is not None:
+            registry.clear()
+
+    # Checked with the deployment's search model: the one the GPU will load.
+    return gpu_runtime.ensure_in_background(ready, "core.ai.embedding_models:load_tower", resolve_embedding_model())
+
+
+# Started at startup and when an administrator turns the GPU on (routers/admin.py).
+app.state.gpu_runtime = SimpleNamespace(start=_start_gpu_runtime, status=gpu_runtime.status)

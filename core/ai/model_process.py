@@ -175,9 +175,25 @@ def _start(child_end: socket.socket) -> subprocess.Popen:
     )
 
 
+# Variables added to every child's environment, from the composition root
+# (server.py): a GPU runtime downloaded for this machine (core/ai/gpu_runtime).
+_environment_additions: list[Callable[[], dict[str, str]]] = []
+
+
+def add_child_environment(addition: Callable[[], dict[str, str]]) -> None:
+    """Merge ``addition()`` into every child's environment; its PYTHONPATH comes before the image's packages."""
+    _environment_additions.append(addition)
+
+
 def _child_environment() -> dict[str, str]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(_PROJECT_ROOT), env.get("PYTHONPATH")]))
+    added: dict[str, str] = {}
+    for addition in _environment_additions:
+        added.update(addition())
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(_PROJECT_ROOT), added.pop("PYTHONPATH", None), env.get("PYTHONPATH")])
+    )
+    env.update(added)
     # A checkpoint stored only as pytorch_model.bin (the query translator's)
     # made transformers look on the Hub for a safetensors conversion at every
     # load, even when loading from the local copy: requests that slowed the
