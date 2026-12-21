@@ -22,7 +22,6 @@ server into swap.
 from __future__ import annotations
 
 import contextlib
-import gc
 import logging
 import os
 import threading
@@ -33,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core.ai import memory_release
 from core.ai.embedding_models import IMAGE, TEXT, load_tower, splits_into_towers, tower_bytes
 from core.search import query_translation
 
@@ -167,17 +167,7 @@ def memory_is_short() -> bool:
 
 def free_memory() -> None:
     """Hand the memory of dropped models back to the system."""
-    gc.collect()
-    with contextlib.suppress(Exception):
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    with contextlib.suppress(Exception):
-        import ctypes
-
-        # Without this, glibc keeps the freed pages and the process stays as large.
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    memory_release.release_freed_memory()
 
 
 # ── The host ────────────────────────────────────────────────────────────────

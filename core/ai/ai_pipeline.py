@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import gc
 import io
 import sqlite3
 import sys
 import time
 from pathlib import Path
+
+from core.ai import memory_release
 
 TEXT_COLUMNS = (
     "texto_extraido", "ocr_normalized", "descricao_ia", "tags", "visual_json",
@@ -104,17 +105,7 @@ class Pipeline:
 
     @staticmethod
     def _free() -> None:
-        gc.collect()
-        with contextlib.suppress(Exception):
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        with contextlib.suppress(Exception):
-            import ctypes
-
-            # Hand freed heap pages back to the system, or the process keeps them.
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        memory_release.release_freed_memory()
 
     def _check_onnx_device(self, device: str) -> None:
         if self._onnx_checked:
