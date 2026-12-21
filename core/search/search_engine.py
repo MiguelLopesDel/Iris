@@ -19,7 +19,7 @@ from PIL import Image
 
 import core.search.phrase_index as phrase_index
 import core.search.text_index as text_index
-from core.ai import compute_device, model_host
+from core.ai import compute_device, model_host, model_process
 from core.ai.embedding_models import DEFAULT_MODEL as DEFAULT_MODEL  # historical re-export
 from core.ai.embedding_models import (
     EmbeddingEncoder,
@@ -500,6 +500,20 @@ SELECT name FROM names WHERE name IS NOT NULL
 """
 
 
+def _once_more_if_ended(encode: Callable[[], Any]) -> Any:
+    """``encode()``, tried again once if the model's process ended under it.
+
+    A tower runs in a process of its own (core/ai/model_process); the kernel
+    may end it for memory, or it may be let go between two calls of one
+    search. The host loads it again on the next request.
+    """
+    try:
+        return encode()
+    except model_process.ChildDied:
+        logger.warning("search model process ended during a search; loading it again")
+        return encode()
+
+
 class IrisEngine:
     # Defaults for an engine made without __init__ (tests build bare ones):
     # no model being read, no device chosen yet.
@@ -633,6 +647,19 @@ class IrisEngine:
     def model(self, value: EmbeddingEncoder | None) -> None:
         self._host = model_host.FixedHost(value) if value is not None else None
         self._load_model = False
+
+    def warm_text_search(self) -> bool:
+        """Start loading what a text search needs, in the background (core/ai/model_host).
+
+        True if anything started; never raises.
+        """
+        if not self._load_model:
+            return False
+        try:
+            return model_host.warm_text_search(self.host)
+        except Exception:  # noqa: BLE001 - a warm-up must never fail the request
+            logger.exception("search model warm-up failed")
+            return False
 
     def _preload_text_tower(self) -> None:
         try:
@@ -1696,20 +1723,18 @@ class IrisEngine:
         if self.audio_index is None or not self.audio_record_indices:
             return []
         try:
-            import torch
-
             if self._clap_model is not None:
+                import torch
+
                 inputs = self._clap_processor(text=[query], return_tensors="pt", padding=True).to(self.device)
                 with torch.no_grad():
                     text_emb = self._clap_model.get_text_features(**inputs)
                     text_emb = text_emb / text_emb.norm(dim=-1, keepdim=True)
+                text_vec = text_emb.cpu().float().numpy().reshape(1, -1)
             else:
-                with model_host.clap_host(self.device).acquire() as (processor, model):
-                    inputs = processor(text=[query], return_tensors="pt", padding=True).to(self.device)
-                    with torch.no_grad():
-                        text_emb = model.get_text_features(**inputs)
-                        text_emb = text_emb / text_emb.norm(dim=-1, keepdim=True)
-            text_vec = text_emb.cpu().float().numpy().reshape(1, -1)
+                # CLAP runs in a process of its own (core/model_host.ClapText).
+                with model_host.clap_host(self.device).acquire() as clap:
+                    text_vec = np.asarray(clap.encode_text(query), dtype=np.float32).reshape(1, -1)
             k = min(top_k, len(self.audio_record_indices))
             scores, indices = self.audio_index.search(text_vec, k)
             results = []
@@ -1997,6 +2022,12 @@ class IrisEngine:
         return self._dados_cache
 
     def encode_text(self, query: str, translate: bool = True) -> tuple[np.ndarray, str]:
+        return _once_more_if_ended(lambda: self._encode_text(query, translate))
+
+    def _encode_text(self, query: str, translate: bool) -> tuple[np.ndarray, str]:
+        if translate and query and self._load_model:
+            # The translator loads while the tower does, not after it.
+            model_host.prefetch_query_translator(self.host, query)
         model = self.tower(model_host.TEXT)
         if is_siglip(self.model_name):
             return self._encode_multilingual(model, query, translate)
@@ -2030,7 +2061,9 @@ class IrisEngine:
         return query_translation.encode_multilingual(model, query, translate)
 
     def encode_image(self, image: Image.Image) -> np.ndarray:
-        embedding = self.tower(model_host.IMAGE).encode(image.convert("RGB")).astype("float32")
+        embedding = _once_more_if_ended(
+            lambda: self.tower(model_host.IMAGE).encode(image.convert("RGB")).astype("float32")
+        )
         return self._normalize_vector(embedding)
 
     def _normalize_vector(self, vector: np.ndarray) -> np.ndarray:

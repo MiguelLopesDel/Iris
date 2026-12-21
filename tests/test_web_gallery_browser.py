@@ -1008,3 +1008,106 @@ def test_detail_shows_similar_section_even_when_search_model_is_off(server) -> N
         sync_api.expect(page.locator("#detail-modal")).to_be_visible()
 
         browser.close()
+
+
+WORDS = re.compile(r"/api/search/words\?")
+BY_CONTENT = re.compile(r"/api/search\?")
+
+
+def _counting(page, pattern, answer: dict | None = None, status: int = 200) -> list[str]:
+    seen: list[str] = []
+
+    def handle(route):
+        seen.append(route.request.url)
+        if answer is None:
+            route.fulfill(status=status, body="")
+        else:
+            route.fulfill(status=status, content_type="application/json", body=json.dumps(answer))
+
+    page.route(pattern, handle)
+    return seen
+
+
+def test_a_search_goes_out_when_the_user_pauses_at_their_own_rhythm_or_at_once_on_enter(server) -> None:
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except Exception as exc:  # browser binaries missing
+            if REQUIRED:
+                raise
+            pytest.skip(f"Chromium unavailable: {exc}")
+        page = browser.new_page(viewport={"width": 1280, "height": 900}, locale="pt-BR")
+        page.clock.install()
+        page.goto(base + "/login")
+        page.fill("input[name=username]", "ana")
+        page.fill("input[name=password]", PASSWORD)
+        page.click("button[type=submit]")
+        page.wait_for_url(base + "/")
+        page.evaluate("window.location.hash = 'gallery'")
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(ITEMS)
+        page.evaluate("window.location.hash = 'search'")
+        sync_api.expect(page.locator("#gallery-search")).to_be_visible()
+        searches = _counting(page, WORDS,
+                             {"query": "", "total": 0, "results": [], "untranslated": False})
+        page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+        page.locator("#gallery-search").focus()
+
+        # A quick typist: 80 ms between keys. Nothing goes out while typing.
+        for key in "gato":
+            page.keyboard.type(key)
+            page.clock.run_for(80)
+        assert searches == []
+        # Learned: mean 80 ms plus four deviations, 170 ms, well under the
+        # 350 ms the box waited before it knew the typist.
+        page.clock.run_for(170 - 80 - 1)
+        assert page.evaluate("1") == 1 and searches == []
+        with page.expect_request(WORDS) as sent:
+            page.clock.run_for(2)
+        assert "q=gato&" in sent.value.url
+
+        # Enter sends at once, without waiting for the pause.
+        with page.expect_request(WORDS) as sent:
+            page.keyboard.type(" preto")
+            page.keyboard.press("Enter")
+        assert "q=gato+preto&" in sent.value.url
+        browser.close()
+
+
+def test_focusing_the_search_box_starts_loading_the_model_once_per_search(server) -> None:
+    base, _ = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(ITEMS)
+        page.evaluate("window.location.hash = 'search'")
+        sync_api.expect(page.locator("#gallery-search")).to_be_visible()
+        warms = _counting(page, "**/api/search/warm", status=202)
+        _counting(page, BY_CONTENT, {"query": "", "total": 0, "results": [], "untranslated": False})
+        box = page.locator("#gallery-search")
+
+        # Searching by words needs no model: focusing asks for nothing.
+        box.focus()
+        box.blur()
+        assert page.evaluate("1") == 1 and warms == []
+
+        # A search by content: the first focus asks, focusing again does not.
+        page.evaluate("window.__irisCapabilities = {...window.__irisCapabilities, semantic_search: true};"
+                      "localStorage.setItem('iris.searchMode', 'hybrid')")
+        with page.expect_request("**/api/search/warm"):
+            box.focus()
+        for _ in range(3):
+            box.blur()
+            box.focus()
+        page.wait_for_timeout(200)
+        assert len(warms) == 1
+
+        # After a search the model may be let go: the next focus asks again.
+        page.locator("#search-mode").evaluate("(select, value) => { select.value = value; }", "hybrid")
+        with page.expect_response(BY_CONTENT):
+            box.fill("gato")
+            box.press("Enter")
+        sync_api.expect(page.locator("#gallery-page-info")).to_contain_text("0")
+        box.blur()
+        with page.expect_request("**/api/search/warm"):
+            box.focus()
+        browser.close()

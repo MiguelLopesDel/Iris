@@ -126,8 +126,8 @@ tradução respeita a IA desligada ou pausada da conta e o modo `off` da instân
 O tradutor (`IRIS_ANNOTATION_TRANSLATOR`) é o MarianMT `opus-mt-en-ROMANCE` (`marian`,
 o padrão: cerca de 300 MB; português, espanhol, francês, italiano e romeno) ou o NLLB
 `nllb-200-distilled-600M` (`nllb`: cerca de 200 idiomas, uns 2,4 GB e várias vezes
-mais lento). Ele é baixado no primeiro uso e liberado da memória depois de
-`IRIS_AI_SERVER_IDLE_MINUTES` sem trabalho.
+mais lento). Ele é baixado no primeiro uso e fica na memória enquanto ela está livre; sai quando
+a memória aperta e ele está parado.
 
 ### Sinônimos nas anotações
 
@@ -140,8 +140,8 @@ mostra, abaixo do que achou por palavras, os itens de sentido parecido. As busca
 Completa e Cena não mudam.
 
 O modelo (`paraphrase-multilingual-MiniLM-L12-v2`, versão compacta, 118 MB) roda só no
-processador, é baixado quando a opção é ligada e sai da memória depois de
-`IRIS_SEARCH_MODEL_IDLE_MINUTES` sem uso. A biblioteca é preparada uma vez, em segundo
+processador, é baixado quando a opção é ligada e sai da memória quando ela aperta e ele está
+parado. A biblioteca é preparada uma vez, em segundo
 plano e com prioridade mínima; até terminar, a busca continua como antes. Depois, só
 anotações novas ou alteradas. Desligar mantém os vetores: ligar de novo retoma de onde
 parou.

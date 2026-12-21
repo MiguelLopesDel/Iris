@@ -98,6 +98,7 @@ class SearchEngineTests(unittest.TestCase):
         from core.ai import compute_device
 
         compute_device.gpu_status.cache_clear()
+        compute_device._probe.cache_clear()
         try:
             with patch("torch.cuda.is_available", return_value=True) as available, \
                     patch("torch.version.cuda", "13.0"), \
@@ -112,6 +113,7 @@ class SearchEngineTests(unittest.TestCase):
         finally:
             compute_device.set_gpu_allowed(True)
             compute_device.gpu_status.cache_clear()
+            compute_device._probe.cache_clear()
 
     def test_normalize_text_removes_accents_and_punctuation(self) -> None:
         self.assertEqual(normalize_text("Cachorro, NÃO!"), "cachorro nao")
