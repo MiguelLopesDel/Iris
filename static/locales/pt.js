@@ -825,7 +825,7 @@
   "page.search_model_auto": "Sob demanda (recomendado)",
   "page.search_model_always": "Sempre pronto",
   "page.search_model_off": "Desligado",
-  "page.search_model_hint": "Sob demanda carrega só a parte que a busca usa. Sempre pronto já deixa a parte de texto carregada. Desligado nunca carrega: as buscas ficam só por texto e nome. Nos dois primeiros, os modelos ficam carregados enquanto há memória livre e saem quando ela aperta, se estiverem parados.",
+  "page.search_model_hint": "Sob demanda carrega só a parte que a busca usa. Sempre pronto já deixa a parte de texto e o tradutor das buscas carregados. Desligado nunca carrega: as buscas ficam só por texto e nome. Nos dois primeiros, os modelos ficam carregados enquanto há memória livre e saem quando ela aperta, se estiverem parados.",
   "page.search_model_unload": "Liberar a memória agora",
   "ai.search_model_text": "parte de texto",
   "ai.search_model_image": "parte de imagem",

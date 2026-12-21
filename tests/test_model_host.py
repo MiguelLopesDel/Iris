@@ -37,6 +37,14 @@ def world(monkeypatch):
     monkeypatch.setattr(model_host, "_hosts", {("m", "cpu"): host})
     monkeypatch.setattr(model_host, "_aux_hosts", {})
     monkeypatch.setattr(model_host, "_translator_error_until", 0.0)
+    monkeypatch.setattr(model_host, "_translator_dropped_at", float("-inf"))
+    # "always" loads the translator ahead: a fake one, never the real model.
+    from core.search import query_translation
+
+    model_host._aux_hosts[(model_host.TRANSLATOR, query_translation.MODEL, "cpu")] = model_host.AuxiliaryHost(
+        query_translation.MODEL, "cpu", model_host.TRANSLATOR,
+        loader=lambda: _English(), size_of=lambda: 300 * MB, clock=clock,
+    )
     return host, clock, loads, state
 
 
@@ -213,10 +221,12 @@ def test_auxiliary_models_follow_idle_pressure_off_and_unload_all(world):
     model_host._aux_hosts[(model_host.AUDIO, clap.model_name, "cpu")] = clap
     model_host._aux_hosts[(model_host.TRANSLATOR, translator.model_name, "cpu")] = translator
 
-    # "always" keeps the text tower ready, but never pre-loads CLAP or translator.
+    # "always" keeps the text tower and the translator ready, never CLAP.
     state["policy"] = Policy("always")
     model_host.reap()
-    assert aux_loads == []
+    _settled()
+    assert aux_loads == ["translator"]
+    aux_loads.clear()
 
     # Loaded on demand and reported in status().
     assert clap.get() == ("proc", "clap")
@@ -589,3 +599,42 @@ def test_unlimited_container_uses_the_machine(monkeypatch):
         "/sys/fs/cgroup/memory.current": str(1024 * MB),
     })
     assert model_host.available_bytes() == 2048 * 1024
+
+
+def test_always_ready_keeps_the_translator_warm_and_backs_off_after_a_memory_drop(world):
+    _host, clock, _loads, state = world
+    runs: list[str] = []
+
+    class _Counting:
+        def translate(self, text):
+            runs.append(text)
+            return f"en:{text}"
+
+    translator = _translator(world, _Counting)
+
+    model_host.reap()
+    _settled()
+    assert translator.loaded() == {}  # "auto" loads nothing ahead
+
+    state["policy"] = Policy("always")
+    model_host.reap()
+    _settled()
+    assert model_host.TRANSLATOR in translator.loaded()
+    assert len(runs) == 1  # run once, so the first search does not pay for its first run
+    model_host.reap()
+    _settled()
+    assert len(runs) == 1  # loaded already: left alone
+
+    state["short"] = True
+    clock.now += model_host.PRESSURE_IDLE_SECONDS
+    model_host.reap()
+    assert translator.loaded() == {}
+    state["short"] = False
+    clock.now += 60
+    model_host.reap()
+    _settled()
+    assert translator.loaded() == {}  # not loaded straight back into a tight machine
+    clock.now += model_host.RELOAD_BACKOFF_SECONDS
+    model_host.reap()
+    _settled()
+    assert model_host.TRANSLATOR in translator.loaded()
