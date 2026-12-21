@@ -680,9 +680,7 @@ class IrisEngine:
 
     def _preload_text_tower(self) -> None:
         try:
-            if self.host is None:
-                raise model_host.ModelUnavailable("off", "Search model is not loaded.")
-            model_host.load_text_tower_warm(self.host)
+            self.tower(model_host.TEXT)
         except model_host.ModelUnavailable:
             # Searches say why; the upkeep retries (core/model_host.reap).
             logger.warning("search model %s not preloaded", self.model_name)

@@ -659,23 +659,8 @@ def status() -> list[dict]:
 
 # When the translator was last dropped for lack of memory (see RELOAD_BACKOFF_SECONDS).
 _translator_dropped_at = -math.inf
-# What a model loaded ahead runs once, so a search does not pay for its first
-# run (the translator imports code the first time; torch sets itself up on a
-# tower's first call): any short phrase will do.
-WARM_UP_TEXT = "bom dia"
-
-
-def load_text_tower_warm(host: Any) -> None:
-    """Load the text tower and run it once, so the first search does not pay for its first run.
-
-    Raises ModelUnavailable as ``get`` does; a failed run is only logged: the
-    tower is loaded, and a search runs it again.
-    """
-    encoder = host.get(TEXT)
-    try:
-        encoder.encode(WARM_UP_TEXT)
-    except Exception as exc:  # noqa: BLE001 - warming must never break the load
-        logger.warning("warming the text tower of %s failed: %s", getattr(host, "model_name", "?"), exc)
+# What the translator renders once when loaded ahead: any short phrase will do.
+_WARM_UP_TEXT = "bom dia"
 
 
 def _keep_translator_ready(now: float | None) -> None:
@@ -701,7 +686,7 @@ def _keep_translator_ready(now: float | None) -> None:
     def warm() -> None:
         with _query_translator_session() as loaded:
             if loaded is not None:
-                loaded.translate(WARM_UP_TEXT)
+                loaded.translate(_WARM_UP_TEXT)
 
     _in_background(TRANSLATOR, warm)
 
@@ -726,7 +711,7 @@ def reap(now: float | None = None) -> None:
             # Only a missing tower is loaded: touching a loaded one would make it
             # look in use and never idle enough to give way when memory runs short.
             with contextlib.suppress(ModelUnavailable):
-                load_text_tower_warm(host)
+                host.get(TEXT)
     global _translator_dropped_at
     for aux in auxiliary_hosts():
         if chosen.mode == "off":
@@ -892,7 +877,7 @@ def warm_text_search(host: Any, *, translate: bool = True) -> bool:
         return False
     started = False
     if isinstance(host, ModelHost) and TEXT not in host.loaded():
-        started = _in_background(f"{TEXT}:{host.model_name}", lambda: load_text_tower_warm(host))
+        started = _in_background(f"{TEXT}:{host.model_name}", lambda: host.get(TEXT))
     if translate:
         started = prefetch_query_translator(host) or started
     return started
