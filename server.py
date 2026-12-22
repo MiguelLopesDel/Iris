@@ -423,9 +423,13 @@ def _library_opened(db_path: Path | str) -> None:
     """A backend was built for this library: drop what the last one computed, read its short index.
 
     The index every list reads a page per item of (paths and hashes) is brought
-    into the page cache in order, once, in the gaps between requests.
+    into the page cache in order, once, in the gaps between requests. So are the
+    vectors, when the search model is kept ready: the first search waits for
+    neither. Asked for first, they are read last (the newest goes ahead).
     """
     _invalidate_view_caches_for(db_path)
+    if _LOAD_MODEL and model_host.policy().mode == "always":
+        _warm_vectors_of(db_path)
     _read_ahead.schedule(
         ("short columns", str(db_path)),
         lambda: map(read_ahead.Call, short_column_reads(db_path)),
@@ -3786,7 +3790,7 @@ def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: b
 
 
 def _warm_search_vectors() -> None:
-    """A search by content ran: bring the library's vector files into memory, in the gaps.
+    """A search by content ran, or is about to: bring the library's vectors into memory, in the gaps.
 
     Each new query rereads other scattered rows of the vectors; on a hard disk
     that is a seek per row. Read once in order (vector_sidecar.cold_spans: only
@@ -3801,8 +3805,12 @@ def _warm_search_vectors() -> None:
     except HTTPException:
         return  # no library open (yet): nothing to warm
     db_path = getattr(getattr(backend, "engine", None), "db_path", None)
-    if db_path is None:
-        return
+    if db_path is not None:
+        _warm_vectors_of(db_path)
+
+
+def _warm_vectors_of(db_path: Path | str) -> None:
+    """Read this library's vector files, what is not cached of them, in the gaps between requests."""
 
     def plan():
         for path, offset, length in vector_sidecar.cold_spans(Path(db_path)):
@@ -4231,7 +4239,7 @@ app.state.search_route_operations = SearchRouteOperations(
     word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
-    searched_by_content=_warm_search_vectors,
+    warm_search_vectors=_warm_search_vectors,
     warm_search_model=lambda backend: getattr(backend, "warm_text_search", lambda: False)(),
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).

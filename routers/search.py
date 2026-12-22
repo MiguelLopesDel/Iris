@@ -77,8 +77,9 @@ class SearchRouteOperations:
     # Searches that run no model: a queue of their own, so a search by words
     # does not wait behind other people's searches by content.
     word_search_executor: Executor | None = None
-    # A search by content ran (server: warm the library's vector files). Never raises.
-    searched_by_content: Callable[[], None] = lambda: None
+    # A search by content ran or is about to (the box got the focus): read the
+    # library's vector files ahead, in the background. Never raises.
+    warm_search_vectors: Callable[[], None] = lambda: None
     # Start loading what a text search of this library needs, in the
     # background (IrisEngine.warm_text_search); must not raise.
     warm_search_model: Callable[[Any], Any] = lambda _backend: False
@@ -112,7 +113,7 @@ async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any, mo
     with FOREGROUND.active():
         result = await loop.run_in_executor(executor, callable_, *args)
     if model:
-        ops.searched_by_content()
+        ops.warm_search_vectors()
     return result
 
 
@@ -254,7 +255,7 @@ async def search_text(
 
 @router.post("/api/search/warm", status_code=202)
 async def warm_search_model(ops: SearchRouteOperations = _OPS) -> Response:
-    """The search box got the focus: start loading the model a search will need.
+    """The search box got the focus: start loading the model and the vectors a search will need.
 
     Answers at once. The loading runs in the background and does nothing when
     content search is off, the model is loaded, or memory is short; a search
@@ -270,6 +271,7 @@ async def warm_search_model(ops: SearchRouteOperations = _OPS) -> Response:
         except Exception:  # noqa: BLE001 - nobody waits for this answer
             logger.exception("search model warm-up failed")
 
+    ops.warm_search_vectors()
     # A thread of its own: no queue of searches waits behind it, nobody awaits it.
     threading.Thread(target=warm, name="iris-search-warm", daemon=True).start()
     return Response(status_code=202)

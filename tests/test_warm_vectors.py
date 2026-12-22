@@ -74,7 +74,7 @@ def test_a_search_by_content_warms_its_library_and_a_search_by_words_does_not():
         results_to_json=None,
         filter_ids=None,
         search_executor=ThreadPoolExecutor(1),
-        searched_by_content=lambda: warmed.append("warmed"),
+        warm_search_vectors=lambda: warmed.append("warmed"),
     )
     assert asyncio.run(search_routes._run_search(ops, lambda: "results")) == "results"
     assert warmed == ["warmed"]

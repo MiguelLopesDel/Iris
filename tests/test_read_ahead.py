@@ -390,6 +390,27 @@ def test_opening_a_library_reads_its_short_columns(library, tmp_path, monkeypatc
     assert ahead.run_pending() == 0
 
 
+@pytest.mark.parametrize(("mode", "load_model", "expected"), [
+    ("always", True, ["short", "vectors"]),
+    ("always", False, ["short"]),
+    ("auto", True, ["short"]),
+])
+def test_opening_a_library_reads_its_vectors_when_the_search_model_is_kept_ready(
+    library, tmp_path, monkeypatch, mode, load_model, expected
+):
+    """After the short columns, which every list reads."""
+    _, ahead, _ = library
+    read: list[str] = []
+    monkeypatch.setattr(server, "_LOAD_MODEL", load_model)
+    monkeypatch.setattr(server.model_host, "policy", lambda: server.model_host.Policy(mode=mode))
+    monkeypatch.setattr(server, "short_column_reads", lambda _db: [lambda: read.append("short")])
+    monkeypatch.setattr(server.vector_sidecar, "cold_spans", lambda _db: read.append("vectors") or [])
+
+    server._library_opened(tmp_path / "iris.db")
+    ahead.run_pending()
+    assert read == expected
+
+
 def test_read_ahead_off_schedules_nothing(library, monkeypatch):
     _, ahead, _ = library
     monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), False])
