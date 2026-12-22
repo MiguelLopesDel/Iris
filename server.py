@@ -3820,6 +3820,23 @@ def _warm_vectors_of(db_path: Path | str) -> None:
     _read_ahead.schedule(("search vectors", str(db_path)), plan, budget=sys.maxsize, patient=True)
 
 
+def _keep_vectors_cached() -> None:
+    """The search model is kept ready: keep the open libraries' vectors in memory with it.
+
+    What was lost meanwhile is read again in the gaps between requests; with
+    nothing missing, that read finds nothing to do.
+    """
+    registry = getattr(app.state, "backend_registry", None)
+    if registry is None or not _read_ahead_enabled():
+        return
+    for db_path in registry.open_libraries():
+        vector_sidecar.keep_cached(db_path)
+        _warm_vectors_of(db_path)
+
+
+model_host.set_ready_upkeep(_keep_vectors_cached)
+
+
 def _read_ahead_open(position: int, detail: Callable[[int], object] | None = None) -> None:
     """An item was opened: warm its neighbours in the set the session was shown.
 

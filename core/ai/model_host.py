@@ -102,12 +102,19 @@ class Policy:
 
 
 _policy_provider: Callable[[], Policy] = Policy
+_ready_upkeep: Callable[[], object] | None = None
 
 
 def set_policy_provider(provider: Callable[[], Policy]) -> None:
     """Where the choice comes from (the instance settings, in the server)."""
     global _policy_provider
     _policy_provider = provider
+
+
+def set_ready_upkeep(upkeep: Callable[[], object]) -> None:
+    """What else a search needs kept ready with "always" (``keep_ready``)."""
+    global _ready_upkeep
+    _ready_upkeep = upkeep
 
 
 def policy() -> Policy:
@@ -511,6 +518,7 @@ def _ensure_reaper_locked() -> None:
     if _reaper is None:
         _reaper = threading.Thread(target=_reap_forever, name="iris-model-memory", daemon=True)
         _reaper.start()
+        threading.Thread(target=_keep_ready_forever, name="iris-search-ready", daemon=True).start()
 
 
 def _checkpoint_bytes(repo_id: str, fallback: int) -> int:
@@ -898,6 +906,23 @@ def warm_text_search(host: Any, *, translate: bool = True) -> bool:
     if translate:
         started = prefetch_query_translator(host) or started
     return started
+
+
+def keep_ready() -> None:
+    """One round of keeping what else a search needs ready, with "always" and unless memory is short."""
+    if _ready_upkeep is not None and policy().mode == "always" and not memory_is_short():
+        _ready_upkeep()
+
+
+def _keep_ready_forever() -> None:
+    """``keep_ready`` in a thread of its own: ``reap`` waits for the models it
+    loads, up to minutes on a hard disk, and the files would be lost meanwhile."""
+    while True:
+        time.sleep(CHECK_SECONDS)
+        try:
+            keep_ready()
+        except Exception:  # noqa: BLE001 - upkeep must outlive one bad round
+            logger.exception("keeping the search files ready failed")
 
 
 def _reap_forever() -> None:

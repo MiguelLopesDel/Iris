@@ -119,6 +119,20 @@ def test_always_ready_keeps_the_text_tower_and_backs_off_after_a_memory_drop(wor
     assert TEXT in host.loaded()
 
 
+def test_always_ready_keeps_the_rest_a_search_needs_unless_memory_is_short(world, monkeypatch):
+    _host, _clock, _loads, state = world
+    runs: list[str] = []
+    monkeypatch.setattr(model_host, "_ready_upkeep", lambda: runs.append("kept"))
+    model_host.keep_ready()
+    assert runs == []  # "auto" keeps nothing ready
+    state["policy"] = Policy("always")
+    model_host.keep_ready()
+    assert runs == ["kept"]
+    state["short"] = True
+    model_host.keep_ready()
+    assert runs == ["kept"]
+
+
 def test_off_refuses_to_load_and_lets_go_of_what_is_loaded(world):
     host, _clock, loads, state = world
     host.get(TEXT)
