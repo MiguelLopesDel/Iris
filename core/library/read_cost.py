@@ -71,6 +71,7 @@ MEMORY = DiskProfile(0.0, math.inf)
 _lock = threading.Lock()
 _profiles: dict[int, DiskProfile] = {}
 _cpu_rates: dict[tuple[int, str, bool], float] = {}
+_call_seconds: dict[tuple[int, str, bool], float] = {}
 
 
 def profile_for(path: str | os.PathLike[str]) -> DiskProfile:
@@ -240,6 +241,31 @@ def cpu_bytes_per_second(width: int, dtype: np.dtype | type = np.float32) -> flo
     with _lock:
         _cpu_rates[key] = rate
     return rate
+
+
+def product_call_seconds(width: int, dtype: np.dtype | type = np.float32) -> float:
+    """Seconds one ``scored_product`` call costs whatever it scores, measured once per width and type.
+
+    Thousands of short spans scored one call each spend their time in the
+    calls: a span whose rows are scored in less than this is better gathered
+    with the others. Timed on a single row, whose own scoring is negligible.
+    """
+    dtype = np.dtype(dtype)
+    key = (width, dtype.str, _loaded_torch() is not None)
+    with _lock:
+        known = _call_seconds.get(key)
+    if known is not None:
+        return known
+    row, vector = np.ones((1, width), dtype=dtype), np.ones(width, dtype=np.float32)
+    samples: list[float] = []
+    while not _settled(samples):
+        start = time.perf_counter()
+        scored_product(row, vector)
+        samples.append(time.perf_counter() - start)
+    seconds = statistics.median(samples)
+    with _lock:
+        _call_seconds[key] = seconds
+    return seconds
 
 
 @functools.cache
@@ -471,12 +497,14 @@ def fetch(array: np.memmap, first: int, last: int, disk: DiskProfile) -> int:
 class ReadPlan:
     """Groups of the asked ranges read as one span each, and the estimated seconds.
 
-    Group ``g`` holds ranges ``firsts[g]`` to ``lasts[g]``, inclusive.
+    Group ``g`` holds ranges ``firsts[g]`` to ``lasts[g]``, inclusive;
+    ``missing[g]`` of its pages are not cached.
     """
 
     firsts: np.ndarray
     lasts: np.ndarray
     seconds: float
+    missing: np.ndarray
 
 
 def plan(
@@ -495,7 +523,8 @@ def plan(
     starts = np.asarray(starts, dtype=np.int64)
     ends = np.asarray(ends, dtype=np.int64)
     if not len(starts):
-        return ReadPlan(np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64), 0.0)
+        empty = np.zeros(0, dtype=np.int64)
+        return ReadPlan(empty, empty, 0.0, empty)
     if resident is None:
         resident = np.zeros(int((lead + ends[-1] + PAGE - 1) // PAGE), dtype=bool)
     missing = np.concatenate([[0], np.cumsum(~resident)])  # missing[p] = uncached pages before p
@@ -525,4 +554,4 @@ def plan(
         + span_missing.sum() * PAGE * stream
         + (ends[lasts] - starts[firsts]).sum() / cpu_rate
     )
-    return ReadPlan(firsts, lasts, seconds)
+    return ReadPlan(firsts, lasts, seconds, span_missing)

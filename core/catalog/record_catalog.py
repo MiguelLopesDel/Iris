@@ -328,6 +328,7 @@ class AlignedVectors:
         """
         if self.base is not None:
             self._costs(self.base)
+            read_cost.product_call_seconds(self.width, self.base.dtype)
             if self.summary is not None:
                 self._costs(self.summary.codes)
 
@@ -495,16 +496,20 @@ class AlignedVectors:
         unique_rows = np.unique(sorted_rows)
         unique_scores = np.empty(len(unique_rows), dtype=np.float32)
         layout = self._plan(unique_rows)
-        alone = layout.firsts == layout.lasts
+        # A span scored in less time than the call that scores it is gathered with
+        # the rows on their own: cached files leave thousands of spans of a few rows.
+        row_bytes = self.width * self.base.dtype.itemsize
+        disk, cpu = self._costs(self.base)
+        span_bytes = (unique_rows[layout.lasts] - unique_rows[layout.firsts] + 1) * row_bytes
+        short = span_bytes / cpu < read_cost.product_call_seconds(self.width, self.base.dtype)
+        alone = (layout.firsts == layout.lasts) | short
         # Rows read through to their neighbours: one span each, scored where it
         # is mapped (no private copy) and the rows asked for picked out.
         spans = np.flatnonzero(~alone)
-        if len(spans) and isinstance(self.base, np.memmap):
+        if isinstance(self.base, np.memmap):
             # What the plan priced as a stream is read as one: in order, before
             # scoring, so the pass below finds its pages cached.
-            row_bytes = self.width * self.base.dtype.itemsize
-            disk = self._costs(self.base)[0]
-            for group in spans.tolist():
+            for group in spans[layout.missing[spans] > 0].tolist():
                 read_cost.fetch(
                     self.base, int(unique_rows[layout.firsts[group]]) * row_bytes,
                     (int(unique_rows[layout.lasts[group]]) + 1) * row_bytes, disk,
@@ -515,7 +520,7 @@ class AlignedVectors:
             span = read_cost.scored_product(self.base[first : last + 1], query) / self.base_norms[first : last + 1]
             unique_scores[lo : hi + 1] = span[unique_rows[lo : hi + 1] - first]
         # Rows on their own: asked of the disk together, then gathered.
-        lone = layout.firsts[alone]
+        lone = np.flatnonzero(np.repeat(alone, layout.lasts - layout.firsts + 1))
         if len(lone):
             picked = unique_rows[lone]
             unique_scores[lone] = (self._take(picked) @ query) / self.base_norms[picked]
