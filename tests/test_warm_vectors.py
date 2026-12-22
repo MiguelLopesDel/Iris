@@ -94,7 +94,7 @@ def test_only_cached_pages_are_kept_in_use_and_missing_files_are_skipped(tmp_pat
     assert vector_sidecar.keep_cached(db_path) == 0
 
 
-def test_the_upkeep_keeps_the_vectors_of_the_open_libraries(tmp_path, monkeypatch):
+def test_the_upkeep_keeps_the_search_files_of_the_open_libraries(tmp_path, monkeypatch):
     import server
 
     registry = BackendRegistry(tmp_path / "users.db")
@@ -104,10 +104,12 @@ def test_the_upkeep_keeps_the_vectors_of_the_open_libraries(tmp_path, monkeypatc
     kept: list[Path] = []
     reread: list[Path] = []
     monkeypatch.setattr(server.vector_sidecar, "keep_cached", kept.append)
-    monkeypatch.setattr(server, "_warm_vectors_of", reread.append)
+    for reader in ("_warm_vectors_of", "_read_word_index", "_read_short_columns"):
+        monkeypatch.setattr(server, reader, reread.append)
     monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), True])
-    server._keep_vectors_cached()
-    assert kept == reread == [tmp_path / "alice.db"]
+    server._keep_search_files_cached()
+    assert kept == [tmp_path / "alice.db"]
+    assert reread == [tmp_path / "alice.db"] * 3
     monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), False])
-    server._keep_vectors_cached()
+    server._keep_search_files_cached()
     assert len(kept) == 1

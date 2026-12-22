@@ -734,6 +734,8 @@ _READ_THROUGH_ITEMS = 250_000
 _READ_THROUGH_SECONDS = 10.0
 # One piece: about 100 pages (400 KB), so a request arriving waits behind little.
 _READ_THROUGH_STEP = 2000
+# The same piece of the word index, which is asked for by page.
+_READ_THROUGH_PAGES = 100
 
 
 def short_column_reads(
@@ -781,6 +783,42 @@ def short_column_reads(
             if spent >= seconds:
                 return
             yield partial(read, last)
+
+
+def word_index_reads(
+    db_path: Path | str,
+    *,
+    pages: int = _READ_THROUGH_PAGES,
+    seconds: float = _READ_THROUGH_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[Callable[[], object]]:
+    """Pieces of work that bring the word index (core/text_index) into the kernel's page cache.
+
+    A search looks each of its words up there, and each word's list of items
+    lies on pages of its own. The index keeps a row per page, so counting its
+    rows in order, ``pages`` at a time, reads it whole. Nothing is kept in the
+    process; past ``seconds`` of reading, the rest is left for the next time.
+    """
+    address = f"{Path(db_path).absolute().as_uri()}?mode=rw"
+    with contextlib.closing(sqlite3.connect(address, uri=True, timeout=5, check_same_thread=False)) as conn:
+        if not text_index.exists(conn):
+            return
+        walk = (
+            "SELECT MAX(id), COUNT(*) FROM"  # noqa: S608
+            f" (SELECT id FROM {text_index.PAGES} WHERE id > ? ORDER BY id LIMIT ?)"
+        )
+        last: int | None = -1  # the index's row ids are not negative
+        spent = 0.0
+
+        def read() -> None:
+            nonlocal last, spent
+            started = clock()
+            reached, count = conn.execute(walk, (last, pages)).fetchone()
+            last = int(reached) if count == pages else None
+            spent += clock() - started
+
+        while last is not None and spent < seconds:
+            yield read
 
 
 class ColdView(Sequence[Any]):

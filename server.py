@@ -96,6 +96,7 @@ from core.catalog.record_catalog import (
     prefetch_page,
     records_by_ids,
     short_column_reads,
+    word_index_reads,
 )
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.features import face_thumbnails, favorites
@@ -424,12 +425,28 @@ def _library_opened(db_path: Path | str) -> None:
 
     The index every list reads a page per item of (paths and hashes) is brought
     into the page cache in order, once, in the gaps between requests. So are the
-    vectors, when the search model is kept ready: the first search waits for
-    neither. Asked for first, they are read last (the newest goes ahead).
+    word index and the vectors, when the search model is kept ready: the first search waits for
+    none of them. Asked for first, they are read last (the newest goes ahead).
     """
     _invalidate_view_caches_for(db_path)
     if _LOAD_MODEL and model_host.policy().mode == "always":
         _warm_vectors_of(db_path)
+        _read_word_index(db_path)
+    _read_short_columns(db_path)
+
+
+def _read_word_index(db_path: Path | str) -> None:
+    """Bring the index a search looks its words up in into the page cache, in the gaps between requests."""
+    _read_ahead.schedule(
+        ("word index", str(db_path)),
+        lambda: map(read_ahead.Call, word_index_reads(db_path)),
+        budget=1,  # bounded by itself, as the short columns are
+        patient=True,
+    )
+
+
+def _read_short_columns(db_path: Path | str) -> None:
+    """Bring the index every list reads into the page cache, in the gaps between requests."""
     _read_ahead.schedule(
         ("short columns", str(db_path)),
         lambda: map(read_ahead.Call, short_column_reads(db_path)),
@@ -3820,11 +3837,13 @@ def _warm_vectors_of(db_path: Path | str) -> None:
     _read_ahead.schedule(("search vectors", str(db_path)), plan, budget=sys.maxsize, patient=True)
 
 
-def _keep_vectors_cached() -> None:
-    """The search model is kept ready: keep the open libraries' vectors in memory with it.
+def _keep_search_files_cached() -> None:
+    """The search model is kept ready: keep what a search reads of the open libraries in memory with it.
 
-    What was lost meanwhile is read again in the gaps between requests; with
-    nothing missing, that read finds nothing to do.
+    The vectors, the word index and the short columns its results show. Read
+    again every few seconds they stay in the page cache, where pages read once
+    are the first to go. What was lost meanwhile is read again in the gaps
+    between requests; with nothing missing, that takes milliseconds.
     """
     registry = getattr(app.state, "backend_registry", None)
     if registry is None or not _read_ahead_enabled():
@@ -3832,9 +3851,11 @@ def _keep_vectors_cached() -> None:
     for db_path in registry.open_libraries():
         vector_sidecar.keep_cached(db_path)
         _warm_vectors_of(db_path)
+        _read_word_index(db_path)
+        _read_short_columns(db_path)
 
 
-model_host.set_ready_upkeep(_keep_vectors_cached)
+model_host.set_ready_upkeep(_keep_search_files_cached)
 
 
 def _read_ahead_open(position: int, detail: Callable[[int], object] | None = None) -> None:
