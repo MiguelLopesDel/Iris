@@ -115,6 +115,10 @@ vetores da biblioteca ficam no cache de arquivos do sistema enquanto houver mem�
 desligado (`off`, sem busca pelo conteúdo, sem reiniciar nada). O botão "Liberar a
 memória agora" descarrega o que estiver carregado.
 
+Na primeira vez que o texto do SigLIP é carregado na CPU, o Iris mede se ele roda mais rápido no PyTorch
+ou no ONNX Runtime e guarda a resposta em `data/model_precision.json`. O modelo exportado para essa
+medição fica em `data/model_runtimes/` (algumas centenas de MB); pode ser apagado, e é refeito.
+
 ### Tradução das anotações
 
 O modelo de legendas anota cada foto em inglês. Com `IRIS_LOAD_MODEL=1`, o servidor

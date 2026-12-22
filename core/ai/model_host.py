@@ -250,6 +250,8 @@ def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = Fa
     )
     if tower == TEXT and device == "cpu":
         child.set_threads(search_model_threads())
+        if splits_into_towers(model_name):
+            child.run_fastest_here("core.ai.text_encoder_runtime:faster_text_encoder")
     return child
 
 
