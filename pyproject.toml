@@ -42,6 +42,7 @@ packages = [
     "core.library",
     "core.search",
     "core.sync",
+    "routers",
     "scripts",
 ]
 py-modules = ["server"]
