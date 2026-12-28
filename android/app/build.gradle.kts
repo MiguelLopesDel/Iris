@@ -81,6 +81,8 @@ android {
                 "IRIS_DEFAULT_SERVER_URL",
                 "\"${escapeBuildConfigString(configuredIrisServerUrl)}\""
             )
+            // Phones only: the text reader's libraries for emulators nearly doubled the download.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
