@@ -48,6 +48,38 @@ async function apiFilePost(path, formData, { signal } = {}) {
   return res.json();
 }
 
+/** One item of the catalogue, whole, by its position. */
+export async function fetchRecord(index, { signal } = {}) {
+  return apiGet(`/api/records/${index}`, {}, { signal });
+}
+
+export async function renameRecord(index, name) {
+  const res = await fetch(`/api/records/${index}/rename`, { method: 'POST', body: new URLSearchParams({ name }) });
+  if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
+  const body = await res.json().catch(() => ({}));
+  // The server's own words: a name already taken, a character it refuses.
+  if (!res.ok) throw new Error(body.detail || t('detail.rename_failed'));
+  return body;
+}
+
+/** Adds an item to an album, or takes it out. */
+export async function setAlbumMember(collectionId, dbId, member) {
+  return apiPost(`/api/collections/${collectionId}/members${member ? '' : '/remove'}`, { db_ids: String(dbId) });
+}
+
+/** Says an item does show a concept, or does not. */
+export async function setConceptMatch(conceptId, dbId, matches) {
+  return apiPost(`/api/concepts/${conceptId}/${matches ? 'confirm' : 'reject'}`, { db_ids: String(dbId) });
+}
+
+export async function listDevices() {
+  return apiGet('/api/sync/devices');
+}
+
+export async function disconnectDevice(id) {
+  return apiDelete(`/api/sync/devices/${encodeURIComponent(id)}`);
+}
+
 // ── Info ──────────────────────────────────────────────────────────────────
 
 export async function fetchInfo({ checkMissing = false } = {}) {

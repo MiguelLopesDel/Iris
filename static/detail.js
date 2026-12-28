@@ -13,20 +13,24 @@ import {
   removePersonMedia,
   escapeHtml,
   faceThumbUrl,
+  fetchRecord,
   getRecordFaces,
   getRecordMetadata,
   listCollections,
   listConcepts,
   listPersons,
+  renameRecord,
+  setAlbumMember,
+  setConceptMatch,
   listSpaces,
   mediaUrl,
   redoMyItem,
   searchSimilar,
   setFavorite,
   trashRecords,
-} from './api.js?v=73';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=18';
-import { choosePersonToMark, pickPersonModal } from './persons.js?v=23';
+} from './api.js?v=74';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=19';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=24';
 const { t, tn } = window.irisI18n;
 
 const modal = document.getElementById('detail-modal');
@@ -195,8 +199,7 @@ function schedulePreloadNeighbors(token) {
         continue;
       }
       // A list item has no path: ask for the item, keep it for when it opens.
-      fetch('/api/records/' + r.index)
-        .then((res) => (res.ok ? res.json() : null))
+      fetchRecord(r.index)
         .then((full) => {
           if (!full || token !== state.token || state.records[at] !== r) return;
           if (r.db_id && full.db_id && full.db_id !== r.db_id) return;
@@ -231,10 +234,9 @@ async function render() {
 
   let r;
   try {
-    const res = await fetch('/api/records/' + stub.index, { signal });
-    if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
-    if (!res.ok) throw new Error(t('detail.not_found'));
-    r = await res.json();
+    r = await fetchRecord(stub.index, { signal }).catch((err) => {
+      throw err?.name === 'AbortError' ? err : new Error(t('detail.not_found'));
+    });
     // The library changed under the viewer (a photo left on another tab, say):
     // the position now holds another photo, which must not be shown as this one.
     if (stub.db_id && r.db_id && r.db_id !== stub.db_id) {
@@ -422,10 +424,10 @@ async function renameCurrent(r) {
     label: t('detail.rename_label'), confirmLabel: t('common.rename'),
   });
   if (name == null || !name.trim() || name.trim() === stem) return;
-  const res = await fetch(`/api/records/${r.index}/rename`, { method: 'POST', body: new URLSearchParams({ name: name.trim() }) });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    toast(body.detail || t('detail.rename_failed'), 'error');
+  try {
+    await renameRecord(r.index, name.trim());
+  } catch (err) {
+    toast(err.message, 'error');
     return;
   }
   toast(t('detail.renamed'), 'success');
@@ -547,16 +549,14 @@ async function loadToggles(r, token, signal) {
     renderToggleChips(
       document.getElementById('detail-cols'), colData.collections || [], inCol,
       async (id, add) => {
-        const url = add ? `/api/collections/${id}/members` : `/api/collections/${id}/members/remove`;
-        await fetch(url, { method: 'POST', body: new URLSearchParams({ db_ids: String(r.db_id) }) });
+        await setAlbumMember(id, r.db_id, add);
         toast(t(add ? 'detail.album_added' : 'detail.album_removed'), 'success');
       },
     );
     renderToggleChips(
       document.getElementById('detail-concs'), concData.concepts || [], inConc,
       async (id, add) => {
-        const url = add ? `/api/concepts/${id}/confirm` : `/api/concepts/${id}/reject`;
-        await fetch(url, { method: 'POST', body: new URLSearchParams({ db_ids: String(r.db_id) }) });
+        await setConceptMatch(id, r.db_id, add);
         toast(t(add ? 'detail.concept_confirmed' : 'detail.concept_rejected'), 'success');
       },
     );
@@ -703,9 +703,8 @@ async function loadFaces(r, token, signal) {
 
 // Reads the item again so names and people reflect a change made here.
 async function refreshAside(r) {
-  const res = await fetch('/api/records/' + r.index);
-  if (!res.ok) return;
-  const fresh = await res.json();
+  const fresh = await fetchRecord(r.index).catch(() => null);
+  if (!fresh) return;
   state.records[state.pos] = Object.assign({}, state.records[state.pos], fresh);
   renderAside(fresh, state.token);
 }

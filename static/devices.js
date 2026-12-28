@@ -1,7 +1,7 @@
 // "Dispositivos conectados": every phone and browser signed in to this account.
 // Disconnecting one invalidates its session; disconnecting this browser signs out.
-import { escapeHtml } from './api.js?v=73';
-import { confirmModal } from './ui.js?v=18';
+import { disconnectDevice, escapeHtml, listDevices } from './api.js?v=74';
+import { confirmModal } from './ui.js?v=19';
 const { t, tn } = window.irisI18n;
 
 const PLATFORM_LABELS = { web: 'devices.platform_web', android: 'devices.platform_android', desktop: 'devices.platform_desktop' };
@@ -33,10 +33,13 @@ function deviceRow(device) {
 export async function loadDevices() {
   const list = document.getElementById('devices-list');
   if (!list) return;
-  const response = await fetch('/api/sync/devices', { credentials: 'same-origin' });
-  if (response.status === 401) { window.location.assign('/login'); return; }
-  if (!response.ok) { list.textContent = t('common.error', { message: `HTTP ${response.status}` }); return; }
-  const { devices } = await response.json();
+  let devices;
+  try {
+    ({ devices } = await listDevices());
+  } catch (err) {
+    list.textContent = t('common.error', { message: err.message });
+    return;
+  }
   devices.sort((a, b) => (b.current - a.current) || String(b.last_seen_at).localeCompare(String(a.last_seen_at)));
   const recent = devices.filter((device) => !isStale(device));
   const stale = devices.filter((device) => isStale(device));
@@ -66,7 +69,8 @@ async function revokeStale(stale) {
   );
   if (!confirmed) return;
   for (const device of stale) {
-    await fetch(`/api/sync/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE', credentials: 'same-origin' });
+    // One that is already gone does not stop the others.
+    await disconnectDevice(device.id).catch(() => {});
   }
   await loadDevices();
 }
@@ -79,7 +83,8 @@ async function revoke(device) {
     { title: t(device.current ? 'devices.sign_out_title' : 'devices.disconnect_title'), confirmLabel: t(device.current ? 'devices.sign_out' : 'devices.disconnect'), danger: true },
   );
   if (!confirmed) return;
-  const response = await fetch(`/api/sync/devices/${encodeURIComponent(device.id)}`, { method: 'DELETE', credentials: 'same-origin' });
-  if (device.current || response.status === 401) { window.location.assign('/login'); return; }
+  // The list below shows it again if it could not be disconnected.
+  await disconnectDevice(device.id).catch(() => {});
+  if (device.current) { window.location.assign('/login'); return; }
   await loadDevices();
 }
