@@ -218,15 +218,11 @@ async function loadConcepts() {
       return;
     }
     container.innerHTML = data.concepts.map(function(c) {
-      var safeName = JSON.stringify(c.name);
-      var safeDesc = JSON.stringify(c.description || '');
-      var safeTerms = JSON.stringify(c.search_terms || '');
-      var safeThresh = c.auto_threshold != null ? c.auto_threshold : 0.65;
       return '<div class="detail-panel" style="margin-bottom:8px;" id="conc-panel-' + c.id + '">'
         + '<strong>' + escapeHtml(c.name) + '</strong> <span style="color:var(--text-muted);">(' + escapeHtml(categoryLabel(c.category)) + ')</span>'
         + ' — ' + tn('concepts.recognised', c.assoc_count || 0) + ', ' + tn('concepts.example_count', c.ref_count || 0)
         + '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">'
-        + '<button class="btn" onclick="window.__editConcept(' + c.id + ',' + safeName + ',' + safeDesc + ',' + safeTerms + ',' + safeThresh + ')">' + t('common.edit') + '</button>'
+        + '<button class="btn" onclick="window.__editConcept(' + c.id + ')">' + t('common.edit') + '</button>'
         + '<button class="btn" onclick="window.__autoMatch(' + c.id + ')">' + t('concepts.find_in_photos') + '</button>'
         + '<button class="btn" onclick="window.__viewAssoc(' + c.id + ')">' + t('concepts.recognised_items') + '</button>'
         + '<button class="btn" onclick="window.__viewRefs(' + c.id + ')">' + t('concepts.example_images') + '</button>'
@@ -242,12 +238,15 @@ async function loadConcepts() {
 
 // ── Edit concept ────────────────────────────────────────────────────────────
 
-window.__editConcept = function(id, name, desc, terms, threshold) {
+window.__editConcept = function(id) {
+  var concept = conceptsById.get(id);
+  if (!concept) return;
+  var threshold = concept.auto_threshold != null ? concept.auto_threshold : 0.65;
   var el = document.getElementById('conc-extras-' + id);
   el.innerHTML = '<div style="margin-top:8px;padding:8px;background:var(--bg-card);border-radius:4px;">'
-    + '<input type="text" id="edit-name-' + id + '" value="' + escapeHtml(name) + '" style="width:100%;margin-bottom:4px;" placeholder="' + t('albums.name') + '">'
-    + '<textarea id="edit-desc-' + id + '" rows="2" style="width:100%;margin-bottom:4px;" placeholder="' + t('concepts.description') + '">' + escapeHtml(desc) + '</textarea>'
-    + '<input type="text" id="edit-terms-' + id + '" value="' + escapeHtml(terms) + '" style="width:100%;margin-bottom:4px;" placeholder="' + t('concepts.search_terms') + '">'
+    + '<input type="text" id="edit-name-' + id + '" value="' + escapeHtml(concept.name) + '" style="width:100%;margin-bottom:4px;" placeholder="' + t('albums.name') + '">'
+    + '<textarea id="edit-desc-' + id + '" rows="2" style="width:100%;margin-bottom:4px;" placeholder="' + t('concepts.description') + '">' + escapeHtml(concept.description || '') + '</textarea>'
+    + '<input type="text" id="edit-terms-' + id + '" value="' + escapeHtml(concept.search_terms || '') + '" style="width:100%;margin-bottom:4px;" placeholder="' + t('concepts.search_terms') + '">'
     + '<label>' + t('concepts.precision') + '<select id="edit-thresh-' + id + '">'
     + recognitionLevelOptions(threshold) + '</select></label>'
     + '<div style="margin-top:4px;">'
@@ -313,7 +312,8 @@ window.__runAutoMatch = async function(conceptId) {
 window.__applyMatches = async function(conceptId) {
   var confirmIds = [];
   var rejectIds = [];
-  document.querySelectorAll('.match-confirm').forEach(function(cb) {
+  // Only this concept's: the suggestions of another may be open too.
+  document.querySelectorAll('#conc-extras-' + conceptId + ' .match-confirm').forEach(function(cb) {
     var dbId = parseInt(cb.dataset.dbid);
     if (cb.checked) confirmIds.push(dbId);
     else rejectIds.push(dbId);
@@ -362,7 +362,7 @@ window.__viewAssoc = async function(conceptId, page) {
 
 window.__removeAssoc = async function(conceptId) {
   var ids = [];
-  document.querySelectorAll('.assoc-reject:checked').forEach(function(cb) { ids.push(parseInt(cb.dataset.dbid)); });
+  document.querySelectorAll('#conc-extras-' + conceptId + ' .assoc-reject:checked').forEach(function(cb) { ids.push(parseInt(cb.dataset.dbid)); });
   if (!ids.length) { toast(t('concepts.none_selected'), 'info'); return; }
   try {
     await rejectConceptMedia(conceptId, ids);
