@@ -4,6 +4,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -164,3 +167,49 @@ with TestClient(server.app) as client:
         capture_output=True, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_attempts_sent_together_are_slowed_like_attempts_in_a_row(monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from routers import auth
+
+    guesses = FREE_ATTEMPTS * 4
+    together = threading.Barrier(guesses)
+    verified = []
+
+    def slow_verify(password, _hash):
+        verified.append(password)
+        time.sleep(0.3)  # longer than it takes every other request to arrive
+        return False
+
+    monkeypatch.setattr(auth, "get_user_by_username", lambda *_: SimpleNamespace(password_hash=""))
+    monkeypatch.setattr(auth, "verify_password", slow_verify)
+    state = SimpleNamespace(users_db_path=None, login_throttle=LoginThrottle(clock=_Clock()))
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+
+    def guess(number: int) -> int:
+        together.wait(timeout=30)
+        with pytest.raises(HTTPException) as refused:
+            auth._check_credentials(request, "alice", f"guess {number}")
+        return refused.value.status_code
+
+    with ThreadPoolExecutor(guesses) as pool:
+        answers = sorted(pool.map(guess, range(guesses)))
+    assert len(verified) == FREE_ATTEMPTS
+    assert answers == [401] * FREE_ATTEMPTS + [429] * (guesses - FREE_ATTEMPTS)
+
+
+def test_the_right_password_after_the_wait_clears_the_count():
+    clock = _Clock()
+    throttle = LoginThrottle(clock=clock)
+    for _ in range(FREE_ATTEMPTS):
+        assert throttle.begin("alice", known=True) == 0
+    wait = throttle.begin("alice", known=True)
+    assert wait > 0
+    clock.now += wait
+    assert throttle.begin("alice", known=True) == 0
+    throttle.record_success("alice")
+    assert throttle.begin("alice", known=True) == 0

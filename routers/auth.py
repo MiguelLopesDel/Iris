@@ -49,7 +49,7 @@ def _check_credentials(request: Request, username: str, password: str):
     throttle = _throttle(request)
     user = get_user_by_username(request.app.state.users_db_path, username)
     known = user is not None
-    wait = throttle.retry_after(username, known=known)
+    wait = throttle.begin(username, known=known)
     if wait > 0:
         seconds = math.ceil(wait)
         raise HTTPException(
@@ -58,7 +58,6 @@ def _check_credentials(request: Request, username: str, password: str):
             headers={"Retry-After": str(seconds)},
         )
     if user is None or not verify_password(password, user.password_hash):
-        throttle.record_failure(username, known=known)
         raise HTTPException(401, "Usuário ou senha inválidos")
     throttle.record_success(username)
     return user

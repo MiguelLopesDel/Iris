@@ -338,10 +338,12 @@ def claim_setup_code(path: Path, code: str) -> int | None:
         ).fetchone()
         if row is None or row["used_at"] or datetime.fromisoformat(row["expires_at"]) < _now():
             return None
-        conn.execute(
-            "UPDATE desktop_setup_codes SET used_at = ? WHERE code_hash = ?", (_now().isoformat(), _hash(code))
+        # The update decides who used it: two claims at once both read it unused.
+        used = conn.execute(
+            "UPDATE desktop_setup_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL",
+            (_now().isoformat(), _hash(code)),
         )
-        return int(row["user_id"])
+        return int(row["user_id"]) if used.rowcount == 1 else None
 
 
 # ── One card per computer: its folder sync and its AI worker together ───────
