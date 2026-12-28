@@ -100,6 +100,41 @@ def _settled(samples: list[float]) -> bool:
     return whole > 0 and abs(half - whole) <= _SETTLED * whole
 
 
+# Databases measured, kept open (see _let_go), by device and inode.
+_held: dict[tuple[int, int], int] = {}
+
+
+def _open_direct(path: str, flags: int) -> int:
+    found = os.stat(path)
+    held = _held.get((found.st_dev, found.st_ino))
+    return os.open(path, flags) if held is None else held
+
+
+def _let_go(fd: int) -> None:
+    """Close ``fd``, unless it is of an SQLite database: that one stays open.
+
+    Closing any descriptor of a file drops every POSIX lock this process has
+    on it, SQLite's own included. Another process closing the database then
+    took itself for its last user and removed the WAL under this one, whose
+    next statements failed with "disk I/O error". One descriptor per database
+    is kept, and used again.
+    """
+    found = os.fstat(fd)
+    key = (found.st_dev, found.st_ino)
+    if key in _held:
+        return
+    with mmap.mmap(-1, PAGE) as page:  # page-aligned, as O_DIRECT asks
+        try:
+            os.preadv(fd, [page], 0)
+            database = page[:16] == b"SQLite format 3\x00"
+        except OSError:
+            database = True  # unknown: a descriptor kept costs less than a lock lost
+    if database:
+        _held[key] = fd
+    else:
+        os.close(fd)
+
+
 def _measure(path: str) -> DiskProfile | None:
     """The device's profile timed on ``path``; MEMORY where reads cannot bypass the cache, None if not timed."""
     direct = getattr(os, "O_DIRECT", 0)
@@ -109,7 +144,7 @@ def _measure(path: str) -> DiskProfile | None:
         return None
     try:
         size = os.path.getsize(path)
-        fd = os.open(path, os.O_RDONLY | direct)
+        fd = _open_direct(path, os.O_RDONLY | direct)
     except OSError:
         return MEMORY
     try:
@@ -150,7 +185,7 @@ def _measure(path: str) -> DiskProfile | None:
                 break
         return DiskProfile(seek, rate)
     finally:
-        os.close(fd)
+        _let_go(fd)
 
 
 @functools.cache
