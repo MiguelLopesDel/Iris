@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.collections
 
+import com.iris.app.ui.state.userMessage
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -68,7 +69,7 @@ class CollectionsViewModel(
                 if (identity == previousSession) return@collect
                 previousSession = identity
                 if (identity == null) {
-                    _uiState.value = CollectionsUiState(error = "AUTH_REQUIRED")
+                    _uiState.value = CollectionsUiState(error = appString(R.string.error_auth_required_backup))
                 } else {
                     _uiState.value = CollectionsUiState()
                     loadData()
@@ -224,7 +225,7 @@ class CollectionMediaViewModel(
                     it.copy(
                         isLoading = false,
                         isLoadingMore = false,
-                        error = ex.localizedMessage ?: appString(R.string.collection_error_load_members)
+                        error = userMessage(ex, appString(R.string.collection_error_load_members))
                     )
                 }
             }
@@ -235,7 +236,7 @@ class CollectionMediaViewModel(
         _uiState.value = CollectionMediaUiState(
             collectionId = collectionId,
             collectionName = "",
-            error = "AUTH_REQUIRED",
+            error = appString(R.string.error_auth_required_backup),
         )
     }
 

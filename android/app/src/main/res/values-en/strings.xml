@@ -416,6 +416,7 @@
     <string name="common_unknown_date">Unknown date</string>
     <!-- errors -->
     <string name="error_auth_required_backup">Authentication required (sign in from the Backup tab)</string>
+    <string name="error_server_unreachable">The server did not answer. Check that it is on and that the phone is on its network or VPN.</string>
     <string name="error_unexpected_response">Unexpected response from the server (check the URL in Settings)</string>
     <!-- search -->
     <string name="search_title">Search</string>

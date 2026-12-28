@@ -82,6 +82,7 @@ fun MediaCard(
         ImageRequest.Builder(context)
             .data(resolvedThumbUrl)
             .memoryCacheKey(resolvedThumbUrl)
+            .phoneThumbnail()
             .crossfade(false)
             .build()
     }

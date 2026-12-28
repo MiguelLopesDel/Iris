@@ -1,5 +1,7 @@
 package com.iris.app.ui.state
 
+import com.iris.app.ui.text.appString
+import com.iris.app.R
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -24,3 +26,14 @@ fun isServerUnreachable(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(8).any {
         it is SocketException || it is SocketTimeoutException || it is UnknownHostException
     }
+
+/**
+ * What to tell the user about [error]: that the server did not answer, that
+ * the address answers something else, or [fallback], what the screen was
+ * doing. Never the exception's own text, which is technical and in English.
+ */
+fun userMessage(error: Throwable, fallback: String): String = when {
+    isServerUnreachable(error) -> appString(R.string.error_server_unreachable)
+    isUnreadableResponse(error) -> appString(R.string.error_unexpected_response)
+    else -> fallback
+}

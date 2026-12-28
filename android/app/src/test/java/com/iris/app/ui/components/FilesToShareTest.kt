@@ -9,9 +9,10 @@ import org.junit.Test
 
 class FilesToShareTest {
     private val asked = mutableListOf<Int>()
+    private val askedIds = mutableListOf<Int?>()
 
     private fun files(records: List<MediaRecord>, detail: (Int) -> Result<MediaRecord>) = runBlocking {
-        filesToShare(records) { index -> asked += index; detail(index) }
+        filesToShare(records) { index, dbId -> asked += index; askedIds += dbId; detail(index) }
     }
 
     @Test
@@ -27,6 +28,13 @@ class FilesToShareTest {
         )
         // The other already had its own (a server without light lists).
         assertEquals(listOf(1), asked)
+    }
+
+    @Test
+    fun `the item is asked by its stable id, since its position may be another photo's by now`() {
+        files(listOf(MediaRecord(index = 4, dbId = 90))) { Result.success(MediaRecord(index = 3, dbId = 90, resolvedPath = "/a.jpg")) }
+
+        assertEquals(listOf<Int?>(90), askedIds)
     }
 
     @Test

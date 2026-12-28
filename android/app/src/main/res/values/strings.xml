@@ -416,6 +416,7 @@
     <string name="common_unknown_date">Data desconhecida</string>
     <!-- errors -->
     <string name="error_auth_required_backup">Autenticação necessária (faça login na aba Backup)</string>
+    <string name="error_server_unreachable">O servidor não respondeu. Confira se ele está ligado e se o celular está na mesma rede ou VPN.</string>
     <string name="error_unexpected_response">Resposta inesperada do servidor (verifique a URL em Configurações)</string>
     <!-- search -->
     <string name="search_title">Buscar</string>

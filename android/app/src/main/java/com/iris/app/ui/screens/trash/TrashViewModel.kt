@@ -21,6 +21,9 @@ data class TrashUiState(
     val items: List<TrashedItem> = emptyList(),
     val trashDays: Int = 30,
     val isLoading: Boolean = true,
+    /** Where the next page starts; null when all are shown. */
+    val nextBefore: Int? = null,
+    val isLoadingMore: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
 )
@@ -43,9 +46,57 @@ class TrashViewModel(private val repository: IrisRepository) : ViewModel() {
             _uiState.update { it.copy(isLoading = true, error = null) }
             repository.getTrash()
                 .onSuccess { page ->
-                    _uiState.update { it.copy(items = page.items, trashDays = page.trashDays, isLoading = false) }
+                    _uiState.update { it.copy(items = page.items, trashDays = page.trashDays, isLoading = false, nextBefore = page.nextBefore) }
                 }
                 .onFailure { _uiState.update { it.copy(isLoading = false, error = appString(R.string.trash_error_open)) } }
+        }
+    }
+
+    fun loadMore() {
+        val current = _uiState.value
+        val before = current.nextBefore ?: return
+        if (current.isLoading || current.isLoadingMore) return
+        _uiState.update { it.copy(isLoadingMore = true) }
+        viewModelScope.launch {
+            repository.getTrash(before)
+                .onSuccess { page ->
+                    _uiState.update { state ->
+                        // Reloaded meanwhile: this page follows a list no longer shown.
+                        if (state.nextBefore != before) state.copy(isLoadingMore = false)
+                        else state.copy(
+                            items = (state.items + page.items).distinctBy { it.id },
+                            nextBefore = page.nextBefore,
+                            isLoadingMore = false,
+                        )
+                    }
+                }
+                .onFailure { _uiState.update { it.copy(isLoadingMore = false) } }
+        }
+    }
+
+    /** Everything in the trash, not only the pages shown: each round restores what is first in it. */
+    fun restoreAll() {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true) }
+        viewModelScope.launch {
+            var total = 0
+            var failed = false
+            while (true) {
+                val page = repository.getTrash().getOrElse { failed = true; null } ?: break
+                if (page.items.isEmpty()) break
+                val restored = repository.restoreTrash(page.items.map { it.id }).getOrElse { failed = true; emptyList() }
+                // None of these can come back (their files clash or are gone): asking again would not end.
+                if (restored.isEmpty()) { failed = true; break }
+                total += restored.size
+            }
+            if (total > 0) LibraryChanges.changed()
+            _uiState.update {
+                it.copy(
+                    notice = if (failed) appString(R.string.trash_error_restore)
+                    else appPlural(R.plurals.trash_restored, total, total)
+                )
+            }
+            load()
         }
     }
 

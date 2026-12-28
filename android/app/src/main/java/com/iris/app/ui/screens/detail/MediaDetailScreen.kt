@@ -1,5 +1,7 @@
 package com.iris.app.ui.screens.detail
 
+import androidx.media3.common.AudioAttributes
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.BackHandler
 import android.app.Activity
 import android.graphics.Color as AndroidColor
@@ -134,7 +136,10 @@ internal fun MediaDetailScreen(
     val application = context.applicationContext as IrisApplication
     val apiClient = application.apiClient
     val accountIdentity by application.credentialsStore.accountIdentity.collectAsStateWithLifecycle()
-    val sequence = remember(start) { ViewerSequence.around(start) }
+    // Kept with this screen: opening a similar photo or a person sets another
+    // sequence, and coming back must find this one.
+    val kept: KeptSequence = viewModel()
+    val sequence = remember(start) { kept.of(start) }
     // The item on screen is saved by key, not by page: a saved page only means
     // something against the sequence it was saved with, and that sequence lives
     // in memory, so after process death it is gone (issue #190).
@@ -179,7 +184,9 @@ internal fun MediaDetailScreen(
     val share = rememberMediaShare { message -> viewModel?.showNotice(message) }
 
     // The current item, when it is only on the phone.
+    // Or Iris's with its copy here, when the server does not answer for it.
     val deviceUri = (current as? ViewerItem.Device)?.uri
+        ?: (current as? ViewerItem.Server)?.localUri?.takeIf { record == null && uiState?.error != null }
     val deviceDetails by produceState<DeviceMediaDetails?>(initialValue = null, deviceUri) {
         // produceState keeps the previous value when its key changes: without
         // this, swiping to another phone photo showed (and shared with) the
@@ -568,6 +575,8 @@ private fun VideoStage(
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(IrisMediaDataSourceFactory(okHttpClient))
             )
+            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 setMediaItem(MediaItem.fromUri(mediaUrl))

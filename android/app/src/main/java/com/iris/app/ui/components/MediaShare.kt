@@ -57,14 +57,15 @@ fun rememberMediaShareAll(onNotice: (String) -> Unit): (List<MediaRecord>) -> Un
 /**
  * The (server path, file name) of each record. A list may carry no path (the
  * server then looks for no file), so it is asked of the item itself; the first
- * item that cannot be read fails the whole share.
+ * item that cannot be read fails the whole share. The stable id goes with the
+ * position, which moves when the library changes and would share another photo.
  */
 internal suspend fun filesToShare(
     records: List<MediaRecord>,
-    detail: suspend (index: Int) -> Result<MediaRecord>,
+    detail: suspend (index: Int, dbId: Int?) -> Result<MediaRecord>,
 ): Result<List<Pair<String?, String>>> = Result.success(
     records.map { record ->
-        val full = if (record.filePath != null) record else detail(record.index).getOrElse { return Result.failure(it) }
+        val full = if (record.filePath != null) record else detail(record.index, record.dbId).getOrElse { return Result.failure(it) }
         full.filePath to record.cleanFilename
     }
 )

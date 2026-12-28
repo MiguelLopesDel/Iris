@@ -1,5 +1,7 @@
 package com.iris.app.ui.screens.collections
 
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.LinearProgressIndicator
 import android.widget.Toast
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Image
@@ -128,25 +130,25 @@ fun CollectionsScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            when {
-                uiState.isLoading && uiState.collections.isEmpty() && uiState.smartAlbums.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = IrisAccent)
+            Column(Modifier.fillMaxSize()) {
+                if (uiState.isLoading && uiState.collections.isEmpty() && uiState.smartAlbums.isEmpty()) {
+                    LinearProgressIndicator(color = IrisAccent, modifier = Modifier.fillMaxWidth())
+                }
+                // Beside the rest, not in its place: the phone's folders need no server.
+                uiState.error?.let { message ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    ) {
+                        Text(message, fontSize = 13.sp, color = IrisTextSoft, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { viewModel.loadData(isRefresh = true) }) {
+                            Text(stringResource(R.string.common_retry))
+                        }
                     }
                 }
 
-                uiState.error != null && uiState.collections.isEmpty() && uiState.smartAlbums.isEmpty() -> {
-                    EmptyState(
-                        icon = Icons.Outlined.FolderSpecial,
-                        title = stringResource(R.string.collections_empty_title),
-                        message = uiState.error ?: "",
-                        actionLabel = stringResource(R.string.common_retry),
-                        onAction = { viewModel.loadData(isRefresh = true) }
-                    )
-                }
-
                 // Fixado (by kind, origin, hearts), Meus álbuns with covers, then Mais.
-                else -> AlbumsOverview(
+                AlbumsOverview(
                     smartAlbums = uiState.smartAlbums,
                     collections = uiState.collections,
                     onSmartAlbumClick = onSmartAlbumClick,
@@ -156,6 +158,7 @@ fun CollectionsScreen(
                     onDocumentsClick = onDocumentsClick,
                     onDeviceFoldersClick = onDeviceFoldersClick,
                     onTrashClick = onTrashClick,
+                    albumsKnown = !uiState.isLoading && uiState.error == null,
                 )
             }
         }

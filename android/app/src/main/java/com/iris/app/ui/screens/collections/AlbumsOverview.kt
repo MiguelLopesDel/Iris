@@ -110,6 +110,8 @@ fun AlbumsOverview(
     onDocumentsClick: () -> Unit,
     onDeviceFoldersClick: () -> Unit,
     onTrashClick: () -> Unit,
+    /** False while the albums are not known (loading, no server): none is not the same as unknown. */
+    albumsKnown: Boolean = true,
 ) {
     val apiClient = (LocalContext.current.applicationContext as IrisApplication).apiClient
     val pinned = pinnedAlbums(smartAlbums)
@@ -152,7 +154,7 @@ fun AlbumsOverview(
         item(key = "mine-title", span = { GridItemSpan(maxLineSpan) }) {
             SectionTitle(stringResource(R.string.albums_mine))
         }
-        if (collections.isEmpty()) {
+        if (collections.isEmpty() && albumsKnown) {
             item(key = "mine-empty", span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     text = stringResource(R.string.collections_empty_message),

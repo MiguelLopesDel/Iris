@@ -1,5 +1,6 @@
 package com.iris.app
 
+import com.iris.app.ui.components.PhoneThumbnailFetcher
 import android.app.Activity
 import android.app.Application
 import android.net.ConnectivityManager
@@ -54,6 +55,12 @@ import java.security.MessageDigest
 class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provider {
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * For what the user asked to be done to the library: it must finish and
+     * report even when the bar or screen it was asked from is gone.
+     */
+    val userActionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     lateinit var settingsRepository: ServerSettingsRepository
         private set
@@ -273,7 +280,11 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
                 previousSession = sessionIdentity
 
                 if (changed || sessionIdentity == null) {
-                    if (priorSession != sessionIdentity) MediaSyncWorker.cancelAll(this@IrisApplication)
+                    if (priorSession != sessionIdentity) {
+                        // The periodic work is not tied to a session: whether it runs is decided
+                        // above, and cancelling it here could undo that just after a sign-in.
+                        MediaSyncWorker.cancelImmediate(this@IrisApplication)
+                    }
                     updatePrivateImageCacheOwner(sessionIdentity)
                     if (sessionIdentity == null) mediaCatalog.clear()
                     else mediaCatalog.activateSession(sessionIdentity)
@@ -346,6 +357,7 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
         return ImageLoader.Builder(this)
             .okHttpClient { apiClient.authenticatedOkHttpClient }
             .components {
+                add(PhoneThumbnailFetcher.Factory())
                 add(VideoFrameDecoder.Factory())
                 add(ImageTrafficInterceptor())
             }
@@ -411,7 +423,9 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+        // UI_HIDDEN only says the app left the screen: clearing then made every
+        // thumbnail decode again on each return.
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) {
             coil.Coil.imageLoader(this).memoryCache?.clear()
         }
     }

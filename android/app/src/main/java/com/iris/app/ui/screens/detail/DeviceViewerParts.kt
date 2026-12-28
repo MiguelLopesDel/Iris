@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.detail
 
+import androidx.media3.common.AudioAttributes
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -267,7 +268,10 @@ internal fun LocalVideoPlayer(uri: Uri, audio: Boolean = false, onControlsShown:
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val exoPlayer = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             playWhenReady = true
             prepare()
