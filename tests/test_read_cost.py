@@ -7,6 +7,9 @@ on pages the kernel already holds, nothing is read that was not asked for.
 from __future__ import annotations
 
 import math
+import sqlite3
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -260,3 +263,22 @@ def test_measuring_ahead_leaves_nothing_for_the_first_search_to_time(vectors, mo
     matrix._costs(matrix.base)
     matrix._costs(matrix.summary.codes)
     assert timed == []
+
+
+def test_measuring_on_a_database_keeps_the_locks_this_process_has_on_it(tmp_path):
+    """Closing the measured file dropped them, and the WAL was removed under the server."""
+    path = tmp_path / "iris.db"
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.execute("CREATE TABLE media (data BLOB)")
+    connection.execute("INSERT INTO media VALUES (zeroblob(100000))")
+    connection.execute("BEGIN IMMEDIATE")
+
+    for _ in range(2):
+        read_cost._measure(str(path))
+        other = subprocess.run(
+            [sys.executable, "-c",
+             "import sqlite3, sys; sqlite3.connect(sys.argv[1], timeout=0).execute('BEGIN IMMEDIATE')", str(path)],
+            capture_output=True, text=True, check=False,
+        )
+        assert "database is locked" in other.stderr
+    connection.close()
