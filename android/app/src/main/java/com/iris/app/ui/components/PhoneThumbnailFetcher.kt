@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.util.Size
-import androidx.annotation.RequiresApi
 import androidx.core.graphics.drawable.toDrawable
 import coil.ImageLoader
 import coil.decode.DataSource
@@ -24,10 +23,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * of the grid. Only for requests marked [phoneThumbnail]; when Android has
  * none to give, Coil goes on to read the file itself.
  */
-@RequiresApi(Build.VERSION_CODES.Q)
 class PhoneThumbnailFetcher(private val uri: Uri, private val options: Options) : Fetcher {
 
     override suspend fun fetch(): FetchResult? {
+        // Android has no thumbnail to ask for before 10.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val width = options.size.width.pxOrElse { return null }
         val height = options.size.height.pxOrElse { return null }
         val signal = CancellationSignal()
@@ -48,7 +48,7 @@ class PhoneThumbnailFetcher(private val uri: Uri, private val options: Options) 
 
     class Factory : Fetcher.Factory<Uri> {
         override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
-            if (Build.VERSION.SDK_INT < 29 || data.scheme != ContentResolver.SCHEME_CONTENT) return null
+            if (data.scheme != ContentResolver.SCHEME_CONTENT) return null
             if (options.tags.tag(Marker::class.java) == null) return null
             return PhoneThumbnailFetcher(data, options)
         }
