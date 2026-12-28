@@ -19,8 +19,13 @@ class ResumableHttpFailureTest {
     }
 
     @Test
+    fun `a full library keeps the item waiting for room`() {
+        assertEquals(HttpFailureAction.SEND_AGAIN, httpFailureAction(413, remoteUploadStarted = false))
+    }
+
+    @Test
     fun `a refusal of the item itself stays final`() {
-        assertEquals(HttpFailureAction.FAIL, httpFailureAction(413, remoteUploadStarted = false))
+        assertEquals(HttpFailureAction.FAIL, httpFailureAction(413, remoteUploadStarted = true))
         assertEquals(HttpFailureAction.FAIL, httpFailureAction(404, remoteUploadStarted = false))
     }
 }

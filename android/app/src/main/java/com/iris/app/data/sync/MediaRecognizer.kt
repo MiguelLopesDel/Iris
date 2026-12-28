@@ -1,5 +1,6 @@
 package com.iris.app.data.sync
 
+import android.os.Build
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.net.Uri
@@ -145,12 +146,13 @@ internal class MediaRecognizer(
     /** Every photo and video, newest first, so what the gallery opens on is recognized first. */
     private fun readMediaStore(): List<Item> = buildList {
         for (collection in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
-            val projection = arrayOf(
+            val projection = listOfNotNull(
                 MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DATE_MODIFIED,
-                MediaStore.MediaColumns.GENERATION_MODIFIED,
-            )
+                // Unknown before Android 11, where asking for it fails the whole read.
+                MediaStore.MediaColumns.GENERATION_MODIFIED.takeIf { Build.VERSION.SDK_INT >= 30 },
+            ).toTypedArray()
             contentResolver.query(
                 collection, projection, "${MediaStore.MediaColumns.SIZE} > 0", null,
                 "${MediaStore.MediaColumns.DATE_ADDED} DESC"

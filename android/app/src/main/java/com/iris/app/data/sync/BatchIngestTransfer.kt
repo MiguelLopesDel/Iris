@@ -93,6 +93,10 @@ internal class BatchIngestTransfer(
                 val answer = reserved[single.clientUploadId(job)]
                 when {
                     answer == null -> results[job.id] = requeue(job)
+                    answer.errorCode == ResumableUploadTransfer.QUOTA_STATUS -> {
+                        db.updateJobState(accountKey, job.id, UploadJobState.QUEUED, answer.errorMessage)
+                        results[job.id] = ItemResult.RETRY
+                    }
                     answer.errorCode != null -> results[job.id] = settleError(job, answer.errorCode, answer.errorMessage)
                     answer.state == "uploading" && !answer.uploadId.isNullOrBlank() -> {
                         db.updateUploadStarted(accountKey, job.id, answer.uploadId, 0L, answer.chunkSize)
@@ -252,6 +256,8 @@ internal class BatchIngestTransfer(
     private suspend fun unreadable(job: LocalUploadJob): ItemResult =
         if (!context.mediaPayloadSource.isAvailable(Uri.parse(job.localUri))) {
             single.markSourceMissing(job)
+        } else if (context.mediaPayloadSource.isRefused(Uri.parse(job.localUri))) {
+            single.markUnreadable(job)
         } else {
             requeue(job)
         }

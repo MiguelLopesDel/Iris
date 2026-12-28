@@ -33,7 +33,7 @@ internal class MediaPayloadSource(
             override fun contentLength(): Long = length
             override fun isOneShot(): Boolean = false
 
-            override fun writeTo(sink: BufferedSink) {
+            override fun writeTo(sink: BufferedSink) = asUnreadable {
                 originals.openExact(uri, ::originalOf, original) { target ->
                     val descriptor = openDescriptor(target)
                     if (descriptor != null) {
@@ -77,12 +77,35 @@ internal class MediaPayloadSource(
      */
     fun computeContent(uri: Uri): Content {
         val withLocation = locationAccessGranted()
-        val (hashed, original) = originals.openPreferred(uri, ::originalOf) { target -> hashOf(target) }
+        val (hashed, original) = asUnreadable { originals.openPreferred(uri, ::originalOf) { target -> hashOf(target) } }
         return Content(hashed.first, hashed.second, original, withLocation)
     }
 
     /** Whether reads return photos with their location now; see [ResumableUploadTransfer]. */
     fun locationAccessGranted(): Boolean = canReadOriginals()
+
+    /**
+     * Android refusing a file (partial photo access, a revoked grant) is a
+     * failure of that file. As a SecurityException it left through OkHttp or
+     * the queue and ended the whole pass, again on every later one.
+     */
+    private inline fun <T> asUnreadable(read: () -> T): T = try {
+        read()
+    } catch (refused: SecurityException) {
+        throw MediaUnreadableException(refused)
+    } catch (refused: UnsupportedOperationException) {
+        throw MediaUnreadableException(refused)
+    }
+
+    /** Whether Android refuses this file to the app now. */
+    fun isRefused(uri: Uri): Boolean = try {
+        contentResolver.openFileDescriptor(uri, "r")?.close()
+        false
+    } catch (_: SecurityException) {
+        true
+    } catch (_: Exception) {
+        false
+    }
 
     private fun hashOf(target: Uri): Pair<String, Long> {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -178,3 +201,6 @@ internal class MediaPayloadSource(
         const val BUFFER_SIZE_BYTES = 64 * 1024
     }
 }
+
+/** Android does not let the app read this file. */
+class MediaUnreadableException(cause: Throwable) : java.io.IOException(cause)
