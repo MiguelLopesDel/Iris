@@ -603,3 +603,49 @@ def test_recovery_requeues_persisted_job_after_worker_shutdown(
     # The fake processor does not mutate database state; recovery itself must
     # neither mark the row complete nor lose it when the volatile queue drains.
     assert state_after_processing == "pending_processing"
+
+
+def test_an_upload_the_ai_could_not_index_still_enters_the_library(tmp_path, monkeypatch) -> None:
+    # The indexer goes on past a file it cannot read, and the upload was then
+    # reported ready with no item in the library.
+    from core.catalog.indexer_db import init_db
+
+    database = tmp_path / "library.db"
+    media_root = tmp_path / "media"
+    file_path = media_root / "uploads" / "IMG_0001.jpg"
+    file_path.parent.mkdir(parents=True)
+    file_path.write_bytes(b"not a picture the AI can open")
+    digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+    init_db(database).close()
+    conn = sqlite3.connect(database)
+    ensure_tables(conn)
+    conn.execute(
+        """INSERT INTO sync_uploads
+        (id, device_id, filename, expected_size, expected_hash, state, temp_path,
+         created_at, updated_at)
+        VALUES ('upload-ai', 'device', 'IMG_0001.jpg', ?, ?, 'pending_processing', ?, '', '')""",
+        (file_path.stat().st_size, digest, str(file_path)),
+    )
+    conn.commit()
+    conn.close()
+    fake_indexer = ModuleType("core.indexing.indexer")
+    fake_indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    fake_indexer.resolve_device = lambda _requested: "cpu"
+    fake_indexer.process_images = lambda *_args, **_kwargs: {"imported": 0}
+    fake_indexer.create_faiss_indices = lambda *_args: None
+    monkeypatch.setitem(sys.modules, "core.indexing.indexer", fake_indexer)
+    finished: list[bool] = []
+
+    result = process_upload(
+        db_path=database, media_root=media_root, model_name="test-model",
+        upload_id="upload-ai", file_path=file_path, on_finished=lambda: finished.append(True),
+    )
+
+    assert result["state"] == "ready"
+    assert finished == [True]
+    conn = sqlite3.connect(database)
+    assert conn.execute("SELECT caminho, content_hash FROM media").fetchall() == [
+        (str(file_path), digest)
+    ]
+    assert conn.execute("SELECT state FROM sync_uploads").fetchone() == ("ready",)
+    conn.close()

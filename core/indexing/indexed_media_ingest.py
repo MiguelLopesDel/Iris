@@ -23,8 +23,11 @@ def ingest_upload_with_ai(
     file_path: Path,
     on_finished: Callable[[], None] | None = None,
     write_registry: SQLiteWriteCoordinatorRegistry | None = None,
-) -> dict[str, int | str]:
+) -> dict[str, int | str] | None:
     """Run the existing indexer pipeline, then atomically record upload readiness.
+
+    None when the indexer left no item for the upload: it skips a file it
+    cannot analyse and goes on. The upload is then still the caller's to catalog.
 
     The processing coordinator owns the lease and retry lifecycle. This module
     owns the AI/indexer adapter and its catalog commit; indexer imports stay
@@ -56,6 +59,9 @@ def ingest_upload_with_ai(
     )
     process_images(config, explicit_files=[file_path], dedup_enabled=False)
     create_faiss_indices(db_path, model_name)
+
+    if not _cataloged(db_path, upload_id):
+        return None
 
     def catalog_upload(connection: sqlite3.Connection) -> None:
         previous_row_factory = connection.row_factory
@@ -109,6 +115,18 @@ def ingest_upload_with_ai(
         "state": "ready",
         "cursor": _latest_change_cursor(db_path, upload_id),
     }
+
+
+def _cataloged(db_path: Path, upload_id: str) -> bool:
+    connection = sqlite3.connect(db_path)
+    try:
+        return connection.execute(
+            "SELECT 1 FROM sync_uploads u JOIN media m ON m.content_hash = u.expected_hash "
+            "WHERE u.id = ? LIMIT 1",
+            (upload_id,),
+        ).fetchone() is not None
+    finally:
+        connection.close()
 
 
 def _latest_change_cursor(db_path: Path, upload_id: str) -> int:
