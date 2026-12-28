@@ -22,10 +22,12 @@ a change the engine falls back to exact search until the indexes are rebuilt.
 from __future__ import annotations
 
 import base64
+import errno
 import json
 import os
 import shutil
 import sqlite3
+import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -178,8 +180,33 @@ def _move(source: Path, target: Path) -> None:
     try:
         os.replace(source, target)
     except OSError:
-        # Another filesystem (a library outside data/): copy, then remove.
-        shutil.move(str(source), str(target))
+        # Another filesystem (a library outside data/, as media/ is under
+        # Docker): copy, then remove. The source may be the only copy, so it
+        # goes only once the other is whole and on disk under its name.
+        partial = target.with_name(f".{uuid.uuid4().hex}.part")
+        try:
+            shutil.copy2(source, partial)
+            if partial.stat().st_size != source.stat().st_size:
+                raise OSError(errno.EIO, "the copy is not whole", str(target)) from None
+            _sync(partial)
+            os.replace(partial, target)
+        finally:
+            partial.unlink(missing_ok=True)
+        # The item's folder in the trash may be new: its own entry too.
+        _sync(target.parent)
+        _sync(target.parent.parent)
+        source.unlink()
+
+
+def _sync(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    except OSError as exc:
+        if exc.errno not in {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
+            raise
+    finally:
+        os.close(descriptor)
 
 
 def move_to_trash(
