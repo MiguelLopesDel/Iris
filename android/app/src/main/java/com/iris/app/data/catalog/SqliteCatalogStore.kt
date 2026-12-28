@@ -124,6 +124,25 @@ class SqliteCatalogStore(
         }
     }
 
+    override suspend fun prune(keep: Set<Int>, after: Double?) = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            val db = writableDatabase
+            // The date is inlined: a bound argument is text, which SQLite orders after any number.
+            val range = after?.let { " WHERE file_mtime > $it" }.orEmpty()
+            val gone = db.rawQuery("SELECT db_id FROM catalog_media$range", null).use { cursor ->
+                buildList { while (cursor.moveToNext()) cursor.getInt(0).let { if (it !in keep) add(it) } }
+            }
+            if (gone.isEmpty()) return@withLock
+            db.beginTransactionNonExclusive()
+            try {
+                gone.forEach { db.delete("catalog_media", "db_id = ?", arrayOf(it.toString())) }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
     override suspend fun ownerSessionKey(): String? = withContext(Dispatchers.IO) {
         readableDatabase.rawQuery(
             "SELECT owner_session_key FROM catalog_meta WHERE id = 1",

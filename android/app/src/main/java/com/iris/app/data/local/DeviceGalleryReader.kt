@@ -19,7 +19,10 @@ class DeviceGalleryReader(
     private val context: Context,
     private val contentResolver: ContentResolver = context.contentResolver
 ) {
-    fun hasMediaPermission(): Boolean {
+    fun hasMediaPermission(): Boolean = grantedPermissions().isNotEmpty()
+
+    /** Which of the permissions to see the phone's photos were given (all, or only some photos). */
+    fun grantedPermissions(): List<String> {
         val permissions = when {
             Build.VERSION.SDK_INT >= 34 -> listOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
@@ -32,7 +35,7 @@ class DeviceGalleryReader(
             )
             else -> listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        return permissions.any {
+        return permissions.filter {
             ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
         }
     }

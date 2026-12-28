@@ -33,6 +33,12 @@ interface CatalogStore {
     /** How many records the mirror holds for a filter. */
     suspend fun count(mediaType: String = "all"): Int
 
+    /**
+     * Drops the rows dated after [after] (every row when null) whose id is not
+     * in [keep]: they left the library since they were mirrored.
+     */
+    suspend fun prune(keep: Set<Int>, after: Double?)
+
     /** Session identity that owns the cached rows, or null for an empty/unbound mirror. */
     suspend fun ownerSessionKey(): String?
 

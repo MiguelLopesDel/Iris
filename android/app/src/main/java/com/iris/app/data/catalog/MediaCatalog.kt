@@ -122,6 +122,10 @@ class MediaCatalog(
         var serverTotal = 0
         var page = 1
         var complete = false
+        val seen = HashSet<Int>()
+        var oldest: Double? = null
+        // A library that changed between two pages shifts them, and an item may fall in the gap.
+        var steadyTotal = true
 
         while (pagesFetched < maxPages) {
             val fetched = try {
@@ -132,6 +136,7 @@ class MediaCatalog(
                 break
             }
             pagesFetched++
+            if (pagesFetched > 1 && fetched.total != serverTotal) steadyTotal = false
             serverTotal = fetched.total
 
             if (fetched.records.isEmpty()) {
@@ -150,12 +155,25 @@ class MediaCatalog(
             }
             if (!stillCurrent) break
             written += fetched.records.count { it.dbId != null }
+            fetched.records.mapNotNullTo(seen) { it.dbId }
+            oldest = fetched.records.last().fileMtime ?: 0.0
 
             if (fetched.page >= fetched.totalPages) {
                 complete = true
                 break
             }
             page = fetched.page + 1
+        }
+
+        // What the server no longer lists in the stretch just read was removed there.
+        val reachedEnd = complete
+        val until = oldest
+        if (mediaType == "all" && steadyTotal && until != null) {
+            mutationMutex.withLock {
+                val current = requestedGeneration == generation.get() && isSessionCurrent() &&
+                    (sessionKey == null || store.ownerSessionKey() == sessionKey)
+                if (current) store.prune(keep = seen, after = until.takeUnless { reachedEnd })
+            }
         }
 
         return ReconcileResult(written, pagesFetched, serverTotal, complete)

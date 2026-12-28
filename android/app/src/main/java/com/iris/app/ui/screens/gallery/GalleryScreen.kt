@@ -99,6 +99,7 @@ import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.CloudConnectionState
 import com.iris.app.ui.components.EmptyState
 import com.iris.app.ui.components.CloudSyncNotice
+import com.iris.app.data.search.PhoneTextWorker
 import com.iris.app.data.sync.MediaRecognitionWorker
 import com.iris.app.ui.components.LibrarySelectionActions
 import com.iris.app.ui.components.MediaCard
@@ -370,6 +371,8 @@ fun GalleryScreen(
         val granted = uiState.deviceMediaPermissionGranted
         // Access just granted: start at once rather than within the hour.
         if (granted && uiState.isDeviceLoggedIn) MediaRecognitionWorker.schedule(appContext, force = permissionSeen == false)
+        // The words in the phone's photos are read with or without an account.
+        if (granted) PhoneTextWorker.schedule(appContext)
         permissionSeen = granted
     }
     // Read the results only when recognition progress actually advances, not every time

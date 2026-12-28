@@ -16,9 +16,13 @@ import com.iris.app.data.repository.RepositorySearchDataSource
 import com.iris.app.data.repository.SearchDataSource
 import com.iris.app.data.repository.SearchPreferences
 import com.iris.app.data.repository.ServerSettingsRepository
+import com.iris.app.data.search.PhoneSearch
+import com.iris.app.data.search.PhoneTextCoverage
 import com.iris.app.ui.state.LatestJob
+import com.iris.app.ui.state.isServerUnreachable
 import com.iris.app.ui.state.isUnreadableResponse
 import com.iris.app.ui.text.appString
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +95,8 @@ data class SearchUiState(
     val isSearching: Boolean = false,
     val error: String? = null,
     val hasSearched: Boolean = false,
+    /** Set when the server did not take part: [results] are this phone's own photos and videos. */
+    val phoneOnly: PhoneTextCoverage? = null,
     /** Period, place, origin, person and album; they narrow the search, or list the library without text. */
     val filters: SearchFilters = SearchFilters(),
     val showFilterPanel: Boolean = false,
@@ -118,6 +124,7 @@ data class SearchUiState(
             text.isEmpty() -> copy(
                 query = newQuery,
                 activeResultMode = null,
+                phoneOnly = null,
                 results = emptyList(),
                 closeInMeaning = emptyList(),
                 total = 0,
@@ -165,13 +172,16 @@ class SearchViewModel(
     // were stored but never read: each visit started from the defaults.
     searchPreferences: Flow<SearchPreferences> = flowOf(SearchPreferences.DEFAULT),
     private val saveBalance: suspend (Float) -> Unit = {},
+    /** Searches this phone's photos when there is no server to ask. */
+    private val phoneSearch: PhoneSearch? = null,
 ) : ViewModel() {
 
     constructor(
         repository: IrisRepository,
         searchPreferences: Flow<SearchPreferences> = flowOf(SearchPreferences.DEFAULT),
         saveBalance: suspend (Float) -> Unit = {},
-    ) : this(RepositorySearchDataSource(repository), searchPreferences, saveBalance)
+        phoneSearch: PhoneSearch? = null,
+    ) : this(RepositorySearchDataSource(repository), searchPreferences, saveBalance, phoneSearch)
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
@@ -180,6 +190,9 @@ class SearchViewModel(
     private val searchJob = LatestJob()
     private var preferences = SearchPreferences.DEFAULT
     private var lastVisualPayload: VisualSearchPayload? = null
+
+    /** The last request found no server: the phone answers first, and the server is still asked. */
+    private var serverAway = false
 
     init {
         viewModelScope.launch {
@@ -337,6 +350,7 @@ class SearchViewModel(
             it.copy(
                 visualSearch = null,
                 activeResultMode = null,
+                phoneOnly = null,
                 results = emptyList(),
                 closeInMeaning = emptyList(),
                 total = 0,
@@ -360,6 +374,7 @@ class SearchViewModel(
                 it.copy(
                     query = "",
                     visualSearch = VisualSearchQuery(payload.kind, payload.filename),
+                    phoneOnly = null,
                     activeResultMode = null,
                     closeInMeaning = emptyList(),
                     offerPhotoSearch = false,
@@ -416,7 +431,10 @@ class SearchViewModel(
     }
 
     fun searchRandom() {
-        val requestedSession = dataSource.sessionIdentity.value ?: return
+        val requestedSession = dataSource.sessionIdentity.value ?: run {
+            _uiState.update { it.copy(hasSearched = true, error = appString(R.string.search_error_needs_server)) }
+            return
+        }
         lastVisualPayload = null
         searchJob.launch(viewModelScope) {
             _uiState.update {
@@ -425,6 +443,7 @@ class SearchViewModel(
                     error = null,
                     query = "",
                     visualSearch = null,
+                    phoneOnly = null,
                     activeResultMode = null,
                     closeInMeaning = emptyList(),
                     offerPhotoSearch = false,
@@ -449,7 +468,8 @@ class SearchViewModel(
                     it.copy(
                         isSearching = false,
                         hasSearched = true,
-                        error = ex.localizedMessage ?: appString(R.string.search_error_random)
+                        error = if (isServerUnreachable(ex)) appString(R.string.search_error_needs_server)
+                        else ex.localizedMessage ?: appString(R.string.search_error_random)
                     )
                 }
             }
@@ -464,7 +484,18 @@ class SearchViewModel(
             lastVisualPayload?.let(::runVisualSearch)
             return
         }
-        val requestedSession = dataSource.sessionIdentity.value ?: return
+        val requestedSession = dataSource.sessionIdentity.value
+        if (requestedSession == null) {
+            searchJob.launch(viewModelScope) {
+                _uiState.update { it.copy(isSearching = true, error = null) }
+                if (!searchPhone(q, state, session = null)) {
+                    _uiState.update {
+                        it.copy(isSearching = false, hasSearched = true, error = appString(R.string.error_auth_required_backup))
+                    }
+                }
+            }
+            return
+        }
         val effectiveMode = (modeOverride ?: state.mode).let { candidate ->
             if (candidate.isAvailable(state.capabilities)) candidate else SearchMode.QUICK
         }
@@ -483,6 +514,8 @@ class SearchViewModel(
                     untranslated = false,
                 )
             }
+
+            val phoneShown = serverAway && searchPhone(q, state, requestedSession)
 
             val result = when {
                 // No text: what the filters keep, newest first, like the gallery.
@@ -556,10 +589,13 @@ class SearchViewModel(
 
             val response = result.getOrElse { ex ->
                 if (dataSource.sessionIdentity.value != requestedSession) return@launch
+                serverAway = isServerUnreachable(ex)
+                if (serverAway && (phoneShown || searchPhone(q, state, requestedSession))) return@launch
                 _uiState.update {
                     it.copy(
                         isSearching = false,
                         hasSearched = true,
+                        phoneOnly = null,
                         error = formatSearchError(ex),
                     )
                 }
@@ -567,6 +603,9 @@ class SearchViewModel(
             }
 
             if (dataSource.sessionIdentity.value != requestedSession) return@launch
+            // Opened without the server, the app still does not know what it can do.
+            if (serverAway) refreshCapabilities()
+            serverAway = false
             val shouldOfferPhoto = q.isNotBlank() &&
                 effectiveMode == SearchMode.QUICK &&
                 capabilities.semanticSearch &&
@@ -580,6 +619,7 @@ class SearchViewModel(
                     untranslated = response.untranslated,
                     offerPhotoSearch = shouldOfferPhoto,
                     activeResultMode = if (q.isBlank()) null else effectiveMode,
+                    phoneOnly = null,
                     isSearching = false,
                     hasSearched = true,
                     error = null,
@@ -608,6 +648,43 @@ class SearchViewModel(
         }
     }
 
+    /**
+     * Shows what this phone finds by itself. False when it cannot answer: no
+     * access to the photos, or a filter only the server knows (a person, an
+     * album, a place, an origin), which must not be ignored in silence.
+     */
+    private suspend fun searchPhone(query: String, asked: SearchUiState, session: String?): Boolean {
+        val phone = phoneSearch ?: return false
+        val filters = asked.filters
+        val serverFilter = filters.location != null || filters.source != null ||
+            filters.personId != null || filters.collectionId != null
+        if (serverFilter) return false
+        val found = try {
+            phone.search(query, asked.mediaType, nameOnly = asked.mode == SearchMode.FILENAME, filters = filters)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        if (dataSource.sessionIdentity.value != session) return false
+        _uiState.update {
+            it.copy(
+                results = found.records,
+                closeInMeaning = emptyList(),
+                total = found.total,
+                untranslated = false,
+                offerPhotoSearch = false,
+                activeResultMode = null,
+                visualSearch = null,
+                phoneOnly = found.coverage,
+                isSearching = false,
+                hasSearched = true,
+                error = null,
+            )
+        }
+        return true
+    }
+
     private fun formatSearchError(ex: Throwable, visualKind: VisualSearchKind? = null): String {
         val httpCode = (ex as? HttpException)?.code()
         val rawMsg = ex.localizedMessage ?: ex.message ?: ""
@@ -616,6 +693,7 @@ class SearchViewModel(
             httpCode == 422 && visualKind == VisualSearchKind.FACE -> appString(R.string.search_error_no_face)
             httpCode == 409 -> appString(R.string.search_error_unavailable)
             isUnreadableResponse(ex) -> appString(R.string.error_unexpected_response)
+            isServerUnreachable(ex) -> appString(R.string.search_error_needs_server)
             else -> rawMsg.ifBlank { appString(R.string.search_error) }
         }
     }
@@ -632,10 +710,11 @@ class SearchViewModel(
     class Factory(
         private val repository: IrisRepository,
         private val settings: ServerSettingsRepository,
+        private val phoneSearch: PhoneSearch? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SearchViewModel(repository, settings.searchPreferences, settings::updateSearchBalance) as T
+            return SearchViewModel(repository, settings.searchPreferences, settings::updateSearchBalance, phoneSearch) as T
         }
     }
 }

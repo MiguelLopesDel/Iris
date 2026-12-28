@@ -10,6 +10,9 @@ import com.iris.app.data.model.SearchResponse
 import com.iris.app.data.model.ServerCapabilities
 import com.iris.app.data.model.ServerInfo
 import com.iris.app.data.repository.SearchDataSource
+import com.iris.app.data.search.PhoneSearch
+import com.iris.app.data.search.PhoneSearchResult
+import com.iris.app.data.search.PhoneTextCoverage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -177,6 +180,67 @@ class SearchViewModelTest {
 
         override suspend fun searchRandom(count: Int): Result<SearchResponse> =
             Result.success(SearchResponse(total = 2, results = listOf(record(1), record(2))))
+    }
+
+    private class FakePhoneSearch(var answer: PhoneSearchResult?) : PhoneSearch {
+        val queries = mutableListOf<String>()
+        override suspend fun search(query: String, mediaType: String, nameOnly: Boolean, filters: SearchFilters): PhoneSearchResult? {
+            queries += query
+            return answer
+        }
+    }
+
+    private fun onPhone() = PhoneSearchResult(
+        listOf(MediaRecord(index = -7, deviceUri = "content://media/external/file/7")), 1, PhoneTextCoverage(2, 5)
+    )
+
+    @Test
+    fun `a server that does not answer leaves the phone's own photos searchable`() = runTest {
+        val source = FakeSearchDataSource().apply {
+            wordsAnswer = { _, _ -> Result.failure(java.net.SocketTimeoutException("timeout")) }
+        }
+        val vm = SearchViewModel(source, phoneSearch = FakePhoneSearch(onPhone()))
+        advanceUntilIdle()
+        vm.onQueryChange("recibo")
+        advanceUntilIdle()
+
+        assertEquals(listOf(-7), vm.uiState.value.results.map { it.index })
+        assertEquals(PhoneTextCoverage(2, 5), vm.uiState.value.phoneOnly)
+        assertNull(vm.uiState.value.error)
+
+        // The server is back: its results replace the phone's.
+        source.wordsAnswer = { q, _ -> Result.success(SearchResponse(query = q, total = 1, results = listOf(record(3)))) }
+        vm.performSearch()
+        advanceUntilIdle()
+        assertEquals(listOf(3), vm.uiState.value.results.map { it.index })
+        assertNull(vm.uiState.value.phoneOnly)
+    }
+
+    @Test
+    fun `without an account the phone is searched and the server is not asked`() = runTest {
+        val source = FakeSearchDataSource().apply { sessionIdentity.value = null }
+        val vm = SearchViewModel(source, phoneSearch = FakePhoneSearch(onPhone()))
+        advanceUntilIdle()
+        vm.onQueryChange("recibo")
+        advanceUntilIdle()
+
+        assertEquals(1, vm.uiState.value.total)
+        assertTrue(source.wordCalls.isEmpty())
+    }
+
+    @Test
+    fun `an error the server answered with is shown, not replaced by the phone's photos`() = runTest {
+        val source = FakeSearchDataSource().apply {
+            wordsAnswer = { _, _ -> Result.failure(IllegalStateException("broken index")) }
+        }
+        val phone = FakePhoneSearch(onPhone())
+        val vm = SearchViewModel(source, phoneSearch = phone)
+        advanceUntilIdle()
+        vm.onQueryChange("recibo")
+        advanceUntilIdle()
+
+        assertEquals("broken index", vm.uiState.value.error)
+        assertTrue(phone.queries.isEmpty())
     }
 
     @Test
