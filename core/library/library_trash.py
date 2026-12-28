@@ -316,13 +316,24 @@ def list_trash(
     limit = max(1, min(int(limit), MAX_PAGE))
     connection = _connect(db_path)
     try:
+        # The page continues in the listing's own order: ids alone skipped items
+        # trashed out of id order. A cursor restored meanwhile has only its id left.
+        where, args = "", ()
+        if before is not None:
+            last = connection.execute(
+                "SELECT trashed_at FROM library_trash WHERE meme_id = ?", (before,)
+            ).fetchone()
+            if last is not None:
+                where, args = "WHERE (trashed_at, meme_id) < (?, ?)", (last["trashed_at"], before)
+            else:
+                where, args = "WHERE meme_id < ?", (before,)
         rows = connection.execute(
-            """
+            f"""
             SELECT meme_id, name, size_bytes, trashed_at, trash_path FROM library_trash
-            WHERE (? IS NULL OR meme_id < ?)
+            {where}
             ORDER BY trashed_at DESC, meme_id DESC LIMIT ?
             """,
-            (before, before, limit),
+            (*args, limit),
         ).fetchall()
     finally:
         connection.close()

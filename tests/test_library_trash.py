@@ -53,6 +53,20 @@ def _count(db: Path, sql: str) -> int:
         return int(connection.execute(sql).fetchone()[0])
 
 
+def test_pages_hold_every_item_whatever_order_they_were_trashed_in(library) -> None:
+    db, files = library
+    for hours, (item, name) in enumerate(((3, "gato.jpg"), (1, "praia.jpg"), (2, "bolo.jpg"))):
+        library_trash.move_to_trash(db, {item: files[name]}, now=T0 + timedelta(hours=hours))
+
+    seen: list[int] = []
+    before = None
+    while page := library_trash.list_trash(db, days=30, limit=1, before=before):
+        seen += [item.id for item in page]
+        before = page[-1].id
+
+    assert seen == [2, 1, 3]
+
+
 def test_trash_removes_everything_and_restore_brings_it_all_back(library) -> None:
     db, files = library
     moved = library_trash.move_to_trash(db, {1: files["praia.jpg"]}, now=T0)
