@@ -10,6 +10,7 @@ fake model and processor stand in for Florence-2 (no download).
 """
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -475,6 +476,37 @@ def test_indexing_a_batch_together_stores_what_one_by_one_stores(tmp_path, monke
     assert sorted(stored) == sorted(path.name for path in files)
     assert stored == expected
     assert all("TEXT" in row[0] and row[1] for row in stored.values())  # Florence read and described
+
+
+@pytest.mark.parametrize("copied", [False, True], ids=["in place", "library copy"])
+def test_a_forced_reimport_keeps_the_item_and_what_refers_to_it(tmp_path, monkeypatch, copied):
+    """It came back with a new id, out of its albums and favourites."""
+    monkeypatch.setattr(indexer, "translate_text", lambda text: text)
+    video = _media(tmp_path / "media")[-1]
+    if video.suffix != ".mp4":
+        pytest.skip("this OpenCV writes no video")
+    db = tmp_path / "forced.db"
+    init_db(db).close()
+    config = _config(video.parent, db)
+    config = dataclasses.replace(config, copy_to_library=copied, library_root=tmp_path / "library")
+
+    def index(**changes):
+        indexer.process_images(dataclasses.replace(config, **changes), explicit_files=[video],
+                               dedup_enabled=False, models=_models(_Model()))
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT id, arquivo, caminho, imported_at, descricao_ia FROM media").fetchall()
+
+    [first] = index()
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO collections (id, name, created_at) VALUES (1, 'Férias', '')")
+        conn.execute("INSERT INTO media_collections (meme_id, collection_id) VALUES (?, 1)", (first[0],))
+        conn.execute("UPDATE media SET arquivo = 'praia.mp4', descricao_ia = 'old'")
+    [again] = index(force_reimport_video_audio=True)
+
+    assert again == (first[0], "praia.mp4", *first[2:])  # described again, the name given to it kept
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT meme_id FROM media_collections").fetchall() == [(first[0],)]
+        assert conn.execute("SELECT media_id FROM media_vectors").fetchall() == [(first[0],)]
 
 
 def test_only_files_with_text_are_read_by_florence(tmp_path, monkeypatch):

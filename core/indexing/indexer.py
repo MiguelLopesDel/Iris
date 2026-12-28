@@ -825,6 +825,10 @@ class ImportSourceUnavailable(OSError):
     """
 
 
+# Where an item is and what it is called: kept when it is processed again.
+_LOCATION_COLUMNS = ("arquivo", "caminho", "relative_path", "storage_path", "source_path", "library_id")
+
+
 def process_images(
     config: IndexerConfig,
     progress_callback: Callable[[int, int, str], None] | None = None,
@@ -991,12 +995,17 @@ def process_images(
                                 _skipped_ledger += 1
                                 continue
                         content_hash = file_sha256(source_path)
+                        _kept: tuple[int, Path] | None = None
                         if content_hash in known_hashes:
                             if _is_force:
-                                # Remove the old record so the new INSERT creates a fresh one
-                                conn.execute(
-                                    "DELETE FROM media WHERE content_hash = ?", (content_hash,)
-                                )
+                                # Processed again in place: albums, favourites and
+                                # faces refer to the item by its id.
+                                row = conn.execute(
+                                    "SELECT id, caminho FROM media WHERE content_hash = ? ORDER BY id",
+                                    (content_hash,),
+                                ).fetchone()
+                                if row:
+                                    _kept = (int(row[0]), Path(row[1] or ""))
                             elif _collection_id is not None:
                                 # Importing into an album: register the existing meme, don't quarantine.
                                 row = conn.execute(
@@ -1080,7 +1089,10 @@ def process_images(
 
                         indexed_path = source_path
                         storage_path: str | None = None
-                        if config.copy_to_library:
+                        _kept_file = _kept is not None and _kept[1].is_file()
+                        if _kept is not None and _kept_file:
+                            indexed_path = _kept[1]  # its own file: no second copy
+                        elif config.copy_to_library:
                             destination = ensure_unique_destination(
                                 library_root=library_root,
                                 relative_path=relative_from_source,
@@ -1147,6 +1159,8 @@ def process_images(
                         batch_metadata.append(
                             {
                                 "path": indexed_path,
+                                "kept_id": _kept[0] if _kept is not None else None,
+                                "kept_file": _kept_file,
                                 "source_path": str(source_path),
                                 "relative_path": relative_from_source,
                                 "storage_path": storage_path,
@@ -1367,53 +1381,54 @@ def process_images(
                     # valor cru do Florence. Ler o cru aqui era o motivo de a
                     # descrição sair pior que a coluna de tags.
                     full_description = compose_description(tags, str(item["visual"]))
-                    cursor.execute(
-                        """
-                        INSERT OR REPLACE INTO media (
-                            arquivo, caminho, relative_path, storage_path, source_path, library_id, imported_at,
-                            file_size, file_mtime,
-                            texto_extraido, descricao_ia, tags, content_hash,
-                            ocr_normalized, visual_json, objects, style, source_work,
-                            humor, context, error_message, model_name,
-                            embedding_dim, schema_version,
-                            audio_fingerprint, perceptual_hash, metadata_json,
-                            thumb_hash
+                    _row = {
+                        "arquivo": item["relative_path"],
+                        "caminho": str(path.resolve()),
+                        "relative_path": item["relative_path"],
+                        "storage_path": item["storage_path"],
+                        "source_path": item["source_path"],
+                        "library_id": item["library_id"],
+                        "imported_at": now_iso(),
+                        "file_size": item["file_size"],
+                        "file_mtime": item["shown_mtime"],
+                        "texto_extraido": item["ocr"],
+                        "descricao_ia": full_description,
+                        "tags": tags,
+                        "content_hash": item["content_hash"],
+                        "ocr_normalized": visual_profile["ocr_normalized"],
+                        "visual_json": json.dumps(visual_profile, ensure_ascii=False),
+                        "objects": visual_profile["objects"],
+                        "style": style,
+                        "source_work": source_work,
+                        "humor": humor,
+                        "context": context,
+                        "error_message": "",
+                        "model_name": config.model_name,
+                        "embedding_dim": int(image_embedding.shape[0]),
+                        "schema_version": SCHEMA_VERSION,
+                        "audio_fingerprint": item.get("audio_fingerprint"),
+                        "perceptual_hash": item.get("perceptual_hash"),
+                        "metadata_json": item.get("metadata_json", ""),
+                        "thumb_hash": item.get("thumb_hash", ""),
+                    }
+                    if item["kept_id"] is None:
+                        cursor.execute(
+                            f"INSERT INTO media ({', '.join(_row)}) VALUES ({', '.join('?' * len(_row))})",  # noqa: S608
+                            tuple(_row.values()),
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            item["relative_path"],
-                            str(path.resolve()),
-                            item["relative_path"],
-                            item["storage_path"],
-                            item["source_path"],
-                            item["library_id"],
-                            now_iso(),
-                            item["file_size"],
-                            item["shown_mtime"],
-                            item["ocr"],
-                            full_description,
-                            tags,
-                            item["content_hash"],
-                            visual_profile["ocr_normalized"],
-                            json.dumps(visual_profile, ensure_ascii=False),
-                            visual_profile["objects"],
-                            style,
-                            source_work,
-                            humor,
-                            context,
-                            "",
-                            config.model_name,
-                            int(image_embedding.shape[0]),
-                            SCHEMA_VERSION,
-                            item.get("audio_fingerprint"),
-                            item.get("perceptual_hash"),
-                            item.get("metadata_json", ""),
-                            item.get("thumb_hash", ""),
-                        ),
-                    )
+                        _meme_id = int(cursor.lastrowid)
+                    else:
+                        _meme_id = int(item["kept_id"])
+                        # When it came in stays, and its place and name while its file is there.
+                        for _name in ("imported_at", *(_LOCATION_COLUMNS if item["kept_file"] else ())):
+                            del _row[_name]
+                        cursor.execute(
+                            f"UPDATE media SET {', '.join(f'{name} = ?' for name in _row)} WHERE id = ?",  # noqa: S608
+                            (*_row.values(), _meme_id),
+                        )
+                        if _collection_id is not None:
+                            _existing_col_ids.append(_meme_id)
                     _imported += 1
-                    _meme_id = int(cursor.lastrowid)
                     media_vectors.store(conn, _meme_id, {
                         "embedding": image_embedding.tobytes(),
                         "desc_embedding": desc_embedding.tobytes(),
@@ -1447,7 +1462,7 @@ def process_images(
                             content_hash=str(item["content_hash"]), outcome="imported",
                         )
                         dedup.add(
-                            int(cursor.lastrowid), str(item["content_hash"]),
+                            _meme_id, str(item["content_hash"]),
                             item.get("perceptual_hash"), image_embedding,
                         )
                     elif item.get("perceptual_hash"):
