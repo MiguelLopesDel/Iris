@@ -541,7 +541,9 @@ async def desktop_installer(request: Request):
         raise HTTPException(400, "JSON inválido")
 
     def build():
-        code = desktop_agents.create_setup_code(_users_db(request), user.id)
+        code = desktop_agents.create_setup_code(
+            _users_db(request), user.id, getattr(request.state, "iris_device_id", None),
+        )
         identity = server_identity(Path(request.app.state.data_dir)).short_code
         return installer.build(str(body.get("os") or ""), str(body.get("server") or ""), code, identity)
 

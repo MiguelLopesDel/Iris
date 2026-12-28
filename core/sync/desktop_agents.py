@@ -302,10 +302,13 @@ def _setup_table(conn: sqlite3.Connection) -> None:
             code_hash TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL,
             expires_at TEXT NOT NULL,
-            used_at TEXT
+            used_at TEXT,
+            made_by TEXT
         )
         """
     )
+    if "made_by" not in {row[1] for row in conn.execute("PRAGMA table_info(desktop_setup_codes)")}:
+        conn.execute("ALTER TABLE desktop_setup_codes ADD COLUMN made_by TEXT")
 
 
 def _hash(code: str) -> str:
@@ -314,29 +317,38 @@ def _hash(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
 
 
-def create_setup_code(path: Path, user_id: int) -> str:
-    """A one-time code a computer's installer signs in with, on behalf of this account."""
+def create_setup_code(path: Path, user_id: int, made_by: str | None = None) -> str:
+    """A one-time code a computer's installer signs in with, on behalf of this account.
+
+    ``made_by`` is the device whose session asked for it: signing that device
+    out also ends the codes it made.
+    """
     code = secrets.token_urlsafe(24)
     with closing(_connect(path)) as conn, conn:
         _setup_table(conn)
         conn.execute("DELETE FROM desktop_setup_codes WHERE expires_at < ?", (_now().isoformat(),))
         conn.execute(
-            "INSERT INTO desktop_setup_codes (code_hash, user_id, expires_at) VALUES (?, ?, ?)",
-            (_hash(code), user_id, (_now() + timedelta(hours=SETUP_CODE_HOURS)).isoformat()),
+            "INSERT INTO desktop_setup_codes (code_hash, user_id, expires_at, made_by) VALUES (?, ?, ?, ?)",
+            (_hash(code), user_id, (_now() + timedelta(hours=SETUP_CODE_HOURS)).isoformat(), made_by),
         )
     return code
 
 
 def claim_setup_code(path: Path, code: str) -> int | None:
-    """The account the code was made for, once; None when unknown, used or expired."""
+    """The account the code was made for, once; None when unknown, used, expired or its maker was signed out."""
     if not isinstance(code, str) or not code:
         return None
     with closing(_connect(path)) as conn, conn:
         _setup_table(conn)
         row = conn.execute(
-            "SELECT user_id, expires_at, used_at FROM desktop_setup_codes WHERE code_hash = ?", (_hash(code),)
+            "SELECT user_id, expires_at, used_at, made_by FROM desktop_setup_codes WHERE code_hash = ?", (_hash(code),)
         ).fetchone()
         if row is None or row["used_at"] or datetime.fromisoformat(row["expires_at"]) < _now():
+            return None
+        if row["made_by"] is not None and conn.execute(
+            "SELECT 1 FROM devices WHERE id = ? AND user_id = ? AND revoked_at IS NULL",
+            (row["made_by"], row["user_id"]),
+        ).fetchone() is None:
             return None
         # The update decides who used it: two claims at once both read it unused.
         used = conn.execute(
