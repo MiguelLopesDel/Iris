@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core.ai import ai_jobs
+from core.ai import ai_jobs, ai_steps
 from core.catalog.indexer_db import init_db
 from tests.catalog import set_vectors_where  # noqa: E402
 
@@ -400,6 +400,68 @@ def test_an_item_that_gets_no_caption_is_not_offered_again(library):
     assert "IMG_0001.jpg" not in [
         j.filename for j in ai_jobs.claim(library, "pc-2", 5, now=time.time(), captions=True)
     ]
+
+
+def _without_a_caption(library) -> int:
+    """IMG_0001 done by a worker that found nothing to describe in it."""
+    _give_ai(library, "IMG_0001.jpg", "")
+    (job,) = [j for j in ai_jobs.claim(library, "pc-1", 5, now=time.time(), captions=True)
+              if j.filename == "IMG_0001.jpg"]
+    ai_jobs.store_result(library, job.media_id, "pc-1", MODEL,
+                         _result(descricao_ia="Tags: musica", captioned=True))
+    return job.media_id
+
+
+def test_an_item_with_no_caption_to_write_still_moves_to_another_model(library):
+    # Its mark was read as "failed every attempt": the move never finished.
+    media_id = _without_a_caption(library)
+
+    assert ai_jobs.pending_count(library, target="another-model") == 3
+    offered = ai_jobs.claim(library, "pc-1", 5, now=time.time(), target="another-model")
+    assert media_id in [job.media_id for job in offered]
+    # What fails in that work is counted from the start.
+    ai_jobs.record_failure(library, media_id, "pc-1", "CUDA out of memory")
+    again = ai_jobs.claim(library, "pc-1", 5, now=time.time(), target="another-model")
+    assert media_id in [job.media_id for job in again]
+
+
+@pytest.mark.parametrize("step", [ai_steps.FULL, ai_steps.FACES])
+def test_an_item_with_no_caption_to_write_can_be_analysed_again(library, step):
+    media_id = _without_a_caption(library)
+    before = ai_jobs.pending_count(library, captions=True, faces=True)
+
+    ai_steps.request(library, step, [media_id])
+
+    assert ai_jobs.pending_count(library, captions=True, faces=True) == before + 1
+    offered = ai_jobs.claim(library, "pc-1", 5, now=time.time(), captions=True, faces=True)
+    assert media_id in [job.media_id for job in offered]
+
+
+def test_other_work_does_not_bring_back_the_caption_it_has_none_of(library):
+    media_id = _without_a_caption(library)
+    ai_steps.request(library, ai_steps.FACES, [media_id])
+
+    def offered(now: float) -> list[tuple[int, str]]:
+        jobs = ai_jobs.claim(library, "pc-1", 5, now=now, captions=True, faces=True)
+        return [(job.media_id, job.steps) for job in jobs if job.media_id == media_id]
+
+    assert offered(time.time()) == [(media_id, ai_jobs.STEPS_FACES)]
+    ai_jobs.store_faces_result(library, media_id, "pc-1", {"faces": [], "faces_done": True})
+    assert offered(time.time()) == []
+
+
+def test_asking_again_gives_new_attempts_to_an_item_that_used_them_up(library):
+    marked = _without_a_caption(library)
+    for _ in range(ai_jobs.MAX_ATTEMPTS):
+        job = ai_jobs.claim(library, "pc-1", 1, now=time.time())[0]
+        ai_jobs.record_failure(library, job.media_id, "pc-1", "UnidentifiedImageError")
+    offered = [j.media_id for j in ai_jobs.claim(library, "pc-1", 5, now=time.time(), captions=True)]
+    assert job.media_id not in offered
+
+    ai_steps.request(library, ai_steps.FULL, [job.media_id])
+    ai_jobs.forget_failures(library, job.media_id)
+    offered = [j.media_id for j in ai_jobs.claim(library, "pc-1", 5, now=time.time(), captions=True)]
+    assert job.media_id in offered and marked not in offered
 
 
 def test_a_caption_written_by_the_worker_takes_the_item_off_the_queue(library):
