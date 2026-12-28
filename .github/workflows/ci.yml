@@ -97,7 +97,12 @@ jobs:
         # modelo multilíngue e a tradução deixar de ser necessária; até lá,
         # ignorar este id mantém o passo capaz de acusar qualquer coisa NOVA,
         # que é o valor dele. Uma CI cronicamente vermelha não é auditoria.
-        run: python -m pip_audit --no-deps --disable-pip -r requirements.txt --ignore-vuln PYSEC-2022-252
+        # CVE-2026-137940 (Pillow) has no fixed release yet. It is in ImageMath's
+        # integer division and modulo, which Iris never calls. Remove this once
+        # Pillow publishes a fix.
+        run: >-
+          python -m pip_audit --no-deps --disable-pip -r requirements.txt
+          --ignore-vuln PYSEC-2022-252 --ignore-vuln CVE-2026-137940
 
   # Independent of verify, so it runs alongside instead of after it: the two
   # take about as long, and in sequence they doubled the wait for every PR.
