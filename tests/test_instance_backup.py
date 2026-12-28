@@ -343,6 +343,55 @@ def test_disk_without_hard_links_falls_back_to_copies(
     assert instance_backup.verify(second.snapshot) == []
 
 
+def test_backing_up_keeps_the_locks_this_process_has_on_its_databases(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    # The server backs itself up. Reading the start of a live database closed
+    # a descriptor of it and dropped the server's locks: the next process to
+    # close it removed the WAL, and what the server committed after was lost.
+    databases = [
+        instance["data"] / "users.db",
+        *(instance["data"] / "users").glob("*/iris.db"),
+        next(instance["data"].rglob("space.db")),
+    ]
+    live = [sqlite3.connect(path) for path in databases]
+    try:
+        for connection in live:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("CREATE TABLE after_backup (value TEXT)")
+            connection.commit()
+        instance_backup.create(_roots(instance), tmp_path / "backups", now=T0)
+        for path in databases:
+            subprocess.run([sys.executable, "-c", (
+                "import sqlite3, sys\n"
+                "other = sqlite3.connect(sys.argv[1])\n"
+                "other.execute(\"INSERT INTO after_backup VALUES ('other')\")\n"
+                "other.commit()\n"
+                "other.close()"
+            ), str(path)], check=True, timeout=60)
+        for path, connection in zip(databases, live, strict=True):
+            connection.execute("INSERT INTO after_backup VALUES ('server')")
+            connection.commit()
+            fresh = sqlite3.connect(path)
+            rows = fresh.execute("SELECT value FROM after_backup ORDER BY rowid").fetchall()
+            fresh.close()
+            assert rows == [("other",), ("server",)], path.name
+    finally:
+        for connection in live:
+            connection.close()
+
+
+@pytest.mark.parametrize("content", [b"", b"Windows thumbnail cache, not SQLite" * 40])
+def test_a_db_file_that_is_not_sqlite_is_backed_up_as_a_file(
+    instance: dict[str, Path], tmp_path: Path, content: bytes
+) -> None:
+    (instance["media"] / "old" / "Thumbs.db").write_bytes(content)
+    snapshot = instance_backup.create(_roots(instance), tmp_path / "backups", now=T0).snapshot
+    kinds = {entry["path"]: entry["kind"] for entry in _manifest(snapshot)["files"]}
+    assert kinds["old/Thumbs.db"] == "file"
+    assert (snapshot / "media" / "old" / "Thumbs.db").read_bytes() == content
+
+
 def test_uncommitted_writes_are_not_captured(instance: dict[str, Path], tmp_path: Path) -> None:
     writer = sqlite3.connect(instance["data"] / "users.db")
     writer.execute("BEGIN IMMEDIATE")
