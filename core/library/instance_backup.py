@@ -1463,13 +1463,24 @@ def restore(snapshot: Path, targets: dict[str, Path], *, now: datetime | None = 
             os.chmod(directory, 0o700)
 
     previous: dict[str, Path] = {}
-    for name, staging in staged.items():
-        target = targets[name]
-        if target.exists():
-            kept = target.with_name(f"{target.name}.before-restore-{stamp}")
-            os.rename(target, kept)
-            previous[name] = kept
-        os.rename(staging, target)
+    swapped: list[str] = []
+    try:
+        for name, staging in staged.items():
+            target = targets[name]
+            if target.exists():
+                kept = target.with_name(f"{target.name}.before-restore-{stamp}")
+                os.rename(target, kept)
+                previous[name] = kept
+            os.rename(staging, target)
+            swapped.append(name)
+    except OSError as exc:
+        # All of the roots or none: a restored catalogue over the media there
+        # was (or the reverse) is neither state.
+        for name in reversed(swapped):
+            os.rename(targets[name], staged[name])
+        for name, kept in previous.items():
+            os.rename(kept, targets[name])
+        raise BackupError(f"não foi possível trocar as pastas; nada foi trocado: {exc}") from exc
     return previous
 
 

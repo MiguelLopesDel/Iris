@@ -450,6 +450,60 @@ case "$2" in {pattern}) echo "---------------C------ $2" ;; *) echo "-----------
     _stub(bin_dir, "chattr", f'echo "chattr $*" >> "{tmp_path}/chattr.log"\n')
 
 
+def test_installing_again_stops_iris_before_rewriting_its_databases(tmp_path: Path) -> None:
+    project, _ = _install(tmp_path, gpu=False, toolkit=False)
+    (project / "data" / "users.db").write_bytes(b"SQLite format 3\0accounts")
+    bin_dir = tmp_path / "bin-Iris"
+    _btrfs_stubs(tmp_path, bin_dir)
+    # One log for both, so their order shows.
+    _stub(bin_dir, "chattr", f'echo "chattr $*" >> "{tmp_path}/docker.log"\n')
+    (tmp_path / "docker.log").write_text("")
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path),
+           "IRIS_SYSTEMD_DIR": str(tmp_path / "systemd"), "IRIS_CDI_DIRS": str(tmp_path / "cdi-Iris")}
+
+    _server(project, env, "install")
+
+    log = _docker(tmp_path)
+    stop = log.index("docker compose stop iris")
+    rewrite = next(i for i, line in enumerate(log) if line.startswith("chattr +C"))
+    start = max(i for i, line in enumerate(log) if line.startswith("docker compose up"))
+    assert stop < rewrite < start
+
+
+def _restore(tmp_path: Path, *, owner_after: str = "0:0", mount: str = "") -> subprocess.CompletedProcess:
+    """`restore` run as root over folders of 2000:2000; the swap itself is stubbed."""
+    project, _ = _install(tmp_path, gpu=False, toolkit=False)
+    (project / "media").mkdir(exist_ok=True)
+    (tmp_path / "snapshot").mkdir()
+    bin_dir = tmp_path / "bin-Iris"
+    swapped = tmp_path / "swapped"
+    _stub(bin_dir, "id", "echo 0\n")
+    _stub(bin_dir, "stat", f'[ -e "{swapped}" ] && echo {owner_after} || echo 2000:2000\n')
+    _stub(bin_dir, "chown", f'echo "chown $*" >> "{tmp_path}/chown.log"\n')
+    _stub(bin_dir, "mountpoint", f'[ "$(basename "$2")" = "{mount}" ]\n')
+    _stub(bin_dir, "python3", f'case "$*" in *" restore "*) touch "{swapped}" ;; esac\n')
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    return subprocess.run(
+        ["bash", "scripts/server.sh", "restore", str(tmp_path / "snapshot")],
+        cwd=project, env=env, capture_output=True, text=True, timeout=60, input="restore\n",
+    )
+
+
+def test_a_restore_run_as_root_gives_the_folders_back_to_their_owner(tmp_path: Path) -> None:
+    result = _restore(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "chown.log").read_text().splitlines() == [
+        "chown -R 2000:2000 ./data", "chown -R 2000:2000 ./media",
+    ]
+
+
+def test_a_restore_over_a_mount_point_is_refused_before_anything_stops(tmp_path: Path) -> None:
+    result = _restore(tmp_path, mount="media")
+    assert result.returncode == 1 and "mount point" in result.stderr
+    assert not (tmp_path / "swapped").exists()
+    assert not any("stop iris" in line for line in _docker(tmp_path)[-1:])
+
+
 def test_harden_rewrites_existing_databases_without_copy_on_write_on_btrfs(tmp_path: Path) -> None:
     project, _ = _install(tmp_path, gpu=False, toolkit=False)
     library = project / "data" / "users" / "1"

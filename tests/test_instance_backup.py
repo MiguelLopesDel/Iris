@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import json
@@ -736,6 +737,27 @@ def test_restore_verifies_first_and_never_deletes_the_live_state(
     with pytest.raises(BackupError):
         instance_backup.restore(snapshot, _roots(instance))
     assert sorted(p.name for p in tmp_path.iterdir()) == before  # nothing touched
+
+
+def test_a_restore_that_cannot_swap_every_folder_puts_back_those_it_did(
+    instance: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = instance_backup.create(_roots(instance), tmp_path / "backups", now=T0).snapshot
+    marker = instance["data"] / "written-after-the-backup"
+    marker.write_text("live")
+    real_rename = os.rename
+
+    def rename(source, target):
+        if Path(source) == instance["media"]:  # the disk's own mount point
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        real_rename(source, target)
+
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(BackupError, match="nada foi trocado"):
+        instance_backup.restore(snapshot, _roots(instance))
+    assert marker.read_text() == "live"
+    assert (instance["media"] / "old" / "legacy.jpg").is_file()
+    assert not list(tmp_path.glob("*.before-restore-*"))
 
 
 def test_restored_instance_boots_with_accounts_libraries_and_spaces(
