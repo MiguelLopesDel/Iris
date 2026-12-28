@@ -30,6 +30,7 @@ from core.sync.sync_processor import process_upload, process_uploads
 from core.sync.sync_upload_metadata import UploadMetadataError, parse_upload_metadata
 from core.sync.upload_finalization import (
     UnsafeUploadDestinationError,
+    finishing_uploads,
     move_upload_into_library,
     record_upload_finalized,
 )
@@ -791,57 +792,59 @@ class SyncUploadService:
         3. one transaction records them all as moved;
         4. the catalog takes them in turn.
         """
-        with closing(self.open_connection(user)) as connection:
-            # Hash before submitting a write, so the account's serialized
-            # writer is never held while file contents are read.
-            digests = self._received_digests(connection, device_id, upload_ids, log_phase)
+        # The periodic recovery also picks up `finalizing` uploads.
+        with finishing_uploads(user.db_path, upload_ids):
+            with closing(self.open_connection(user)) as connection:
+                # Hash before submitting a write, so the account's serialized
+                # writer is never held while file contents are read.
+                digests = self._received_digests(connection, device_id, upload_ids, log_phase)
 
-        def claim_batch(connection: sqlite3.Connection):
-            outcomes: dict[str, dict[str, Any] | SyncUploadError] = {}
-            claimed: list[_Finalization] = []
-            # The coordinator starts BEGIN IMMEDIATE before this callback.
-            # Keep selection plus final_path claims in that one transaction.
-            for upload_id in upload_ids:
-                try:
-                    claim = self._claim_finalization(
-                        connection, user, device_id, upload_id, digests.get(upload_id)
+            def claim_batch(connection: sqlite3.Connection):
+                outcomes: dict[str, dict[str, Any] | SyncUploadError] = {}
+                claimed: list[_Finalization] = []
+                # The coordinator starts BEGIN IMMEDIATE before this callback.
+                # Keep selection plus final_path claims in that one transaction.
+                for upload_id in upload_ids:
+                    try:
+                        claim = self._claim_finalization(
+                            connection, user, device_id, upload_id, digests.get(upload_id)
+                        )
+                    except SyncUploadError as exc:
+                        outcomes[upload_id] = exc
+                        continue
+                    if isinstance(claim, dict):
+                        outcomes[upload_id] = claim
+                        continue
+                    claimed.append(claim)
+                    if claim.answer is not None:
+                        outcomes[upload_id] = claim.answer
+                return outcomes, claimed
+
+            # Future completion is the FULL-commit barrier. No media file is
+            # removed or moved until its final_path claim is durable.
+            outcomes, claimed = self._submit_write(user, claim_batch)
+            for finalization in claimed:
+                for path in finalization.leftovers:
+                    path.unlink(missing_ok=True)
+            claimed = [finalization for finalization in claimed if finalization.answer is None]
+
+            moved = self._move_into_library(user, claimed, outcomes, log_phase)
+
+            def record_moved(connection: sqlite3.Connection) -> None:
+                for finalization in moved:
+                    finalization.sequence = record_upload_finalized(
+                        connection,
+                        upload_id=finalization.upload_id,
+                        filename=finalization.filename,
+                        destination=finalization.destination,
+                        captured_at=finalization.captured_at,
+                        commit=False,
                     )
-                except SyncUploadError as exc:
-                    outcomes[upload_id] = exc
-                    continue
-                if isinstance(claim, dict):
-                    outcomes[upload_id] = claim
-                    continue
-                claimed.append(claim)
-                if claim.answer is not None:
-                    outcomes[upload_id] = claim.answer
-            return outcomes, claimed
 
-        # Future completion is the FULL-commit barrier. No media file is
-        # removed or moved until its final_path claim is durable.
-        outcomes, claimed = self._submit_write(user, claim_batch)
-        for finalization in claimed:
-            for path in finalization.leftovers:
-                path.unlink(missing_ok=True)
-        claimed = [finalization for finalization in claimed if finalization.answer is None]
-
-        moved = self._move_into_library(user, claimed, outcomes, log_phase)
-
-        def record_moved(connection: sqlite3.Connection) -> None:
-            for finalization in moved:
-                finalization.sequence = record_upload_finalized(
-                    connection,
-                    upload_id=finalization.upload_id,
-                    filename=finalization.filename,
-                    destination=finalization.destination,
-                    captured_at=finalization.captured_at,
-                    commit=False,
-                )
-
-        if moved:
-            # The catalog/processing stage may only observe files after both
-            # their contents and directory entries have been synced.
-            self._submit_write(user, record_moved)
+            if moved:
+                # The catalog/processing stage may only observe files after both
+                # their contents and directory entries have been synced.
+                self._submit_write(user, record_moved)
 
         outcomes.update(self.register_finalized(
             user, moved,

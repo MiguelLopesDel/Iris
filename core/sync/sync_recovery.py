@@ -11,7 +11,11 @@ from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.library.library_operation_lock import serialize_library_operations
 from core.sync.sync_db import append_change, now_iso
 from core.sync.sync_file_ops import matches_original
-from core.sync.upload_finalization import move_upload_into_library, record_upload_finalized
+from core.sync.upload_finalization import (
+    finishing_uploads,
+    move_upload_into_library,
+    record_upload_finalized,
+)
 from core.sync.upload_processing_workers import UploadProcessingWorkers
 
 _logger = logging.getLogger("iris.sync")
@@ -276,8 +280,16 @@ def _recover_finalizing_upload(
     upload_id: str,
     write_registry: SQLiteWriteCoordinatorRegistry | None = None,
 ) -> Path | None:
-    """Finish one persisted original move before handing it to the processor."""
-    with serialize_library_operations(user.db_path):
+    """Finish one persisted original move before handing it to the processor.
+
+    None also when a request is finishing it right now: it is not interrupted.
+    """
+    with (
+        serialize_library_operations(user.db_path),
+        finishing_uploads(user.db_path, [upload_id], wait=False) as owned,
+    ):
+        if not owned:
+            return None
         conn = sqlite3.connect(user.db_path)
         row = conn.execute(
             """SELECT filename, expected_size, expected_hash, temp_path, final_path,
