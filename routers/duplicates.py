@@ -72,6 +72,14 @@ async def get_duplicates(
             columns = getattr(records, "columns", None)
             mtimes = getattr(columns, "file_mtime", None) if columns is not None else None
 
+            ids = getattr(columns, "db_id", None) if columns is not None else None
+
+            def _db_id(index: int) -> int | None:
+                """The item's lasting id: its position changes when another leaves."""
+                if ids is not None:
+                    return int(ids[index]) or None
+                return getattr(records[index], "db_id", None) or None
+
             def _item_mtime(index: int, path: str) -> float:
                 if mtimes is not None and 0 <= index < len(mtimes):
                     value = mtimes[index]
@@ -113,6 +121,7 @@ async def get_duplicates(
                         "items": [
                             {
                                 "index": it.index,
+                                "db_id": _db_id(it.index),
                                 "arquivo": it.arquivo,
                                 "resolved_path": it.resolved_path,
                                 "score_to_anchor": it.score_to_anchor,

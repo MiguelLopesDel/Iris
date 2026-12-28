@@ -2,10 +2,10 @@
    The library as one continuous timeline: batches load as the page scrolls,
    and days flow side by side so a day with one photo does not take a row. */
 
-import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=74';
+import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=75';
 import { onTypingPause } from './typing_pause.js?v=1';
-import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=11';
-import { openDetail } from './detail.js?v=33';
+import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=12';
+import { openDetail } from './detail.js?v=34';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -320,6 +320,22 @@ function dbIdForIndex(index, el = null) {
   return parsed > 0 ? parsed : true;
 }
 
+// The selection is kept by position, as the cards are, and its value is the
+// photo's lasting id. Records drawn anew may have moved: each selected photo
+// follows to its new position, and one that is not among them stays selected
+// under a key that is no card's, not on whatever took its place.
+function moveSelectionTo(records, { redrawn }) {
+  const selection = window.__irisSelection;
+  if (!selection.size) return;
+  const positions = new Map(records.filter((r) => r.db_id != null).map((r) => [Number(r.db_id), r.index]));
+  const entries = [...selection];
+  selection.clear();
+  for (const [key, dbId] of entries) {
+    const elsewhere = redrawn && typeof dbId === 'number' ? `db:${dbId}` : key;
+    selection.set(positions.get(dbId) ?? elsewhere, dbId);
+  }
+}
+
 function getCurrentRecords() {
   return currentRecords;
 }
@@ -328,6 +344,8 @@ function renderGrid(records) {
   const grid = document.getElementById('gallery-grid');
   currentRecords = (records || []).slice();
   resetRecordIndexes(currentRecords);
+  moveSelectionTo(currentRecords, { redrawn: true });
+  selectionAnchor = null;
   const byDay = groupsByDay();
   grid.classList.toggle('by-day', byDay);
   if (!currentRecords.length) {
@@ -371,6 +389,7 @@ function appendRecords(records) {
   }
   if (!fresh.length) return;
   currentRecords.push(...fresh);
+  moveSelectionTo(fresh, { redrawn: false });
   if (!groupsByDay()) {
     grid.insertAdjacentHTML('beforeend', fresh.map(renderCard).join(''));
   } else {

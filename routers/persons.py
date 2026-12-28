@@ -233,15 +233,17 @@ async def cluster_persons(recluster: bool = Form(False), ops: PersonRouteOperati
 
 
 @router.get("/api/records/{idx}/faces", response_model=RecordFacesOut)
-def record_faces(idx: int, ops: PersonRouteOperations = _OPS):
+def record_faces(
+    idx: int, db_id: int | None = Query(None, ge=1), ops: PersonRouteOperations = _OPS
+):
     backend = ops.get_backend()
     with trace("api.records.faces"):
-        record = backend.get_record(idx)
-        if record is None or not record.db_id:
+        if db_id is None:
+            record = backend.get_record(idx)
+            db_id = record.db_id if record is not None else None
+        if not db_id or not backend.has_face_tables():
             return {"faces": []}
-        if not backend.has_face_tables():
-            return {"faces": []}
-        return {"faces": backend.get_media_faces(record.db_id)}
+        return {"faces": backend.get_media_faces(db_id)}
 
 
 @router.get("/api/faces/{face_id}/thumb")

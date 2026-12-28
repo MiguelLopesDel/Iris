@@ -1111,3 +1111,63 @@ def test_focusing_the_search_box_starts_loading_the_model_once_per_search(server
         with page.expect_request("**/api/search/warm"):
             box.focus()
         browser.close()
+
+
+def _trash_elsewhere(page, base: str, db_id: int) -> None:
+    """As another tab or a phone with the same session would."""
+    assert page.request.post(base + "/api/trash", multipart={"db_ids": str(db_id)}).status == 200
+
+
+def test_the_viewer_acts_on_the_photo_shown_when_another_left_the_library(server) -> None:
+    base, media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.locator('#gallery-grid .media-card[title="IMG_0010.jpg"] img').click()
+        aside = page.locator("#detail-aside")
+        sync_api.expect(aside.locator(".detail-meta")).to_contain_text("IMG_0010.jpg")
+        # Every photo after this one moves up a place: IMG_0011 takes the position.
+        _trash_elsewhere(page, base, 1)
+
+        aside.get_by_role("button", name="Renomear").click()
+        page.locator(".app-modal input").fill("praia")
+        page.locator(".app-modal").get_by_role("button", name="Renomear").click()
+        sync_api.expect(aside.locator(".detail-meta")).to_contain_text("praia.jpg")
+        assert (media / "praia.jpg").is_file() and not (media / "IMG_0010.jpg").exists()
+        assert (media / "IMG_0011.jpg").is_file()
+
+        with page.expect_response("**/favorite"):
+            page.keyboard.press("f")
+        assert page.request.get(base + "/api/records/by-id/11").json()["favorite"] is True
+        assert page.request.get(base + "/api/records/by-id/12").json()["favorite"] is False
+        browser.close()
+
+
+def test_the_selection_stays_on_its_photo_when_the_gallery_redraws(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        grid = page.locator("#gallery-grid")
+        for name in ("IMG_0010.jpg", "IMG_0005.jpg"):
+            grid.locator(f'.media-card[title="{name}"] .media-checkbox').check()
+        # One of the two leaves, and an earlier photo: the positions shift.
+        _trash_elsewhere(page, base, 6)
+        _trash_elsewhere(page, base, 1)
+        sync_api.expect(grid.locator(".media-card")).to_have_count(ITEMS - 2, timeout=20_000)
+
+        checked = grid.locator(".media-card:has(.media-checkbox:checked)")
+        sync_api.expect(checked).to_have_count(1)
+        sync_api.expect(checked).to_have_attribute("title", "IMG_0010.jpg")
+        assert sorted(page.evaluate("[...window.__irisSelection.values()]")) == [6, 11]
+        browser.close()
+
+
+def test_a_duplicates_list_opens_each_photo_after_another_was_trashed(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(ITEMS)
+        # What a "Details" button of a list made before the change sends.
+        _trash_elsewhere(page, base, 1)
+        page.evaluate("window.dispatchEvent(new CustomEvent('iris:detail', {detail: {index: 10, db_id: 11}}))")
+        sync_api.expect(page.locator("#detail-aside .detail-meta")).to_contain_text("IMG_0010.jpg")
+        browser.close()
