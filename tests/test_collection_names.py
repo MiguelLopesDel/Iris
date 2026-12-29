@@ -161,3 +161,32 @@ def test_db_manager_rejects_blank_names_and_reports_missing_albums(db_path):
     assert db.rename_collection(album, "Vacation") is True
     assert db.delete_collection(album) is True
     assert db.delete_collection(album) is False
+
+
+def test_a_write_refused_by_a_busy_database_does_not_freeze_the_albums(db_path):
+    """The thread's connection outlives the request: the next ones must work and see the present."""
+    manager = DatabaseManager(db_path)
+    album = manager.create_collection("Álbum Um")
+    manager.get_connection().execute("PRAGMA busy_timeout=50")
+    other = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        other.execute("INSERT INTO media (arquivo) VALUES ('IMG_0001.jpg')")
+        other.execute("BEGIN IMMEDIATE")
+        for refused in (
+            lambda: manager.add_records_to_collection([1], album),
+            lambda: manager.remove_records_from_collection([1], album),
+            lambda: manager.set_collection_cover(album, None),
+            lambda: manager.delete_collection(album),
+        ):
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                refused()
+        other.execute("COMMIT")
+        manager.list_collections()
+        other.execute("INSERT INTO collections (name, created_at) VALUES ('Álbum Dois', '')")
+
+        assert [row["name"] for row in manager.list_collections()] == ["Álbum Dois", "Álbum Um"]
+        assert manager.add_records_to_collection([1], album) == 1
+        assert {row["name"]: row["count"] for row in manager.list_collections()}["Álbum Um"] == 1
+    finally:
+        other.close()
+        manager.close()
