@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.indexing.media_dates import capture_timestamp
+from core.sync.original_files import listed_media_id
 from core.sync.upload_catalog_writer import UploadCatalogWriter
 
 if TYPE_CHECKING:
@@ -77,9 +78,7 @@ def ingest_upload_with_ai(
             ).fetchone()
             if upload is None:
                 raise RuntimeError("Processing lease was lost before catalog commit")
-            media_id = catalog.find_media_id_by_hash(
-                upload["expected_hash"], latest_first=True
-            )
+            media_id = listed_media_id(connection, upload["expected_hash"], latest=True)
             # The indexer dated the item by the received file's mtime, which is
             # when it arrived; the gallery dates media by when it was taken.
             captured = capture_timestamp(upload["captured_at"])

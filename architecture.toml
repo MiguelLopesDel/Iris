@@ -138,3 +138,16 @@ allowed = [
 "routers.spaces" = ["core.library.library_intake", "core.features.shared_spaces", "core.catalog.space_catalog"]
 "routers.trash" = ["core.catalog.equivalence_graph", "core.library.library_trash", "core.instance.perf"]
 "routers.sync" = ["core.sync.desktop_agents", "core.sync.desktop_installer", "core.accounts.server_identity", "core.sync.sync_db", "core.sync.sync_upload_service", "core.accounts.users_db"]
+
+# Operações com um dono só. `sql`: expressão procurada nos textos do programa;
+# `calls`: nomes chamados; `modules`: onde a regra vale (sem ele, em todos).
+# A exceção leva o motivo, e sai daqui quando deixa de ser necessária.
+[[owned]]
+what = "consulta de item pelo conteúdo"
+owner = "core.sync.original_files"
+sql = "(FROM|JOIN) media( \\w+)? (WHERE|ON) (\\w+\\.)?content_hash (=|IN)"
+instead = "Pergunte a ele: `held_media_id` (tem o item e o original) para recusar ou apagar uma cópia, `listed_media_id` para o resto."
+[owned.exceptions]
+"core.indexing.indexed_media_ingest" = "só confere se o indexador criou o item do próprio envio"
+"core.indexing.indexer" = "importação de pasta: conteúdo conhecido é pulado ou vai para revisão, e o arquivo de origem fica"
+"core.library.library_quota" = "soma dos envios que ainda vão ocupar espaço, numa consulta só"

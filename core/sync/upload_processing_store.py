@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
+from core.sync.original_files import listed_media_id
 from core.sync.sync_db import append_change, now_iso
 from core.sync.sync_durability import connect_deferred
 from core.sync.upload_catalog_writer import UploadCatalogWriter
@@ -199,7 +200,7 @@ class UploadProcessingStore:
             ).fetchone()
             if row is not None and state in {"ready", "duplicate"}:
                 result["cursor"] = catalog.latest_change_cursor(upload_id)
-                media_id = catalog.find_media_id_by_hash(row[0], latest_first=True)
+                media_id = listed_media_id(connection, row[0], latest=True)
                 if media_id is not None:
                     result["media_id"] = media_id
         finally:

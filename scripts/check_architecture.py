@@ -24,6 +24,11 @@ A package whose ``__init__.py`` holds no code (empty, or a docstring) is not a
 module here: ``from core.features import faces`` depends on
 ``core.features.faces``, not on ``core.features``.
 
+Some operations have one owner (``[[owned]]``): a query or a call that only the
+module answering for it may contain, so that a decision with consequences (is
+this file a copy? may it be deleted?) is not taken again, slightly differently,
+in each caller.
+
 What already broke a rule when it was introduced is listed in
 ``architecture.toml`` with a reason, and only shrinks: an exception that is no
 longer needed fails too, so it gets removed.
@@ -35,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import sys
 import tomllib
 from collections import defaultdict
@@ -178,6 +184,60 @@ def layer_violations(graph: dict[str, set[str]], api: set[str],
     return out
 
 
+def _texts(tree: ast.AST) -> list[str]:
+    """The program's strings, as they are once adjacent literals are joined; docstrings aside."""
+    documentation = {
+        id(node.body[0].value) for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.body and isinstance(node.body[0], ast.Expr)
+    }
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            texts.append("".join(
+                part.value if isinstance(part, ast.Constant) else "?" for part in node.values
+            ))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in documentation:
+            texts.append(node.value)
+    return [re.sub(r"\s+", " ", text) for text in texts]
+
+
+def _calls(tree: ast.AST) -> set[str]:
+    """Names called, without what they are called on: ``path.unlink()`` is ``unlink``."""
+    return {
+        node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        for node in ast.walk(tree) if isinstance(node, ast.Call)
+    }
+
+
+def owned_problems(rules: list[dict], modules: dict[str, Path]) -> list[str]:
+    """Uses of an owned operation outside its owner, and exceptions no longer needed."""
+    problems = []
+    for rule in rules:
+        users = set()
+        for name, file in modules.items():
+            if "modules" in rule and not any(
+                name == scope or name.startswith(f"{scope}.") for scope in rule["modules"]
+            ):
+                continue
+            tree = ast.parse(file.read_text(encoding="utf-8"), str(file))
+            if ("sql" in rule and any(re.search(rule["sql"], text) for text in _texts(tree))) or (
+                _calls(tree) & set(rule.get("calls", []))
+            ):
+                users.add(name)
+        excused = set(rule.get("exceptions", {}))
+        for name in sorted(users - excused - {rule["owner"]}):
+            problems.append(
+                f"{name}: {rule['what']} fora de {rule['owner']}. {rule['instead']} Se não der, "
+                "registre a exceção com o motivo em architecture.toml."
+            )
+        for name in sorted(excused - users):
+            problems.append(
+                f"Exceção que não é mais necessária: {name} ({rule['what']}). Tire-a de architecture.toml."
+            )
+    return problems
+
+
 def check(config: dict, root: Path = ROOT) -> list[str]:
     """The problems to fix; empty when the code follows the rules."""
     modules = discover(config["scan"]["paths"], root)
@@ -232,7 +292,7 @@ def check(config: dict, root: Path = ROOT) -> list[str]:
                         "para um módulo que os dois importam, ou inverta a dependência com uma interface).")
     for group in sorted(allowed_cycles - present):
         problems.append(f"Ciclo permitido que não existe mais: {' ↔ '.join(group)}. Tire-o de architecture.toml.")
-    return problems
+    return problems + owned_problems(config.get("owned", []), modules)
 
 
 def main(argv: list[str] | None = None) -> int:

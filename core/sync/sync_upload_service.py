@@ -24,7 +24,7 @@ from core.catalog.sqlite_write_coordinator import SQLiteWriteQueueFull
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
 from core.library.stored_name import stored_name
-from core.sync.original_files import held_media_id
+from core.sync.original_files import held_media_id, listed_media_id
 from core.sync.sync_db import append_change, ensure_tables, now_iso, record_origin
 from core.sync.sync_durability import connect_deferred
 from core.sync.sync_file_ops import VerifiedUploadSource, fsync_directory, matches_original
@@ -397,8 +397,7 @@ class SyncUploadService:
                             "state": state,
                         }
                         if state in {"ready", "duplicate"} and (
-                            UploadReservationStore.catalogued_media_id(connection, item["sha256"])
-                            is None
+                            listed_media_id(connection, item["sha256"]) is None
                         ):
                             # Stored then, deleted from the library since. A
                             # background sync leaves it deleted; a person who

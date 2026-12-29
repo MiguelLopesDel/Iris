@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from core.accounts.users_db import get_device, list_devices, revoke_device
 from core.catalog import catalog_table
 from core.sync import desktop_agents
+from core.sync.original_files import held_hashes
 from core.sync.sync_db import changes_after, folder_covers
 from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
 
@@ -184,9 +185,10 @@ async def known(request: Request):
     A phone uses it to tell its copies of items already in Iris from new ones
     without reserving or sending anything, including items in folders it does
     not back up. The body is ``{"sha256": [...]}``; the answer lists the
-    hashes found, so it says nothing about anything the phone did not hash.
+    hashes found, so it says nothing about anything the phone did not hash. An
+    item whose original is gone is not held: the phone may have the only copy.
     """
-    _user(request)
+    user = _user(request)
     try:
         payload = await request.json()
     except ValueError:
@@ -203,11 +205,7 @@ async def known(request: Request):
 
     def read() -> list[str]:
         with closing(_connection(request)) as conn:
-            placeholders = ",".join("?" * len(wanted))
-            rows = conn.execute(
-                f"SELECT DISTINCT content_hash FROM media WHERE content_hash IN ({placeholders})", wanted
-            ).fetchall()
-            return sorted(row[0] for row in rows)
+            return sorted(held_hashes(conn, wanted, user.media_root))
 
     return {"known": await run_in_threadpool(read)}
 

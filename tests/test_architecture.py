@@ -102,3 +102,21 @@ def test_cycles_are_found_even_through_lazy_imports(tmp_path):
     assert problems == ["Ciclo de imports: pkg.a ↔ pkg.b. Quebre-o (mova o que é compartilhado para um "
                         "módulo que os dois importam, ou inverta a dependência com uma interface)."]
     assert checker.check(_config(["pkg.a"], cycles=[["pkg.b", "pkg.a"]]), root) == []
+
+
+def test_an_owned_operation_stays_with_its_owner(tmp_path):
+    root = _project(tmp_path, {
+        "owner": 'Q = "SELECT id FROM media WHERE content_hash = ?"\n',
+        "copies": 'Q = (f"SELECT id FROM media "\n     "WHERE content_hash = ?")\n',
+        "speaks": '"""Never SELECT id FROM media WHERE content_hash = ? here."""\n',
+        "deletes": "def drop(path):\n    path.unlink(missing_ok=True)\n",
+    })
+    rules = [
+        {"what": "consulta", "owner": "pkg.owner", "sql": "FROM media WHERE content_hash", "instead": "Pergunte."},
+        {"what": "remoção", "owner": "pkg.owner", "calls": ["unlink"], "instead": "Peça.",
+         "exceptions": {"pkg.speaks": "motivo"}},
+    ]
+    problems = checker.check(_config([]) | {"owned": rules}, root)
+    assert [problem.split(".")[1].split(":")[0] for problem in problems[:2]] == ["copies", "deletes"]
+    assert "não é mais necessária: pkg.speaks" in problems[2]
+    assert len(problems) == 3
