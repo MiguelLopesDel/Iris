@@ -244,6 +244,20 @@ class Config:
         with _CONFIG_LOCK:
             _write_private(config_dir(self.APP) / "config.json", self.__dict__)
 
+    @classmethod
+    @contextlib.contextmanager
+    def changing(cls):
+        """The saved configuration, to change and save with no other change in between.
+
+        The service and the commands (`add`, `remove`) are separate processes
+        writing the same file: each reads it again, changes its own part and
+        saves, or it would put back what it had read before the other's change.
+        """
+        with _CONFIG_LOCK, _one_process(config_dir(cls.APP) / "config.lock", timeout=10):
+            config = cls.load()
+            yield config
+            config.save()
+
 
 # ── HTTP client with device tokens ──────────────────────────────────────────
 
@@ -471,9 +485,13 @@ class Client:
             raise SyncError(f"O servidor recusou renovar a sessão: HTTP {exc.code}") from exc
         except OSError as exc:
             raise SyncError(f"Servidor inacessível: {exc}") from exc
-        with _CONFIG_LOCK:
+        with type(self.config).changing() as saved:
             self.config.refresh_token = tokens["refresh_token"]
-            self.config.save()
+            if saved.device_id == self.config.device_id:
+                saved.refresh_token = self.config.refresh_token
+            elif not saved.server:  # never saved
+                saved.__dict__.update(self.config.__dict__)
+            # Otherwise this computer signed out or in again meanwhile: that stands.
             self._saved_token = self.config.refresh_token
         self.access_token = tokens["access_token"]
 
@@ -986,7 +1004,7 @@ class State:
     def is_done(self, path: str, size: int, mtime_ns: int) -> bool:
         row = self.db.execute(
             "SELECT 1 FROM files WHERE path = ? AND size = ? AND mtime_ns = ? AND outcome = 'done'",
-            (path, size, mtime_ns),
+            (_path_key(path), size, mtime_ns),
         ).fetchone()
         return row is not None
 
@@ -995,7 +1013,7 @@ class State:
         self.db.execute(
             "INSERT OR REPLACE INTO files (path, size, mtime_ns, sha256, outcome, error, updated_at, code)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (path, size, mtime_ns, sha256, outcome, error, _now(), code),
+            (_path_key(path), size, mtime_ns, sha256, outcome, error, _now(), code),
         )
         self.db.commit()
 
@@ -1022,6 +1040,31 @@ class State:
 
 def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+
+def readable(name: str | Path) -> str:
+    """``name`` as text that can be shown and sent.
+
+    Linux file names are bytes: one from an old disk or a zip may not be UTF-8,
+    and Python then holds it with characters nothing can encode. Those are
+    nearly always names written in the Western Windows encoding, read as such.
+    """
+    text = str(name)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return os.fsencode(text).decode("cp1252", "replace")
+    return text
+
+
+def _path_key(path: str | Path) -> str:
+    """``path`` as storable text, a different one for each path (see :func:`readable`)."""
+    text = str(path)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "backslashreplace").decode()
+    return text
 
 
 # ── One pass ────────────────────────────────────────────────────────────────
@@ -1122,7 +1165,8 @@ def scan(folders: list[str], state: State, now: float | None = None,
                     continue
                 if counts is not None:
                     counts.pending += 1
-                if now - stat.st_mtime < SETTLE_SECONDS:
+                # A date ahead of the clock (a camera set wrong) is not a file being written.
+                if abs(now - stat.st_mtime) < SETTLE_SECONDS:
                     settling += 1
                     continue
                 found.append(Candidate(path, root, stat.st_size, stat.st_mtime_ns, folder=folder))
@@ -1147,19 +1191,19 @@ def _fnv1a(text: str) -> str:
 
 def _reservation(candidate: Candidate) -> dict:
     folder = candidate.path.parent
-    relative = folder.relative_to(candidate.root.parent).as_posix()
+    relative = readable(folder.relative_to(candidate.root.parent).as_posix())
     kind = "video" if candidate.path.suffix.lower() in VIDEO_EXTENSIONS else "image"
     return {
         "client_upload_id": candidate.client_id,
-        "filename": candidate.path.name,
+        "filename": readable(candidate.path.name),
         "size": candidate.size,
         "sha256": candidate.sha256,
         "captured_at": dt.datetime.fromtimestamp(
             candidate.mtime_ns / 1e9, dt.UTC
         ).isoformat(timespec="seconds"),
         "source": {
-            "id": f"pc:{socket.gethostname()}:{folder}"[:512],
-            "name": folder.name,
+            "id": f"pc:{socket.gethostname()}:{readable(folder)}"[:512],
+            "name": readable(folder.name),
             "relative_path": relative,
             "media_kind": kind,
         },
@@ -1252,7 +1296,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
 
     def report(current: Path | None = None) -> None:
         if progress is not None:
-            progress(summary.sent + summary.already + summary.failed, total, str(current or ""))
+            progress(summary.sent + summary.already + summary.failed, total, readable(current or ""))
         if report_status is not None:
             report_status({
                 "folders": [stats[f].as_dict() for f in config.folders],
@@ -1277,7 +1321,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
             counts.failed += 1
         state.record(str(candidate.path), candidate.size, candidate.mtime_ns,
                      candidate.sha256, "failed", error, code)
-        log(f"Falha: {candidate.path}: {error}")
+        log(f"Falha: {readable(candidate.path)}: {error}")
         report()
 
     def done(candidate: Candidate, sent: bool) -> None:
@@ -1304,7 +1348,7 @@ def sync_once(client: Client, config: Config, state: State, *, log=print, progre
                 except OSError as exc:
                     fail(candidate, f"Não foi possível ler o arquivo: {exc}", _read_failure(exc))
                     continue
-                candidate.client_id = f"pc:{candidate.sha256[:48]}:{_fnv1a(str(candidate.path))}"
+                candidate.client_id = f"pc:{candidate.sha256[:48]}:{_fnv1a(_path_key(candidate.path))}"
             batch.append(candidate)
         if not batch:
             continue
@@ -1486,7 +1530,8 @@ def list_folder(path: str) -> dict:
     entries = [
         {"name": name, "path": str(folder / name), "media": _media_count(folder / name)}
         for name in names
-        if not name.startswith((".", "$")) and name.lower() not in _SKIP_DIRS
+        # A name that is not text (see readable) could not come back as the choice.
+        if not name.startswith((".", "$")) and name.lower() not in _SKIP_DIRS and readable(name) == name
     ][:1000]
     parent = str(folder.parent) if folder.parent != folder else ""
     return {"path": str(folder), "parent": parent, "entries": entries}
@@ -1650,10 +1695,8 @@ class Control:
         folders = body.get("folders")
         if isinstance(folders, list) and folders != config.folders:
             chosen = [str(f) for f in folders]
-            with _CONFIG_LOCK:
-                latest = Config.load()
+            with Config.changing() as latest:
                 latest.folders = chosen
-                latest.save()
                 self.client.config.folders = list(chosen)
             self.log(f"{_now()} Pastas escolhidas no Iris: {', '.join(chosen) or 'nenhuma'}")
             self.wake.set()
@@ -1868,21 +1911,19 @@ def cmd_logout(args) -> None:
 
 
 def cmd_add(args) -> None:
-    config = Config.load()
     folder = str(Path(args.folder).expanduser().resolve())
     if not Path(folder).is_dir():
         raise SyncError(f"Não é uma pasta: {folder}")
-    if folder not in config.folders:
-        config.folders.append(folder)
-        config.save()
+    with Config.changing() as config:
+        if folder not in config.folders:
+            config.folders.append(folder)
     print(f"Sincronizando: {folder}")
 
 
 def cmd_remove(args) -> None:
-    config = Config.load()
     folder = str(Path(args.folder).expanduser().resolve())
-    config.folders = [f for f in config.folders if f != folder]
-    config.save()
+    with Config.changing() as config:
+        config.folders = [f for f in config.folders if f != folder]
     print(f"Não sincroniza mais: {folder} (o que já foi enviado continua no Iris)")
 
 
