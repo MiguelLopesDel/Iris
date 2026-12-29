@@ -51,6 +51,7 @@ fun CloudSyncNotice(
         ).joinToString("\n\n")
         status.syncError != null -> stringResource(R.string.cloud_sync_retrying)
         queueRefreshFailed -> stringResource(R.string.cloud_queue_numbers_stale)
+        status.notBackedUp > 0 -> stringResource(R.string.cloud_items_not_backed_up)
         else -> null
     } ?: return
 

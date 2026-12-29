@@ -254,6 +254,37 @@ class SyncUploadManager(
         }
     }
 
+    /**
+     * Puts failed items back in the queue when what stopped them is over: the user gave access
+     * to the photos again, the memory card is back. The scan leaves an item it already knows
+     * alone, so without this one failed read kept a photo out of the backup for good.
+     */
+    suspend fun requeueRecoveredFailures(accountKey: String): Int = withContext(Dispatchers.IO) {
+        var requeued = dbHelper.requeueRequestFailures(accountKey)
+        for ((id, localUri) in dbHelper.jobsFailedByReading(accountKey)) {
+            val uri = Uri.parse(localUri)
+            if (!mediaPayloadSource.isAvailable(uri) || mediaPayloadSource.isRefused(uri)) continue
+            dbHelper.resetUploadProgress(accountKey, id)
+            requeued++
+        }
+        requeued
+    }
+
+    /**
+     * The server went back in time (its database was restored): what this phone sent since may be
+     * gone from it. Everything is offered again with its hash kept; the server answers "ready" for
+     * what it still has. Returns false while a pass is sending, whose rows must not be reset.
+     */
+    suspend fun requeueAfterServerRestore(accountKey: String): Boolean {
+        if (!uploadMutex.tryLock()) return false
+        try {
+            dbHelper.requeueForNewServer(accountKey)
+        } finally {
+            uploadMutex.unlock()
+        }
+        return true
+    }
+
     private suspend fun hash(uri: Uri): MediaPayloadSource.Content {
         val finishHash = performanceMonitor?.begin(Metric.SyncMediaHash) ?: {}
         return try {

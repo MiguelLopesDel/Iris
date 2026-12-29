@@ -24,7 +24,8 @@ class BackupStatusTest {
         online: Boolean? = true,
         connection: CloudConnectionState = CloudConnectionState.CONNECTED,
         error: String? = null,
-    ) = backupState(signedIn, online, connection, error)
+        notBackedUp: Int = 0,
+    ) = backupState(signedIn, online, connection, error, notBackedUp)
 
     @Test
     fun `signed out asks to sign in before anything else`() {
@@ -40,6 +41,11 @@ class BackupStatusTest {
     @Test
     fun `a sync error needs attention`() {
         assertEquals(BackupState.ATTENTION, state(error = "timeout"))
+    }
+
+    @Test
+    fun `photos that could not be sent are not a backup up to date`() {
+        assertEquals(BackupState.ATTENTION, state(notBackedUp = 1))
     }
 
     @Test

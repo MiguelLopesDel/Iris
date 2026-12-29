@@ -192,7 +192,8 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
 
         changeFeedSyncManager = ChangeFeedSyncManager(
             dbHelper = dbHelper,
-            apiServiceProvider = { sessionIdentity -> apiClient.apiServiceForSession(sessionIdentity) }
+            apiServiceProvider = { sessionIdentity -> apiClient.apiServiceForSession(sessionIdentity) },
+            onServerWentBack = syncUploadManager::requeueAfterServerRestore,
         )
 
         irisRepository = IrisRepository(
