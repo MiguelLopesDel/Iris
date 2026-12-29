@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
+import time
 
 import numpy as np
 import pytest
@@ -121,3 +124,46 @@ def test_a_failed_export_leaves_torch_and_is_not_remembered(tower, choose, tmp_p
     assert choose(tower) is None
     assert _vectors(tower, IDS).shape == (1, 16)
     assert not (tmp_path / "choices.json").exists()
+
+
+def _export_killed(tower, choose, monkeypatch):
+    """Run the choice in a process killed in the middle of the export, as the kernel does for memory."""
+
+    def die(_tower, _hidden, path, _identity):
+        scratch = path.parent / f".export-{path.name}-killed"
+        scratch.mkdir()
+        (scratch / "partial").write_bytes(b"x")
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(text_encoder_runtime, "_export", die)
+        pid = os.fork()
+        if pid == 0:
+            signal.alarm(60)  # a fork that deadlocks ends too
+            try:
+                choose(tower)
+            finally:
+                os._exit(1)
+        _, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_killed_export_is_not_repeated_by_the_next_load(tower, choose, monkeypatch):
+    before = _vectors(tower, IDS)
+    _export_killed(tower, choose, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(text_encoder_runtime, "_export", lambda *a: pytest.fail("exported again"))
+        assert choose(tower) is None
+    np.testing.assert_array_equal(_vectors(tower, IDS), before)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+def test_a_killed_export_is_tried_again_later_and_leaves_nothing_behind(tower, choose, tmp_path, monkeypatch):
+    expected = _vectors(tower, IDS)
+    _export_killed(tower, choose, monkeypatch)
+    (mark,) = (tmp_path / "runtimes").glob("*.started")
+    long_ago = time.time() - 2 * text_encoder_runtime._RETRY_SECONDS
+    os.utime(mark, (long_ago, long_ago))
+    np.testing.assert_allclose(choose(tower, 2.0, 1.0)(IDS), expected, atol=1e-5)
+    assert [file.name for file in (tmp_path / "runtimes").iterdir()] == ["org--model.text.onnx"]

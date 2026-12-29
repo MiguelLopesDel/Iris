@@ -11,7 +11,9 @@ Only the encoder's layers are exported. The token embeddings, most of the
 tower's weights and one table lookup, stay in torch and mapped from the
 checkpoint. The exported file is regenerable: it is written again when the
 checkpoint, torch or ONNX Runtime changes, and whatever fails here leaves the
-tower running in torch.
+tower running in torch. That includes being killed: exporting needs more memory
+than running the tower, and a process killed for it takes the search with it.
+A mark left beside the file tells the next load, which stays in torch.
 """
 
 from __future__ import annotations
@@ -20,9 +22,12 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import tempfile
+import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +43,10 @@ _OPSET = 17
 # How far a vector may be from torch's, relative to its largest value: float32
 # rounding through the layers. Anything beyond is another result, not rounding.
 _ROUNDING = 1e-4
+# How long torch is kept after an export or a timing that never ended. Killed
+# for memory, it would be killed again at the next search; stopped along with
+# the server, it deserves another try. A day bounds the first and allows the second.
+_RETRY_SECONDS = 24 * 60 * 60
 
 
 def _key(model_name: str, revision: str) -> str:
@@ -61,6 +70,29 @@ def _identity(model_name: str, revision: str) -> str:
     return "vector_" + hashlib.sha256(origin.encode()).hexdigest()[:16]
 
 
+class _CutShort(RuntimeError):
+    """The last export or timing was killed, or is still running in another process."""
+
+
+@contextmanager
+def _marked(path: Path) -> Iterator[None]:
+    """Hold a mark beside ``path`` that outlives only a killed process; refuse while one is recent."""
+    mark = path.with_name(path.name + ".started")
+    try:
+        age = time.time() - mark.stat().st_mtime
+    except FileNotFoundError:
+        pass
+    else:
+        if age < _RETRY_SECONDS:
+            raise _CutShort("the last attempt to leave torch did not end")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mark.touch()
+    try:
+        yield
+    finally:
+        mark.unlink(missing_ok=True)
+
+
 def _export(tower: Any, hidden: Any, path: Path, identity: str) -> None:
     import torch
 
@@ -73,8 +105,9 @@ def _export(tower: Any, hidden: Any, path: Path, identity: str) -> None:
             out = self.encoder(inputs_embeds=hidden, attention_mask=None).last_hidden_state
             return self.head(self.norm(out)[:, -1, :])
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".export-") as scratch:
+    for killed in path.parent.glob(f".export-{path.name}-*"):
+        shutil.rmtree(killed, ignore_errors=True)  # hundreds of MB a killed export could not remove
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".export-{path.name}-") as scratch:
         written = Path(scratch) / path.name
         with warnings.catch_warnings(), torch.no_grad():
             warnings.simplefilter("ignore")  # the TorchScript exporter is marked deprecated; it needs no other package
@@ -129,18 +162,19 @@ def faster_text_encoder(
                 return tower.embeddings(input_ids=ids)
 
         identity, threads = _identity(model_name, revision), torch.get_num_threads()
-        run = _open(path, threads, identity) if path.is_file() else None
-        if run is None:
-            _export(tower, embed(sample), path, identity)
-            run, known = _open(path, threads, identity), None
-        if run is None:
-            return None
+        run = _open(path, threads, identity) if known and path.is_file() else None
 
         def encode(ids: Any) -> np.ndarray:
             return run(embed(ids))
 
-        if known is None and not _worth_it(tower, encode, sample, key, model_name, choices):
-            return None
+        if run is None:
+            with _marked(path):
+                run = _open(path, threads, identity) if path.is_file() else None
+                if run is None:
+                    _export(tower, embed(sample), path, identity)
+                    run = _open(path, threads, identity)
+                if run is None or not _worth_it(tower, encode, sample, key, model_name, choices):
+                    return None
     except Exception as exc:  # noqa: BLE001 - torch runs the tower whatever went wrong here
         _logger.info("the text encoder stays in torch: %s: %s", type(exc).__name__, exc)
         return None

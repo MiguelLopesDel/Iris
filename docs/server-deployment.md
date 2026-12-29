@@ -118,6 +118,8 @@ memória agora" descarrega o que estiver carregado.
 Na primeira vez que o texto do SigLIP é carregado na CPU, o Iris mede se ele roda mais rápido no PyTorch
 ou no ONNX Runtime e guarda a resposta em `data/model_precision.json`. O modelo exportado para essa
 medição fica em `data/model_runtimes/` (algumas centenas de MB); pode ser apagado, e é refeito.
+Se a exportação for morta no meio (falta de memória, por exemplo), o texto fica no PyTorch e o Iris só tenta
+de novo depois de um dia.
 
 ### Tradução das anotações
 
