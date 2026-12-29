@@ -157,6 +157,22 @@ class IrisRepository(
         return dbHelper.getRecentJobs(accountKey, limit)
     }
 
+    suspend fun getFailedUploadJobs(limit: Int): List<LocalUploadJob> {
+        val accountKey = credentialsStore.accountIdentity.value ?: return emptyList()
+        return dbHelper.getFailedJobs(accountKey, limit)
+    }
+
+    suspend fun countRetryableUploads(): Int {
+        val accountKey = credentialsStore.accountIdentity.value ?: return 0
+        return dbHelper.countRetryableFailures(accountKey)
+    }
+
+    /** Offers the failed uploads again; returns how many went back to the queue. */
+    suspend fun retryFailedUploads(): Int {
+        val accountKey = credentialsStore.accountIdentity.value ?: return 0
+        return dbHelper.requeueFailures(accountKey)
+    }
+
     suspend fun getUploadQueueCounts(): Map<UploadJobState, Int> {
         val accountKey = credentialsStore.accountIdentity.value ?: return emptyMap()
         return dbHelper.countsByState(accountKey)

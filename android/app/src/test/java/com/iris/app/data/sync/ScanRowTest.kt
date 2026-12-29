@@ -22,6 +22,16 @@ class ScanRowTest {
     }
 
     @Test
+    fun `only a row that could not be read is reported as unreadable`() = runTest {
+        var unreadable = 0
+        ScanRow.readOrDefer({ unreadable++ }) { SyncUploadManager.ScanOutcome.DEFERRED }
+        assertEquals(0, unreadable)
+        ScanRow.readOrDefer({ unreadable++ }) { throw SecurityException("no grant") }
+        ScanRow.readOrDefer({ unreadable++ }) { throw java.io.IOException("bad sector") }
+        assertEquals(2, unreadable)
+    }
+
+    @Test
     fun `a readable row keeps its own outcome`() = runTest {
         assertEquals(
             SyncUploadManager.ScanOutcome.QUEUED_NEW,

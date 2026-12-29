@@ -79,6 +79,26 @@ class UploadRecoveryTest {
     }
 
     @Test
+    fun `the user can send again every photo that failed and is still on the phone`() = runBlocking {
+        val refused = job("content://media/1", UploadJobState.FAILED, UploadFailure.HTTP_ERROR.stored(415))
+        val noReason = job("content://media/2", UploadJobState.FAILED)
+        val gone = job("content://media/3", UploadJobState.FAILED, UploadFailure.SOURCE_MISSING.stored())
+        val unprocessed = job("content://media/4", UploadJobState.FAILED_PROCESSING)
+        val sent = job("content://media/5", UploadJobState.READY)
+
+        assertEquals(listOf(unprocessed, gone, noReason, refused), db.getFailedJobs(ACCOUNT, 10).map { it.id })
+        assertEquals(2, db.countRetryableFailures(ACCOUNT))
+        assertEquals(2, db.requeueFailures(ACCOUNT))
+
+        assertEquals(UploadJobState.QUEUED, stateOf(refused))
+        assertEquals(UploadJobState.QUEUED, stateOf(noReason))
+        assertEquals(UploadJobState.FAILED, stateOf(gone))
+        assertEquals(UploadJobState.FAILED_PROCESSING, stateOf(unprocessed))
+        assertEquals(UploadJobState.READY, stateOf(sent))
+        assertEquals(0, db.countRetryableFailures(ACCOUNT))
+    }
+
+    @Test
     fun `only photos still on the phone count as not backed up`() = runBlocking {
         job("content://media/1", UploadJobState.FAILED, UploadFailure.SOURCE_MISSING.stored())
         job("content://media/2", UploadJobState.READY)

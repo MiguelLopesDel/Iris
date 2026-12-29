@@ -641,6 +641,41 @@ class UploadDatabaseHelper(
         )
     }
 
+    /**
+     * The failed uploads go back to the queue, from the first byte, because the user asked.
+     * One whose file left the phone stays: there is nothing to send.
+     */
+    suspend fun requeueFailures(accountKey: String): Int = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("state", UploadJobState.QUEUED.name)
+            putNull("upload_id")
+            put("next_byte_offset", 0L)
+            putNull("error_message")
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("upload_jobs", values, RETRYABLE, retryableArgs(accountKey))
+    }
+
+    /** How many failed uploads [requeueFailures] would send again. */
+    suspend fun countRetryableFailures(accountKey: String): Int = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM upload_jobs WHERE $RETRYABLE", retryableArgs(accountKey))
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
+    private fun retryableArgs(accountKey: String) =
+        arrayOf(accountKey, UploadJobState.FAILED.name, UploadFailure.SOURCE_MISSING.stored())
+
+    /** The newest items that failed, whatever their place in the queue. */
+    suspend fun getFailedJobs(accountKey: String, limit: Int): List<LocalUploadJob> = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "$JOB_COLUMNS WHERE account_key = ? AND state IN (?, ?) ORDER BY id DESC LIMIT ?",
+            arrayOf(
+                accountKey, UploadJobState.FAILED.name, UploadJobState.FAILED_PROCESSING.name,
+                limit.coerceAtLeast(0).toString(),
+            ),
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursorToJob(cursor)) } }
+    }
+
     /** Id and URI of the items failed because their file could not be read then. */
     suspend fun jobsFailedByReading(accountKey: String): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
         readableDatabase.rawQuery(
@@ -1067,6 +1102,7 @@ class UploadDatabaseHelper(
         const val DATABASE_NAME = "iris_sync.db"
         const val DATABASE_VERSION = 14
         const val SYNC_RUN_HISTORY_LIMIT = 50
+        private const val RETRYABLE = "account_key = ? AND state = ? AND COALESCE(error_message, '') != ?"
         private const val JOB_COLUMNS =
             "SELECT id, local_uri, filename, byte_size, sha256, captured_at, upload_id, next_byte_offset, chunk_size, state, error_message, updated_at, source_id, source_name, source_relative_path, source_volume, source_media_store_id, source_generation, source_media_kind, source_date_modified, previous_sha256, verified_at, source_size, hashed_original, hashed_with_location FROM upload_jobs"
 

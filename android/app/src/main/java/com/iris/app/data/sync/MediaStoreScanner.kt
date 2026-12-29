@@ -48,6 +48,14 @@ class MediaStoreScanner(
      */
     val scanProgress: StateFlow<ScanProgress?> = _scanProgress.asStateFlow()
 
+    private val _unreadable = MutableStateFlow(0)
+
+    /**
+     * Files on the phone the last finished scan could not read. They never got to the
+     * upload queue, so nothing else in the app knows that they have no copy.
+     */
+    val unreadable: StateFlow<Int> = _unreadable.asStateFlow()
+
     private val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
@@ -85,6 +93,7 @@ class MediaStoreScanner(
             val versions = mediaStoreVersions()
             val verificationStartedAt = uploadManager.beginScan(accountKey, versions, allowFullVerification)
             val deferred = java.util.concurrent.atomic.AtomicInteger(0)
+            val unreadable = java.util.concurrent.atomic.AtomicInteger(0)
             var count = 0
             if (policy.includeImages) {
                 count += scanCollection(
@@ -97,6 +106,7 @@ class MediaStoreScanner(
                     progress,
                     verificationStartedAt,
                     deferred,
+                    unreadable,
                 )
             }
             if (policy.includeVideos) {
@@ -110,6 +120,7 @@ class MediaStoreScanner(
                     progress,
                     verificationStartedAt,
                     deferred,
+                    unreadable,
                 )
             }
             // Reached only when every item was examined: an interrupted scan
@@ -118,6 +129,7 @@ class MediaStoreScanner(
             // the verification open so the next scan checks it again. Once
             // closed, ordinary scans trust its unchanged fingerprint and skip it.
             uploadManager.finishScan(accountKey, versions, verificationStartedAt, verificationComplete = deferred.get() == 0)
+            _unreadable.value = unreadable.get()
             count
         } finally {
             _scanProgress.value = null
@@ -227,6 +239,7 @@ class MediaStoreScanner(
         progress: ProgressCounter,
         verificationStartedAt: Long?,
         deferred: java.util.concurrent.atomic.AtomicInteger,
+        unreadable: java.util.concurrent.atomic.AtomicInteger,
     ): Int {
         val selection = "${MediaStore.MediaColumns.SIZE} > 0"
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
@@ -291,7 +304,9 @@ class MediaStoreScanner(
                 val sourceName = cursor.stringOrEmpty(bucketNameColumn, "Unknown source")
                 val relativePath = cursor.stringOrEmpty(relativePathColumn, "")
                 rows.send {
-                val outcome = ScanRow.readOrDefer {
+                val outcome = ScanRow.readOrDefer(
+                    onUnreadable = { if (uploadManager.isOnDevice(itemUri)) unreadable.incrementAndGet() },
+                ) {
                 uploadManager.reconcileMedia(
                     accountKey = accountKey,
                     uri = itemUri,

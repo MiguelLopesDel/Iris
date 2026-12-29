@@ -48,6 +48,13 @@ data class SyncUiState(
     val uploadQueue: List<LocalUploadJob> = emptyList(),
     val queueCounts: Map<UploadJobState, Int> = emptyMap(),
     val queueTotal: Int = 0,
+    /** The newest failed items, read while their list is open. */
+    val failedUploads: List<LocalUploadJob> = emptyList(),
+    val isFailuresExpanded: Boolean = false,
+    /** Failed items that can be sent again; the others left the phone or are already on the server. */
+    val retryableUploads: Int = 0,
+    /** Files on the phone the last scan could not read. */
+    val unreadableFiles: Int = 0,
     val queueRefreshFailed: Boolean = false,
     val cloudSyncStatus: CloudSyncStatus = CloudSyncStatus(),
     val isSyncing: Boolean = false,
@@ -137,6 +144,8 @@ class SyncViewModel(
                             uploadQueue = emptyList(),
                             queueCounts = emptyMap(),
                             queueTotal = 0,
+                            failedUploads = emptyList(),
+                            retryableUploads = 0,
                             queueRefreshFailed = false,
                             cloudSyncStatus = CloudSyncStatus(),
                             isSyncing = false,
@@ -167,6 +176,8 @@ class SyncViewModel(
                             uploadQueue = if (accountChanged) emptyList() else it.uploadQueue,
                             queueCounts = if (accountChanged) emptyMap() else it.queueCounts,
                             queueTotal = if (accountChanged) 0 else it.queueTotal,
+                            failedUploads = if (accountChanged) emptyList() else it.failedUploads,
+                            retryableUploads = if (accountChanged) 0 else it.retryableUploads,
                             queueRefreshFailed = if (accountChanged) false else it.queueRefreshFailed,
                             cloudSyncStatus = if (accountChanged) CloudSyncStatus() else it.cloudSyncStatus,
                             syncWifiOnly = if (settingsNeedLoading) false else it.syncWifiOnly,
@@ -231,6 +242,11 @@ class SyncViewModel(
             }
         }
         viewModelScope.launch {
+            repository.mediaScanner.unreadable.collect { count ->
+                _uiState.update { it.copy(unreadableFiles = count) }
+            }
+        }
+        viewModelScope.launch {
             syncRetryPending.collect { pending ->
                 _uiState.update { it.copy(retryPending = pending) }
             }
@@ -280,6 +296,20 @@ class SyncViewModel(
             MediaSyncWorker.enqueueImmediate(context)
             loadQueue()
         }
+    }
+
+    /** Sends the failed items again, now. */
+    fun retryFailedUploads(context: Context) {
+        viewModelScope.launch {
+            if (repository.retryFailedUploads() > 0) MediaSyncWorker.enqueueImmediate(context)
+            loadQueue()
+        }
+    }
+
+    fun toggleFailures() {
+        val expanded = !_uiState.value.isFailuresExpanded
+        _uiState.update { it.copy(isFailuresExpanded = expanded) }
+        if (expanded) loadQueue() else _uiState.update { it.copy(failedUploads = emptyList()) }
     }
 
     fun setSyncWifiOnly(wifiOnly: Boolean) {
@@ -455,6 +485,16 @@ class SyncViewModel(
             if (credentialsStore.sessionIdentity.value != requestedSession ||
                 credentialsStore.accountIdentity.value != requestedAccount
             ) return@launch
+            val hasFailures = (counts[UploadJobState.FAILED] ?: 0) + (counts[UploadJobState.FAILED_PROCESSING] ?: 0) > 0
+            val (retryable, failures) = try {
+                if (!hasFailures) 0 to emptyList()
+                else repository.countRetryableUploads() to
+                    if (_uiState.value.isFailuresExpanded) repository.getFailedUploadJobs(QUEUE_WINDOW) else emptyList()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _uiState.value.retryableUploads to _uiState.value.failedUploads
+            }
             val remainingBytes = try {
                 repository.getRemainingUploadBytes()
             } catch (cancelled: CancellationException) {
@@ -475,6 +515,8 @@ class SyncViewModel(
             _uiState.update {
                 it.copy(
                     uploadQueue = window,
+                    failedUploads = failures,
+                    retryableUploads = retryable,
                     queueCounts = counts,
                     queueTotal = total,
                     queueRefreshFailed = false,
