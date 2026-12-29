@@ -38,7 +38,6 @@ def test_worker_preserves_account_context_and_stops_cleanly(monkeypatch, tmp_pat
         user,
         "upload-1",
         user.media_root / "original.jpg",
-        use_ai=False,
         on_finished=lambda user_id: (seen.append({"callback_user_id": user_id}), completed.set()),
     )
 
@@ -48,7 +47,6 @@ def test_worker_preserves_account_context_and_stops_cleanly(monkeypatch, tmp_pat
     assert seen[0]["db_path"] == user.db_path
     assert seen[0]["media_root"] == user.media_root
     assert seen[0]["upload_id"] == "upload-1"
-    assert seen[0]["use_ai"] is False
     assert seen[1] == {"callback_user_id": user.id}
 
 
@@ -61,7 +59,6 @@ def test_worker_rejects_jobs_after_shutdown(tmp_path: Path):
         user,
         "late-job",
         user.media_root / "file.jpg",
-        use_ai=True,
         on_finished=lambda _user_id: None,
     )
 
@@ -96,7 +93,6 @@ def test_worker_coalesces_duplicate_jobs_and_bounds_queue(monkeypatch, tmp_path:
             user,
             upload_id,
             user.media_root / f"{upload_id}.jpg",
-            use_ai=False,
             on_finished=finished,
         )
 
@@ -140,7 +136,6 @@ def test_shutdown_discards_only_volatile_queued_work_and_allows_requeue(
             user,
             upload_id,
             user.media_root / f"{upload_id}.jpg",
-            use_ai=False,
             on_finished=lambda _user_id: None,
         )
 
@@ -183,8 +178,8 @@ def test_each_job_waits_for_a_calm_machine_first(tmp_path, monkeypatch):
     workers = UploadProcessingWorkers(gate=Gate())
     try:
         workers._jobs.put(module._ProcessingJob(
-            db_path=tmp_path / "iris.db", media_root=tmp_path, model_name="m", user_id=1,
-            upload_id="u1", file_path=tmp_path / "a.jpg", use_ai=False, on_finished=lambda _: None,
+            db_path=tmp_path / "iris.db", media_root=tmp_path, user_id=1,
+            upload_id="u1", file_path=tmp_path / "a.jpg", on_finished=lambda _: None,
         ))
         assert done.wait(5)
     finally:

@@ -29,6 +29,12 @@ connected one is paused or does not serve that library, or the one holding it
 went quiet or fell behind. Workers keep serving in `worker` mode as before;
 `server` and `off` are unchanged.
 
+*Since then:* the `server` mode uses the same consumer of the queue. It used to
+run the indexer inside the upload's own processing, a second way to catalogue a
+photo; an upload tried again after the mode changed could mistake the item the
+first attempt had written for a duplicate. Uploads are now catalogued in one
+way, and AI in every mode only fills in items that are already there.
+
 ### 2. Push over a connection the worker opens
 
 A worker's claim may wait (`wait`, at most about 25 s, below what proxies

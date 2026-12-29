@@ -89,6 +89,6 @@ def test_completing_uploads_does_not_block_the_event_loop(tmp_path: Path, monkey
 
     lag_ms = asyncio.run(_while_measuring_lag(service.complete_upload_batch(
         user, DEVICE, {"uploads": [{"upload_id": value} for value in ids]},
-        sync_ai_processing=False, load_model=False, on_finished=lambda: None, log_phase=lambda *a, **k: None,
+        on_finished=lambda: None, log_phase=lambda *a, **k: None,
     )))
     assert lag_ms < SLOW * 1000 / 3, f"the event loop was blocked for {lag_ms} ms"

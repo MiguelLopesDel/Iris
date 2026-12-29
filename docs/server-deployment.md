@@ -153,19 +153,23 @@ plano e com prioridade mínima; até terminar, a busca continua como antes. Depo
 anotações novas ou alteradas. Desligar mantém os vetores: ligar de novo retoma de onde
 parou.
 
-### Uploads do celular sem inferência de IA
+### Uploads do celular e a IA
 
-Por padrão, o servidor recebe o original, verifica o hash, registra a mídia no
+O servidor sempre recebe o original, verifica o hash, registra a mídia no
 catálogo da conta e a deixa visível na galeria sem calcular embeddings, descrições
 ou dados faciais. Miniaturas são geradas quando solicitadas pela interface. Isso
 mantém o backup e a navegação básicos disponíveis em servidores modestos; busca
 semântica e recursos que dependem de embeddings só funcionam para itens já
-indexados.
+analisados.
 
-`IRIS_SYNC_AI_PROCESSING=0` é o padrão. Para também indexar uploads no servidor,
-ative `IRIS_SYNC_AI_PROCESSING=1`; essa opção só tem efeito quando
-`IRIS_LOAD_MODEL=1`. A indexação de upload pode usar CPU/RAM e, quando habilitada,
-extrai embeddings e dados de rostos. Reinicie o serviço após alterar essas opções:
+A análise vem depois, de uma fila com os itens da galeria que ainda não a têm. Quem a
+processa se escolhe em Configurações › IA e busca (ou `IRIS_AI_PROCESSING`): computadores
+de processamento (`worker`, o padrão), este servidor (`server`), automático (`auto`) ou
+ninguém (`off`). Em `server`, que exige `IRIS_LOAD_MODEL=1`, o servidor analisa um item por
+vez, com prioridade baixa e o limite de núcleos escolhido, começando pelos mais novos; os
+itens antigos sem análise, ou sem descrição quando as descrições estão ligadas, também
+entram na fila. `IRIS_SYNC_AI_PROCESSING=1`, de versões antigas, equivale a `server`.
+Reinicie o serviço após alterar variáveis de ambiente:
 
 ```bash
 docker compose up -d --force-recreate iris

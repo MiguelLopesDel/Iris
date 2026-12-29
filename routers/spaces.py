@@ -339,7 +339,6 @@ def save_to_library(request: Request, response: Response, space_id: int, item_id
             intake,
             # Only the new item is read into the running backend, not the whole library.
             lambda: registry.catch_up(actor.id),
-            use_ai=request.app.state.ai_on_server(actor),
             workers=request.app.state.upload_processing_workers,
         )
     response.status_code = 201 if intake.created else 200

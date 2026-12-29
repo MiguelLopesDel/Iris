@@ -18,14 +18,18 @@ def process_upload(
     *,
     db_path: Path,
     media_root: Path,
-    model_name: str,
     upload_id: str,
     file_path: Path,
     on_finished,
-    use_ai: bool = True,
     write_registry: SQLiteWriteCoordinatorRegistry | None = None,
 ) -> dict[str, int | str] | None:
-    """Claim and catalog one upload under a database-backed per-library lease."""
+    """Claim and catalog one upload under a database-backed per-library lease.
+
+    The only way an upload enters the library, wherever AI runs: a cataloged
+    item without AI is in the queue of core/ai/ai_jobs, and whoever processes
+    it fills the item in. Two ways to catalog would leave each to clean up
+    after the other when an upload is tried again.
+    """
     with serialize_library_operations(db_path):
         store = UploadProcessingStore(db_path, write_registry)
         token = uuid.uuid4().hex
@@ -42,24 +46,6 @@ def process_upload(
         )
         heartbeat.start()
         try:
-            if use_ai:
-                from core.indexing.indexed_media_ingest import ingest_upload_with_ai
-
-                result = ingest_upload_with_ai(
-                    db_path=db_path,
-                    media_root=media_root,
-                    model_name=model_name,
-                    upload_id=upload_id,
-                    processing_lease_token=token,
-                    file_path=file_path,
-                    on_finished=lambda: _notify_finished(on_finished, upload_id),
-                    write_registry=write_registry,
-                )
-                if result is not None:
-                    return result
-                # The AI is optional, the photo is not: reporting the upload
-                # ready here told the device it was safe with no item for it.
-                _logger.warning("sync_ai_left_no_item upload_id=%s", upload_id)
             from core.indexing.media_ingest import ingest_upload_without_ai
 
             return ingest_upload_without_ai(
@@ -89,12 +75,11 @@ def process_uploads(
     *,
     db_path: Path,
     media_root: Path,
-    model_name: str,
     uploads: list[tuple[str, Path]],
     on_finished,
     write_registry: SQLiteWriteCoordinatorRegistry | None = None,
 ) -> dict[str, dict[str, int | str] | None]:
-    """Catalog several uploads without AI under one lease and one transaction.
+    """Catalog several uploads under one lease and one transaction.
 
     One upload at a time cost a lease claim, a catalog write and a release
     each, every one waiting for SQLite's single writer. If the batch fails as
@@ -157,11 +142,9 @@ def process_uploads(
         results[upload_id] = process_upload(
             db_path=db_path,
             media_root=media_root,
-            model_name=model_name,
             upload_id=upload_id,
             file_path=file_path,
             on_finished=on_finished,
-            use_ai=False,
             write_registry=write_registry,
         )
     return results

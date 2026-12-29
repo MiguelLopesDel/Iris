@@ -312,9 +312,9 @@ export function syncAiModeCards() {
   document.querySelectorAll('#ai-settings [data-ai-mode]').forEach((card) => {
     card.setAttribute('aria-pressed', String(card.dataset.aiMode === input.value));
   });
-  // The server's own limits only matter when it may process (automatic mode).
-  document.querySelectorAll('#ai-settings [data-ai-auto-only]').forEach((row) => {
-    row.hidden = input.value !== 'auto';
+  // The server's own limits only matter when it may process.
+  document.querySelectorAll('#ai-settings [data-ai-server-only]').forEach((row) => {
+    row.hidden = !['server', 'auto'].includes(input.value);
   });
 }
 

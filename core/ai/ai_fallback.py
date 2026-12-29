@@ -1,4 +1,5 @@
-"""The server processes AI itself when no processing computer can (automatic mode, ADR 0003).
+"""The server processes AI itself: everything in the server mode, and in the automatic one
+what no processing computer can take (ADR 0003).
 
 It is one more consumer of the same queue (core/ai/ai_jobs.py): it leases items
 under its own device id and stores results through the same validation as a

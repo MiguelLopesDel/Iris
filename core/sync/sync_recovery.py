@@ -29,8 +29,6 @@ _RECOVERY_SCAN_INTERVAL_SECONDS = 15
 def recover_pending_uploads(
     *,
     users_db_path: Path,
-    sync_ai_processing: bool,
-    load_model: bool,
     on_finished,
     stop_event: threading.Event,
     processing_workers: UploadProcessingWorkers,
@@ -57,11 +55,6 @@ def recover_pending_uploads(
     for user in users:
         if stop_event.is_set():
             return
-        # A callable decides per account (instance mode and the owner's choice).
-        use_ai = bool(
-            (sync_ai_processing(user) if callable(sync_ai_processing) else sync_ai_processing)
-            and load_model
-        )
         if settle_batches:
             try:
                 # First, so a batch upload found complete joins the work below.
@@ -130,7 +123,6 @@ def recover_pending_uploads(
                     user,
                     str(upload_id),
                     candidate,
-                    use_ai=use_ai,
                     on_finished=on_finished,
                 )
             except Exception as exc:
@@ -437,8 +429,6 @@ def _ask_for_the_bytes_again(
 def start_pending_upload_recovery(
     *,
     users_db_path: Path,
-    sync_ai_processing: bool,
-    load_model: bool,
     on_finished,
     processing_workers: UploadProcessingWorkers,
     write_registry: SQLiteWriteCoordinatorRegistry | None = None,
@@ -449,8 +439,6 @@ def start_pending_upload_recovery(
         target=_run_pending_upload_recovery,
         kwargs={
             "users_db_path": users_db_path,
-            "sync_ai_processing": sync_ai_processing,
-            "load_model": load_model,
             "on_finished": on_finished,
             "stop_event": stop_event,
             "processing_workers": processing_workers,
@@ -466,8 +454,6 @@ def start_pending_upload_recovery(
 def _run_pending_upload_recovery(
     *,
     users_db_path: Path,
-    sync_ai_processing: bool,
-    load_model: bool,
     on_finished,
     stop_event: threading.Event,
     processing_workers: UploadProcessingWorkers,
@@ -490,8 +476,6 @@ def _run_pending_upload_recovery(
         recover_pending_uploads(
             settle_batches=False,
             users_db_path=users_db_path,
-            sync_ai_processing=sync_ai_processing,
-            load_model=load_model,
             on_finished=on_finished,
             stop_event=stop_event,
             users=users,

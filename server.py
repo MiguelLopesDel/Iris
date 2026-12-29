@@ -209,12 +209,6 @@ def _default_db_path() -> str:
 _DEFAULT_DB = _default_db_path()
 _MEDIA_ROOT = os.environ.get("IRIS_MEDIA_ROOT", "media")
 _LOAD_MODEL = os.environ.get("IRIS_LOAD_MODEL", "1").lower() not in {"0", "false", "no"}
-_SYNC_AI_PROCESSING = os.environ.get("IRIS_SYNC_AI_PROCESSING", "0").lower() not in {
-    "0",
-    "false",
-    "no",
-    "off",
-}
 _USERS_DB = _DATA_DIR / "users.db"
 
 
@@ -977,7 +971,8 @@ def _ai_job_models(user: IrisUser) -> tuple[str, str]:
 
 
 def _build_ai_fallback(app: FastAPI) -> ai_fallback.ServerFallback:
-    """The server's own consumer of the AI queue, for the automatic mode (ADR 0003)."""
+    """The server's own consumer of the AI queue: in the automatic mode, what no
+    computer takes (ADR 0003); in the server mode, everything."""
     dispatcher: ai_dispatch.Dispatcher = app.state.ai_dispatch
     # In a process of its own: letting the models go ends it (core/ai/model_process).
     pipeline = ai_pipeline.PipelineProcess()
@@ -1243,7 +1238,6 @@ async def lifespan(app: FastAPI):
         file_durability = FileDurabilityService(ingest_policy)
         app.state.file_durability = file_durability
         app.state.sync_upload_service = SyncUploadService(
-            processing_workers=processing_workers,
             ingest_policy=ingest_policy,
             write_registry=write_registry,
             durability=file_durability,
@@ -1343,8 +1337,6 @@ async def lifespan(app: FastAPI):
         )
         stop_event, worker = start_pending_upload_recovery(
             users_db_path=app.state.users_db_path,
-            sync_ai_processing=app.state.ai_on_server,
-            load_model=app.state.load_model,
             on_finished=app.state.backend_registry.refresh,
             processing_workers=processing_workers,
             write_registry=write_registry,
@@ -1419,9 +1411,6 @@ app.state.users_db_path = _USERS_DB
 app.state.auth_secret = load_or_create_secret(_DATA_DIR / "secret_key")
 app.state.account_quota_bytes = _ACCOUNT_QUOTA_BYTES
 app.state.load_model = _LOAD_MODEL
-app.state.sync_ai_processing = _SYNC_AI_PROCESSING
-# Per account: the instance's choice of where AI runs and the owner's consent.
-app.state.ai_on_server = lambda user: ai_policy.on_server(_USERS_DB, user, _LOAD_MODEL)
 model_migration.set_next_model_provider(
     lambda: instance_settings.ai_settings(_USERS_DB).model_next
 )

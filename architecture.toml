@@ -82,7 +82,6 @@ allowed = [
 "core.library.file_durability" = ["core.indexing.ingest_policy", "core.sync.sync_file_ops"]
 "core.instance.first_setup" = ["core.catalog.indexer_db", "core.accounts.users_db"]
 "core.indexing.index_rebuild" = ["core.indexing.indexer", "core.library.library_operation_lock"]
-"core.indexing.indexed_media_ingest" = ["core.indexing.indexer", "core.indexing.media_dates", "core.sync.upload_catalog_writer"]
 "core.indexing.indexer" = ["core.ai.ai_steps", "core.ai.embedding_models", "core.features.faces", "core.search.fingerprint_index", "core.indexing.import_review", "core.catalog.indexer_db", "core.indexing.media_dates", "core.catalog.media_inventory", "core.indexing.media_metadata", "core.catalog.media_vectors", "core.search.search_engine", "core.ai.taxonomy", "core.imaging.thumb_hash", "core.search.vector_sidecar"]
 "core.catalog.indexer_db" = ["core.features.concepts", "core.features.faces", "core.indexing.import_review", "core.indexing.media_dates", "core.catalog.media_vectors", "core.library.nocow", "core.features.web_enrichment"]
 "core.instance.instance_settings" = ["core.library.fs_clone", "core.accounts.pairing", "core.catalog.space_catalog", "core.accounts.users_db"]
@@ -105,9 +104,9 @@ allowed = [
 "core.catalog.sqlite_write_registry" = ["core.catalog.sqlite_write_coordinator"]
 "core.sync.sync_db" = ["core.library.library_quota"]
 "core.sync.sync_ingest" = ["core.library.file_durability", "core.indexing.media_ingest", "core.sync.sync_db", "core.sync.sync_upload_service", "core.sync.upload_catalog_writer", "core.sync.upload_finalization", "core.accounts.users_db"]
-"core.sync.sync_processor" = ["core.indexing.indexed_media_ingest", "core.library.library_operation_lock", "core.indexing.media_ingest", "core.catalog.sqlite_write_registry", "core.sync.upload_processing_store"]
+"core.sync.sync_processor" = ["core.library.library_operation_lock", "core.indexing.media_ingest", "core.catalog.sqlite_write_registry", "core.sync.upload_processing_store"]
 "core.sync.sync_recovery" = ["core.library.library_operation_lock", "core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_file_ops", "core.sync.upload_finalization", "core.sync.upload_processing_workers", "core.accounts.users_db"]
-"core.sync.sync_upload_service" = ["core.library.file_durability", "core.catalog.indexer_db", "core.indexing.ingest_policy", "core.catalog.sqlite_write_coordinator", "core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.sync_file_ops", "core.sync.sync_ingest", "core.sync.sync_processor", "core.sync.sync_upload_metadata", "core.sync.upload_finalization", "core.sync.upload_processing_workers", "core.sync.upload_reservations", "core.accounts.users_db"]
+"core.sync.sync_upload_service" = ["core.library.file_durability", "core.catalog.indexer_db", "core.indexing.ingest_policy", "core.catalog.sqlite_write_coordinator", "core.catalog.sqlite_write_registry", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.sync_file_ops", "core.sync.sync_ingest", "core.sync.sync_processor", "core.sync.sync_upload_metadata", "core.sync.upload_finalization", "core.sync.upload_reservations", "core.accounts.users_db"]
 "core.accounts.tls" = ["core.accounts.server_identity"]
 "core.sync.upload_catalog_writer" = ["core.sync.sync_db", "core.sync.upload_processing_state", "core.sync.upload_source"]
 "core.sync.upload_finalization" = ["core.sync.sync_db", "core.sync.sync_file_ops"]
@@ -148,7 +147,6 @@ owner = "core.sync.original_files"
 sql = "(FROM|JOIN) media( \\w+)? (WHERE|ON) (\\w+\\.)?content_hash (=|IN)"
 instead = "Pergunte a ele: `held_media_id` (tem o item e o original) para recusar ou apagar uma cópia, `listed_media_id` para o resto."
 [owned.exceptions]
-"core.indexing.indexed_media_ingest" = "só confere se o indexador criou o item do próprio envio"
 "core.indexing.indexer" = "importação de pasta: conteúdo conhecido é pulado ou vai para revisão, e o arquivo de origem fica"
 "core.library.library_quota" = "soma dos envios que ainda vão ocupar espaço, numa consulta só"
 

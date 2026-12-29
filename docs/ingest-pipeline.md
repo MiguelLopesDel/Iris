@@ -40,12 +40,13 @@ the database operation.
 - Completion claims destination paths before moving files. File content and
   directory entries are made durable before the state advances to
   `pending_processing`.
-- Processing leases, retries, recovery state, and the non-AI catalog batch use
-  the same account writer. Catalog registration waits for its FULL commit
+- Processing leases, retries, recovery state, and the catalog batch use the
+  same account writer. Catalog registration waits for its FULL commit
   before duplicate cleanup or completion callbacks.
-- The AI adapter also uses the writer for the final upload-ready catalog and
-  change-feed transaction. Model execution and FAISS index creation remain
-  outside the writer and outside the request-response durability boundary.
+- There is one way to catalog an upload, wherever AI runs. A cataloged item
+  without AI is in the queue of `core/ai/ai_jobs.py`; a processing computer or
+  the server itself (`core/ai/ai_fallback.py`) fills it in later, outside the
+  request-response durability boundary.
 
 The writer is process-local. SQLite remains the cross-process authority and
 serializes any legacy or external connections. Moving every database mutation

@@ -161,12 +161,12 @@ SETTINGS: dict[str, Setting] = {
         Setting("gpu", "IRIS_GPU", "on", _choice("on", "off")),
         # Offered to devices by the pairing code, after the address the browser is using.
         Setting("pairing_addresses", "IRIS_PAIRING_ADDRESSES", "", _addresses),
-        # Where AI runs: on this server at upload, on processing computers that
+        # Where AI runs: on this server, on processing computers that
         # pull work (desktop/iris_ai_worker.py), automatically (computers first,
         # this server when none can; ADR 0003), or nowhere.
         Setting("ai_processing", "IRIS_AI_PROCESSING", _AI_DEFAULT, _choice("server", "worker", "auto", "off")),
-        # In the automatic mode, the most threads the server's own AI may use
-        # (0: half of this machine's cores).
+        # The most threads the server's own AI may use (0: half of this
+        # machine's cores).
         Setting("ai_server_threads", "IRIS_AI_SERVER_THREADS", 0, _count(256)),
         # No longer read: the server's models stay while memory is free and go
         # when it runs short (core/ai/model_host.idle_limit). Kept so a saved
