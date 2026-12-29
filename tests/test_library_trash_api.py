@@ -78,6 +78,18 @@ with TestClient(server.app) as alice, TestClient(server.app) as bob:
     assert files[("alice", 1)].exists()
     assert alice.get("/api/trash/items").json()["items"] == []
 
+    # A heart comes back with its photo, also when the server restarted meanwhile.
+    from core.features import favorites
+    def heart():
+        return alice.get("/api/records/by-id/1").json()["favorite"]
+    alice.post("/api/records/0/favorite", data={"favorite": "true", "db_id": 1})
+    assert heart() is True
+    alice.post("/api/trash", data={"db_ids": "1"})
+    favorites._cache.clear()
+    names(alice)
+    assert alice.post("/api/trash/restore", json={"ids": [1]}).json()["restored"] == [1]
+    assert heart() is True
+
     # The retention is an instance setting the administrator can change.
     assert alice.put("/api/admin/settings", json={"library_trash_days": 7}).status_code == 200
     assert alice.get("/api/trash/items").json()["trash_days"] == 7

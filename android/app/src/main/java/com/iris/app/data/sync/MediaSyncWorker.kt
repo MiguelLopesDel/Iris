@@ -118,6 +118,7 @@ class MediaSyncWorker(
             if (requeued > 0) Log.i(TAG, "Server installation changed; requeued=$requeued")
 
             app.dbHelper.requeueQuotaFailures(accountKey)
+            app.syncUploadManager.requeueRecoveredFailures(accountKey)
 
             val canRunMediaWork = !isPeriodic || BackgroundSyncPolicy.shouldRunMediaWork(
                 wifiOnly = syncSettings.wifiOnly,
@@ -226,7 +227,9 @@ class MediaSyncWorker(
             }
 
             if (queueCompleted) {
-                app.settingsRepository.markCloudSyncSucceeded(accountKey)
+                app.settingsRepository.markCloudSyncSucceeded(
+                    accountKey, notBackedUp = app.dbHelper.countItemsNotBackedUp(accountKey),
+                )
                 if (BackgroundSyncPolicy.shouldClearObsoleteRetry(
                         queueWasProcessed = shouldProcessMediaQueue,
                         queueCompleted = queueCompleted,

@@ -303,3 +303,57 @@ def test_scoring_never_imports_torch_itself():
         "assert 'torch' not in sys.modules\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).resolve().parents[1])
+
+
+@pytest.mark.parametrize("batch", [40, 7])
+def test_a_small_library_keeps_its_vectors_when_it_moves_to_a_wider_model(tmp_path, batch):
+    db, _ = _random_catalogue(tmp_path, 40)
+    assert vector_sidecar.refresh(db)
+    wide = np.random.default_rng(1).standard_normal((40, F16_WIDTH * 2)).astype(np.float32)
+
+    conn = sqlite3.connect(db)
+    for start in range(0, 40, batch):
+        media_vectors.store_many(conn, [
+            (index + 1, {"embedding": wide[index].tobytes(), "desc_embedding": wide[index].tobytes()})
+            for index in range(start, min(40, start + batch))
+        ])
+        conn.commit()
+        assert vector_sidecar.refresh(db)
+
+    for column in vector_sidecar.open_set(conn, db).columns.values():
+        assert column.vectors.shape == (40, F16_WIDTH * 2)
+        np.testing.assert_allclose(column.vectors, wide, atol=1e-2)
+    conn.close()
+
+
+def test_one_vector_of_another_width_does_not_rewrite_the_files(tmp_path, monkeypatch):
+    db, vectors = _random_catalogue(tmp_path, 40)
+    assert vector_sidecar.refresh(db)
+    conn = sqlite3.connect(db)
+    media_vectors.store_many(conn, [(5, {"embedding": b"\x00" * 8, "desc_embedding": b"\x00" * 8})])
+    conn.commit()
+
+    monkeypatch.setattr(vector_sidecar, "build", lambda *args: pytest.fail("rewrote every vector"))
+    assert vector_sidecar.refresh(db)
+    conn.close()
+
+
+def test_files_an_older_version_emptied_are_written_again(tmp_path):
+    db, vectors = _random_catalogue(tmp_path, 40)
+    assert vector_sidecar.refresh(db)
+    # Up to date by their change number, and without one usable row.
+    for column in vector_sidecar.COLUMNS:
+        path = vector_sidecar.sidecar_path(db, column)
+        header = vector_sidecar._headers(db)[column]
+        layout = vector_sidecar._vector_layout(header)
+        vector_sidecar._scatter(path, layout.flags, (layout.capacity,), np.dtype("u1"),
+                                np.arange(40), np.zeros(40, dtype="u1"))
+        vector_sidecar._write_header(path, count=40, layout=layout, seq=int(header["seq"]),
+                                     token=int(header["token"]), dead=40, ordered=True)
+
+    assert vector_sidecar.refresh(db)
+
+    conn = sqlite3.connect(db)
+    for column in vector_sidecar.open_set(conn, db).columns.values():
+        assert np.count_nonzero(column.valid) == 40
+    conn.close()

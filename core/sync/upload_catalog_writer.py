@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping
+from pathlib import Path
 
 from core.sync.sync_db import record_origin
 from core.sync.upload_processing_state import record_upload_processing_result
@@ -31,6 +32,26 @@ class UploadCatalogWriter:
             (content_hash,),
         ).fetchone()
         return int(row[0]) if row is not None else None
+
+    def find_media_id_of_file(
+        self, content_hash: str, file_path: Path, media_root: Path
+    ) -> int | None:
+        """The item whose original is ``file_path`` itself, if there is one.
+
+        An attempt that stopped after cataloging leaves such an item behind.
+        To the hash alone it looks like another copy of the same content, and
+        deleting "the other copy" would delete the only one.
+        """
+        for media_id, path, storage_path in self._connection.execute(
+            "SELECT id, caminho, storage_path FROM media WHERE content_hash = ? ORDER BY id",
+            (content_hash,),
+        ):
+            places = [Path(path)] if path else []
+            if storage_path:
+                places.append(media_root / storage_path)
+            if any(_same_file(place, file_path) for place in places):
+                return int(media_id)
+        return None
 
     def complete_upload(
         self,
@@ -63,3 +84,10 @@ class UploadCatalogWriter:
             (upload_id,),
         ).fetchone()
         return int(row[0] or 0)
+
+
+def _same_file(one: Path, other: Path) -> bool:
+    try:
+        return one.samefile(other)
+    except OSError:
+        return one == other

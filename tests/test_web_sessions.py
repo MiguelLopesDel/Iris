@@ -117,3 +117,38 @@ with TestClient(server.app, headers={{"User-Agent": {FIREFOX_LINUX!r}}}) as clie
 print("ok")
 ''')
     assert out.strip().endswith("ok")
+
+
+def test_signing_out_of_an_app_ends_its_session_on_the_server(tmp_path: Path) -> None:
+    out = _run(tmp_path, _ACCOUNT + f'''
+phone = browser({CHROME_ANDROID!r})
+
+def app(name):
+    client = TestClient(server.app)
+    signed = client.post("/api/auth/devices/login", data={{
+        "username": "ana", "password": "synthetic password 1", "device_name": name, "platform": "android"}}).json()
+    client.headers["Authorization"] = "Bearer " + signed["access_token"]
+    assert client.get("/api/auth/me").status_code == 200
+    return client, {{"device_id": signed["device_id"], "refresh_token": signed["refresh_token"]}}
+
+def names():
+    return sorted(d["name"] for d in phone.get("/api/sync/devices").json()["devices"])
+
+one, one_session = app("Celular Um")
+two, two_session = app("Celular Dois")
+anyone = TestClient(server.app)
+# Knowing a device's id is not enough to sign it out.
+assert anyone.post("/api/auth/devices/logout", data={{**one_session, "refresh_token": "x"}}).status_code == 200
+assert one.get("/api/auth/me").status_code == 200
+# The refresh token is: the access token may have expired long ago.
+assert anyone.post("/api/auth/devices/logout", data=one_session).status_code == 200
+assert one.get("/api/auth/me").status_code == 401
+assert anyone.post("/api/auth/devices/refresh", data=one_session).status_code == 401
+assert names() == ["Celular Dois", "Chrome no Android"], names()
+# With a live access token, the same address a browser uses works too.
+assert two.post("/api/auth/logout").status_code == 200
+assert anyone.post("/api/auth/devices/refresh", data=two_session).status_code == 401
+assert names() == ["Chrome no Android"], names()
+print("ok")
+''')
+    assert out.strip().endswith("ok")

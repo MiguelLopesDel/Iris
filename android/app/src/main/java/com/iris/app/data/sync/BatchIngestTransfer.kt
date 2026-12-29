@@ -119,7 +119,7 @@ internal class BatchIngestTransfer(
             if (!response.isSuccessful) {
                 val code = response.code()
                 val message = response.errorBody()?.string()
-                for ((job, _) in sending) results[job.id] = settleError(job, code, message)
+                for ((job, _) in sending) results[job.id] = settleError(job, code, message, IngestItemPolicy.ofRequestError(code))
                 return Outcome(results, null)
             }
             val answer = response.body()
@@ -164,7 +164,9 @@ internal class BatchIngestTransfer(
                 throw CancellationException("Device session changed during media sync")
             }
             for (job in current) if (job.id !in results) {
-                results[job.id] = settleError(job, failure.code(), failure.localizedMessage)
+                results[job.id] = settleError(
+                    job, failure.code(), failure.localizedMessage, IngestItemPolicy.ofRequestError(failure.code()),
+                )
             }
             Outcome(results, null)
         }
@@ -217,10 +219,15 @@ internal class BatchIngestTransfer(
         }
     }
 
-    private suspend fun settleError(job: LocalUploadJob, code: Int, message: String?): ItemResult {
+    private suspend fun settleError(
+        job: LocalUploadJob,
+        code: Int,
+        message: String?,
+        action: IngestItemPolicy.Action = IngestItemPolicy.ofError(code),
+    ): ItemResult {
         val db = context.dbHelper
         val accountKey = context.accountKey
-        return when (IngestItemPolicy.ofError(code)) {
+        return when (action) {
             IngestItemPolicy.Action.HASH_AGAIN -> {
                 // The bytes sent are not the ones hashed: the file changed.
                 val refreshed = try {

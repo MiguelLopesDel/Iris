@@ -212,6 +212,58 @@ def test_failed_states_from_earlier_attempts_are_reported_or_retried(server, tmp
     assert set(_catalog(account)) == {hashlib.sha256(files["corrupted.jpg"].read_bytes()).hexdigest()}
 
 
+def test_a_deleted_photo_chosen_again_is_stored_again(server, tmp_path: Path) -> None:
+    base, account = server
+    photo = tmp_path / "IMG_0001.jpg"
+    photo.write_bytes(b"\xff\xd8\xff" + os.urandom(3000))
+    digest = hashlib.sha256(photo.read_bytes()).hexdigest()
+
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_system_tab(playwright, base)
+        page.wait_for_load_state("networkidle")
+        status = page.locator("#import-status")
+
+        def send_it() -> None:
+            page.locator("#import-files").set_input_files([])
+            page.locator("#import-files").set_input_files([str(photo)])
+            page.click("#import-start")
+
+        send_it()
+        sync_api.expect(status).to_contain_text("Enviados 1", timeout=60_000)
+        with sqlite3.connect(account / "iris.db") as conn:
+            conn.execute("DELETE FROM media")
+        with page.expect_response("**/complete", timeout=60_000):
+            send_it()
+        for _ in range(100):
+            if digest in _catalog(account):
+                break
+            time.sleep(0.1)
+        assert digest in _catalog(account)
+        browser.close()
+
+
+def test_the_same_photo_chosen_twice_does_not_fail_the_others(server, tmp_path: Path) -> None:
+    base, account = server
+    twin = b"\xff\xd8\xff" + os.urandom(3000)
+    chosen = [{"name": "IMG_0001.jpg", "mimeType": "image/jpeg", "buffer": twin}] * 2 + [
+        {"name": f"IMG_010{i}.jpg", "mimeType": "image/jpeg", "buffer": b"\xff\xd8\xff" + os.urandom(3000)}
+        for i in range(4)
+    ]
+
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_system_tab(playwright, base)
+        page.wait_for_load_state("networkidle")
+        page.locator("#import-files").set_input_files(chosen)
+        page.click("#import-start")
+        status = page.locator("#import-status")
+        sync_api.expect(status).to_contain_text("Concluído", timeout=60_000)
+        sync_api.expect(status).to_contain_text("Enviados 5")
+        sync_api.expect(status).to_contain_text("1 já estavam na biblioteca")
+        browser.close()
+
+    assert len(_catalog(account)) == 5
+
+
 def test_files_dropped_during_an_upload_go_after_it(server) -> None:
     drop = """(name) => {
         const transfer = new DataTransfer();

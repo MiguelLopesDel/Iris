@@ -163,6 +163,16 @@ def test_the_local_authority_is_kept_until_the_names_change(tmp_path: Path) -> N
     assert replaced.sha256 != first and tls.constrained_names(replaced.certificate) == {"iris.lan", "home.lan"}
 
 
+def test_an_address_written_in_full_does_not_replace_the_authority_on_every_start(tmp_path: Path) -> None:
+    def start() -> str:
+        names = tls.certificate_names(["https://[2001:DB8:0:0:0:0:0:10]:8443"], "2001:db8::0010")
+        assert names == ["2001:db8::10", "localhost", "127.0.0.1"]
+        tls.ensure_self_signed(tmp_path, names)
+        return tls.read_local_authority(tmp_path).sha256
+
+    assert start() == start()
+
+
 def test_a_certificate_from_before_the_local_authority_is_reissued_under_it(tmp_path: Path) -> None:
     identity = server_identity.server_identity(tmp_path)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Iris old")])

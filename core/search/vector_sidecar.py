@@ -551,6 +551,10 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
     first = headers[COLUMNS[0]]
     seq, token = int(first["seq"]), int(first["token"])
     count, capacity, dead = int(first["count"]), int(first["capacity"]), int(first["dead"])
+    if count and dead >= count:
+        # No row left with a vector: files an older version emptied when the
+        # library moved to a model of another width, or nothing to keep.
+        return False
     if not catalog_changes.has_mark(conn, _MARK, seq, token):
         return False
     changes = catalog_changes.since(conn, seq, limit=max(4096, int(count * _CHANGE_SHARE)))
@@ -611,12 +615,25 @@ def _follow(conn: sqlite3.Connection, db_path: Path) -> bool:
         width = layouts[column].width
         vectors = np.zeros((len(write_rows), width), dtype=np.float32)
         valid = np.zeros(len(write_rows), dtype=bool)
+        refused = 0
         for index, row_id in enumerate(write_ids.tolist()):
-            vector = as_vector(blobs.get(row_id, (None, None))[position], width)
+            blob = blobs.get(row_id, (None, None))[position]
+            vector = as_vector(blob, width)
             if vector is not None:
                 vectors[index] = vector
                 valid[index] = True
+            elif blob:
+                refused += 1
         old_flags = np.fromfile(paths[column], dtype=_FLAG_DTYPE, count=count, offset=layouts[column].flags)
+        if refused:
+            # Another model's vectors, of another width. A stray one is left
+            # out; when they take over (the library moved to that model) the
+            # width is chosen anew by a whole write. Waiting for enough dead
+            # rows would leave a small library without any vector for good.
+            kept = int(np.count_nonzero(old_flags)) + int(np.count_nonzero(valid))
+            kept -= int(np.count_nonzero(old_flags[write_rows[existing]]))
+            if kept <= max(refused, (count + len(new_ids)) // 2):
+                return False
         alive_before[existing] |= old_flags[write_rows[existing]].astype(bool)
         alive_after |= valid
         # Norms from the float32 vectors, as a whole write takes them; the rows

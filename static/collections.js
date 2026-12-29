@@ -4,7 +4,7 @@
 
 import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=75';
 import { albumLabel, setFilters } from './gallery_filters.js?v=12';
-import { openDetail } from './detail.js?v=34';
+import { openDetail } from './detail.js?v=35';
 import { confirmModal, promptModal, toast } from './ui.js?v=20';
 const { t, tn } = window.irisI18n;
 

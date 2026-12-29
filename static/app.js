@@ -24,9 +24,9 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=75';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=80';
-import { openDetail } from './detail.js?v=34';
-import { albumNameError, initCollections } from './collections.js?v=59';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=81';
+import { openDetail } from './detail.js?v=35';
+import { albumNameError, initCollections } from './collections.js?v=60';
 import { initConcepts } from './concepts.js?v=54';
 import { initDuplicates } from './duplicates.js?v=52';
 import { initSystem, uploadDroppedFiles } from './system.js?v=101';
@@ -459,6 +459,14 @@ window.addEventListener('iris:face-record', function(e) {
 
 // ── Sidebar build ────────────────────────────────────────────────────────
 
+// The filters ticked before the lists are drawn again stay ticked: the grid is
+// still showing them.
+function redrawFilterList(list, html) {
+  var ticked = new Set([...list.querySelectorAll('input:checked')].map(function(el) { return el.value; }));
+  list.innerHTML = html;
+  list.querySelectorAll('input').forEach(function(el) { el.checked = ticked.has(el.value); });
+}
+
 async function buildSidebar() {
   try {
     var info = await fetchInfo();
@@ -474,9 +482,9 @@ async function buildSidebar() {
     var colData = await listCollections();
     var colList = document.getElementById('collections-list');
     if (colData.collections && colData.collections.length) {
-      colList.innerHTML = colData.collections.map(function(c) {
+      redrawFilterList(colList, colData.collections.map(function(c) {
         return '<label class="filter-checkbox"><input type="checkbox" value="' + c.id + '" class="collection-filter"> ' + escapeHtml(c.name) + ' (' + (c.count || 0) + ')</label>';
-      }).join('');
+      }).join(''));
     } else {
       colList.innerHTML = '<span class="filter-empty">' + t('app.no_albums') + '</span>';
     }
@@ -484,9 +492,9 @@ async function buildSidebar() {
     var concData = await listConcepts();
     var concList = document.getElementById('concepts-list');
     if (concData.concepts && concData.concepts.length) {
-      concList.innerHTML = concData.concepts.map(function(c) {
+      redrawFilterList(concList, concData.concepts.map(function(c) {
         return '<label class="filter-checkbox"><input type="checkbox" value="' + c.id + '" class="concept-filter"> ' + escapeHtml(c.name) + ' (' + (c.assoc_count || 0) + ')</label>';
-      }).join('');
+      }).join(''));
     } else {
       concList.innerHTML = '<span class="filter-empty">' + t('app.nothing_taught') + '</span>';
     }
