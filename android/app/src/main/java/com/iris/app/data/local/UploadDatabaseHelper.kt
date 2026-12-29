@@ -620,6 +620,55 @@ class UploadDatabaseHelper(
         )
     }
 
+    /**
+     * Items an older version gave up on because a whole request was refused for a reason
+     * that was not theirs (see ResumableUploadTransfer.refusesTheItem) go back to the queue.
+     */
+    suspend fun requeueRequestFailures(accountKey: String): Int = withContext(Dispatchers.IO) {
+        val codes = listOf(403, 404, 405, 421)
+        val messages = codes.flatMap { listOf("${UploadFailure.HTTP_ERROR.stored(it)}%", "HTTP $it %") }
+        val values = ContentValues().apply {
+            put("state", UploadJobState.QUEUED.name)
+            putNull("upload_id")
+            put("next_byte_offset", 0L)
+            putNull("error_message")
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update(
+            "upload_jobs", values,
+            "account_key = ? AND state = ? AND (" + messages.joinToString(" OR ") { "error_message LIKE ?" } + ")",
+            (listOf(accountKey, UploadJobState.FAILED.name) + messages).toTypedArray(),
+        )
+    }
+
+    /** Id and URI of the items failed because their file could not be read then. */
+    suspend fun jobsFailedByReading(accountKey: String): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT id, local_uri FROM upload_jobs WHERE account_key = ? AND state = ? AND error_message IN (?, ?)",
+            arrayOf(
+                accountKey, UploadJobState.FAILED.name,
+                UploadFailure.UNREADABLE.stored(), UploadFailure.SOURCE_MISSING.stored(),
+            ),
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getLong(0) to cursor.getString(1)) }
+        }
+    }
+
+    /**
+     * How many items of this phone are not on the server and will not get there by themselves.
+     * One whose file left the phone is not among them: there is nothing left to send.
+     */
+    suspend fun countItemsNotBackedUp(accountKey: String): Int = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM upload_jobs WHERE account_key = ? AND state IN (?, ?) " +
+                "AND COALESCE(error_message, '') != ?",
+            arrayOf(
+                accountKey, UploadJobState.FAILED.name, UploadJobState.FAILED_PROCESSING.name,
+                UploadFailure.SOURCE_MISSING.stored(),
+            ),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
     suspend fun resetUploadProgress(accountKey: String, id: Long) = withContext(Dispatchers.IO) {
         writableDatabase.let { db ->
             val values = ContentValues().apply {
