@@ -702,6 +702,7 @@ def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
     Image.new("RGB", (24, 24), color=(120, 80, 40)).save(media_path)
     item = SimpleNamespace(
         index=7,
+        db_id=1,
         arquivo=media_path.name,
         resolved_path=str(media_path),
         score_to_anchor=1.0,
