@@ -140,8 +140,8 @@ internal fun MediaDetailScreen(
     val accountIdentity by application.credentialsStore.accountIdentity.collectAsStateWithLifecycle()
     // Kept with this screen: opening a similar photo or a person sets another
     // sequence, and coming back must find this one.
-    val kept: KeptSequence = viewModel()
-    remember(start) { kept.open(start) }
+    val holder: KeptSequence = viewModel()
+    val kept = remember(start) { holder.apply { open(start) } }
     val sequence = kept.sequence
     // The item on screen is saved by key, not by page: a saved page only means
     // something against the sequence it was saved with, and that sequence lives
