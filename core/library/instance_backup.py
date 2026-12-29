@@ -958,6 +958,26 @@ def _create(
                 return _link(existing, target)
             return from_previous is not None and from_previous(existing, target)
 
+        def healthy(stored: Path, sha256: str, size: int, *, read: bool) -> bool:
+            """Whether a copy in the destination can stand for the original again.
+
+            One that rotted, or that the disk no longer reads, is replaced from
+            the original: linked once more, it would be in every later backup.
+            """
+            if from_previous is None or stored.is_relative_to(work):
+                return True  # not reused, or written and verified by this run
+            if stored in damaged:
+                return False
+            try:
+                intact = stored.stat().st_size == size and (not read or _sha256(stored) == sha256)
+            except FileNotFoundError:
+                return True  # pruned by hand: nothing to link, so it is copied
+            except OSError:
+                intact = False
+            if not intact:
+                damaged.add(stored)
+            return intact
+
         base: dict[tuple[str, str], Entry] = (
             {(e.root, e.path): e for e in previous[1].files} if previous else {}
         )
@@ -979,6 +999,7 @@ def _create(
                 "pelo administrador (listados em missing_originals no manifesto)"
             )
         copied = linked = 0
+        damaged: set[Path] = set()  # stored copies found bad, and copied again
         # Content already in the destination, by (sha256, size): the previous
         # snapshot's files and this run's copies. A file that moved (a library
         # attached to an account, a folder renamed) or that duplicates another is
@@ -992,7 +1013,8 @@ def _create(
         observed: dict[Path, tuple[int, int, int, int, int]] = {}
         databases: list[tuple[str, Path, Path, Path]] = []
         scanned: set[Path] = set()
-        # Linked from the previous snapshot unread, and not due for a re-read today.
+        # Linked from the previous snapshot: not due for a re-read today, or
+        # already read before it was linked.
         unread: set[tuple[str, str]] = set()
         today = (now or datetime.now(UTC)).toordinal()
 
@@ -1020,11 +1042,17 @@ def _create(
                 databases.append((name, relative, source, target))
                 return
             else:
-                if unchanged and reuse(previous[0] / name / relative, target):
+                stored = previous[0] / name / relative if unchanged else None
+                if (
+                    stored is not None
+                    and healthy(
+                        stored, known.sha256, known.size, read=_recheck_due(known.sha256, today)
+                    )
+                    and reuse(stored, target)
+                ):
                     entry = known
                     linked += 1
-                    if not _recheck_due(known.sha256, today):
-                        unread.add((name, known.path))
+                    unread.add((name, known.path))
                 else:
                     # Hashing first costs a read; only worth it when some copy
                     # already in the destination has this size.
@@ -1032,11 +1060,23 @@ def _create(
                     if stat.st_size in known_sizes:
                         digest = _sha256(source)
                         existing = by_content.get((digest, stat.st_size))
-                        if existing is not None and reuse(existing, target):
+                        if (
+                            existing is not None
+                            and healthy(existing, digest, stat.st_size, read=True)
+                            and reuse(existing, target)
+                        ):
                             reused = digest
                     if reused is None:
                         digest = _copy_hashing(source, target)
-                        by_content.setdefault((digest, stat.st_size), target)
+                        if stored in damaged and digest != known.sha256:
+                            # The date says it is the same file; its bytes do not.
+                            manifest.warnings.append(
+                                f"original alterado sem mudar de data: {name}/{relative.as_posix()}"
+                            )
+                        if by_content.get((digest, stat.st_size)) in damaged:
+                            by_content[(digest, stat.st_size)] = target
+                        else:
+                            by_content.setdefault((digest, stat.st_size), target)
                         known_sizes.add(stat.st_size)
                         copied += 1
                     else:
@@ -1129,6 +1169,12 @@ def _create(
             if _identity(source) != state:
                 raise BackupError(f"arquivo mudou durante o backup: {source}")
 
+        if damaged:
+            manifest.warnings.append(
+                f"{len(damaged)} cópias danificadas no disco de backup, refeitas a partir dos "
+                f"originais (os backups anteriores ainda as têm): "
+                + ", ".join(sorted(path.relative_to(previous[0]).as_posix() for path in damaged)[:10])
+            )
         manifest.dump(work)
         os.chmod(work / FILE_LIST, 0o444)
         os.chmod(work / MANIFEST, 0o444)
