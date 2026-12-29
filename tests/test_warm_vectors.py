@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from core.library import read_cost
 from core.search import vector_sidecar
+from core.search.backend_registry import BackendRegistry
 from routers import search as search_routes
 
 PAGE = read_cost.PAGE
@@ -74,9 +76,40 @@ def test_a_search_by_content_warms_its_library_and_a_search_by_words_does_not():
         results_to_json=None,
         filter_ids=None,
         search_executor=ThreadPoolExecutor(1),
-        searched_by_content=lambda: warmed.append("warmed"),
+        warm_search_vectors=lambda: warmed.append("warmed"),
     )
     assert asyncio.run(search_routes._run_search(ops, lambda: "results")) == "results"
     assert warmed == ["warmed"]
     asyncio.run(search_routes._run_search(ops, lambda: "words", model=False))
     assert warmed == ["warmed"]
+
+
+def test_only_cached_pages_are_kept_in_use_and_missing_files_are_skipped(tmp_path, monkeypatch):
+    db_path = _library(tmp_path, 6)
+    vector_sidecar.summary_path(db_path, "embedding").write_bytes(b"\0" * PAGE * 6)
+    # The files of the other column do not exist (yet).
+    monkeypatch.setattr(read_cost, "resident_pages", _cached("##..#."))
+    assert vector_sidecar.keep_cached(db_path) == 2 * 3
+    monkeypatch.setattr(read_cost, "resident_pages", lambda _array: None)
+    assert vector_sidecar.keep_cached(db_path) == 0
+
+
+def test_the_upkeep_keeps_the_search_files_of_the_open_libraries(tmp_path, monkeypatch):
+    import server
+
+    registry = BackendRegistry(tmp_path / "users.db")
+    registry._backends[1] = SimpleNamespace(engine=SimpleNamespace(db_path=tmp_path / "alice.db"))
+    registry._backends[2] = SimpleNamespace(engine=None)
+    monkeypatch.setattr(server.app.state, "backend_registry", registry, raising=False)
+    kept: list[Path] = []
+    reread: list[Path] = []
+    monkeypatch.setattr(server.vector_sidecar, "keep_cached", kept.append)
+    for reader in ("_warm_vectors_of", "_read_word_index", "_read_short_columns"):
+        monkeypatch.setattr(server, reader, reread.append)
+    monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), True])
+    server._keep_search_files_cached()
+    assert kept == [tmp_path / "alice.db"]
+    assert reread == [tmp_path / "alice.db"] * 3
+    monkeypatch.setattr(server, "_read_ahead_switch", [float("inf"), False])
+    server._keep_search_files_cached()
+    assert len(kept) == 1

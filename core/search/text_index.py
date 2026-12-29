@@ -42,6 +42,8 @@ logger = logging.getLogger("iris")
 TABLE = "media_text"
 # FTS5's own table of how many words each item has, which bm25 asks for per hit.
 SIZES = f"{TABLE}_docsize"
+# FTS5's own table of the index itself, a page of it per row.
+PAGES = f"{TABLE}_data"
 # The change number the index has caught up to (core/catalog_changes).
 STATE = "media_text_state"
 # Annotations translated into the account's language (core/annotation_translation),

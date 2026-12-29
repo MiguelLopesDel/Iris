@@ -110,9 +110,16 @@ servidor confere a memória livre; sem espaço, a busca responde com o motivo em
 de empurrar a máquina para a swap.
 
 A escolha fica em Configurações › IA e busca (ou `IRIS_SEARCH_MODEL`): sob demanda
-(`auto`, o padrão), sempre pronto (`always`, a metade de texto fica carregada) ou
+(`auto`, o padrão), sempre pronto (`always`: a metade de texto e o tradutor ficam carregados, e os
+vetores da biblioteca ficam no cache de arquivos do sistema enquanto houver memória) ou
 desligado (`off`, sem busca pelo conteúdo, sem reiniciar nada). O botão "Liberar a
 memória agora" descarrega o que estiver carregado.
+
+Na primeira vez que o texto do SigLIP é carregado na CPU, o Iris mede se ele roda mais rápido no PyTorch
+ou no ONNX Runtime e guarda a resposta em `data/model_precision.json`. O modelo exportado para essa
+medição fica em `data/model_runtimes/` (algumas centenas de MB); pode ser apagado, e é refeito.
+Se a exportação for morta no meio (falta de memória, por exemplo), o texto fica no PyTorch e o Iris só tenta
+de novo depois de um dia.
 
 ### Tradução das anotações
 

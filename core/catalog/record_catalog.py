@@ -328,6 +328,7 @@ class AlignedVectors:
         """
         if self.base is not None:
             self._costs(self.base)
+            read_cost.product_call_seconds(self.width, self.base.dtype)
             if self.summary is not None:
                 self._costs(self.summary.codes)
 
@@ -495,16 +496,20 @@ class AlignedVectors:
         unique_rows = np.unique(sorted_rows)
         unique_scores = np.empty(len(unique_rows), dtype=np.float32)
         layout = self._plan(unique_rows)
-        alone = layout.firsts == layout.lasts
+        # A span scored in less time than the call that scores it is gathered with
+        # the rows on their own: cached files leave thousands of spans of a few rows.
+        row_bytes = self.width * self.base.dtype.itemsize
+        disk, cpu = self._costs(self.base)
+        span_bytes = (unique_rows[layout.lasts] - unique_rows[layout.firsts] + 1) * row_bytes
+        short = span_bytes / cpu < read_cost.product_call_seconds(self.width, self.base.dtype)
+        alone = (layout.firsts == layout.lasts) | short
         # Rows read through to their neighbours: one span each, scored where it
         # is mapped (no private copy) and the rows asked for picked out.
         spans = np.flatnonzero(~alone)
-        if len(spans) and isinstance(self.base, np.memmap):
+        if isinstance(self.base, np.memmap):
             # What the plan priced as a stream is read as one: in order, before
             # scoring, so the pass below finds its pages cached.
-            row_bytes = self.width * self.base.dtype.itemsize
-            disk = self._costs(self.base)[0]
-            for group in spans.tolist():
+            for group in spans[layout.missing[spans] > 0].tolist():
                 read_cost.fetch(
                     self.base, int(unique_rows[layout.firsts[group]]) * row_bytes,
                     (int(unique_rows[layout.lasts[group]]) + 1) * row_bytes, disk,
@@ -515,7 +520,7 @@ class AlignedVectors:
             span = read_cost.scored_product(self.base[first : last + 1], query) / self.base_norms[first : last + 1]
             unique_scores[lo : hi + 1] = span[unique_rows[lo : hi + 1] - first]
         # Rows on their own: asked of the disk together, then gathered.
-        lone = layout.firsts[alone]
+        lone = np.flatnonzero(np.repeat(alone, layout.lasts - layout.firsts + 1))
         if len(lone):
             picked = unique_rows[lone]
             unique_scores[lone] = (self._take(picked) @ query) / self.base_norms[picked]
@@ -729,6 +734,8 @@ _READ_THROUGH_ITEMS = 250_000
 _READ_THROUGH_SECONDS = 10.0
 # One piece: about 100 pages (400 KB), so a request arriving waits behind little.
 _READ_THROUGH_STEP = 2000
+# The same piece of the word index, which is asked for by page.
+_READ_THROUGH_PAGES = 100
 
 
 def short_column_reads(
@@ -776,6 +783,42 @@ def short_column_reads(
             if spent >= seconds:
                 return
             yield partial(read, last)
+
+
+def word_index_reads(
+    db_path: Path | str,
+    *,
+    pages: int = _READ_THROUGH_PAGES,
+    seconds: float = _READ_THROUGH_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[Callable[[], object]]:
+    """Pieces of work that bring the word index (core/text_index) into the kernel's page cache.
+
+    A search looks each of its words up there, and each word's list of items
+    lies on pages of its own. The index keeps a row per page, so counting its
+    rows in order, ``pages`` at a time, reads it whole. Nothing is kept in the
+    process; past ``seconds`` of reading, the rest is left for the next time.
+    """
+    address = f"{Path(db_path).absolute().as_uri()}?mode=rw"
+    with contextlib.closing(sqlite3.connect(address, uri=True, timeout=5, check_same_thread=False)) as conn:
+        if not text_index.exists(conn):
+            return
+        walk = (
+            "SELECT MAX(id), COUNT(*) FROM"  # noqa: S608
+            f" (SELECT id FROM {text_index.PAGES} WHERE id > ? ORDER BY id LIMIT ?)"
+        )
+        last: int | None = -1  # the index's row ids are not negative
+        spent = 0.0
+
+        def read() -> None:
+            nonlocal last, spent
+            started = clock()
+            reached, count = conn.execute(walk, (last, pages)).fetchone()
+            last = int(reached) if count == pages else None
+            spent += clock() - started
+
+        while last is not None and spent < seconds:
+            yield read
 
 
 class ColdView(Sequence[Any]):

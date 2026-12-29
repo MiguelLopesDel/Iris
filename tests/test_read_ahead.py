@@ -15,7 +15,7 @@ import server
 from core.accounts.users_db import create_user
 from core.catalog import catalog_changes, record_catalog
 from core.catalog.indexer_db import init_db
-from core.catalog.record_catalog import short_column_reads
+from core.catalog.record_catalog import short_column_reads, word_index_reads
 from core.imaging.thumbnail_pack import HEADER, key_bytes, open_pack
 from core.instance.polite import Foreground
 from core.search import read_ahead, text_index
@@ -355,6 +355,26 @@ def test_the_word_index_sizes_are_read_with_the_short_columns(library, monkeypat
         assert sum(conn.execute(statement).fetchone()[0] for statement in sizes) == 40
 
 
+def test_the_word_index_is_read_whole_in_pieces_and_bounded(library, tmp_path):
+    db = library[0].engine.db_path
+    with sqlite3.connect(db) as conn:
+        record_catalog.text_index.ensure(conn)
+        rows = conn.execute(f"SELECT COUNT(*) FROM {record_catalog.text_index.PAGES}").fetchone()[0]
+    assert rows > 1
+
+    def pieces(path, **kwargs) -> int:
+        return sum(1 for read in word_index_reads(path, **kwargs) if read() is None)
+
+    # The last piece is the one that comes back short: it says the index ended.
+    assert pieces(db, pages=1) == rows + 1
+    assert pieces(db, pages=rows + 1) == 1
+    ticks = iter(range(100))  # each piece takes a second
+    assert pieces(db, pages=1, seconds=1, clock=lambda: next(ticks)) == 1
+    empty = tmp_path / "empty.db"
+    sqlite3.connect(empty).close()
+    assert pieces(empty) == 0
+
+
 def test_reading_the_short_columns_is_bounded(library, tmp_path, monkeypatch):
     db = library[0].engine.db_path
     assert len(_traced_reads(db, monkeypatch, step=10, items=20)) == 2
@@ -388,6 +408,28 @@ def test_opening_a_library_reads_its_short_columns(library, tmp_path, monkeypatc
     registry.invalidate(user.id)
     registry.get(user.id)
     assert ahead.run_pending() == 0
+
+
+@pytest.mark.parametrize(("mode", "load_model", "expected"), [
+    ("always", True, ["short", "words", "vectors"]),
+    ("always", False, ["short"]),
+    ("auto", True, ["short"]),
+])
+def test_opening_a_library_reads_what_a_search_needs_when_the_search_model_is_kept_ready(
+    library, tmp_path, monkeypatch, mode, load_model, expected
+):
+    """After the short columns, which every list reads."""
+    _, ahead, _ = library
+    read: list[str] = []
+    monkeypatch.setattr(server, "_LOAD_MODEL", load_model)
+    monkeypatch.setattr(server.model_host, "policy", lambda: server.model_host.Policy(mode=mode))
+    monkeypatch.setattr(server, "short_column_reads", lambda _db: [lambda: read.append("short")])
+    monkeypatch.setattr(server, "word_index_reads", lambda _db: [lambda: read.append("words")])
+    monkeypatch.setattr(server.vector_sidecar, "cold_spans", lambda _db: read.append("vectors") or [])
+
+    server._library_opened(tmp_path / "iris.db")
+    ahead.run_pending()
+    assert read == expected
 
 
 def test_read_ahead_off_schedules_nothing(library, monkeypatch):

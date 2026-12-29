@@ -102,12 +102,19 @@ class Policy:
 
 
 _policy_provider: Callable[[], Policy] = Policy
+_ready_upkeep: Callable[[], object] | None = None
 
 
 def set_policy_provider(provider: Callable[[], Policy]) -> None:
     """Where the choice comes from (the instance settings, in the server)."""
     global _policy_provider
     _policy_provider = provider
+
+
+def set_ready_upkeep(upkeep: Callable[[], object]) -> None:
+    """What else a search needs kept ready with "always" (``keep_ready``)."""
+    global _ready_upkeep
+    _ready_upkeep = upkeep
 
 
 def policy() -> Policy:
@@ -243,6 +250,8 @@ def load_tower(model_name: str, tower: str, device: str = "cpu", half: bool = Fa
     )
     if tower == TEXT and device == "cpu":
         child.set_threads(search_model_threads())
+        if splits_into_towers(model_name):
+            child.run_fastest_here("core.ai.text_encoder_runtime:faster_text_encoder")
     return child
 
 
@@ -511,6 +520,7 @@ def _ensure_reaper_locked() -> None:
     if _reaper is None:
         _reaper = threading.Thread(target=_reap_forever, name="iris-model-memory", daemon=True)
         _reaper.start()
+        threading.Thread(target=_keep_ready_forever, name="iris-search-ready", daemon=True).start()
 
 
 def _checkpoint_bytes(repo_id: str, fallback: int) -> int:
@@ -659,8 +669,25 @@ def status() -> list[dict]:
 
 # When the translator was last dropped for lack of memory (see RELOAD_BACKOFF_SECONDS).
 _translator_dropped_at = -math.inf
-# What the translator renders once when loaded ahead: any short phrase will do.
-_WARM_UP_TEXT = "bom dia"
+# What a model loaded ahead runs once, so a search does not pay for its first
+# run (the translator imports code then; a tower's weights are only mapped by
+# the load, and read from disk then): any short phrase will do.
+WARM_UP_TEXT = "bom dia"
+
+
+def load_text_tower_warm(host: Any) -> None:
+    """Load the text tower and run it once, so the first search does not wait for its weights.
+
+    Loading only maps the checkpoint: the weights are read from disk by the
+    first run, seconds on a hard disk, and stay in memory after it.
+    Raises ModelUnavailable as ``get`` does; a failed run is only logged: the
+    tower is loaded, and a search runs it again.
+    """
+    encoder = host.get(TEXT)
+    try:
+        encoder.encode(WARM_UP_TEXT)
+    except Exception as exc:  # noqa: BLE001 - warming must never break the load
+        logger.warning("warming the text tower of %s failed: %s", getattr(host, "model_name", "?"), exc)
 
 
 def _keep_translator_ready(now: float | None) -> None:
@@ -686,7 +713,7 @@ def _keep_translator_ready(now: float | None) -> None:
     def warm() -> None:
         with _query_translator_session() as loaded:
             if loaded is not None:
-                loaded.translate(_WARM_UP_TEXT)
+                loaded.translate(WARM_UP_TEXT)
 
     _in_background(TRANSLATOR, warm)
 
@@ -711,7 +738,7 @@ def reap(now: float | None = None) -> None:
             # Only a missing tower is loaded: touching a loaded one would make it
             # look in use and never idle enough to give way when memory runs short.
             with contextlib.suppress(ModelUnavailable):
-                host.get(TEXT)
+                load_text_tower_warm(host)
     global _translator_dropped_at
     for aux in auxiliary_hosts():
         if chosen.mode == "off":
@@ -877,10 +904,27 @@ def warm_text_search(host: Any, *, translate: bool = True) -> bool:
         return False
     started = False
     if isinstance(host, ModelHost) and TEXT not in host.loaded():
-        started = _in_background(f"{TEXT}:{host.model_name}", lambda: host.get(TEXT))
+        started = _in_background(f"{TEXT}:{host.model_name}", lambda: load_text_tower_warm(host))
     if translate:
         started = prefetch_query_translator(host) or started
     return started
+
+
+def keep_ready() -> None:
+    """One round of keeping what else a search needs ready, with "always" and unless memory is short."""
+    if _ready_upkeep is not None and policy().mode == "always" and not memory_is_short():
+        _ready_upkeep()
+
+
+def _keep_ready_forever() -> None:
+    """``keep_ready`` in a thread of its own: ``reap`` waits for the models it
+    loads, up to minutes on a hard disk, and the files would be lost meanwhile."""
+    while True:
+        time.sleep(CHECK_SECONDS)
+        try:
+            keep_ready()
+        except Exception:  # noqa: BLE001 - upkeep must outlive one bad round
+            logger.exception("keeping the search files ready failed")
 
 
 def _reap_forever() -> None:

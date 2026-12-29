@@ -223,6 +223,14 @@ def _checkpoint(model_name: str) -> tuple[str, dict[str, str]]:
     return model_name, ({"subfolder": folder} if folder else {})
 
 
+def _revision(model_name: str) -> str:
+    """Which version of the checkpoint the local copy is; "" if unknown."""
+    from huggingface_hub import try_to_load_from_cache
+
+    path = try_to_load_from_cache(_checkpoint(model_name)[0], "config.json")
+    return Path(path).parent.name if isinstance(path, str) else ""
+
+
 def tower_bytes(model_name: str, tower: str) -> int | None:
     """Bytes of one tower's weights, read from the checkpoint's header; None if unknown."""
     import json
@@ -301,6 +309,31 @@ class TowerEncoder:
             _FALLBACK_TEXT_TOKENS if self._clip else 64
         )
         self._dimension = int(config.projection_dim if self._clip else config.text_config.hidden_size)
+        self._encode_ids: Any = None
+
+    def run_fastest_here(self, choose: str) -> bool:
+        """Move a SigLIP text tower on the CPU to the runtime measured faster on this machine.
+
+        ``choose``: the "module:function" that picks it, as
+        core/ai/text_encoder_runtime's ``faster_text_encoder`` does.
+
+        True when it left torch. The vectors are
+        the same up to float32 rounding. The first call on a machine exports
+        the encoder and times both ways; the later ones only open the file.
+        """
+        if self._clip or self.tower != TEXT or self.device != "cpu" or self._encode_ids is not None:
+            return self._encode_ids is not None
+        import importlib
+
+        module, _, function = choose.partition(":")
+        faster_text_encoder = getattr(importlib.import_module(module), function)
+
+        sample = self._text_inputs(["bom dia"])
+        if set(sample) == {"input_ids"}:
+            self._encode_ids = faster_text_encoder(
+                self.model, self.model_name, _revision(self.model_name), sample["input_ids"]
+            )
+        return self._encode_ids is not None
 
     def half(self) -> TowerEncoder:
         self.model = self.model.half()
@@ -318,6 +351,16 @@ class TowerEncoder:
         matrix = np.concatenate([self._encode_batch(items[i : i + size]) for i in range(0, len(items), size)])
         return matrix[0] if single else matrix
 
+    def _text_inputs(self, texts: list[str]) -> dict[str, Any]:
+        return dict(self.processor(
+            text=texts,
+            # SigLIP needs fixed-length text, CLIP pads to the longest item.
+            padding=True if self._clip else "max_length",
+            max_length=self.max_text_tokens,
+            truncation=True,
+            return_tensors="pt",
+        ))
+
     def _encode_batch(self, items: list[Any]) -> np.ndarray:
         import torch
 
@@ -325,14 +368,9 @@ class TowerEncoder:
         if texts != (self.tower == TEXT):
             raise ValueError(f"the {self.tower} tower cannot encode this input")
         if texts:
-            encoded = self.processor(
-                text=items,
-                # SigLIP needs fixed-length text, CLIP pads to the longest item.
-                padding=True if self._clip else "max_length",
-                max_length=self.max_text_tokens,
-                truncation=True,
-                return_tensors="pt",
-            )
+            encoded = self._text_inputs(items)
+            if self._encode_ids is not None:
+                return self._encode_ids(encoded["input_ids"]).astype(np.float32)
         else:
             encoded = self.processor(images=items, return_tensors="pt")
         encoded = {key: value.to(self.device) for key, value in encoded.items()}

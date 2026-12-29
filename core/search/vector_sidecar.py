@@ -824,6 +824,35 @@ def cold_spans(db_path: Path) -> list[tuple[Path, int, int]]:
     return spans
 
 
+def keep_cached(db_path: Path) -> int:
+    """Mark the cached pages of a library's vector files as in use; returns how many.
+
+    Pages read once, ahead of the search that needs them, are the first the
+    kernel gives up when other files are read: on a server whose disk was
+    busy they were gone a minute after they were read, with gigabytes of
+    memory available. Read again every so often they stay, for a few
+    milliseconds and no disk read: pages not cached are left alone.
+
+    The searches' own reads do not count for this: their maps are advised for
+    random access (``_advise_random``), which the kernel takes as no sign of
+    reuse. So the files are mapped here again, without the advice.
+    """
+    touched = 0
+    for column in COLUMNS:
+        for path in (sidecar_path(db_path, column), summary_path(db_path, column)):
+            try:
+                mapped = np.memmap(path, mode="r", dtype=np.uint8)
+            except (OSError, ValueError):
+                continue  # not built yet, or empty
+            seen = read_cost.resident_pages(mapped)
+            if seen is None:
+                return touched
+            pages = np.flatnonzero(seen[0]) * read_cost.PAGE
+            mapped[pages].sum()
+            touched += len(pages)
+    return touched
+
+
 def _missing_runs(resident: np.ndarray, gap_bytes: float) -> list[tuple[int, int]]:
     """Byte ranges of the pages not resident, joined across cached runs shorter than ``gap_bytes``."""
     page = read_cost.PAGE

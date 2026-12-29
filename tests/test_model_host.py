@@ -119,6 +119,20 @@ def test_always_ready_keeps_the_text_tower_and_backs_off_after_a_memory_drop(wor
     assert TEXT in host.loaded()
 
 
+def test_always_ready_keeps_the_rest_a_search_needs_unless_memory_is_short(world, monkeypatch):
+    _host, _clock, _loads, state = world
+    runs: list[str] = []
+    monkeypatch.setattr(model_host, "_ready_upkeep", lambda: runs.append("kept"))
+    model_host.keep_ready()
+    assert runs == []  # "auto" keeps nothing ready
+    state["policy"] = Policy("always")
+    model_host.keep_ready()
+    assert runs == ["kept"]
+    state["short"] = True
+    model_host.keep_ready()
+    assert runs == ["kept"]
+
+
 def test_off_refuses_to_load_and_lets_go_of_what_is_loaded(world):
     host, _clock, loads, state = world
     host.get(TEXT)
@@ -638,3 +652,33 @@ def test_always_ready_keeps_the_translator_warm_and_backs_off_after_a_memory_dro
     model_host.reap()
     _settled()
     assert model_host.TRANSLATOR in translator.loaded()
+
+
+def test_a_tower_loaded_ahead_is_run_once_so_the_first_search_does_not_pay_for_it(world, monkeypatch):
+    _host, clock, _loads, state = world
+    runs: list[str] = []
+
+    class _Tower:
+        def encode(self, text):
+            runs.append(text)
+
+    warm = ModelHost("w", "cpu", loader=lambda _tower: _Tower(), size_of=lambda _t: 10 * MB, split=True, clock=clock)
+    monkeypatch.setattr(model_host, "_hosts", {("w", "cpu"): warm})
+    state["policy"] = Policy("always")
+
+    model_host.reap()
+    assert runs == [model_host.WARM_UP_TEXT]
+    model_host.reap()
+    assert runs == [model_host.WARM_UP_TEXT]  # loaded already: left alone
+
+
+def test_a_failed_warm_up_run_keeps_the_tower_loaded(world, monkeypatch):
+    _host, clock, _loads, _state = world
+
+    class _Broken:
+        def encode(self, _text):
+            raise RuntimeError("boom")
+
+    warm = ModelHost("w", "cpu", loader=lambda _tower: _Broken(), size_of=lambda _t: 10 * MB, split=True, clock=clock)
+    model_host.load_text_tower_warm(warm)
+    assert TEXT in warm.loaded()

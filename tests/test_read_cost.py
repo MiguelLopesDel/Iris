@@ -200,6 +200,30 @@ def test_a_scan_of_the_vectors_reads_its_cold_rows_in_order_before_scoring(vecto
     assert fetched == [(0, rows.nbytes)]
 
 
+def test_cached_spans_of_a_few_rows_are_scored_together_and_ask_nothing_of_the_disk(vectors, monkeypatch):
+    matrix, rows = vectors
+    monkeypatch.setattr(read_cost, "profile_for", lambda path: HDD)
+    monkeypatch.setattr(read_cost, "resident_pages", lambda a: (np.ones(-(-a.nbytes // PAGE) + 1, dtype=bool), 0))
+    # A call costs as much as scoring 100 rows: the pairs are gathered, the long run is a span of its own.
+    row_bytes = rows.shape[1] * rows.itemsize
+    monkeypatch.setattr(read_cost, "cpu_bytes_per_second", lambda width, dtype: row_bytes * 1e6)
+    monkeypatch.setattr(read_cost, "product_call_seconds", lambda width, dtype: 100 / 1e6)
+    fetched: list[object] = []
+    monkeypatch.setattr(read_cost, "fetch", lambda *args: fetched.append(args) or 0)
+    products: list[int] = []
+    real = read_cost.scored_product
+    monkeypatch.setattr(read_cost, "scored_product", lambda m, v: products.append(len(m)) or real(m, v))
+
+    pairs = np.arange(0, 3000, 10)
+    asked = np.concatenate([pairs, pairs + 1, np.arange(3200, 3700)])
+    query = rows[7] / np.linalg.norm(rows[7])
+    scores = matrix._exact(asked, query)
+
+    np.testing.assert_allclose(scores, (rows[asked] @ query) / np.linalg.norm(rows[asked], axis=1), atol=1e-5)
+    assert products == [500]
+    assert fetched == []
+
+
 def test_what_cannot_be_timed_leaves_the_device_to_be_measured_later(tmp_path, monkeypatch):
     # A directory or a file of a page holds nothing to time: answered as memory,
     # but not remembered, or a hard disk would be priced as memory from then on.
@@ -250,6 +274,7 @@ def test_measuring_ahead_leaves_nothing_for_the_first_search_to_time(vectors, mo
     timed: list[tuple] = []
     monkeypatch.setattr(read_cost, "_profiles", {})
     monkeypatch.setattr(read_cost, "_cpu_rates", {})
+    monkeypatch.setattr(read_cost, "_call_seconds", {})
     real_measure = read_cost._measure
     monkeypatch.setattr(read_cost, "_measure", lambda path: timed.append(("disk",)) or real_measure(path))
     real_rate = read_cost.scored_product
@@ -262,6 +287,7 @@ def test_measuring_ahead_leaves_nothing_for_the_first_search_to_time(vectors, mo
     timed.clear()
     matrix._costs(matrix.base)
     matrix._costs(matrix.summary.codes)
+    read_cost.product_call_seconds(matrix.width, matrix.base.dtype)
     assert timed == []
 
 

@@ -96,6 +96,7 @@ from core.catalog.record_catalog import (
     prefetch_page,
     records_by_ids,
     short_column_reads,
+    word_index_reads,
 )
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.features import face_thumbnails, favorites
@@ -423,9 +424,29 @@ def _library_opened(db_path: Path | str) -> None:
     """A backend was built for this library: drop what the last one computed, read its short index.
 
     The index every list reads a page per item of (paths and hashes) is brought
-    into the page cache in order, once, in the gaps between requests.
+    into the page cache in order, once, in the gaps between requests. So are the
+    word index and the vectors, when the search model is kept ready: the first search waits for
+    none of them. Asked for first, they are read last (the newest goes ahead).
     """
     _invalidate_view_caches_for(db_path)
+    if _LOAD_MODEL and model_host.policy().mode == "always":
+        _warm_vectors_of(db_path)
+        _read_word_index(db_path)
+    _read_short_columns(db_path)
+
+
+def _read_word_index(db_path: Path | str) -> None:
+    """Bring the index a search looks its words up in into the page cache, in the gaps between requests."""
+    _read_ahead.schedule(
+        ("word index", str(db_path)),
+        lambda: map(read_ahead.Call, word_index_reads(db_path)),
+        budget=1,  # bounded by itself, as the short columns are
+        patient=True,
+    )
+
+
+def _read_short_columns(db_path: Path | str) -> None:
+    """Bring the index every list reads into the page cache, in the gaps between requests."""
     _read_ahead.schedule(
         ("short columns", str(db_path)),
         lambda: map(read_ahead.Call, short_column_reads(db_path)),
@@ -3786,7 +3807,7 @@ def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: b
 
 
 def _warm_search_vectors() -> None:
-    """A search by content ran: bring the library's vector files into memory, in the gaps.
+    """A search by content ran, or is about to: bring the library's vectors into memory, in the gaps.
 
     Each new query rereads other scattered rows of the vectors; on a hard disk
     that is a seek per row. Read once in order (vector_sidecar.cold_spans: only
@@ -3801,8 +3822,12 @@ def _warm_search_vectors() -> None:
     except HTTPException:
         return  # no library open (yet): nothing to warm
     db_path = getattr(getattr(backend, "engine", None), "db_path", None)
-    if db_path is None:
-        return
+    if db_path is not None:
+        _warm_vectors_of(db_path)
+
+
+def _warm_vectors_of(db_path: Path | str) -> None:
+    """Read this library's vector files, what is not cached of them, in the gaps between requests."""
 
     def plan():
         for path, offset, length in vector_sidecar.cold_spans(Path(db_path)):
@@ -3810,6 +3835,27 @@ def _warm_search_vectors() -> None:
 
     # The plan bounds itself (what is missing, within the memory available).
     _read_ahead.schedule(("search vectors", str(db_path)), plan, budget=sys.maxsize, patient=True)
+
+
+def _keep_search_files_cached() -> None:
+    """The search model is kept ready: keep what a search reads of the open libraries in memory with it.
+
+    The vectors, the word index and the short columns its results show. Read
+    again every few seconds they stay in the page cache, where pages read once
+    are the first to go. What was lost meanwhile is read again in the gaps
+    between requests; with nothing missing, that takes milliseconds.
+    """
+    registry = getattr(app.state, "backend_registry", None)
+    if registry is None or not _read_ahead_enabled():
+        return
+    for db_path in registry.open_libraries():
+        vector_sidecar.keep_cached(db_path)
+        _warm_vectors_of(db_path)
+        _read_word_index(db_path)
+        _read_short_columns(db_path)
+
+
+model_host.set_ready_upkeep(_keep_search_files_cached)
 
 
 def _read_ahead_open(position: int, detail: Callable[[int], object] | None = None) -> None:
@@ -4231,7 +4277,7 @@ app.state.search_route_operations = SearchRouteOperations(
     word_search_executor=_word_search_executor,
     search_model_off=lambda: model_host.policy().mode == "off",
     phrase_encoder=_query_phrase_encoder,
-    searched_by_content=_warm_search_vectors,
+    warm_search_vectors=_warm_search_vectors,
     warm_search_model=lambda backend: getattr(backend, "warm_text_search", lambda: False)(),
 )
 # What Settings › AI shows and frees of the search model (routers/ai_settings.py).

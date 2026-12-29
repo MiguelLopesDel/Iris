@@ -108,6 +108,12 @@ class BackendRegistry:
                 self._preloading.pop(user_id, None)
             done.set()
 
+    def open_libraries(self) -> list[Path]:
+        """The database paths of the libraries whose backend is held now."""
+        with self._lock:
+            engines = [getattr(backend, "engine", None) for backend in self._backends.values()]
+        return [Path(engine.db_path) for engine in engines if getattr(engine, "db_path", None) is not None]
+
     def _build(self, user: IrisUser) -> SearchBackend:
         # Bring the library's schema and data repairs up to date before the
         # backend reads it: the gallery is often the first thing to open an
