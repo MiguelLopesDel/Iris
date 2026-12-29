@@ -123,7 +123,8 @@ fun GalleryScreen(
     onDeviceMediaClick: (String) -> Unit = {},
     onBackupClick: () -> Unit,
     onLoginClick: () -> Unit = {},
-    onMemoryClick: (records: List<com.iris.app.data.model.MediaRecord>, index: Int) -> Unit = { _, index -> onMediaClick(index) }
+    /** A day of an earlier year was chosen: all of its photos are to be shown. */
+    onMemoryClick: (days: ClosedRange<java.time.LocalDate>) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val appUpdates = remember { IrisApplication.instance.appUpdates }
@@ -571,7 +572,9 @@ fun GalleryScreen(
                                         contentType = "on-this-day",
                                         span = { GridItemSpan(maxLineSpan) }
                                     ) {
-                                        OnThisDaySection(uiState.memories, onMemoryClick)
+                                        OnThisDaySection(uiState.memories) { year ->
+                                            onMemoryClick(memoryDays(uiState.memoriesDay, year.year))
+                                        }
                                     }
                                 }
                                 sections.forEach { section ->

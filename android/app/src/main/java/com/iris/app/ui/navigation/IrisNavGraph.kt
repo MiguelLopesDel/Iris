@@ -62,6 +62,7 @@ import com.iris.app.data.local.DeviceName
 import com.iris.app.ui.screens.search.PendingSearch
 import com.iris.app.ui.screens.gallery.GalleryScreen
 import com.iris.app.ui.screens.gallery.GalleryViewModel
+import com.iris.app.ui.screens.gallery.dayTitle
 import com.iris.app.ui.screens.persons.PersonMediaScreen
 import com.iris.app.ui.screens.persons.PersonMediaViewModel
 import com.iris.app.ui.screens.persons.PersonsScreen
@@ -249,10 +250,7 @@ fun IrisNavGraph(
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.records, index)
                     },
-                    onMemoryClick = { records, index ->
-                        // Swiping stays within that year's day, not the whole gallery.
-                        navController.openServerMedia(records, index)
-                    },
+                    onMemoryClick = { days -> navController.navigate(NavRoute.DayMedia.createRoute(days)) },
                     onDeviceMediaClick = { uri ->
                         // The phone's own items page along with Iris's, in the grid's order.
                         ViewerSequence.setRecords(viewModel.uiState.value.records)
@@ -403,6 +401,57 @@ fun IrisNavGraph(
                         application.irisRepository,
                         application.performanceMonitor,
                         smartAlbum = key
+                    )
+                )
+                CollectionMediaScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.safePopBackStack() },
+                    onMediaClick = { index ->
+                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                    }
+                )
+            }
+
+            composable(
+                route = NavRoute.SubjectMedia.route,
+                arguments = listOf(
+                    navArgument("name") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    }
+                )
+            ) { backStackEntry ->
+                val subject = backStackEntry.arguments?.getString("name").orEmpty()
+                val viewModel: CollectionMediaViewModel = viewModel(
+                    key = "subject_$subject",
+                    factory = CollectionMediaViewModel.Factory(
+                        0, subject, application.irisRepository, application.performanceMonitor,
+                        listing = { page -> application.irisRepository.getSubjectPage(subject, page) }
+                    )
+                )
+                CollectionMediaScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.safePopBackStack() },
+                    onMediaClick = { index ->
+                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                    }
+                )
+            }
+
+            composable(
+                route = NavRoute.DayMedia.route,
+                arguments = listOf(
+                    navArgument("from") { type = NavType.StringType },
+                    navArgument("to") { type = NavType.StringType }
+                )
+            ) { backStackEntry ->
+                val from = backStackEntry.arguments?.getString("from").orEmpty()
+                val to = backStackEntry.arguments?.getString("to").orEmpty()
+                val viewModel: CollectionMediaViewModel = viewModel(
+                    key = "day_$from",
+                    factory = CollectionMediaViewModel.Factory(
+                        0, dayTitle(from), application.irisRepository, application.performanceMonitor,
+                        listing = { page -> application.irisRepository.getDaysPage(from, to, page) }
                     )
                 )
                 CollectionMediaScreen(
@@ -627,6 +676,10 @@ private fun Viewer(start: ViewerItem, navController: NavHostController, applicat
         onPersonClick = { personId, personName ->
             navController.navigate(NavRoute.PersonMedia.createRoute(personId, personName))
         },
+        onAlbumClick = { albumId, albumName ->
+            navController.navigate(NavRoute.CollectionMedia.createRoute(albumId, albumName))
+        },
+        onSubjectClick = { subject -> navController.navigate(NavRoute.SubjectMedia.createRoute(subject)) },
         onSearchText = { text ->
             PendingSearch.set(text)
             navController.navigateToTab(NavRoute.Search.route)

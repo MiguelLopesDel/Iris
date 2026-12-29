@@ -17,21 +17,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.iris.app.R
 import com.iris.app.data.model.DeviceMediaSource
+import com.iris.app.data.model.MediaRecord
+import com.iris.app.data.model.OnThisDayYear
 import com.iris.app.data.model.SyncRun
 import com.iris.app.data.model.SyncRunOutcome
 import com.iris.app.data.model.SyncRunTrigger
 import com.iris.app.data.remote.ServerCompat
 import com.iris.app.data.sync.UploadSpeedSnapshot
 import com.iris.app.ui.components.EmptyState
+import com.iris.app.ui.screens.detail.ChipRow
 import com.iris.app.ui.screens.gallery.BackupState
 import com.iris.app.ui.screens.gallery.BackupStatusButton
 import com.iris.app.ui.screens.gallery.CompatBanner
 import com.iris.app.ui.screens.gallery.GalleryTitle
 import com.iris.app.ui.screens.gallery.GalleryTypeChips
+import com.iris.app.ui.screens.gallery.OnThisDaySection
 import com.iris.app.ui.screens.settings.AppearanceSettings
 import com.iris.app.ui.screens.sync.BackgroundSyncAccess
 import com.iris.app.ui.screens.sync.BackgroundSyncAccessCard
@@ -43,6 +49,7 @@ import com.iris.app.ui.screens.sync.UploadSpeedPanel
 import com.iris.app.ui.screens.sync.backupFolderSections
 import com.iris.app.ui.theme.ThemeColors
 import com.iris.app.ui.theme.ThemeMode
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -207,6 +214,44 @@ class ComposeScreenMatrixTest(private val spec: ScreenSpec) {
                 CompatBanner(state = ServerCompat.State(serverProtocol = 0))
             }
         }
+    }
+
+    @Test
+    fun onThisDayCards_fitViewport_andOpenTheirYear() {
+        val years = listOf(3, 1, 2).mapIndexed { i, covers ->
+            OnThisDayYear(
+                year = 2025 - i, yearsAgo = i + 1, total = 78 - i,
+                records = List(covers) { MediaRecord(index = i * 10 + it) },
+            )
+        }
+        val opened = mutableListOf<Int>()
+        compose.auditScreen(
+            screen = "gallery_on_this_day",
+            state = "three_years",
+            spec = spec,
+            expectedTexts = listOf(res(R.string.on_this_day_title)),
+        ) {
+            OnThisDaySection(years, imageOf = { android.graphics.drawable.ColorDrawable(0xFF557799.toInt()) }) {
+                opened += it.year
+            }
+        }
+        compose.onNodeWithText("2025", substring = true).performClick()
+        assertEquals(listOf(2025), opened)
+    }
+
+    @Test
+    fun detailChips_eachOpensWhatItNames() {
+        val opened = mutableListOf<String>()
+        compose.auditScreen(
+            screen = "detail_chips",
+            state = "subjects",
+            spec = spec,
+            expectedTexts = listOf("human face", "poster"),
+        ) {
+            ChipRow(listOf("human face", "poster"), label = { it }, onClick = { subject, _ -> opened += subject })
+        }
+        compose.onNodeWithText("poster").performClick()
+        assertEquals(listOf("poster"), opened)
     }
 
     @Test

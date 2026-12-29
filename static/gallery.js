@@ -4,8 +4,8 @@
 
 import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=75';
 import { onTypingPause } from './typing_pause.js?v=1';
-import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=12';
-import { openDetail } from './detail.js?v=36';
+import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=13';
+import { openDetail } from './detail.js?v=37';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -177,6 +177,7 @@ function browseFilterKey(filters) {
     filters.location || '',
     filters.source || '',
     filters.person_id || '',
+    filters.subject || '',
     filters.collection_ids || '',
     filters.concept_ids || '',
   ]);
@@ -669,6 +670,7 @@ function gallerySearchOptions(mode = currentSearchMode()) {
     location: filters.location,
     source: filters.source,
     person_id: filters.person_id,
+    subject: filters.subject,
   };
 }
 

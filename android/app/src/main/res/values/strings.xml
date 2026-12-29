@@ -517,6 +517,7 @@
     <plurals name="gallery_added_already"><item quantity="one">%d já estava lá</item><item quantity="other">%d já estavam lá</item></plurals>
     <plurals name="gallery_added_failed"><item quantity="one">%d não pôde ser enviada</item><item quantity="other">%d não puderam ser enviadas</item></plurals>
     <string name="gallery_added_none">Nada foi enviado</string>
+    <string name="error_server_too_old_for_this">O servidor precisa ser atualizado para abrir esta lista.</string>
     <plurals name="on_this_day_years_ago"><item quantity="one">Há %d ano</item><item quantity="other">Há %d anos</item></plurals>
     <string name="on_this_day_title">Neste dia</string>
     <string name="signed_out_replaced_no_accounts">O servidor foi reinstalado e ainda não tem contas. Crie a conta no servidor e pareie este aparelho de novo.</string>

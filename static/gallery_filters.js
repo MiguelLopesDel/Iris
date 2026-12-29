@@ -22,7 +22,7 @@ const ALBUM_LABELS = {
 
 const EMPTY = {
   mediaType: 'all', album: '', collectionId: 0, collectionName: '',
-  dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '',
+  dateFrom: '', dateTo: '', location: '', source: '', personId: 0, personName: '', subject: '',
 };
 let state = { ...EMPTY };
 const listeners = [];
@@ -39,6 +39,7 @@ export function filterParams() {
     location: state.location,
     source: state.source,
     person_id: state.personId || '',
+    subject: state.subject,
   };
 }
 
@@ -51,6 +52,11 @@ export function onFiltersChanged(callback) {
   listeners.push(callback);
 }
 
+/** Show the gallery through these filters alone, whatever was chosen before. */
+export function browseOnly(filters) {
+  setFilters({ ...EMPTY, ...filters });
+}
+
 /** Replace some of the filters (an album opened from the Albums tab, say). */
 export function setFilters(changes) {
   state = { ...state, ...changes };
@@ -60,7 +66,7 @@ export function setFilters(changes) {
 
 // "Filters" counts what the panel sets, not the media-type chips beside it.
 function activeCount() {
-  return [state.album || state.collectionId, state.dateFrom || state.dateTo, state.location, state.source, state.personId]
+  return [state.album || state.collectionId, state.dateFrom || state.dateTo, state.location, state.source, state.personId, state.subject]
     .filter(Boolean).length;
 }
 
@@ -89,6 +95,7 @@ function periodLabel(from, to) {
   if (from && to && from.endsWith('-01-01') && to.endsWith('-12-31') && from.slice(0, 4) === to.slice(0, 4)) {
     return from.slice(0, 4);
   }
+  if (from && from === to) return formatDay(from);
   if (from && to) return `${formatDay(from)} – ${formatDay(to)}`;
   if (from) return t('filters.since', { date: formatDay(from) });
   return t('filters.until', { date: formatDay(to) });
@@ -107,6 +114,7 @@ function render() {
   if (state.personId) chips.push(['person', `${state.personName || t('persons.unnamed')}`]);
   if (state.location) chips.push(['location', `⌖ ${state.location}`]);
   if (state.source) chips.push(['source', albumLabel(state.source)]);
+  if (state.subject) chips.push(['subject', state.subject]);
   bar.innerHTML = `
     <div class="filter-types" role="group" aria-label="${escapeHtml(t('filters.kind'))}">
       ${MEDIA_TYPES.map(([value, key]) => `<button type="button" class="filter-type${state.mediaType === value ? ' active' : ''}"
@@ -128,9 +136,10 @@ const CLEARS = {
   person: { personId: 0, personName: '' },
   location: { location: '' },
   source: { source: '' },
+  subject: { subject: '' },
   all: {
     album: '', collectionId: 0, collectionName: '', dateFrom: '', dateTo: '',
-    location: '', source: '', personId: 0, personName: '',
+    location: '', source: '', personId: 0, personName: '', subject: '',
   },
 };
 

@@ -24,9 +24,10 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=75';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=82';
-import { openDetail } from './detail.js?v=36';
-import { albumNameError, initCollections } from './collections.js?v=61';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=83';
+import { browseOnly } from './gallery_filters.js?v=13';
+import { openDetail } from './detail.js?v=37';
+import { albumNameError, initCollections } from './collections.js?v=62';
 import { initConcepts } from './concepts.js?v=54';
 import { initDuplicates } from './duplicates.js?v=53';
 import { initSystem, uploadDroppedFiles } from './system.js?v=102';
@@ -377,6 +378,15 @@ function localDateString(now) {
   return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
 }
 
+// The days of that year remembered today, as the server counts them: a leap
+// day comes back on the 28th in the years without one (core/features/memories.py).
+function memoryDays(today, year) {
+  var leap = function(y) { return new Date(y, 1, 29).getMonth() === 1; };
+  var day = today.slice(4);
+  var leapDayToo = day === '-02-28' && !leap(Number(today.slice(0, 4))) && leap(year);
+  return { dateFrom: year + day, dateTo: year + (leapDayToo ? '-02-29' : day) };
+}
+
 async function loadHomeMemories() {
   var today = localDateString(new Date());
   if (memoriesLoadedFor === today) return;
@@ -397,9 +407,16 @@ async function loadHomeMemories() {
       return '<button class="home-recent-card" type="button" data-memory-year="' + y + '" data-memory-pos="' + i + '"'
         + ' aria-label="' + escapeHtml(record.arquivo || t('app.photo')) + '">' + thumb + '</button>';
     }).join('');
-    return '<p class="home-memory-year">' + escapeHtml(label + ' · ' + year.year) + '</p>'
+    return '<div class="home-memory-year"><span>' + escapeHtml(label + ' · ' + year.year) + '</span>'
+      + '<button class="btn-link" type="button" data-memory-all="' + year.year + '">'
+      + escapeHtml(t('page.see_all') + ' (' + year.total + ')') + '</button></div>'
       + '<div class="home-recent-grid">' + cards + '</div>';
   }).join('');
+  container.querySelectorAll('[data-memory-all]').forEach(function(button) {
+    button.addEventListener('click', function() {
+      window.dispatchEvent(new CustomEvent('iris:browse', { detail: memoryDays(today, Number(button.dataset.memoryAll)) }));
+    });
+  });
   container.querySelectorAll('[data-memory-year]').forEach(function(card) {
     card.addEventListener('click', function() {
       var year = years[Number(card.dataset.memoryYear)];
@@ -430,6 +447,12 @@ window.addEventListener('iris:similar', function(e) {
   // Set the gallery into search mode (runGallerySimilar flips searchActive
   // synchronously) before switching, so initGallery won't load page 1 over it.
   runGallerySimilar(e.detail.index, e.detail.db_id);
+  switchTab('gallery');
+});
+
+window.addEventListener('iris:browse', function(e) {
+  // A subject or a day of an earlier year: the gallery through that filter alone.
+  browseOnly(e.detail);
   switchTab('gallery');
 });
 

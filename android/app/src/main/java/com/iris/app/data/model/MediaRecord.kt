@@ -93,7 +93,9 @@ data class RecordsResponse(
     @SerialName("missing_count") val missingCount: Int? = null,
     @SerialName("records") val records: List<MediaRecord> = emptyList(),
     /** The whole library by kind ("image", "video", "audio"), whatever the filter; empty on older servers. */
-    @SerialName("type_counts") val typeCounts: Map<String, Int> = emptyMap()
+    @SerialName("type_counts") val typeCounts: Map<String, Int> = emptyMap(),
+    /** The subject the list was narrowed to; null on a server that does not know the filter. */
+    @SerialName("subject") val subject: String? = null
 )
 
 /** Media taken on this month and day in one earlier year. */
@@ -103,7 +105,9 @@ data class OnThisDayYear(
     @SerialName("years_ago") val yearsAgo: Int,
     /** How many there are that day; [records] holds at most the requested number. */
     @SerialName("total") val total: Int = 0,
-    @SerialName("records") val records: List<MediaRecord> = emptyList()
+    @SerialName("records") val records: List<MediaRecord> = emptyList(),
+    /** The ones that stand for the day on its card; empty on older servers. */
+    @SerialName("covers") val covers: List<MediaRecord> = emptyList()
 )
 
 @Serializable

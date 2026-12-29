@@ -9,6 +9,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -290,9 +291,38 @@ def test_the_home_page_shows_this_day_in_earlier_years(server) -> None:
 
         section = page.locator("#home-memories-section")
         sync_api.expect(section).to_be_visible()
-        sync_api.expect(section.locator(".home-memory-year")).to_have_text(f"Há 2 anos · {taken.year}")
+        sync_api.expect(section.locator(".home-memory-year span")).to_have_text(f"Há 2 anos · {taken.year}")
         section.locator(".home-recent-card").first.click()
         sync_api.expect(page.locator("#detail-aside .detail-meta")).to_contain_text("IMG_00")
+        page.keyboard.press("Escape")
+
+        # The whole day opens as a grid, not one photo at a time.
+        see_all = section.locator("[data-memory-all]")
+        that_day = page.request.get(
+            f"{base}/api/records?date_from={taken.date()}&date_to={taken.date()}").json()["total"]
+        sync_api.expect(see_all).to_have_text(f"Ver todas ({that_day})")
+        see_all.click()
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(that_day)
+        sync_api.expect(page.locator("[data-clear-filter=period]")).to_be_visible()
+        browser.close()
+
+
+def test_a_tag_in_the_viewer_opens_the_photos_that_share_it(server) -> None:
+    base, media = server
+    with sqlite3.connect(next(media.parent.glob("*.db"))) as conn:
+        conn.execute("UPDATE media SET tags = 'dog, park' WHERE arquivo IN ('IMG_0029.jpg', 'IMG_0003.jpg')")
+        conn.execute("UPDATE media SET tags = 'park' WHERE arquivo = 'IMG_0004.jpg'")
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        tiles = page.locator("#gallery-grid .media-card")
+        sync_api.expect(tiles).to_have_count(ITEMS)
+        tiles.first.locator("img").click()
+        page.locator("#detail-aside [data-subject=dog]").click()
+
+        sync_api.expect(page.locator("#detail-aside")).to_be_hidden()
+        sync_api.expect(tiles).to_have_count(2)
+        page.locator("[data-clear-filter=subject]").click()
+        sync_api.expect(tiles).to_have_count(ITEMS)
         browser.close()
 
 

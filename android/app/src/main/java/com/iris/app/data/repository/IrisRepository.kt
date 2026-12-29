@@ -291,6 +291,19 @@ class IrisRepository(
     suspend fun getSmartAlbumPage(key: String, page: Int = 1, perPage: Int = 60): Result<RecordsResponse> =
         getRecords(page = page, perPage = perPage, sortBy = "data", album = key)
 
+    /** One page of the items Iris tagged with [subject], newest first. */
+    suspend fun getSubjectPage(subject: String, page: Int = 1): Result<RecordsResponse> =
+        getRecords(page = page, perPage = 60, sortBy = "data", filters = mapOf("subject" to subject)).mapCatching {
+            // An older server ignores the filter and answers with the whole library.
+            if (it.subject == null) throw ServerTooOldException()
+            it
+        }
+
+    /** One page of what was taken from [from] to [to] (ISO days, both included), in the order it was taken. */
+    suspend fun getDaysPage(from: String, to: String, page: Int = 1): Result<RecordsResponse> = getRecords(
+        page = page, perPage = 60, sortBy = "data", sortAsc = 1, filters = mapOf("date_from" to from, "date_to" to to)
+    )
+
     suspend fun getRecordDetail(idx: Int, dbId: Int? = null): Result<MediaRecord> = runCatchingCancellable {
         apiClient.apiService.getRecordDetail(idx, dbId)
     }
@@ -562,7 +575,7 @@ class IrisRepository(
     suspend fun getCollectionMembersPage(
         collectionId: Int,
         page: Int = 1,
-        perPage: Int = 24
+        perPage: Int = 60
     ): Result<RecordsResponse> = getRecords(
         page = page,
         perPage = perPage,
@@ -645,3 +658,6 @@ class IrisRepository(
         null
     }
 }
+
+/** The server does not have what was asked for: it is an earlier version than the app needs for it. */
+class ServerTooOldException : Exception("The server does not support this request")

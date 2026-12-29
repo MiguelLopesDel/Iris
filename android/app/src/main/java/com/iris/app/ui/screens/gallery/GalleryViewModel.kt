@@ -75,6 +75,8 @@ data class GalleryUiState(
     val serverTotalPages: Int = 1,
     /** "On this day": earlier years' media from today's date, newest year first. */
     val memories: List<OnThisDayYear> = emptyList(),
+    /** The day [memories] are of: the screen may still show them after midnight. */
+    val memoriesDay: java.time.LocalDate = java.time.LocalDate.now(),
     /** The server's months, for jumping to one; asked when that panel opens. */
     val timeline: GalleryTimeline = GalleryTimeline(),
     /** Set while the grid shows a place reached by jumping to a month ([GalleryWindow]). */
@@ -669,9 +671,15 @@ class GalleryViewModel(
         memoriesJob?.cancel()
         memoriesJob = viewModelScope.launch {
             // Decoration: a failure keeps what was shown and never reaches the error state.
-            accountSource.getOnThisDay(java.time.LocalDate.now()).onSuccess { response ->
+            val today = java.time.LocalDate.now()
+            accountSource.getOnThisDay(today).onSuccess { response ->
                 if (currentSessionKey() == sessionKey) {
-                    _uiState.update { it.copy(memories = response.years.filter { year -> year.records.isNotEmpty() }) }
+                    _uiState.update { 
+                        it.copy(
+                            memories = response.years.filter { year -> year.records.isNotEmpty() },
+                            memoriesDay = today,
+                        )
+                    }
                 }
             }
         }

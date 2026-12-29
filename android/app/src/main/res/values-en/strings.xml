@@ -517,6 +517,7 @@
     <plurals name="gallery_added_already"><item quantity="one">%d was already there</item><item quantity="other">%d were already there</item></plurals>
     <plurals name="gallery_added_failed"><item quantity="one">%d could not be sent</item><item quantity="other">%d could not be sent</item></plurals>
     <string name="gallery_added_none">Nothing was sent</string>
+    <string name="error_server_too_old_for_this">The server needs an update to open this list.</string>
     <plurals name="on_this_day_years_ago"><item quantity="one">%d year ago</item><item quantity="other">%d years ago</item></plurals>
     <string name="on_this_day_title">On this day</string>
     <string name="signed_out_replaced_no_accounts">The server was reinstalled and has no accounts yet. Create the account on the server and pair this device again.</string>

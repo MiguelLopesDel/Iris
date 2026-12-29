@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from core.catalog import catalog_changes, catalog_views
 from core.catalog.api_models import (
     LIGHT_HELP,
+    SUBJECT_HELP,
     DocumentKindsOut,
     LibraryVersionOut,
     OkOut,
@@ -217,11 +218,12 @@ def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None)
 
 
 def _filter_ids(
-    backend, date_from: str, date_to: str, location: str, source: str, person_id: int
+    backend, date_from: str, date_to: str, location: str, source: str, person_id: int,
+    subject: str = "",
 ) -> frozenset[int] | None:
     """Media ids passing the search filters; None without any (see core/search/search_filters.py)."""
     try:
-        filters = search_filters.parse_filters(date_from, date_to, location, source, person_id)
+        filters = search_filters.parse_filters(date_from, date_to, location, source, person_id, subject)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if filters.empty:
@@ -233,10 +235,13 @@ def _filter_ids(
 
 
 async def filter_ids(
-    backend, date_from: str, date_to: str, location: str, source: str, person_id: int
+    backend, date_from: str, date_to: str, location: str, source: str, person_id: int,
+    subject: str = "",
 ) -> frozenset[int] | None:
     """:func:`_filter_ids`, off the event loop."""
-    return await run_in_threadpool(_filter_ids, backend, date_from, date_to, location, source, person_id)
+    return await run_in_threadpool(
+        _filter_ids, backend, date_from, date_to, location, source, person_id, subject
+    )
 
 
 def _position_mtime(backend) -> Callable[[int], float | None]:
@@ -405,6 +410,7 @@ def get_records(
     location: str = Query(""),
     source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
     person_id: int = Query(0),
+    subject: str = Query("", description=SUBJECT_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
 ):
     operations = _operations(request)
@@ -418,7 +424,7 @@ def get_records(
         # Cached ordering is stable; memberships and filters remain live.
         record_indices = operations.sorted_records(backend, sort_by, sort_asc)
         record_indices = operations.filter_records(record_indices, backend, options)
-        allowed = _filter_ids(backend, date_from, date_to, location, source, person_id)
+        allowed = _filter_ids(backend, date_from, date_to, location, source, person_id, subject)
         if album or allowed is not None:
             record_indices = _narrow_to_album_and_filters(backend, record_indices, album, allowed)
 
@@ -443,6 +449,9 @@ def get_records(
             ),
             "records": records,
             "type_counts": _type_counts(operations, backend),
+            # Said back so an app can tell it was applied: an older server
+            # ignores the parameter and lists the whole library.
+            "subject": subject.strip(),
         }
 
 
@@ -1041,6 +1050,33 @@ def _same_day_positions(backend, today: dt.date) -> list[int] | None:
     return np.flatnonzero(mask).tolist()
 
 
+# How many photos the card of an earlier year shows.
+MEMORY_COVERS = 3
+
+
+def _memory_covers(backend, indices: Sequence[int], count: int) -> list[int]:
+    """Which of a day's items stand for it: photos from the camera, screenshots only for want of others.
+
+    Taken along the day rather than from its start, where a burst of the same
+    scene would fill the card.
+    """
+    engine = getattr(backend, "engine", None)
+    if engine is None or len(indices) <= 1:
+        return list(indices[:count])
+    sources = smart_albums.source_album_ids(engine.db.get_connection())
+    db_id = _position_db_ids(backend)
+    camera, others, screenshots = [], [], []
+    for index in indices:
+        item = db_id(index)
+        kind = camera if item in sources["camera"] else screenshots if item in sources["screenshots"] else others
+        kind.append(index)
+    chosen: list[int] = []
+    for kind in (camera, others, screenshots):
+        wanted = min(count - len(chosen), len(kind))
+        chosen += [kind[i * len(kind) // wanted] for i in range(wanted)]
+    return chosen
+
+
 @router.get("/api/records/on-this-day", response_model=OnThisDayOut)
 async def get_records_on_this_day(
     request: Request,
@@ -1074,6 +1110,9 @@ async def get_records_on_this_day(
                     "years_ago": today.year - year,
                     "total": len(indices),
                     "records": _listed(operations, shown, light=light),
+                    "covers": _listed(operations, _page_of(
+                        backend, _memory_covers(backend, indices, MEMORY_COVERS), text=not light
+                    ), light=light),
                 })
             return years
 

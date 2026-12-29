@@ -374,6 +374,20 @@ def holders(conn: sqlite3.Connection, ids: Sequence[int], word: str) -> set[int]
     return found
 
 
+def tagged(conn: sqlite3.Connection, tag: str) -> set[int]:
+    """The items whose tags hold ``tag``: its words whole, together and in order.
+
+    Answered by the index's own list of each word, read in order; the tags
+    themselves would be a random read per item. The index does not keep where
+    one tag ends, so "face" also finds an item tagged "human face".
+    """
+    if not _TOKEN.search(tag):
+        return set()
+    phrase = tag.replace('"', '""')
+    rows = conn.execute(f"SELECT rowid FROM {TABLE} WHERE {TABLE} MATCH ?", (f'{{tags}} : "{phrase}"',))  # noqa: S608
+    return {int(row[0]) for row in rows}
+
+
 _FTS_IN_LIMIT = 900
 
 

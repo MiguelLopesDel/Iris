@@ -133,6 +133,73 @@ def test_the_gallery_listing_keeps_what_the_filters_allow(app, query, expected):
     assert _names(app, query) == expected
 
 
+@pytest.fixture
+def tagged(app, tmp_path):
+    """The seeded library, its items tagged as Iris tags them."""
+    tags = {
+        "praia-2024.jpg": "human face, person, woman", "praia-2025.jpg": "Person, T-shirt",
+        "cidade-2024.jpg": "personal computer, poster", "sem-local.jpg": "",
+    }
+    with sqlite3.connect(tmp_path / "catalog.db") as conn:
+        conn.executemany("UPDATE media SET tags = ? WHERE arquivo = ?", [(v, k) for k, v in tags.items()])
+        conn.execute("UPDATE media SET descricao_ia = 'a poster on a wall' WHERE arquivo = 'sem-local.jpg'")
+    return app
+
+
+@pytest.mark.parametrize("subject, expected", [
+    ("person", {"praia-2024.jpg", "praia-2025.jpg"}),  # not "personal computer"
+    ("human face", {"praia-2024.jpg"}),
+    ("t-shirt", {"praia-2025.jpg"}),
+    ("poster", {"cidade-2024.jpg"}),  # a tag, not a word of the description
+    ("face human", set()),
+    ('"', set()),
+    ("person&date_from=2025-01-01", {"praia-2025.jpg"}),
+])
+def test_a_subject_lists_the_items_tagged_with_it(tagged, subject, expected):
+    assert _names(tagged, f"subject={subject}") == expected
+
+
+def test_a_subject_follows_a_tag_that_changes(tagged, tmp_path):
+    assert _names(tagged, "subject=poster") == {"cidade-2024.jpg"}
+    with sqlite3.connect(tmp_path / "catalog.db") as conn:
+        conn.execute("UPDATE media SET tags = 'poster' WHERE arquivo = 'sem-local.jpg'")
+        conn.execute("UPDATE media SET tags = 'street' WHERE arquivo = 'cidade-2024.jpg'")
+    assert _names(tagged, "subject=poster") == {"sem-local.jpg"}
+
+
+def test_the_listing_says_which_subject_it_applied(tagged):
+    """An app tells by it an older server, which ignores the filter and lists everything."""
+    assert _call(tagged, "/api/records?subject=poster").json()["subject"] == "poster"
+    assert _call(tagged, "/api/records").json()["subject"] == ""
+
+
+def test_a_search_keeps_to_the_subject(tagged):
+    body = _call(tagged, "/api/search/filename?q=praia&subject=woman").json()
+    assert [r["arquivo"] for r in body["results"]] == ["praia-2024.jpg"]
+
+
+def test_a_day_of_an_earlier_year_is_shown_by_its_camera_photos(app):
+    """The card's covers: a screenshot stands for the day only when there is no other photo."""
+    year = _call(app, "/api/records/on-this-day?date=2026-12-31").json()["years"][0]
+    assert [r["arquivo"] for r in year["covers"]] == ["cidade-2024.jpg"]
+
+
+def test_memory_covers_prefer_the_camera_and_spread_along_the_day(monkeypatch):
+    from types import SimpleNamespace
+
+    from routers import records
+
+    monkeypatch.setattr(records, "_position_db_ids", lambda backend: lambda index: index)
+    monkeypatch.setattr(records.smart_albums, "source_album_ids", lambda conn: {
+        "camera": frozenset(range(10, 20)), "screenshots": frozenset(range(10))})
+    backend = SimpleNamespace(engine=SimpleNamespace(db=SimpleNamespace(get_connection=lambda: None)))
+
+    assert records._memory_covers(backend, list(range(20)), 3) == [10, 13, 16]
+    assert records._memory_covers(backend, [0, 1, 12, 30], 3) == [12, 30, 0]
+    assert records._memory_covers(backend, [0, 1], 3) == [0, 1]
+    assert records._memory_covers(backend, [], 3) == []
+
+
 def test_filename_search_takes_the_same_filters(app):
     body = _call(app, "/api/search/filename?q=praia&date_from=2025-01-01").json()
 

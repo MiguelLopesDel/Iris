@@ -8,6 +8,7 @@ import com.iris.app.R
 import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.IrisConcept
 import com.iris.app.data.model.MediaRecord
+import com.iris.app.data.model.RecordsResponse
 import com.iris.app.data.model.SmartAlbum
 import com.iris.app.data.repository.IrisRepository
 import com.iris.app.performance.Metric
@@ -32,6 +33,17 @@ data class CollectionsUiState(
     val isRefreshing: Boolean = false,
     val error: String? = null
 )
+
+/**
+ * [members] with the next [page] after them. Pages are cut by position, so an
+ * item that arrived since the last one pushes its last items into this one:
+ * they are not repeated (a grid cannot hold two items with the same key).
+ */
+internal fun withPage(members: List<MediaRecord>, page: List<MediaRecord>): List<MediaRecord> {
+    val ids = members.mapNotNullTo(HashSet()) { it.dbId }
+    val positions = members.mapTo(HashSet()) { it.index }
+    return members + page.filter { (it.dbId == null || ids.add(it.dbId)) && positions.add(it.index) }
+}
 
 data class CollectionMediaUiState(
     val collectionId: Int,
@@ -142,7 +154,9 @@ class CollectionMediaViewModel(
     /** Shows one kind of document instead of an album. */
     private val documentKind: String? = null,
     /** Shows a smart album ("camera", "videos"...) instead of an album. */
-    private val smartAlbum: String? = null
+    private val smartAlbum: String? = null,
+    /** Shows any other list (a subject, a day) instead of an album: its pages, by number. */
+    private val listing: (suspend (page: Int) -> Result<RecordsResponse>)? = null
 ) : ViewModel() {
     // One page request at a time: reloading cancels a next page still on its
     // way, which would otherwise be appended to the fresh first page.
@@ -198,7 +212,9 @@ class CollectionMediaViewModel(
                     error = null
                 )
             }
-            val request = if (documentKind != null) {
+            val request = if (listing != null) {
+                listing.invoke(page)
+            } else if (documentKind != null) {
                 repository.getDocumentsPage(documentKind, page)
             } else if (smartAlbum != null) {
                 repository.getSmartAlbumPage(smartAlbum, page)
@@ -210,7 +226,7 @@ class CollectionMediaViewModel(
                 if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onSuccess
                 _uiState.update {
                     it.copy(
-                        members = if (page == 1) response.records else it.members + response.records,
+                        members = if (page == 1) response.records else withPage(it.members, response.records),
                         isLoading = false,
                         isLoadingMore = false,
                         page = response.page,
@@ -241,7 +257,7 @@ class CollectionMediaViewModel(
     }
 
     /** Only a person's own album has a cover to choose: not a smart album or a kind of document. */
-    val canChooseCover: Boolean get() = collectionId > 0 && documentKind == null && smartAlbum == null
+    val canChooseCover: Boolean get() = collectionId > 0 && documentKind == null && smartAlbum == null && listing == null
 
     /** "Usar como capa": the album shows [record] as its cover from now on. */
     fun useAsCover(record: MediaRecord) {
@@ -294,12 +310,13 @@ class CollectionMediaViewModel(
         private val repository: IrisRepository,
         private val performanceMonitor: PerformanceMonitor,
         private val documentKind: String? = null,
-        private val smartAlbum: String? = null
+        private val smartAlbum: String? = null,
+        private val listing: (suspend (page: Int) -> Result<RecordsResponse>)? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return CollectionMediaViewModel(
-                collectionId, collectionName, repository, performanceMonitor, documentKind, smartAlbum
+                collectionId, collectionName, repository, performanceMonitor, documentKind, smartAlbum, listing
             ) as T
         }
     }

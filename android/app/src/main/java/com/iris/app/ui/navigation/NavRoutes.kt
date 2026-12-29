@@ -22,6 +22,15 @@ sealed class NavRoute(val route: String) {
     object SmartAlbum : NavRoute("smart_album/{key}?name={name}") {
         fun createRoute(key: String, name: String): String = "smart_album/$key?name=${routeArgument(name)}"
     }
+    /** Everything Iris tagged with one subject. The subject is free text, so it goes as a query argument. */
+    object SubjectMedia : NavRoute("subject_media?name={name}") {
+        fun createRoute(subject: String): String = "subject_media?name=${routeArgument(subject)}"
+    }
+    /** Everything taken from one day to another (ISO dates, both included). */
+    object DayMedia : NavRoute("day_media/{from}/{to}") {
+        fun createRoute(days: ClosedRange<java.time.LocalDate>): String =
+            "day_media/${days.start}/${days.endInclusive}"
+    }
     object Detail : NavRoute("detail/{recordIndex}?dbId={dbId}") {
         fun createRoute(recordIndex: Int, dbId: Int? = null): String =
             if (dbId != null && dbId > 0) "detail/$recordIndex?dbId=$dbId" else "detail/$recordIndex"
