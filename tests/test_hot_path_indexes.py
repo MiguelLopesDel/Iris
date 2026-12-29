@@ -507,7 +507,7 @@ def test_a_word_search_does_not_wait_behind_searches_by_content(library):
     )
     search = search_routes.search_words(
         q="praia", fields="all", top_k=10, media_type="all", collection_ids="", concept_ids="",
-        date_from="", date_to="", location="", source="", person_id=0, ops=ops,
+        date_from="", date_to="", location="", source="", person_id=0, subject="", ops=ops,
     )
     try:
         found = asyncio.run(asyncio.wait_for(search, 5))
