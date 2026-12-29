@@ -163,6 +163,7 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
   const hashed = new Channel();
   const reserved = new Channel();
   const pool = new HashPool(HASH_WORKERS, (bytes) => { stats.hashedBytes += bytes; report(); });
+  const reservedIds = new Set();
   let nextFile = 0;
 
   async function hashLoop(workerIndex) {
@@ -181,9 +182,16 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
     for (;;) {
       const first = await hashed.take();
       if (first === undefined || stopped) break;
-      const batch = [first, ...hashed.drain(RESERVE_BATCH - 1)];
-      const uploads = batch.map((entry) => {
+      const batch = [first, ...hashed.drain(RESERVE_BATCH - 1)].filter((entry) => {
         entry.clientId ||= `web:${entry.sha256.slice(0, 48)}:${fnv1a(relativePath(entry.file))}`;
+        // The same photo chosen twice (from two folders, say): one is enough,
+        // and the server refuses a whole batch that repeats an id.
+        if (reservedIds.has(entry.clientId)) { settle('duplicate'); return false; }
+        reservedIds.add(entry.clientId);
+        return true;
+      });
+      if (!batch.length) continue;
+      const uploads = batch.map((entry) => {
         const item = {
           client_upload_id: entry.clientId, filename: entry.file.name, size: entry.file.size,
           sha256: entry.sha256, captured_at: new Date(entry.file.lastModified || Date.now()).toISOString(),
@@ -209,10 +217,12 @@ export async function uploadFiles(files, { onProgress = () => {}, signal } = {})
           Object.assign(entry, { uploadId: answer.upload_id, offset: answer.offset, chunkSize: answer.chunk_size });
           stats.resumedBytes += answer.offset; // already on the server from an earlier run
           reserved.push(entry);
-        } else if (ALREADY_THERE.has(answer.state)) {
+        } else if (ALREADY_THERE.has(answer.state) && !answer.removed) {
           // Found by content now, or sent on an earlier run.
           settle('duplicate');
-        } else if (answer.state === 'failed' && !entry.retried) {
+        } else if ((answer.state === 'failed' || answer.removed) && !entry.retried) {
+          // Corrupt then, or deleted from the library since: the person chose
+          // the file again, so it is sent again.
           entry.retried = true;
           entry.clientId = `${entry.clientId}:r${Date.now().toString(36)}`;
           hashed.push(entry); // reserved again, fresh, in a later batch

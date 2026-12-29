@@ -161,8 +161,12 @@ def facets(conn: sqlite3.Connection, records, days: np.ndarray | None = None) ->
     re-opening the Filters panel does not re-scan locations on every click.
     """
     database = _database_file(conn)
+    # The state these records are of, not the database's: a photo catalogued a
+    # moment ago is in the database before the records follow it, and the counts
+    # without it would be kept as the ones of the newer state.
+    loaded = getattr(records, "version", None)
     version = (
-        (catalog_changes.current(conn), smart_albums.origins_version(conn))
+        (loaded if loaded is not None else catalog_changes.current(conn), smart_albums.origins_version(conn))
         if database
         else (None, None)
     )

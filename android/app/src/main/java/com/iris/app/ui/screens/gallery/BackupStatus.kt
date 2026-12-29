@@ -39,10 +39,11 @@ fun backupState(
     serverOnline: Boolean?,
     connectionState: CloudConnectionState,
     syncError: String?,
+    notBackedUp: Int = 0,
 ): BackupState = when {
     !signedIn -> BackupState.SIGNED_OUT
     serverOnline == false || connectionState == CloudConnectionState.OFFLINE -> BackupState.OFFLINE
-    syncError != null -> BackupState.ATTENTION
+    syncError != null || notBackedUp > 0 -> BackupState.ATTENTION
     else -> BackupState.OK
 }
 

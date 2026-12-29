@@ -29,6 +29,9 @@ import com.iris.app.data.model.SpaceSearchResponse
 import com.iris.app.data.model.SpaceMember
 import com.iris.app.data.model.SpaceSummary
 import com.iris.app.ui.text.appString
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -95,8 +98,13 @@ class IrisRepository(
         response
     }
 
+    /** Signs out at once here; the server is told in the background, and may be out of reach. */
     fun logoutDevice() {
+        val ended = credentialsStore.sessionIdentity.value?.let(credentialsStore::getSessionCredentials)
         credentialsStore.clearCredentials()
+        if (ended != null) {
+            CoroutineScope(Dispatchers.IO).launch { apiClient.endDeviceSession(ended) }
+        }
     }
 
     suspend fun getUploadQueue(): List<LocalUploadJob> {

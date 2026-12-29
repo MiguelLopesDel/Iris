@@ -29,13 +29,15 @@ from PIL import Image
 
 import core.sync.sync_file_ops as file_ops
 import core.sync.sync_ingest as ingest_module
+import core.sync.sync_recovery as recovery_module
 import core.sync.sync_upload_service as service_module
-from core.accounts.users_db import IrisUser
+from core.accounts.users_db import IrisUser, create_user, list_users
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
 from core.sync.sync_processor import process_upload, process_uploads
-from core.sync.sync_recovery import recover_pending_uploads
+from core.sync.sync_recovery import recover_pending_uploads, start_pending_upload_recovery
 from core.sync.sync_upload_service import SyncUploadError, SyncUploadService
+from core.sync.upload_processing_workers import UploadProcessingWorkers
 
 DEVICE = "phone-1"
 QUOTA = 1 << 40
@@ -661,6 +663,67 @@ def test_a_power_loss_after_the_relaxed_commit_is_rebuilt_from_the_files(tmp_pat
     conn.close()
     assert states == ["ready"] * 3, states
     assert sorted(path.read_bytes() for path in cataloged) == sorted(photos)
+
+
+def test_an_account_created_while_the_server_runs_has_its_uploads_resumed(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(recovery_module, "_RECOVERY_SCAN_INTERVAL_SECONDS", 0.05)
+    users_db = tmp_path / "users.db"
+    create_user(
+        users_db, tmp_path, username="alice", password_hash="x", display_name="", is_admin=True
+    )
+    passes = threading.Semaphore(0)
+
+    def listed(path):
+        passes.release()
+        return list_users(path)
+
+    monkeypatch.setattr("core.accounts.users_db.list_users", listed)
+    finished = threading.Event()
+    workers = UploadProcessingWorkers()
+    stop, thread = start_pending_upload_recovery(
+        users_db_path=users_db, sync_ai_processing=False, load_model=False,
+        on_finished=lambda _user_id: finished.set(), processing_workers=workers,
+    )
+    try:
+        assert passes.acquire(timeout=10)  # the server was already running
+        user = create_user(
+            users_db, tmp_path, username="bob", password_hash="x", display_name="", is_admin=False
+        )
+        data = _photo()
+        original = user.media_root / "uploads" / "IMG_0001.jpg"
+        original.parent.mkdir(parents=True)
+        original.write_bytes(data)
+        with SyncUploadService.open_connection(user) as connection:
+            connection.execute(
+                "INSERT INTO sync_uploads (id, device_id, filename, expected_size, expected_hash, "
+                "received_size, state, temp_path, final_path, created_at, updated_at) "
+                "VALUES ('upload', ?, 'IMG_0001.jpg', ?, ?, ?, 'pending_processing', '', ?, '', '')",
+                (DEVICE, len(data), hashlib.sha256(data).hexdigest(), len(data), str(original)),
+            )
+        assert finished.wait(timeout=20)
+        assert _cataloged(user) == [original]
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        workers.stop()
+
+
+def test_an_upload_stuck_on_a_name_too_long_to_store_is_finished(tmp_path: Path, monkeypatch):
+    """Older versions claimed a destination the file system refuses, and retried it forever."""
+    server = Server(_user(tmp_path), monkeypatch)
+    data = _photo()
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+    refused = server.user.media_root / "uploads" / f"{'a' * 13}{'b' * 248}.jpg"
+    with sqlite3.connect(server.user.db_path) as connection:
+        connection.execute(
+            "UPDATE sync_uploads SET state = 'finalizing', filename = ?, final_path = ? WHERE id = ?",
+            (f"{'b' * 248}.jpg", str(refused), upload_id),
+        )
+
+    server.restart()
+
+    _assert_stored_once(server.user, data)
 
 
 def test_an_upload_whose_file_was_lost_while_finishing_is_asked_for_again(tmp_path: Path, monkeypatch):

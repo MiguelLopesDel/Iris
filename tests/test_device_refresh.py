@@ -137,3 +137,14 @@ def test_the_endpoint_revokes_a_device_whose_old_token_comes_back_late(tmp_path:
     assert late.status_code == 401
     legit = client.post("/api/auth/devices/refresh", data={"device_id": device.id, "refresh_token": current})
     assert legit.status_code == 401, "the whole session ends, the copy and the original alike"
+
+
+def test_a_device_signs_out_with_the_token_it_holds_even_after_a_lost_answer(tmp_path: Path):
+    db, device = _device(tmp_path)
+    assert not users_db.end_device_session(db, device.id, token_hash("someone else's"))
+    assert not users_db.end_device_session(db, device.id, "")
+    exchange_device_refresh_token(db, device.id, token_hash("first"), token_hash("lost"))
+
+    assert users_db.end_device_session(db, device.id, token_hash("first"))
+    assert users_db.get_device(db, device.id).revoked_at is not None
+    assert not users_db.end_device_session(db, device.id, token_hash("first"))

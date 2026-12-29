@@ -46,7 +46,7 @@ def _install(
         lines = [line for line in lines if line.split("=", 1)[0] not in env_settings]
         lines += [f"{key}={value}" for key, value in env_settings.items()]
         (project / ".env").write_text("\n".join(lines) + "\n")
-        data = Path(env_settings.get("IRIS_DATA_DIR", data))
+        data = Path(env_settings.get("IRIS_DATA_DIR", str(data)).split(" #")[0].strip("\"'"))
     data.mkdir(parents=True, exist_ok=True)
     (data / "setup_code").write_text("ABCD-EFGH\n")
 
@@ -106,6 +106,21 @@ def test_the_library_can_live_on_another_disk(tmp_path: Path) -> None:
     compose = (project / "docker-compose.yml").read_text()
     assert "${IRIS_DATA_DIR:-./data}:/app/data" in compose
     assert "${IRIS_MEDIA_DIR:-./media}:/app/media" in compose
+
+
+def test_paths_in_quotes_are_the_folders_docker_compose_mounts(tmp_path: Path) -> None:
+    disk = tmp_path / "large disk" / "iris"
+    plain = tmp_path / "backups"
+    project, result = _install(tmp_path, gpu=False, toolkit=False, env_settings={
+        "IRIS_DATA_DIR": f'"{disk}/data"', "IRIS_MEDIA_DIR": f"'{disk}/media' # the photos",
+        "IRIS_BACKUP_DIR": f"{plain} # another disk", "IRIS_PORT": '"8600"',
+    })
+
+    assert (disk / "data").is_dir() and (disk / "media").is_dir() and plain.is_dir()
+    assert "ABCD-EFGH" in result.stdout
+    assert ":8600" in result.stdout
+    # Nothing was made in a folder named with the quotes.
+    assert not [path for path in project.rglob("*") if set("\"'#") & set(path.name)]
 
 
 def test_without_a_gpu_the_cpu_image_is_used_and_setup_is_offered(tmp_path: Path) -> None:

@@ -1579,17 +1579,23 @@ def get_job(conn: sqlite3.Connection, job_id: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+# The provider of a suggestion that only records that the lookup failed.
+FAILED_PROVIDER = "web_enrichment"
+
+
 def find_existing_suggestion(conn: sqlite3.Connection, meme_id: int) -> dict[str, Any] | None:
     """Return the latest non-rejected suggestion for a meme, if any.
 
     Used as a cache guard: an image that already has a ``pending`` or
-    ``applied`` suggestion does not need a fresh (paid) web search.
+    ``applied`` suggestion does not need a fresh (paid) web search. One that
+    records a failure (no network, the AI out) answers nothing: asked again,
+    the image is looked up again.
     """
     create_web_enrichment_tables(conn)
     row = conn.execute(
         """
         SELECT id, status FROM web_enrichment_suggestions
-        WHERE meme_id = ? AND status IN ('pending', 'applied')
+        WHERE meme_id = ? AND (status = 'applied' OR (status = 'pending' AND error_message = ''))
         ORDER BY id DESC LIMIT 1
         """,
         (meme_id,),
@@ -1606,13 +1612,18 @@ def load_existing_sources(conn: sqlite3.Connection, meme_id: int) -> list[WebSou
     """Load the web sources from the latest suggestion of a meme, so we can
     re-run only the AI distiller without hitting Google Lens again."""
     create_web_enrichment_tables(conn)
-    existing = find_existing_suggestion(conn, meme_id)
-    if not existing:
-        return []
+    # Also from one whose AI step failed: its pages were found all the same.
     rows = conn.execute(
-        "SELECT title, url, source_url, domain, match_type, score "
-        "FROM web_enrichment_sources WHERE suggestion_id = ? ORDER BY id",
-        (existing["id"],),
+        """
+        SELECT title, url, source_url, domain, match_type, score
+        FROM web_enrichment_sources WHERE suggestion_id = (
+            SELECT s.id FROM web_enrichment_suggestions s
+            WHERE s.meme_id = ? AND s.status IN ('pending', 'applied')
+              AND EXISTS (SELECT 1 FROM web_enrichment_sources w WHERE w.suggestion_id = s.id)
+            ORDER BY s.id DESC LIMIT 1
+        ) ORDER BY id
+        """,
+        (meme_id,),
     ).fetchall()
     return [
         WebSource(
@@ -1635,6 +1646,12 @@ def insert_suggestion(
 ) -> int:
     create_web_enrichment_tables(conn)
     now = now_iso()
+    # The new answer takes the place of the failures before it.
+    conn.execute(
+        "UPDATE web_enrichment_suggestions SET status = 'rejected', updated_at = ? "
+        "WHERE meme_id = ? AND status = 'pending' AND error_message != ''",
+        (now, meme_id),
+    )
     cursor = conn.execute(
         """
         INSERT INTO web_enrichment_suggestions (
@@ -1724,6 +1741,9 @@ def apply_suggestion(conn: sqlite3.Connection, suggestion_id: int, fields: list[
     suggestion = dict(row)
     if suggestion["status"] != "pending":
         raise ValueError("Sugestao ja revisada")
+    if suggestion["provider"] == FAILED_PROVIDER and suggestion["error_message"]:
+        # Its text is the notice of the failure, not a description of the photo.
+        raise ValueError("A busca desta imagem falhou: nao ha o que aplicar")
 
     allowed = set(fields) if fields else {
         "character",

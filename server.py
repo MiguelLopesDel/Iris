@@ -909,6 +909,7 @@ def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
                 load_model=bool(_active_config["load_model"]),
             )
             _ensure_web_enrichment_tables(backend)
+            favorites.forget(db_path)
             _backend = backend
             _invalidate_view_caches()
             return backend
@@ -1542,6 +1543,8 @@ async def authenticate_library_request(request: Request, call_next):
         "/api/auth/login",
         "/api/auth/devices/login",
         "/api/auth/devices/refresh",
+        # The refresh token it shows is what proves the device.
+        "/api/auth/devices/logout",
         # A computer's installer, with the one-time code made on the web.
         "/api/auth/devices/claim-desktop",
         "/api/pairing/ca.pem",
@@ -2357,6 +2360,27 @@ def _guess_mime(path: str) -> str:
     }.get(ext, "application/octet-stream")
 
 
+# The imports this process is running. A job another process left "running" in an
+# account's database when it stopped has no thread behind it any more.
+_live_imports: set[str] = set()
+
+
+def _refuse_import_in_progress(conn: sqlite3.Connection) -> None:
+    """409 while an import of this account runs; closes the ones a stop left open."""
+    for job in import_review.unfinished_jobs(conn):
+        if job["status"] not in {"queued", "running"}:
+            continue
+        if job["id"] in _live_imports:
+            raise HTTPException(409, "Já existe uma importação em andamento nesta biblioteca")
+        import_review.update_job(
+            conn,
+            job["id"],
+            status="failed",
+            error_message="O servidor parou durante a importação. Envie os arquivos de novo.",
+            finished_at=datetime.now(dt.UTC).isoformat(),
+        )
+
+
 def _set_import_progress(done: int, total: int, current: str) -> None:
     _import_job.update(done=done, total=total, current=current)
 
@@ -2488,6 +2512,7 @@ def _run_import_job(
             except Exception:
                 pass
     finally:
+        _live_imports.discard(job_id)
         if cleanup:
             shutil.rmtree(cleanup, ignore_errors=True)
 
@@ -2852,6 +2877,10 @@ async def import_status():
     return dict(_import_job)
 
 
+_IMPORT_CAPTION_MODEL = "microsoft/Florence-2-large"
+_IMPORT_WHISPER_MODEL = "tiny"
+
+
 @app.post("/api/import", response_model=ImportStartedOut)
 async def start_import(
     folder: str = Form(""),
@@ -2862,8 +2891,8 @@ async def start_import(
     copy_to_library: bool = Form(True),
     batch_size: int = Form(8),
     device: str = Form("auto"),
-    caption_model: str = Form("microsoft/Florence-2-large"),
-    whisper_model: str = Form("tiny"),
+    caption_model: str = Form(_IMPORT_CAPTION_MODEL),
+    whisper_model: str = Form(_IMPORT_WHISPER_MODEL),
     low_resource: bool = Form(False),
 ):
     # Development/load-lab mode deliberately avoids a hidden model download or
@@ -2875,11 +2904,7 @@ async def start_import(
         raise HTTPException(409, "Indexing is disabled because IRIS_LOAD_MODEL=0")
     if _multiuser_enabled():
         with _import_db() as conn:
-            if any(
-                job["status"] in {"queued", "running"}
-                for job in import_review.unfinished_jobs(conn)
-            ):
-                raise HTTPException(409, "Já existe uma importação em andamento nesta biblioteca")
+            _refuse_import_in_progress(conn)
     elif _import_job["status"] in {"queued", "running"}:
         raise HTTPException(409, "Já existe uma importação em andamento")
     if batch_size < 1 or batch_size > 64:
@@ -2913,8 +2938,12 @@ async def start_import(
         )
         try:
             for upload in files:
-                filename = Path(upload.filename or "upload").name
-                destination = cleanup / filename
+                name = Path(upload.filename or "upload")
+                destination = cleanup / name.name
+                number = 2
+                while destination.exists():  # two cameras both have an IMG_0001.jpg
+                    destination = cleanup / f"{name.stem} ({number}){name.suffix}"
+                    number += 1
                 written = await _write_upload_limited(upload, destination, remaining_bytes)
                 remaining_bytes -= written
         except Exception:
@@ -2938,6 +2967,11 @@ async def start_import(
             if user else str(_active_config["model_name"])
         )
     )
+    if user and not user.is_admin:
+        # A model named here is downloaded and loaded by the server: which ones
+        # it runs is the administrator's choice. A member may only go without.
+        caption_model = "none" if caption_model.strip() == "none" else _IMPORT_CAPTION_MODEL
+        whisper_model = "none" if whisper_model.strip() == "none" else _IMPORT_WHISPER_MODEL
     settings = {
         "recursive": recursive,
         "library_name": "media" if user else (library_name.strip() or "default"),
@@ -2961,6 +2995,7 @@ async def start_import(
         quarantined=0,
         message="Importação na fila.",
     )
+    _live_imports.add(job_id)
     with _import_db() as conn:
         import_review.create_job(
             conn, job_id, json.dumps([str(s) for s in sources]), json.dumps(settings)
@@ -3062,14 +3097,14 @@ async def create_collection_from_suggestion(
 
 @app.get("/api/import/review/{item_id}/thumb")
 async def import_review_thumb(request: Request, item_id: int):
-    from core.imaging.http_cache import cached_bytes_response
+    from core.imaging.http_cache import PER_ACCOUNT, cached_bytes_response
 
     with _import_db() as conn:
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Sem miniatura")
     return cached_bytes_response(
-        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
@@ -3081,7 +3116,12 @@ async def import_review_full(request: Request, item_id: int):
     /media. Serve it straight from its recorded path; if the file is gone (e.g. the
     source was unmounted), fall back to the stored thumbnail so the panel still works.
     """
-    from core.imaging.http_cache import cached_bytes_response, cached_file_response
+    from core.imaging.http_cache import (
+        PER_ACCOUNT,
+        cached_bytes_response,
+        cached_file_response,
+        original_file_headers,
+    )
 
     with _import_db() as conn:
         row = conn.execute(
@@ -3089,14 +3129,16 @@ async def import_review_full(request: Request, item_id: int):
         ).fetchone()
         path = row[0] if row else None
         if path and os.path.exists(path):
+            mime = _guess_mime(path)
             return cached_file_response(
-                request, path, media_type=_guess_mime(path), cache_control="private, max-age=3600"
+                request, path, media_type=mime, cache_control=PER_ACCOUNT,
+                headers=original_file_headers(mime),
             )
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Arquivo indisponível")
     return cached_bytes_response(
-        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
@@ -3599,7 +3641,12 @@ def _sweep_trash() -> None:
     """
     days = _library_trash_days()
     for user in list_users(_USERS_DB):
-        library_trash.purge_expired(user.db_path, days)
+        try:
+            library_trash.settle_interrupted_moves(user.db_path)
+            library_trash.purge_expired(user.db_path, days)
+        except (OSError, sqlite3.Error) as exc:
+            # One library's trouble must not keep the others' trash.
+            logger.warning("trash_sweep_failed user_id=%s error=%s", user.id, type(exc).__name__)
     space_days = app.state.space_storage.trash_days
     for root in sorted((_DATA_DIR / "spaces").glob("*")):
         if (root / "space.db").is_file():
@@ -4091,16 +4138,18 @@ def serve_media(request: Request, file_path: str):
     Not async, like the other routes that read the catalogue or look for files:
     on the event loop, each wait for the disk holds every other request.
     """
-    from core.imaging.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response, original_file_headers
 
     path = _media_request_path(file_path)
     if path is None or not os.path.exists(path):
         raise HTTPException(404, f"File not found: {file_path}")
+    mime = _guess_mime(path)
     return cached_file_response(
         request,
         path,
-        media_type=_guess_mime(path),
+        media_type=mime,
         cache_control="private, max-age=3600",
+        headers=original_file_headers(mime),
     )
 
 
@@ -4253,6 +4302,7 @@ app.state.trash_route_operations = TrashRouteOperations(
     record_for_db_id=_record_for_db_id,
     reload_backend=_reload_backend,
     remember_before_removal=_remember_before_removal,
+    forget_favorites=favorites.forget,
 )
 app.state.duplicates_route_operations = DuplicatesRouteOperations(
     get_backend=_get_backend,

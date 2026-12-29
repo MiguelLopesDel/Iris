@@ -27,6 +27,7 @@ from core.catalog.api_models import (
     OkOut,
 )
 from core.features.web_enrichment import (
+    FAILED_PROVIDER,
     EnrichmentSuggestion,
     WebEnrichmentService,
     apply_suggestion,
@@ -108,10 +109,9 @@ def _run_web_enrichment_job(
                     suggestion = service.enrich_path(path, vocabulary)
             except Exception as exc:
                 suggestion = EnrichmentSuggestion(
-                    provider="web_enrichment",
-                    summary="Falha ao enriquecer esta imagem.",
+                    provider=FAILED_PROVIDER,
                     confidence=0,
-                    error_message=str(exc),
+                    error_message=str(exc) or type(exc).__name__,
                 )
             insert_suggestion(conn, job_id, db_id, suggestion)
             done += 1

@@ -1419,6 +1419,21 @@ class IrisEngine:
             return self.records.filename_at(index)
         return self.records[index].arquivo
 
+    def _reference_vectors(self, references: list[dict]) -> list[bytes]:
+        """The reference pictures' vectors this library's model can be compared with.
+
+        References keep the vector of the model they were added under. After a
+        change to a model of another width they cannot be compared, nor
+        averaged with newer ones; the photos confirmed for the concept, which
+        were indexed again, stand for it then.
+        """
+        vectors = [bytes(reference["embedding"]) for reference in references]
+        if self.image_matrix is not None:
+            size = self.image_matrix.shape[1] * np.dtype(np.float32).itemsize
+        else:
+            size = len(vectors[-1]) if vectors else 0
+        return [vector for vector in vectors if len(vector) == size]
+
     def _concept_refined_centroid(self, concept_id: int) -> np.ndarray | None:
         from core.features.concepts import (
             compute_refined_centroid,
@@ -1439,7 +1454,7 @@ class IrisEngine:
 
         if self.image_matrix is None:
             from core.features.concepts import compute_centroid
-            return compute_centroid([r["embedding"] for r in refs])
+            return compute_centroid(self._reference_vectors(refs))
 
         db_to_idx = self._db_id_to_idx()
         pos_extra = [
@@ -1453,7 +1468,7 @@ class IrisEngine:
             if did in db_to_idx
         ]
         return compute_refined_centroid(
-            [r["embedding"] for r in refs], pos_extra, negatives
+            self._reference_vectors(refs), pos_extra, negatives
         )
 
     def _try_concept_embedding(self, query: str) -> np.ndarray | None:
@@ -1482,14 +1497,14 @@ class IrisEngine:
             return None
         if self.image_matrix is None:
             from core.features.concepts import compute_centroid
-            return compute_centroid([r["embedding"] for r in refs])
+            return compute_centroid(self._reference_vectors(refs))
         confirmed_ids = get_confirmed_meme_ids(conn, matched_id)
         rejected_ids = get_rejected_meme_ids(conn, matched_id)
 
         db_to_idx = self._db_id_to_idx()
         pos_extra = [self.image_matrix[db_to_idx[did]] for did in confirmed_ids if did in db_to_idx]
         negatives = [self.image_matrix[db_to_idx[did]] for did in rejected_ids if did in db_to_idx]
-        return compute_refined_centroid([r["embedding"] for r in refs], pos_extra, negatives)
+        return compute_refined_centroid(self._reference_vectors(refs), pos_extra, negatives)
 
     def find_concept_matches(
         self, concept_id: int, top_k: int = 80, min_score: float = 0.65

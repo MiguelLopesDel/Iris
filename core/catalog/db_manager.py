@@ -1,7 +1,7 @@
 import sqlite3
 import threading
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -48,6 +48,32 @@ def _naming_collection(conn: sqlite3.Connection, name: str) -> Iterator[None]:
         raise
 
 
+class _LastingConnection(sqlite3.Connection):
+    """A connection kept for a thread's whole life, which a refused write must not poison.
+
+    Python opens a transaction before the first write. When that write is then
+    refused (another writer held the database for too long), the transaction
+    stays open: the next read pins what it sees, so the thread answers with an
+    old catalogue, and each later write fails at once. The transaction holds
+    nothing yet, so it is undone; one that was already open is its owner's.
+    """
+
+    def execute(self, *args: Any) -> sqlite3.Cursor:
+        return self._undoing_an_empty_transaction(super().execute, args)
+
+    def executemany(self, *args: Any) -> sqlite3.Cursor:
+        return self._undoing_an_empty_transaction(super().executemany, args)
+
+    def _undoing_an_empty_transaction(self, run: Callable[..., sqlite3.Cursor], args: tuple) -> sqlite3.Cursor:
+        already_open = self.in_transaction
+        try:
+            return run(*args)
+        except BaseException:
+            if not already_open and self.in_transaction:
+                self.rollback()
+            raise
+
+
 class DatabaseManager:
     """Manages SQLite connections with thread-local persistence and WAL mode."""
 
@@ -73,7 +99,9 @@ class DatabaseManager:
     def get_connection(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(self.db_path, timeout=15.0, check_same_thread=False)
+            conn = sqlite3.connect(
+                self.db_path, timeout=15.0, check_same_thread=False, factory=_LastingConnection
+            )
             conn.row_factory = sqlite3.Row
             # Enable WAL mode and a generous busy timeout for concurrent multi-user traffic.
             conn.execute("PRAGMA busy_timeout=15000")
