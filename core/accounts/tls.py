@@ -97,8 +97,16 @@ def certificate_names(addresses: list[str], extra: str = "") -> list[str]:
     names.extend(("localhost", "127.0.0.1"))
     seen: dict[str, None] = {}
     for name in names:
-        seen.setdefault(name.strip().lower(), None)
+        seen.setdefault(_canonical(name.strip().lower()), None)
     return [name for name in seen if name]
+
+
+def _canonical(name: str) -> str:
+    """One spelling per address: an IPv6 written in full is the one the certificate names."""
+    try:
+        return str(ipaddress.ip_address(name))
+    except ValueError:
+        return name
 
 
 def _subject_alternative_names(names: list[str]) -> x509.SubjectAlternativeName:
