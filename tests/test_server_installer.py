@@ -695,6 +695,17 @@ def test_update_sets_up_a_missing_agent_once(tmp_path: Path) -> None:
     assert len(enables) == 1
 
 
+def test_an_agent_that_fails_halfway_is_not_reported_as_installed(tmp_path: Path) -> None:
+    env, _ = _agent_env(tmp_path)
+    _stub(tmp_path / "bin", "systemctl", 'case "$1" in enable) exit 1 ;; esac\n')
+    project = _released_clone(tmp_path, env)
+    result = _server(project, env, "update")
+    assert "The update agent was not installed" in result.stderr
+    assert "Update agent installed" not in result.stdout
+    assert not (project / "data" / "updater" / "agent.json").exists()  # so the next update tries again
+    assert "Update completed" in result.stdout
+
+
 def test_without_root_or_a_terminal_update_only_says_how(tmp_path: Path) -> None:
     env, units = _agent_env(tmp_path)
     _stub(tmp_path / "bin", "sudo", 'exit 1\n')  # sudo would ask for a password nobody can type
