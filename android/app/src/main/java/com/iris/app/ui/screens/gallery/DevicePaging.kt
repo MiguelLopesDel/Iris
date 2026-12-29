@@ -10,7 +10,14 @@ internal object DevicePaging {
     fun devicePageAfter(loadedDevicePage: Int, landed: Int): Int =
         if (landed == 1) 1 else maxOf(loadedDevicePage, landed)
 
-    /** The grid's page; with server records loaded, the server's paging decides it. */
-    fun pageAfter(loadedPage: Int, landed: Int, hasServerRecords: Boolean): Int =
-        if (landed == 1 && !hasServerRecords) 1 else maxOf(loadedPage, landed)
+    /**
+     * The grid's page. Up to [serverPages] (0 when no server records are loaded)
+     * the server's own answer advances it: the phone's page lands first, and
+     * counting it alone skipped the server's page for good when that one failed.
+     */
+    fun pageAfter(loadedPage: Int, landed: Int, serverPages: Int): Int = when {
+        landed <= serverPages -> loadedPage
+        landed == 1 -> 1
+        else -> maxOf(loadedPage, landed)
+    }
 }
