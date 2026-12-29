@@ -13,11 +13,14 @@ import re
 import sqlite3
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from core.accounts.users_db import IrisUser
 from core.catalog.indexer_db import init_db
+from core.indexing.media_dates import metadata_capture_timestamp
+from core.indexing.media_metadata import extract_metadata
 from core.library.file_digest import FileDigest
 from core.library.fs_clone import clone_whole_file
 from core.library.stored_name import stored_name
@@ -62,6 +65,16 @@ def _holds(path: Path, size: int, sha256: str) -> bool:
     return path.stat().st_size == size and FileDigest.sha256(path) == sha256
 
 
+def _captured_at(path: Path) -> str:
+    """When the item was taken, from the file itself; "" when it does not say.
+
+    With its offset: the catalogue reads a time without one as UTC, as phones
+    send it, while a camera writes its own wall clock.
+    """
+    taken = metadata_capture_timestamp(extract_metadata(path), str(path))
+    return datetime.fromtimestamp(taken, UTC).isoformat() if taken else ""
+
+
 def save_copy(
     user: IrisUser,
     source: Path,
@@ -101,14 +114,15 @@ def save_copy(
             destination = destination_dir / f"{sha256[:12]}-{upload_id[:8]}-{name}"
         if not destination.exists():
             clone_whole_file(source, destination, strategy, size)
+        captured_at = _captured_at(destination)
         with conn:
             conn.execute(
                 """INSERT INTO sync_uploads
                 (id, device_id, filename, expected_size, expected_hash, received_size,
-                 state, temp_path, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending_processing', ?, ?, ?)""",
+                 state, temp_path, created_at, updated_at, captured_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending_processing', ?, ?, ?, ?)""",
                 (upload_id, device_id or "", name, size, sha256, size,
-                 str(destination), now_iso(), now_iso()),
+                 str(destination), now_iso(), now_iso(), captured_at),
             )
             append_change(conn, "media", upload_id, "created", 1, {
                 "upload_id": upload_id, "filename": name, "path": str(destination),

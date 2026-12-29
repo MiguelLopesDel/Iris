@@ -2770,7 +2770,7 @@ async def update_settings(
 
 
 @app.get("/api/filesystem", response_model=FilesystemOut)
-async def browse_filesystem(path: str = Query("")):
+def browse_filesystem(path: str = Query("")):
     _require_admin()
     current = Path(path).expanduser() if path.strip() else Path.home()
     try:
@@ -2816,7 +2816,7 @@ async def open_folder(path: str = Form(...)):
 
 
 @app.get("/api/import/status", response_model=ImportStatusOut)
-async def import_status():
+def import_status():
     if _multiuser_enabled():
         try:
             with _import_db() as conn:
@@ -3003,7 +3003,7 @@ async def start_import(
 
 
 @app.get("/api/import/review", response_model=ImportReviewOut)
-async def import_review_list(
+def import_review_list(
     detection: str = Query(""),
     limit: int = Query(200),
     offset: int = Query(0),
@@ -3053,7 +3053,7 @@ async def import_review_list(
 
 
 @app.get("/api/import/suggestions", response_model=ImportSuggestionsOut)
-async def import_suggestions(job_id: str = Query("")):
+def import_suggestions(job_id: str = Query("")):
     """Collection suggestions from the metadata of the most-recent import (or job_id)."""
     from core.indexing import import_suggestions as suggest_mod
 
@@ -3065,7 +3065,7 @@ async def import_suggestions(job_id: str = Query("")):
 
 
 @app.post("/api/collections/from-suggestion", response_model=CollectionFromSuggestionOut)
-async def create_collection_from_suggestion(
+def create_collection_from_suggestion(
     name: str = Form(...),
     db_ids: str = Form(...),
 ):
@@ -3085,7 +3085,7 @@ async def create_collection_from_suggestion(
 
 
 @app.get("/api/import/review/{item_id}/thumb")
-async def import_review_thumb(request: Request, item_id: int):
+def import_review_thumb(request: Request, item_id: int):
     from core.imaging.http_cache import PER_ACCOUNT, cached_bytes_response
 
     with _import_db() as conn:
@@ -3098,7 +3098,7 @@ async def import_review_thumb(request: Request, item_id: int):
 
 
 @app.get("/api/import/review/{item_id}/full")
-async def import_review_full(request: Request, item_id: int):
+def import_review_full(request: Request, item_id: int):
     """Serve the candidate file at full size for the review lightbox.
 
     The candidate isn't in the DB (it's a pending import), so it can't go through
@@ -3132,7 +3132,7 @@ async def import_review_full(request: Request, item_id: int):
 
 
 @app.post("/api/import/review/resolve", response_model=OkOut)
-async def import_review_resolve(
+def import_review_resolve(
     ids: str = Form(""),
     detection: str = Form(""),
     action: str = Form("ignore"),

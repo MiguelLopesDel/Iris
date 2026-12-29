@@ -128,7 +128,7 @@ def _run_web_enrichment_job(
 
 
 @router.post("/api/enrichment/jobs", response_model=EnrichmentJobStartedOut)
-async def create_enrichment_job(
+def create_enrichment_job(
     db_ids: str = Form(...),
     force: str = Form(""),
     llm_backend: str = Form(""),
@@ -185,7 +185,7 @@ async def create_enrichment_job(
 
 
 @router.get("/api/enrichment/jobs/{job_id}", response_model=dict[str, Any])
-async def get_enrichment_job(job_id: str, ops: EnrichmentRouteOperations = _OPS):
+def get_enrichment_job(job_id: str, ops: EnrichmentRouteOperations = _OPS):
     job = get_job(ops.backend_connection(), job_id)
     if not job:
         raise HTTPException(404, "Job não encontrado")
@@ -193,12 +193,12 @@ async def get_enrichment_job(job_id: str, ops: EnrichmentRouteOperations = _OPS)
 
 
 @router.get("/api/enrichment/suggestions", response_model=EnrichmentSuggestionsOut)
-async def get_enrichment_suggestions(status: str = Query("pending"), ops: EnrichmentRouteOperations = _OPS):
+def get_enrichment_suggestions(status: str = Query("pending"), ops: EnrichmentRouteOperations = _OPS):
     return {"suggestions": list_suggestions(ops.backend_connection(), status=status)}
 
 
 @router.post("/api/enrichment/suggestions/{suggestion_id}/apply", response_model=dict[str, Any])
-async def apply_enrichment_suggestion(
+def apply_enrichment_suggestion(
     suggestion_id: int,
     fields: str = Form(""),
     ops: EnrichmentRouteOperations = _OPS,
@@ -213,6 +213,6 @@ async def apply_enrichment_suggestion(
 
 
 @router.post("/api/enrichment/suggestions/{suggestion_id}/reject", response_model=OkOut)
-async def reject_enrichment_suggestion(suggestion_id: int, ops: EnrichmentRouteOperations = _OPS):
+def reject_enrichment_suggestion(suggestion_id: int, ops: EnrichmentRouteOperations = _OPS):
     reject_suggestion(ops.backend_connection(), suggestion_id)
     return {"ok": True}

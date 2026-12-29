@@ -177,8 +177,47 @@ def _reinsert(connection: sqlite3.Connection, captured: list[dict]) -> int:
 # -- moving -------------------------------------------------------------------------
 
 
-def _move(source: Path, target: Path) -> None:
+def _stage(source: Path, target: Path) -> Path | None:
+    """Copies ``source`` beside ``target`` when they are on different filesystems; None on the same one.
+
+    For before the transaction: copying a video on a hard disk takes many
+    seconds, and the account's other writes would wait for all of them. The
+    move itself is then a rename. A hard link tells the filesystems apart:
+    under Docker two mounts of one device cannot rename across either.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{uuid.uuid4().hex}.part")
+    try:
+        os.link(source, partial)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            return None  # no links here; :func:`_move` finds out by renaming
+    else:
+        partial.unlink()
+        return None
+    try:
+        shutil.copy2(source, partial)
+        _sync(partial)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    return partial
+
+
+def _same_file(staged: Path, source: Path) -> bool:
+    """Whether the copy is whole and of the file as it is now (copy2 keeps the time)."""
+    copy, now = staged.stat(), source.stat()
+    return copy.st_size == now.st_size and int(copy.st_mtime) == int(now.st_mtime)
+
+
+def _move(source: Path, target: Path, staged: Path | None = None) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if staged is not None and _same_file(staged, source):
+        os.replace(staged, target)
+        _sync(target.parent)
+        _sync(target.parent.parent)
+        source.unlink()
+        return
     try:
         os.replace(source, target)
     except OSError:
@@ -236,8 +275,9 @@ def move_to_trash(
             row.setdefault("file_size", None)
             has_file = original is not None and original.is_file()
             target = root / str(meme_id) / (original.name if original else str(row["arquivo"]))
-            connection.execute("BEGIN IMMEDIATE")
+            staged = _stage(original, target) if has_file else None
             try:
+                connection.execute("BEGIN IMMEDIATE")
                 captured = _snapshot(connection, "media", "id", meme_id)
                 connection.execute(
                     """
@@ -260,7 +300,7 @@ def move_to_trash(
                     register_deleted_hashes(connection, [str(row["content_hash"])])
                 connection.execute("DELETE FROM media WHERE id = ?", (meme_id,))
                 if has_file:
-                    _move(original, target)
+                    _move(original, target, staged)
                 try:
                     connection.execute("COMMIT")
                 except BaseException:
@@ -271,6 +311,9 @@ def move_to_trash(
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
             moved.append(meme_id)
     finally:
         connection.close()
@@ -297,8 +340,9 @@ def restore(db_path: Path, meme_ids: list[int]) -> tuple[list[tuple[int, str | N
             held = Path(entry["trash_path"]) if entry["trash_path"] else None
             if held is not None and original is not None and original.exists():
                 raise TrashRestoreConflict(str(original))
-            connection.execute("BEGIN IMMEDIATE")
+            staged = _stage(held, original) if held is not None and original is not None else None
             try:
+                connection.execute("BEGIN IMMEDIATE")
                 skipped += _reinsert(connection, json.loads(entry["snapshot"]))
                 connection.execute("DELETE FROM library_trash WHERE meme_id = ?", (meme_id,))
                 if entry["content_hash"]:
@@ -306,7 +350,7 @@ def restore(db_path: Path, meme_ids: list[int]) -> tuple[list[tuple[int, str | N
                         "DELETE FROM deleted_media WHERE content_hash = ?", (entry["content_hash"],)
                     )
                 if held is not None and original is not None:
-                    _move(held, original)
+                    _move(held, original, staged)
                 try:
                     connection.execute("COMMIT")
                 except BaseException:
@@ -317,6 +361,9 @@ def restore(db_path: Path, meme_ids: list[int]) -> tuple[list[tuple[int, str | N
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
                 raise
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
             restored.append((meme_id, entry["content_hash"]))
             if held is not None:
                 _forget_folder(held.parent)

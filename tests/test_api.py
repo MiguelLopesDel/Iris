@@ -440,7 +440,7 @@ class TestSystemEndpoints:
     def test_enrichment_job_requires_external_config(self, client, monkeypatch):
         import server
 
-        conn = sqlite3.connect(":memory:")
+        conn = sqlite3.connect(":memory:", check_same_thread=False)  # as the real one
         conn.row_factory = sqlite3.Row
 
         class FakeDb:

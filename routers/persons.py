@@ -137,7 +137,7 @@ async def person_media(
 
 
 @router.post("/api/persons/{person_id}/rename", response_model=OkOut)
-async def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOperations = _OPS):
+def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.persons.rename"):
         backend.rename_person(person_id, name)
@@ -145,7 +145,7 @@ async def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOp
 
 
 @router.post("/api/persons/merge", response_model=OkOut)
-async def merge_persons(source_id: int = Form(...), target_id: int = Form(...), ops: PersonRouteOperations = _OPS):
+def merge_persons(source_id: int = Form(...), target_id: int = Form(...), ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.persons.merge"):
         try:
@@ -156,7 +156,7 @@ async def merge_persons(source_id: int = Form(...), target_id: int = Form(...), 
 
 
 @router.post("/api/persons/{person_id}/delete", response_model=OkOut)
-async def delete_person(person_id: int, ops: PersonRouteOperations = _OPS):
+def delete_person(person_id: int, ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.persons.delete"):
         backend.delete_person(person_id)
@@ -164,7 +164,7 @@ async def delete_person(person_id: int, ops: PersonRouteOperations = _OPS):
 
 
 @router.post("/api/persons", response_model=OkOut)
-async def create_person(name: str = Form(""), ops: PersonRouteOperations = _OPS):
+def create_person(name: str = Form(""), ops: PersonRouteOperations = _OPS):
     backend = _face_backend(ops)
     with trace("api.persons.create"):
         person_id = backend.create_person(name)
@@ -172,7 +172,7 @@ async def create_person(name: str = Form(""), ops: PersonRouteOperations = _OPS)
 
 
 @router.post("/api/faces/{face_id}/person", response_model=OkOut)
-async def assign_face_person(
+def assign_face_person(
     face_id: int,
     person_id: int | None = Form(None),
     name: str = Form(""),
@@ -195,7 +195,7 @@ class PersonMediaIn(BaseModel):
 
 
 @router.post("/api/faces/{face_id}/reject", response_model=OkOut)
-async def reject_face(face_id: int, ops: PersonRouteOperations = _OPS):
+def reject_face(face_id: int, ops: PersonRouteOperations = _OPS):
     """"Not this person": the face leaves its person, and grouping never puts it back there."""
     backend = _face_backend(ops)
     with trace("api.faces.reject"):

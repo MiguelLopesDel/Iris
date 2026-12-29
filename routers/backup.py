@@ -37,7 +37,7 @@ def _operations(request: Request) -> BackupRouteOperations:
 
 
 @router.get("/api/backup/config", response_model=BackupConfigOut)
-async def backup_get_config(request: Request):
+def backup_get_config(request: Request):
     operations = _operations(request)
     cfg = app_config.load()
     val = (
@@ -54,7 +54,7 @@ async def backup_get_config(request: Request):
 
 
 @router.post("/api/backup/config", response_model=OkOut)
-async def backup_set_config(
+def backup_set_config(
     request: Request,
     backup_dir: str = Form(""),
     backup_auto: bool = Form(True),

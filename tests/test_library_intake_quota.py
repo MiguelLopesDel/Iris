@@ -154,3 +154,31 @@ def test_saving_an_item_whose_file_was_lost_takes_the_copy(alice, tmp_path: Path
 
     original.unlink()
     assert _save(alice, shared, "a" * 64, quota=1000).created
+
+
+def test_a_saved_copy_keeps_the_day_the_photo_was_taken(alice, tmp_path: Path) -> None:
+    """Saved from a shared space, an old photo went to the top of the gallery as if taken today."""
+    from PIL import Image
+
+    from core.indexing.media_dates import capture_timestamp
+
+    exif = Image.Exif()
+    exif[0x0132] = "2015:03:04 10:20:30"  # the camera's wall clock
+    source = tmp_path / "IMG_0009.jpg"
+    Image.new("RGB", (8, 8)).save(source, exif=exif)
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    intake = _save(alice, source, sha, quota=1 << 20)
+
+    with sqlite3.connect(alice.db_path) as conn:
+        (captured,) = conn.execute("SELECT captured_at FROM sync_uploads WHERE id = ?", (intake.upload_id,)).fetchone()
+    assert datetime.fromtimestamp(capture_timestamp(captured)) == datetime(2015, 3, 4, 10, 20, 30)
+
+
+def test_a_saved_copy_without_a_date_says_nothing_about_it(alice, tmp_path: Path) -> None:
+    source = tmp_path / "IMG_0010.jpg"
+    source.write_bytes(b"not a real photo")
+    intake = _save(alice, source, "d" * 64, quota=1 << 20)
+    with sqlite3.connect(alice.db_path) as conn:
+        assert conn.execute(
+            "SELECT captured_at FROM sync_uploads WHERE id = ?", (intake.upload_id,)).fetchone() == ("",)

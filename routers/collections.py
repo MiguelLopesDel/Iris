@@ -61,7 +61,7 @@ def list_collections(ops: CollectionRouteOperations = _OPS):
 
 
 @router.post("/api/collections", response_model=OkOut)
-async def create_collection(name: str = Form(...), ops: CollectionRouteOperations = _OPS):
+def create_collection(name: str = Form(...), ops: CollectionRouteOperations = _OPS):
     clean = name.strip()
     if not clean:
         raise HTTPException(status_code=400, detail="O nome do álbum não pode ficar em branco")
@@ -74,7 +74,7 @@ async def create_collection(name: str = Form(...), ops: CollectionRouteOperation
 
 
 @router.post("/api/collections/{col_id}/rename", response_model=OkOut)
-async def rename_collection(col_id: int, name: str = Form(...), ops: CollectionRouteOperations = _OPS):
+def rename_collection(col_id: int, name: str = Form(...), ops: CollectionRouteOperations = _OPS):
     clean = name.strip()
     if not clean:
         raise HTTPException(status_code=400, detail="O nome do álbum não pode ficar em branco")
@@ -86,7 +86,7 @@ async def rename_collection(col_id: int, name: str = Form(...), ops: CollectionR
 
 
 @router.post("/api/collections/{col_id}/cover", response_model=OkOut)
-async def set_collection_cover(col_id: int, db_id: int = Form(0), ops: CollectionRouteOperations = _OPS):
+def set_collection_cover(col_id: int, db_id: int = Form(0), ops: CollectionRouteOperations = _OPS):
     """Make an item of the album its cover; ``db_id=0`` goes back to the newest item."""
     backend = ops.get_backend()
     with trace("api.collections.cover"):
@@ -96,7 +96,7 @@ async def set_collection_cover(col_id: int, db_id: int = Form(0), ops: Collectio
 
 
 @router.post("/api/collections/{col_id}/delete", response_model=OkOut)
-async def delete_collection(col_id: int, ops: CollectionRouteOperations = _OPS):
+def delete_collection(col_id: int, ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.delete"):
         if backend.delete_collection(col_id) is False:
@@ -127,7 +127,7 @@ def get_collection_members(
 
 
 @router.post("/api/collections/{col_id}/members", response_model=CollectionMembersAddedOut)
-async def add_collection_members(col_id: int, db_ids: str = Form(...), ops: CollectionRouteOperations = _OPS):
+def add_collection_members(col_id: int, db_ids: str = Form(...), ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.add_members"):
         ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
@@ -136,7 +136,7 @@ async def add_collection_members(col_id: int, db_ids: str = Form(...), ops: Coll
 
 
 @router.post("/api/collections/{col_id}/members/remove", response_model=OkOut)
-async def remove_collection_members(col_id: int, db_ids: str = Form(...), ops: CollectionRouteOperations = _OPS):
+def remove_collection_members(col_id: int, db_ids: str = Form(...), ops: CollectionRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.collections.remove_members"):
         ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]

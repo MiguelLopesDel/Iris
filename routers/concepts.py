@@ -139,7 +139,7 @@ def get_concept_associations(
 
 
 @router.post("/api/concepts", response_model=ConceptCreatedOut)
-async def create_concept(
+def create_concept(
     name: str = Form(...),
     category: str = Form("outro"),
     description: str = Form(""),
@@ -172,7 +172,8 @@ async def create_concept_with_references(
     if not files:
         raise HTTPException(400, "Adicione pelo menos uma imagem de referência")
     backend = ops.get_backend()
-    concept_id = backend.create_concept(
+    concept_id = await run_in_threadpool(
+        backend.create_concept,
         name=name,
         category=category,
         description=description,
@@ -183,13 +184,13 @@ async def create_concept_with_references(
         for upload in files:
             await run_in_threadpool(_store_concept_reference, ops, backend, concept_id, upload)
     except Exception:
-        backend.delete_concept(concept_id)
+        await run_in_threadpool(backend.delete_concept, concept_id)
         raise
     return {"id": concept_id, "references": len(files)}
 
 
 @router.post("/api/concepts/{concept_id}/update", response_model=OkOut)
-async def update_concept(
+def update_concept(
     concept_id: int,
     name: str | None = Form(None),
     category: str | None = Form(None),
@@ -216,7 +217,7 @@ async def update_concept(
 
 
 @router.post("/api/concepts/{concept_id}/delete", response_model=OkOut)
-async def delete_concept(concept_id: int, ops: ConceptRouteOperations = _OPS):
+def delete_concept(concept_id: int, ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.delete"):
         backend.delete_concept(concept_id)
@@ -250,7 +251,7 @@ async def add_concept_references(
 
 
 @router.post("/api/concepts/{concept_id}/references/{ref_id}/delete", response_model=OkOut)
-async def delete_concept_reference(concept_id: int, ref_id: int, ops: ConceptRouteOperations = _OPS):
+def delete_concept_reference(concept_id: int, ref_id: int, ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.delete_reference"):
         backend.delete_reference(ref_id)
@@ -258,7 +259,7 @@ async def delete_concept_reference(concept_id: int, ref_id: int, ops: ConceptRou
 
 
 @router.post("/api/concepts/{concept_id}/confirm", response_model=OkOut)
-async def confirm_concept_media(concept_id: int, db_ids: str = Form(...), ops: ConceptRouteOperations = _OPS):
+def confirm_concept_media(concept_id: int, db_ids: str = Form(...), ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.confirm"):
         ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
@@ -267,7 +268,7 @@ async def confirm_concept_media(concept_id: int, db_ids: str = Form(...), ops: C
 
 
 @router.post("/api/concepts/{concept_id}/reject", response_model=OkOut)
-async def reject_concept_media(concept_id: int, db_ids: str = Form(...), ops: ConceptRouteOperations = _OPS):
+def reject_concept_media(concept_id: int, db_ids: str = Form(...), ops: ConceptRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.concepts.reject"):
         ids = [int(x) for x in db_ids.split(",") if x.strip().isdigit()]
