@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import os
 from collections import defaultdict
 from dataclasses import dataclass
@@ -624,31 +625,82 @@ def _split_by_media_type(groups: list[DuplicateGroup]) -> list[DuplicateGroup]:
 _POPCOUNT_LUT = np.array([i.bit_count() for i in range(256)], dtype=np.uint8)
 
 
+# Sub-fingerprints come 8 a second. Below this many two unrelated sounds can
+# differ in few enough bits by chance: only an equal fingerprint counts there.
+_AUDIO_MIN_WORDS = 40
+# A clip is not a duplicate of the longer sound it is the beginning of; copies
+# in other formats differ by a moment of silence at the end.
+_AUDIO_MIN_LENGTH_RATIO = 0.9
+
+
+def _fingerprint_text(stored: str | bytes) -> str:
+    """The fingerprint as text: rows of older versions hold its bytes, or their repr (b'AQAA...')."""
+    if isinstance(stored, bytes):
+        return stored.decode("ascii", "replace")
+    return stored[2:-1] if stored.startswith("b'") else stored
+
+
+def _chromaprint_words(text: str) -> np.ndarray | None:
+    """The 32-bit sub-fingerprints inside a compressed Chromaprint text, or None if it is not one.
+
+    The text is URL-safe base64 of: the algorithm (1 byte), the count (3
+    bytes), then each word XORed with the one before as the distances between
+    its set bits, 3 bits each and ending in 0; a distance of 7 or more has the
+    rest in the 5-bit values that follow. Read here because libchromaprint is
+    not present wherever the library is.
+    """
+    try:
+        data = np.frombuffer(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)), dtype=np.uint8)
+    except (ValueError, TypeError):
+        return None
+    if data.size < 5:
+        return None
+    count = int(data[1]) << 16 | int(data[2]) << 8 | int(data[3])
+    if count == 0:
+        return None
+
+    def packed(source: np.ndarray, width: int) -> np.ndarray:
+        bits = np.unpackbits(source, bitorder="little")
+        bits = bits[: bits.size // width * width].reshape(-1, width)
+        return bits @ (1 << np.arange(width))
+
+    distances = packed(data[4:], 3)
+    ends = np.flatnonzero(distances == 0)
+    if ends.size < count:
+        return None
+    distances = distances[: ends[count - 1] + 1].astype(np.int64)
+    escaped = np.flatnonzero(distances == 7)
+    if escaped.size:
+        rest = packed(data[4 + (distances.size * 3 + 7) // 8 :], 5)
+        if rest.size < escaped.size:
+            return None
+        distances[escaped] += rest[: escaped.size]
+
+    is_end = distances == 0
+    word_of = np.cumsum(is_end) - is_end
+    total = np.cumsum(distances)
+    before = np.concatenate(([0], total[ends[: count - 1]]))
+    position = (total - before[word_of])[~is_end]
+    if position.size and position.max() > 32:
+        return None
+    changed = np.zeros(count, dtype=np.uint32)
+    np.bitwise_or.at(changed, word_of[~is_end], np.uint32(1) << (position - 1).astype(np.uint32))
+    return np.bitwise_xor.accumulate(changed)
+
+
 def chromaprint_groups(records: list[IndexRecord]) -> dict[str, list[int]]:
     """Group records whose Chromaprint fingerprints are similar (normalized Hamming < 0.2).
 
     Returns groups in the same format as exact_hash_groups: {representative_key: [indices]}.
     Only considers records with non-empty audio_fingerprint.
     """
-    import base64
-
-    def _decode(fp: str) -> np.ndarray | None:
-        try:
-            data = base64.b64decode(fp)
-            n = len(data) // 4
-            if n <= 0:
-                return None
-            return np.frombuffer(data[: n * 4], dtype=">u4").astype(np.uint32, copy=True)
-        except Exception:
-            return None
-
-    # Collapse identical base64 fingerprints first so duplicate copies don't
+    # Collapse identical fingerprints first so duplicate copies don't
     # participate in pairwise comparisons.
     by_fp: dict[str, list[int]] = defaultdict(list)
     for idx, rec in enumerate(records):
         fp = getattr(rec, "audio_fingerprint", "")
         if fp:
-            by_fp[fp].append(idx)
+            by_fp[_fingerprint_text(fp)].append(idx)
 
     unique_fps: list[tuple[int, np.ndarray]] = []
     parent: dict[int, int] = {}
@@ -666,14 +718,15 @@ def chromaprint_groups(records: list[IndexRecord]) -> dict[str, list[int]]:
 
     all_indices: list[int] = []
     for fp, indices in by_fp.items():
-        decoded = _decode(fp)
+        decoded = _chromaprint_words(fp)
         if decoded is None:
             continue
         rep = indices[0]
         for idx in indices:
             parent[idx] = rep
             all_indices.append(idx)
-        unique_fps.append((rep, decoded))
+        if decoded.size >= _AUDIO_MIN_WORDS:
+            unique_fps.append((rep, decoded))
 
     if len(all_indices) < 2:
         return {}
@@ -702,6 +755,8 @@ def chromaprint_groups(records: list[IndexRecord]) -> dict[str, list[int]]:
                 if find(rep_i) == find(rep_k):
                     continue
                 n = int(lengths[k])
+                if n < _AUDIO_MIN_LENGTH_RATIO * lengths[i]:
+                    break  # sorted by length: the rest are shorter still
                 xor_bytes = np.bitwise_xor(arr_i[:n], arrs[k]).view(np.uint8)
                 diff = int(_POPCOUNT_LUT[xor_bytes].sum())
                 if diff < 0.20 * 32 * n:
