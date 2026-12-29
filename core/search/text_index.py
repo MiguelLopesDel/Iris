@@ -34,6 +34,7 @@ import logging
 import re
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from typing import Any
 
@@ -68,6 +69,9 @@ _WEIGHTS = (0.5, 1.0, 1.0, 1.5, 1.0, 1.5) + (0.0,) * len(_SCORED)
 # Up to this many letters a query word matches whole words only.
 _WHOLE_WORD_LENGTH = 3
 _TOKEN = re.compile(r"\w+")
+# A word as people write it, with the signs that join its parts.
+_INNER_SIGN = re.compile(r"[-_.'’/&@+]+")
+_WRITTEN_WORD = re.compile(r"[\w\-.'’/&@+]+")
 # Folded words separated by single spaces: a phrase the index can look up.
 _PHRASE = re.compile(r"\w+(?: \w+)*")
 # Ids per statement in :func:`held`, under SQLite's limit on bound values.
@@ -287,10 +291,18 @@ def follow(
     return done
 
 
-def query_words(folded: str, stop_words: Iterable[str] = ()) -> list[str]:
-    """The searchable words of an already folded query: no stop words, none too short."""
+def query_words(text: str, fold: Callable[[str], str], stop_words: Iterable[str] = ()) -> list[str]:
+    """The searchable words of a query, each folded by ``fold``: no stop words, none too short.
+
+    A word written with signs inside ("IMG_0014", "t-shirt") is several to the
+    index, which breaks at each sign; it comes back as those, separated by a
+    space, and is looked up as a phrase.
+    """
     stop = set(stop_words)
-    words = _TOKEN.findall(folded)
+    words = (
+        " ".join(filter(None, (fold(piece) for piece in _INNER_SIGN.split(word))))
+        for word in _WRITTEN_WORD.findall(unicodedata.normalize("NFC", text))
+    )
     return list(dict.fromkeys(w for w in words if len(w) >= MIN_WORD_LENGTH and w not in stop))
 
 

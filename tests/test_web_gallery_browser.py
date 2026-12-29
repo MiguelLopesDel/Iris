@@ -626,6 +626,37 @@ def test_the_filters_panel_offers_the_users_own_albums(server) -> None:
         browser.close()
 
 
+def test_a_smart_album_opens_whole_and_a_search_stays_inside_it(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        for record in page.request.get(f"{base}/api/records?per_page=100").json()["records"]:
+            if record["arquivo"] in ("IMG_0003.jpg", "IMG_0014.jpg"):
+                page.request.post(
+                    f"{base}/api/records/{record['index']}/favorite",
+                    multipart={"favorite": "true", "db_id": str(record["db_id"])},
+                )
+        tiles = page.locator("#gallery-grid .media-card")
+        bar = page.locator("#gallery-filterbar")
+        bar.get_by_role("button", name="Vídeos").click()
+        sync_api.expect(tiles).to_have_count(0)
+
+        # The kind chosen before does not hide the album's photos.
+        page.evaluate("window.location.hash = 'collections'")
+        page.locator("[data-smart-album=favorites]").click()
+        sync_api.expect(tiles).to_have_count(2)
+
+        # A search finds the album's photos and leaves the others out.
+        page.evaluate("window.location.hash = 'search'")
+        page.locator("#gallery-search").fill("IMG_0014")
+        page.locator("#gallery-search").press("Enter")
+        sync_api.expect(tiles).to_have_count(1)
+        page.locator("#gallery-search").fill("IMG_0005")
+        page.locator("#gallery-search").press("Enter")
+        sync_api.expect(tiles).to_have_count(0)
+        browser.close()
+
+
 def test_the_interface_follows_the_chosen_language(server) -> None:
     base, _ = server
     with sync_api.sync_playwright() as playwright:

@@ -671,6 +671,7 @@ function gallerySearchOptions(mode = currentSearchMode()) {
     source: filters.source,
     person_id: filters.person_id,
     subject: filters.subject,
+    album: filters.album,
   };
 }
 

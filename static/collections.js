@@ -3,7 +3,7 @@
    photo opens the viewer over the album. */
 
 import { listCollections, createCollection, renameCollection, deleteCollection, getCollectionMembers, removeCollectionMembers, escapeHtml, fetchSmartAlbums } from './api.js?v=75';
-import { albumLabel, setFilters } from './gallery_filters.js?v=13';
+import { albumLabel } from './gallery_filters.js?v=13';
 import { openDetail } from './detail.js?v=37';
 import { confirmModal, promptModal, toast } from './ui.js?v=20';
 const { t, tn } = window.irisI18n;
@@ -75,8 +75,7 @@ function renderSmartAlbums(albums) {
     grid.addEventListener('click', (event) => {
       const card = event.target.closest('[data-smart-album]');
       if (!card) return;
-      setFilters({ album: card.dataset.smartAlbum, mediaType: 'all' });
-      window.location.hash = 'gallery';
+      window.dispatchEvent(new CustomEvent('iris:browse', { detail: { album: card.dataset.smartAlbum } }));
     });
   }
 }
