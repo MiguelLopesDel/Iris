@@ -16,6 +16,7 @@ must end cataloged once, its file intact, and nothing marked as failed.
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
 import hashlib
 import io
@@ -26,6 +27,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+import core.sync.sync_file_ops as file_ops
 import core.sync.sync_ingest as ingest_module
 import core.sync.sync_upload_service as service_module
 from core.accounts.users_db import IrisUser
@@ -409,6 +411,97 @@ def test_recovering_a_lost_upload_never_deletes_another_uploads_original(tmp_pat
     assert server.complete(second["upload_id"])["state"] == "duplicate"
     assert _cataloged(user) == [original]
     assert original.read_bytes() == data
+
+
+def _on_the_first_copy(monkeypatch, library: Path, action) -> None:
+    """Media on another filesystem than the received files; run ``action`` once
+    while the first copy across is written but not yet renamed."""
+    real_replace, real_fsync = Path.replace, file_ops.os.fsync
+    pending = [action]
+
+    def replace(self, target):
+        if library in Path(target).parents and library not in self.parents:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_replace(self, target)
+
+    def fsync(fd):
+        real_fsync(fd)
+        if pending and Path(f"/proc/self/fd/{fd}").readlink().name.endswith(".staging"):
+            pending.pop()()
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(file_ops.os, "fsync", fsync)
+
+
+def _copies_under_way(user: IrisUser) -> list[tuple[Path, int]]:
+    return [(path, path.stat().st_ino) for path in user.media_root.rglob("*.staging")]
+
+
+def _recover_now(server: Server) -> None:
+    recover_pending_uploads(
+        users_db_path=server.user.db_path.parent / "users.db",
+        sync_ai_processing=False, load_model=False, on_finished=lambda *_: None,
+        stop_event=threading.Event(), processing_workers=InlineWorkers(server.write_registry),
+        write_registry=server.write_registry, users=[server.user], settle_batches=False,
+    )
+
+
+def _assert_stored_once(user: IrisUser, data: bytes) -> None:
+    stored = [path for path in user.media_root.rglob("*") if path.is_file()]
+    assert [path.read_bytes() for path in stored] == [data]
+    assert stored == _cataloged(user)
+
+
+def test_the_periodic_recovery_leaves_an_upload_being_finished_alone(tmp_path: Path, monkeypatch):
+    # Both copied through the same staging file: the recovery removed the one
+    # the request had written, and the request could put the recovery's
+    # half-written copy in the library and delete the received original.
+    user = _user(tmp_path)
+    server = Server(user, monkeypatch)
+    data = _photo()
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+
+    copies = []
+
+    def recover() -> None:
+        copies.append(_copies_under_way(user))
+        _recover_now(server)
+        copies.append(_copies_under_way(user))
+
+    _on_the_first_copy(monkeypatch, user.media_root, recover)
+    assert server.complete(upload_id)["state"] == "ready"
+    assert len(copies[0]) == 1 and copies[1] == copies[0], "the recovery touched the request's copy"
+    _assert_stored_once(user, data)
+
+
+def test_a_retry_waits_for_the_recovery_that_is_finishing_the_upload(tmp_path: Path, monkeypatch):
+    user = _user(tmp_path)
+    server = Server(user, monkeypatch)
+    data = _photo()
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+    server.crash_at = "before_move"
+    with pytest.raises(Crash):
+        server.complete(upload_id)
+
+    answers: list[dict] = []
+    copies = []
+    retry = threading.Thread(target=lambda: answers.append(server.complete(upload_id)))
+
+    def retry_meanwhile() -> None:
+        copies.append(_copies_under_way(user))
+        retry.start()
+        retry.join(timeout=0.5)
+        copies.append(_copies_under_way(user))
+
+    _on_the_first_copy(monkeypatch, user.media_root, retry_meanwhile)
+    _recover_now(server)
+    retry.join(timeout=30)
+    assert len(copies[0]) == 1 and copies[1] == copies[0], "the retry touched the recovery's copy"
+    # Whichever of the two catalogs it: the retry may answer while the other does.
+    assert [answer["state"] in {"ready", "processing", "pending_processing"} for answer in answers] == [True]
+    _assert_stored_once(user, data)
 
 
 def test_two_uploads_of_the_same_photo_never_share_one_file(tmp_path: Path, monkeypatch):
