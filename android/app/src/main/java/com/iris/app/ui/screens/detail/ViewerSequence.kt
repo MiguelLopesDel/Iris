@@ -1,6 +1,12 @@
 package com.iris.app.ui.screens.detail
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.viewModelScope
 import com.iris.app.data.model.MediaRecord
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 /** One item the viewer can show: a photo or video in Iris, or one only on this phone. */
 internal sealed interface ViewerItem {
@@ -43,6 +49,10 @@ internal sealed interface ViewerItem {
  * recreated it is gone, and the viewer shows the one item it was opened on.
  */
 internal object ViewerSequence {
+    /** The grid that goes on past what it had loaded; null when the list is all there is. */
+    @Volatile
+    private var source: ViewerSource? = null
+
     @Volatile
     private var items: List<ViewerItem> = emptyList()
 
@@ -51,13 +61,32 @@ internal object ViewerSequence {
     private var records: List<MediaRecord> = emptyList()
 
     fun set(items: List<ViewerItem>) {
+        source = null
         this.items = items.distinctBy { it.key }
         records = emptyList()
     }
 
-    fun setRecords(records: List<MediaRecord>) {
+    fun setRecords(records: List<MediaRecord>, source: ViewerSource? = null) {
         set(records.map(ViewerItem::of))
         this.records = records
+        this.source = source
+    }
+
+    /** Where the sequence containing [start] goes on; null for an item opened alone. */
+    fun sourceFor(start: ViewerItem): ViewerSource? = source?.takeIf { items.any { it.key == start.key } }
+
+    /**
+     * [sequence] with what [records] holds after its last item. Only added to:
+     * the pages already swiped keep their places, whatever the grid dropped or
+     * received above them. Unchanged when its last item is not there.
+     */
+    fun extended(sequence: List<ViewerItem>, records: List<MediaRecord>): List<ViewerItem> {
+        val last = sequence.lastOrNull()?.key ?: return sequence
+        val items = records.map(ViewerItem::of)
+        val from = items.indexOfLast { it.key == last }
+        if (from < 0 || from == items.lastIndex) return sequence
+        val known = sequence.mapTo(HashSet()) { it.key }
+        return sequence + items.drop(from + 1).filter { known.add(it.key) }
     }
 
     /** The grid's record of an Iris item, for fetching it ahead; null when it is not known. */
@@ -86,16 +115,38 @@ internal object ViewerSequence {
             ?: sequence.indexOfFirst { it.key == start.key }.coerceAtLeast(0)
 }
 
+/** A grid the viewer goes on through: the records it has loaded, and how to ask it for more. */
+internal class ViewerSource(val records: Flow<List<MediaRecord>>, val loadMore: () -> Unit)
+
 /** One viewer screen's own [ViewerSequence], for as long as the screen is in the back stack. */
 internal class KeptSequence : androidx.lifecycle.ViewModel() {
     private var start: ViewerItem? = null
-    private var sequence: List<ViewerItem> = emptyList()
+    private var following: kotlinx.coroutines.Job? = null
+    private var source: ViewerSource? = null
 
-    fun of(start: ViewerItem): List<ViewerItem> {
-        if (this.start != start) {
-            this.start = start
-            sequence = ViewerSequence.around(start)
+    /** Grows as the grid behind the viewer loads more. */
+    var sequence: List<ViewerItem> by mutableStateOf(emptyList())
+        private set
+
+    fun open(start: ViewerItem) {
+        if (this.start == start) return
+        this.start = start
+        sequence = ViewerSequence.around(start)
+        source = ViewerSequence.sourceFor(start)
+        following?.cancel()
+        following = source?.let { source ->
+            viewModelScope.launch {
+                source.records.collect { sequence = ViewerSequence.extended(sequence, it) }
+            }
         }
-        return sequence
+    }
+
+    /** The item at [page] came on screen: near the end, the grid is asked for its next page. */
+    fun onShown(page: Int) {
+        if (page >= sequence.size - LOAD_AHEAD) source?.loadMore?.invoke()
+    }
+
+    private companion object {
+        const val LOAD_AHEAD = 10
     }
 }

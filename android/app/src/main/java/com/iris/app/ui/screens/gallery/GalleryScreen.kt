@@ -871,7 +871,9 @@ private fun FastScrollbar(
         modifier = modifier
             .width(32.dp)
             .onSizeChanged { trackHeightPx = it.height.toFloat() }
-            .pointerInput(Unit) {
+            // Only while the thumb shows: hidden, this strip over the last column
+            // took the taps meant for its photos.
+            .then(if (!isDragging && !recentlyScrolled) Modifier else Modifier.pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { offset ->
                         isDragging = true
@@ -884,7 +886,7 @@ private fun FastScrollbar(
                     onDragEnd = { isDragging = false },
                     onDragCancel = { isDragging = false }
                 )
-            }
+            })
     ) {
         if (isDragging) {
             Box(

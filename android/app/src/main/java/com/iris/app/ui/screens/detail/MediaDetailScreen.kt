@@ -140,18 +140,21 @@ internal fun MediaDetailScreen(
     val accountIdentity by application.credentialsStore.accountIdentity.collectAsStateWithLifecycle()
     // Kept with this screen: opening a similar photo or a person sets another
     // sequence, and coming back must find this one.
-    val kept: KeptSequence = viewModel()
-    val sequence = remember(start) { kept.of(start) }
+    val holder: KeptSequence = viewModel()
+    val kept = remember(start) { holder.apply { open(start) } }
+    val sequence = kept.sequence
     // The item on screen is saved by key, not by page: a saved page only means
     // something against the sequence it was saved with, and that sequence lives
     // in memory, so after process death it is gone (issue #190).
     var currentKey by rememberSaveable(start.key) { mutableStateOf(start.key) }
-    val pagerState = remember(sequence) {
-        PagerState(currentPage = ViewerSequence.pageOf(sequence, currentKey, start)) { sequence.size }
+    // Kept while the sequence grows: it only gains items at its end.
+    val pagerState = remember(start) {
+        PagerState(currentPage = ViewerSequence.pageOf(sequence, currentKey, start)) { kept.sequence.size }
     }
     LaunchedEffect(pagerState, sequence) {
         snapshotFlow { pagerState.currentPage }.collect { page ->
             sequence.getOrNull(page)?.let { currentKey = it.key }
+            kept.onShown(page)
         }
     }
     PrefetchNextPage(pagerState, sequence, viewModelFor)

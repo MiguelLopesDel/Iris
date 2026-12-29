@@ -217,30 +217,44 @@ def _album_filter(backend, key: str, sources: dict[str, set[int]] | None = None)
     return lambda index: db_id(index) in allowed
 
 
+def _album_ids(backend, key: str) -> frozenset[int]:
+    """Media ids of the smart album ``key``."""
+    mask = _album_mask(backend, key)
+    if mask is not None:
+        return frozenset(np.asarray(backend.get_all_records().columns.db_id)[mask].tolist())
+    inside = _album_filter(backend, key)
+    return frozenset(
+        int(record.db_id or 0) for index, record in enumerate(backend.get_all_records()) if inside(index)
+    )
+
+
 def _filter_ids(
     backend, date_from: str, date_to: str, location: str, source: str, person_id: int,
-    subject: str = "",
+    subject: str = "", album: str = "",
 ) -> frozenset[int] | None:
     """Media ids passing the search filters; None without any (see core/search/search_filters.py)."""
     try:
         filters = search_filters.parse_filters(date_from, date_to, location, source, person_id, subject)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Asked before anything else, so that an unknown album is a 404 on any library.
+    in_album = _album_ids(backend, album) if album and album != "all" else None
     if filters.empty:
-        return None
+        return in_album
     engine = getattr(backend, "engine", None)
     if engine is None:
         return frozenset()
-    return search_filters.allowed_ids(engine.db.get_connection(), backend.get_all_records(), filters)
+    allowed = search_filters.allowed_ids(engine.db.get_connection(), backend.get_all_records(), filters)
+    return allowed if in_album is None else allowed & in_album
 
 
 async def filter_ids(
     backend, date_from: str, date_to: str, location: str, source: str, person_id: int,
-    subject: str = "",
+    subject: str = "", album: str = "",
 ) -> frozenset[int] | None:
     """:func:`_filter_ids`, off the event loop."""
     return await run_in_threadpool(
-        _filter_ids, backend, date_from, date_to, location, source, person_id, subject
+        _filter_ids, backend, date_from, date_to, location, source, person_id, subject, album
     )
 
 

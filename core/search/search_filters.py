@@ -9,6 +9,7 @@ Days are the server's local days, as the gallery's month headers are.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import sqlite3
 import threading
@@ -82,6 +83,18 @@ def _local_epoch(day: dt.date) -> float:
     return dt.datetime.combine(day, dt.time.min).timestamp()
 
 
+def _period(first: dt.date | None, last: dt.date | None) -> tuple[float, float]:
+    """[start, end) of the days ``first`` to ``last``; a day no clock can tell is no limit."""
+    start, end = float("-inf"), float("inf")
+    if first is not None:
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            start = _local_epoch(first)
+    if last is not None:
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            end = _local_epoch(last + dt.timedelta(days=1))
+    return start, end
+
+
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
@@ -138,9 +151,7 @@ def allowed_ids(conn: sqlite3.Connection, records, filters: SearchFilters) -> fr
         allowed = ids if allowed is None else allowed & ids
 
     if filters.date_from is not None or filters.date_to is not None:
-        start = _local_epoch(filters.date_from) if filters.date_from else float("-inf")
-        end = _local_epoch(filters.date_to + dt.timedelta(days=1)) if filters.date_to else float("inf")
-        narrow(_date_ids(conn, start, end))
+        narrow(_date_ids(conn, *_period(filters.date_from, filters.date_to)))
     if filters.location:
         narrow(_location_ids(conn, filters.location))
     if filters.source:

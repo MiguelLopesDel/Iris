@@ -128,6 +128,9 @@ def _names(app, query: str) -> set[str]:
     # Filters combine: Paraty in 2024.
     ("location=Paraty, BR&date_from=2024-01-01&date_to=2024-12-31", {"praia-2024.jpg"}),
     ("location=Nowhere", set()),
+    # The last and the first day there is.
+    ("date_from=2025-01-01&date_to=9999-12-31", {"praia-2025.jpg"}),
+    ("date_from=0001-01-01&date_to=2023-12-31", {"sem-local.jpg"}),
 ])
 def test_the_gallery_listing_keeps_what_the_filters_allow(app, query, expected):
     assert _names(app, query) == expected
@@ -323,3 +326,32 @@ def test_similar_search_applies_filters_before_scoring(app):
     res = _call(app, "/api/search/similar/0?location=Guarulhos,%20BR")
     assert res.status_code == 200
     assert [item["arquivo"] for item in res.json()["results"]] == ["cidade-2024.jpg"]
+
+
+@pytest.mark.parametrize("album, expected", [
+    ("camera", {"praia-2024.jpg", "praia-2025.jpg"}),
+    ("camera&date_from=2025-01-01", {"praia-2025.jpg"}),
+    ("screenshots", set()),
+    ("videos", set()),
+    ("all", {"praia-2024.jpg", "praia-2025.jpg"}),
+])
+@pytest.mark.parametrize("route", ["filename", "words"])
+def test_a_search_keeps_to_the_album(app, route, album, expected):
+    body = _call(app, f"/api/search/{route}?q=praia&album={album}").json()
+    assert {r["arquivo"] for r in body["results"]} == expected
+
+
+def test_a_search_in_an_unknown_album_is_refused(app):
+    assert _call(app, "/api/search/filename?q=praia&album=nowhere").status_code == 404
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("praia-2024", {"praia-2024.jpg"}),
+    ("PRAIA_2025", {"praia-2025.jpg"}),
+    ("praia-2024.jpg", {"praia-2024.jpg"}),
+    ("t-shirt", {"praia-2025.jpg"}),
+    ("praia -praia-2024", {"praia-2025.jpg"}),
+])
+def test_a_word_written_with_signs_inside_is_found(tagged, query, expected):
+    body = _call(tagged, f"/api/search/words?q={query}").json()
+    assert {r["arquivo"] for r in body["results"]} == expected

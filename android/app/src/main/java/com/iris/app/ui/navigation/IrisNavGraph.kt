@@ -35,6 +35,7 @@ import androidx.compose.runtime.withFrameNanos
 import com.iris.app.R
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -57,6 +58,7 @@ import com.iris.app.ui.screens.detail.MediaDetailViewModel
 import com.iris.app.ui.screens.detail.ViewerDetailPoolViewModel
 import com.iris.app.ui.screens.detail.ViewerItem
 import com.iris.app.ui.screens.detail.ViewerSequence
+import com.iris.app.ui.screens.detail.ViewerSource
 import com.iris.app.data.local.DeviceMediaDetails
 import com.iris.app.data.local.DeviceName
 import com.iris.app.ui.screens.search.PendingSearch
@@ -248,12 +250,12 @@ fun IrisNavGraph(
                 GalleryScreen(
                     viewModel = viewModel,
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.records, index)
+                        navController.openServerMedia(viewModel.uiState.value.records, index, viewModel.viewerSource())
                     },
                     onMemoryClick = { days -> navController.navigate(NavRoute.DayMedia.createRoute(days)) },
                     onDeviceMediaClick = { uri ->
                         // The phone's own items page along with Iris's, in the grid's order.
-                        ViewerSequence.setRecords(viewModel.uiState.value.records)
+                        ViewerSequence.setRecords(viewModel.uiState.value.records, viewModel.viewerSource())
                         navController.navigate(NavRoute.LocalMediaDetail.createRoute(uri))
                     },
                     onBackupClick = {
@@ -376,7 +378,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
                     }
                 )
             }
@@ -407,7 +409,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
                     }
                 )
             }
@@ -433,7 +435,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
                     }
                 )
             }
@@ -458,7 +460,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
                     }
                 )
             }
@@ -577,7 +579,7 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onBack = { navController.safePopBackStack() },
                     onMediaClick = { index ->
-                        navController.openServerMedia(viewModel.uiState.value.members, index)
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
                     }
                 )
             }
@@ -636,8 +638,9 @@ private fun BottomNavItem.navigationMetric(): Metric = when (route) {
 private fun NavHostController.openServerMedia(
     records: List<com.iris.app.data.model.MediaRecord>,
     index: Int,
+    source: ViewerSource? = null,
 ) {
-    ViewerSequence.setRecords(records)
+    ViewerSequence.setRecords(records, source)
     val dbId = records.firstOrNull { it.index == index && it.deviceUri == null }?.dbId
     navigate(NavRoute.Detail.createRoute(index, dbId))
 }
@@ -657,6 +660,13 @@ private fun NavHostController.safePopBackStack(vararg expectedRoutes: String) {
         popBackStack()
     }
 }
+
+private val VIEWER_ROUTES = setOf(NavRoute.Detail.route, NavRoute.LocalMediaDetail.route)
+
+/** The viewer swipes on past the loaded items: the grid loads them, as when scrolled. */
+private fun CollectionMediaViewModel.viewerSource() = ViewerSource(uiState.map { it.members }, ::loadNextPage)
+
+private fun GalleryViewModel.viewerSource() = ViewerSource(uiState.map { it.records }) { loadNextPage() }
 
 /** The media viewer, opened on [start] and paging through [ViewerSequence]. */
 @Composable
@@ -682,6 +692,8 @@ private fun Viewer(start: ViewerItem, navController: NavHostController, applicat
         onSubjectClick = { subject -> navController.navigate(NavRoute.SubjectMedia.createRoute(subject)) },
         onSearchText = { text ->
             PendingSearch.set(text)
+            // Left behind, a viewer is saved with its tab, which then reopens on the photo.
+            while (navController.currentDestination?.route in VIEWER_ROUTES && navController.popBackStack()) Unit
             navController.navigateToTab(NavRoute.Search.route)
         }
     )

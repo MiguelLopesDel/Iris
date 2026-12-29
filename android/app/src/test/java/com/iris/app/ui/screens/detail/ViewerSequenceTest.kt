@@ -15,6 +15,30 @@ class ViewerSequenceTest {
         assertEquals(server(7, 3, 9), ViewerSequence.around(ViewerItem.Server(3)))
     }
 
+    private fun records(vararg indices: Int) = indices.map { MediaRecord(index = it) }
+
+    @Test
+    fun `the viewer goes on through what the grid loads later`() {
+        val opened = server(7, 3, 9)
+
+        assertEquals(server(7, 3, 9, 4, 5), ViewerSequence.extended(opened, records(7, 3, 9, 4, 5)))
+        // A new photo above and one the grid let go of do not move the pages.
+        assertEquals(server(7, 3, 9, 4), ViewerSequence.extended(opened, records(1, 3, 9, 4)))
+        assertEquals(opened, ViewerSequence.extended(opened, records(7, 3, 9)))
+        assertEquals(opened, ViewerSequence.extended(opened, records(20, 21)))
+    }
+
+    @Test
+    fun `only an item of the grid goes on through it`() {
+        val source = ViewerSource(kotlinx.coroutines.flow.emptyFlow()) {}
+        ViewerSequence.setRecords(records(7, 3), source)
+
+        assertEquals(source, ViewerSequence.sourceFor(ViewerItem.Server(3)))
+        assertEquals(null, ViewerSequence.sourceFor(ViewerItem.Server(42)))
+        ViewerSequence.setRecords(records(7, 3))
+        assertEquals(null, ViewerSequence.sourceFor(ViewerItem.Server(3)))
+    }
+
     @Test
     fun `an item outside the known grid opens alone`() {
         ViewerSequence.set(server(7, 3, 9))

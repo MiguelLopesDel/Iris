@@ -55,6 +55,7 @@ class CollectionRefOut(_Out):
 # a person's media): only what a grid shows. Off by default, so clients that read
 # the text from a list (installed apps) keep getting it.
 SUBJECT_HELP = "One of an item's tags (its subjects): only items tagged with it"
+ALBUM_HELP = "A smart album (camera, videos, favorites...): only its items"
 LIGHT_HELP = (
     "Only what a grid shows: the text fields and the path come back null, persons"
     " empty and the score details without text; the items' text is not read and their files are not looked for. Both"

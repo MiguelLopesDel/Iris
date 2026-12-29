@@ -2166,11 +2166,13 @@ class IrisEngine:
         shows neither, and each hit's text is a disk wait of its own.
         """
         options = options or SearchOptions()
-        positive, negative = parse_query_terms(query)
-        words = text_index.query_words(normalize_text(positive), STOP_WORDS)
+        positive, _folded = parse_query_terms(query)
+        words = text_index.query_words(positive, normalize_text, STOP_WORDS)
         if not words or not self.records:
             return []
-        excluded = text_index.query_words(normalize_text(" ".join(negative)), STOP_WORDS)
+        excluded = text_index.query_words(
+            " ".join(word[1:] for word in query.split() if word.startswith("-")), normalize_text, STOP_WORDS
+        )
         conn = self.db.get_connection()
         if not text_index.exists(conn):
             with conn:
