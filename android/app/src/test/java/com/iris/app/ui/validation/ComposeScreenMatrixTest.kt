@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.iris.app.R
@@ -250,7 +251,7 @@ class ComposeScreenMatrixTest(private val spec: ScreenSpec) {
         ) {
             ChipRow(listOf("human face", "poster"), label = { it }, onClick = { subject, _ -> opened += subject })
         }
-        compose.onNodeWithText("poster").performClick()
+        compose.onNodeWithText("poster").performScrollTo().performClick()
         assertEquals(listOf("poster"), opened)
     }
 
