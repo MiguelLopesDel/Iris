@@ -170,7 +170,7 @@ async def trashed_thumbnail(request: Request, item_id: int, ops: TrashRouteOpera
         held = library_trash.trashed_file(_library_db_path(ops), item_id)
     except library_trash.TrashItemNotFound as exc:
         raise HTTPException(404, "Item não encontrado na lixeira") from exc
-    thumb = held.parent / ".thumbnail.jpg"
+    thumb = held.parent / library_trash.PREVIEW_NAME
     if not thumb.exists():
         await run_in_threadpool(ops.generate_thumbnail, str(held), thumb)
     if not thumb.exists():

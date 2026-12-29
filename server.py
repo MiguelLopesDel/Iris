@@ -3599,7 +3599,12 @@ def _sweep_trash() -> None:
     """
     days = _library_trash_days()
     for user in list_users(_USERS_DB):
-        library_trash.purge_expired(user.db_path, days)
+        try:
+            library_trash.settle_interrupted_moves(user.db_path)
+            library_trash.purge_expired(user.db_path, days)
+        except (OSError, sqlite3.Error) as exc:
+            # One library's trouble must not keep the others' trash.
+            logger.warning("trash_sweep_failed user_id=%s error=%s", user.id, type(exc).__name__)
     space_days = app.state.space_storage.trash_days
     for root in sorted((_DATA_DIR / "spaces").glob("*")):
         if (root / "space.db").is_file():
