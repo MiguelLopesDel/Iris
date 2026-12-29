@@ -477,6 +477,16 @@ class Client:
             self._saved_token = self.config.refresh_token
         self.access_token = tokens["access_token"]
 
+    def end_session(self) -> None:
+        """Tell the server this computer signed out, so that its session ends there too."""
+        body = urllib.parse.urlencode(
+            {"refresh_token": self.config.refresh_token, "device_id": self.config.device_id}
+        ).encode()
+        with self._open("POST", "/api/auth/devices/logout", body,
+                        {"Content-Type": "application/x-www-form-urlencoded"},
+                        retry_stale=False) as response:
+            response.read()
+
     def request(self, method: str, path: str, *, json_body=None, data: bytes | None = None,
                 content_type: str = "") -> tuple[int, dict]:
         """One API call: refreshes an expired token once, retries a busy server."""
@@ -1840,9 +1850,21 @@ def cmd_setup(args) -> None:
 
 def cmd_logout(args) -> None:
     config = Config.load()
+    ended = not (config.server and config.device_id and config.refresh_token)
+    if not ended:
+        try:
+            with Client(config) as client:
+                client.end_session()
+            ended = True
+        except (SyncError, OSError):
+            pass  # unreachable, or a server from before this route: said below
     config.device_id = config.refresh_token = ""
     config.save()
-    print("Sessão esquecida neste computador. Para encerrá-la no servidor, use Sistema → Dispositivos.")
+    if ended:
+        print("Sessão encerrada neste computador e no servidor.")
+    else:
+        print("Sessão esquecida neste computador. O servidor não respondeu: "
+              "para encerrá-la também lá, use Sistema → Dispositivos.")
 
 
 def cmd_add(args) -> None:

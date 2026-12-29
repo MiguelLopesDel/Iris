@@ -171,6 +171,33 @@ def test_a_session_ended_on_the_server_stops_with_a_clear_message(server, deskto
         iris_sync.sync_once(iris_sync.Client(config), config, iris_sync.State(), log=lambda _m: None)
 
 
+def test_signing_out_here_ends_the_session_on_the_server(server, desktop, capsys):
+    base, _data = server
+    kept = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    copy = (kept.device_id, kept.refresh_token)
+
+    iris_sync.cmd_logout(None)
+
+    assert "no servidor" in capsys.readouterr().out
+    assert iris_sync.Config.load().refresh_token == ""
+    # A copy of the token (an old backup of the computer, say) opens nothing.
+    kept.device_id, kept.refresh_token = copy
+    with pytest.raises(iris_sync.SyncError, match="iris-sync login"):
+        iris_sync.Client(kept)._trade_refresh_token()
+
+
+def test_signing_out_works_with_the_server_out_of_reach(server, desktop, capsys):
+    base, _data = server
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.server = f"http://127.0.0.1:{_free_port()}"
+    config.save()
+
+    iris_sync.cmd_logout(None)
+
+    assert "Sistema → Dispositivos" in capsys.readouterr().out
+    assert iris_sync.Config.load().refresh_token == ""
+
+
 def test_the_refresh_token_is_kept_only_readable_by_this_user(server, desktop):
     base, _data = server
     iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
