@@ -37,6 +37,32 @@ def test_absent_or_implausible_capture_times_are_ignored():
     assert capture_timestamp("2099-01-01T00:00:00Z", now=UPLOADED.timestamp()) is None
 
 
+@pytest.mark.parametrize("zone", ["America/Sao_Paulo", "Asia/Tokyo", "UTC"])
+def test_a_camera_whose_clock_was_never_set_does_not_stop_the_library(tmp_path: Path, monkeypatch, zone: str):
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        for never_set in ("0001-01-01T00:00:00", "9999-12-31T23:59:59"):
+            assert capture_timestamp(never_set, naive_is_local=True) is None
+            assert capture_timestamp(never_set) is None
+        db = tmp_path / "iris.db"
+        conn = init_db(db)
+        with conn:
+            conn.execute("DROP TABLE IF EXISTS applied_repairs")
+            insert_media(
+                conn,
+                "INSERT INTO media (arquivo, caminho, file_mtime, metadata_json) VALUES (?, ?, ?, ?)",
+                ("IMG_0001.jpg", "/x/IMG_0001.jpg", 1.7e9,
+                 json.dumps({"captured_at": "0001-01-01T00:00:00", "gps": None})),
+            )
+        conn.close()
+        with init_db(db) as conn:
+            assert conn.execute("SELECT file_mtime FROM media").fetchone()[0] == 1.7e9
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def _as_from_before_the_fix(conn):
     """A database created before the repair existed carries no record of it."""
     conn.execute("DELETE FROM applied_repairs WHERE name = ?", (DEVICE_UPLOAD_DATES_REPAIR,))

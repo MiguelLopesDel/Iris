@@ -36,9 +36,12 @@ def capture_timestamp(
         parsed = datetime.fromisoformat(captured_at.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone() if naive_is_local else parsed.replace(tzinfo=UTC)
-    stamp = parsed.timestamp()
+    try:
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone() if naive_is_local else parsed.replace(tzinfo=UTC)
+        stamp = parsed.timestamp()
+    except (OverflowError, ValueError, OSError):
+        return None  # year 1 or 9999: a clock never set, outside what a time zone can shift
     limit = (now if now is not None else datetime.now(UTC).timestamp()) + _MAX_FUTURE_SECONDS
     return stamp if _EARLIEST <= stamp <= limit else None
 
