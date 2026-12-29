@@ -2357,6 +2357,27 @@ def _guess_mime(path: str) -> str:
     }.get(ext, "application/octet-stream")
 
 
+# The imports this process is running. A job another process left "running" in an
+# account's database when it stopped has no thread behind it any more.
+_live_imports: set[str] = set()
+
+
+def _refuse_import_in_progress(conn: sqlite3.Connection) -> None:
+    """409 while an import of this account runs; closes the ones a stop left open."""
+    for job in import_review.unfinished_jobs(conn):
+        if job["status"] not in {"queued", "running"}:
+            continue
+        if job["id"] in _live_imports:
+            raise HTTPException(409, "Já existe uma importação em andamento nesta biblioteca")
+        import_review.update_job(
+            conn,
+            job["id"],
+            status="failed",
+            error_message="O servidor parou durante a importação. Envie os arquivos de novo.",
+            finished_at=datetime.now(dt.UTC).isoformat(),
+        )
+
+
 def _set_import_progress(done: int, total: int, current: str) -> None:
     _import_job.update(done=done, total=total, current=current)
 
@@ -2488,6 +2509,7 @@ def _run_import_job(
             except Exception:
                 pass
     finally:
+        _live_imports.discard(job_id)
         if cleanup:
             shutil.rmtree(cleanup, ignore_errors=True)
 
@@ -2852,6 +2874,10 @@ async def import_status():
     return dict(_import_job)
 
 
+_IMPORT_CAPTION_MODEL = "microsoft/Florence-2-large"
+_IMPORT_WHISPER_MODEL = "tiny"
+
+
 @app.post("/api/import", response_model=ImportStartedOut)
 async def start_import(
     folder: str = Form(""),
@@ -2862,8 +2888,8 @@ async def start_import(
     copy_to_library: bool = Form(True),
     batch_size: int = Form(8),
     device: str = Form("auto"),
-    caption_model: str = Form("microsoft/Florence-2-large"),
-    whisper_model: str = Form("tiny"),
+    caption_model: str = Form(_IMPORT_CAPTION_MODEL),
+    whisper_model: str = Form(_IMPORT_WHISPER_MODEL),
     low_resource: bool = Form(False),
 ):
     # Development/load-lab mode deliberately avoids a hidden model download or
@@ -2875,11 +2901,7 @@ async def start_import(
         raise HTTPException(409, "Indexing is disabled because IRIS_LOAD_MODEL=0")
     if _multiuser_enabled():
         with _import_db() as conn:
-            if any(
-                job["status"] in {"queued", "running"}
-                for job in import_review.unfinished_jobs(conn)
-            ):
-                raise HTTPException(409, "Já existe uma importação em andamento nesta biblioteca")
+            _refuse_import_in_progress(conn)
     elif _import_job["status"] in {"queued", "running"}:
         raise HTTPException(409, "Já existe uma importação em andamento")
     if batch_size < 1 or batch_size > 64:
@@ -2913,8 +2935,12 @@ async def start_import(
         )
         try:
             for upload in files:
-                filename = Path(upload.filename or "upload").name
-                destination = cleanup / filename
+                name = Path(upload.filename or "upload")
+                destination = cleanup / name.name
+                number = 2
+                while destination.exists():  # two cameras both have an IMG_0001.jpg
+                    destination = cleanup / f"{name.stem} ({number}){name.suffix}"
+                    number += 1
                 written = await _write_upload_limited(upload, destination, remaining_bytes)
                 remaining_bytes -= written
         except Exception:
@@ -2938,6 +2964,11 @@ async def start_import(
             if user else str(_active_config["model_name"])
         )
     )
+    if user and not user.is_admin:
+        # A model named here is downloaded and loaded by the server: which ones
+        # it runs is the administrator's choice. A member may only go without.
+        caption_model = "none" if caption_model.strip() == "none" else _IMPORT_CAPTION_MODEL
+        whisper_model = "none" if whisper_model.strip() == "none" else _IMPORT_WHISPER_MODEL
     settings = {
         "recursive": recursive,
         "library_name": "media" if user else (library_name.strip() or "default"),
@@ -2961,6 +2992,7 @@ async def start_import(
         quarantined=0,
         message="Importação na fila.",
     )
+    _live_imports.add(job_id)
     with _import_db() as conn:
         import_review.create_job(
             conn, job_id, json.dumps([str(s) for s in sources]), json.dumps(settings)
