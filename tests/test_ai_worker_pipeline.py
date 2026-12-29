@@ -738,6 +738,51 @@ def test_the_worker_service_rests_while_paused_and_works_again_when_resumed(monk
     assert local.status()["running"] is False
 
 
+def test_a_worker_paused_on_the_server_works_again_soon_after_it_is_resumed(monkeypatch):
+    """It slept the whole idle interval (10 minutes) before asking again."""
+    class PausedServer(DispatchingServer):
+        paused = True
+
+        def request(self, method, path, json_body=None):
+            if self.paused and path.startswith("/api/ai-jobs/claim"):
+                self.events.append("claim paused")
+                return 200, {"jobs": [], "pending": 1, "paused": "device", "dispatch": {"ack": True, "long_poll": 25.0}}
+            return super().request(method, path, json_body)
+
+    class Models:
+        loaded, load_seconds = False, 0.0
+
+        def unload(self):
+            pass
+
+    server = PausedServer(1)
+    monkeypatch.setattr(iris_sync, "LOCAL_POLL", 0.02)
+    monkeypatch.setattr(iris_ai_worker.CheckIn, "EVERY", 0.05)
+    monkeypatch.setattr(iris_ai_worker, "_client", lambda: server)
+    monkeypatch.setattr(iris_ai_worker, "_pipeline", Models())
+    work = iris_ai_worker.work_once
+
+    def run_models(files, _model, _workdir, **_kw):
+        return {f.name: {"model_name": "m"} for f in files}
+
+    monkeypatch.setattr(iris_ai_worker, "work_once", lambda *a, **kw: work(*a, process=run_models, **kw))
+    handlers: dict = {}
+    monkeypatch.setattr(iris_ai_worker.signal, "signal", handlers.__setitem__)
+
+    service = threading.Thread(target=iris_ai_worker.main, args=(["run", "--interval", "600"],), daemon=True)
+    service.start()
+    try:
+        _wait(lambda: server.claims() >= 1)
+        assert server.done == []
+        server.paused = False
+        _wait(lambda: len(server.done) == 1, 5)
+    finally:
+        server.work_arrives.set()
+        handlers[iris_ai_worker.signal.SIGTERM]()
+        service.join(timeout=10)
+    assert not service.is_alive()
+
+
 def test_pipeline_loaded_reports_faces_detector_and_unloads_it(monkeypatch):
     from core.ai.ai_pipeline import Pipeline
     from core.features import faces

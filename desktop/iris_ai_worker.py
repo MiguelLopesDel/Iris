@@ -991,7 +991,9 @@ def cmd_run(args) -> None:
                     failures = max(failures, 99)
                 checkin.update(state="error", error=str(exc))
             # work_once returns once the queue is empty: wait the interval for more.
-            wait = retry_delay(failures, args.interval) if failures else args.interval
+            # Paused by the server: it is resumed there, and only another claim tells.
+            idle = min(args.interval, CheckIn.EVERY) if _paused else args.interval
+            wait = retry_delay(failures, args.interval) if failures else idle
             deadline = time.monotonic() + wait
             while not stopping and time.monotonic() < deadline and not local.paused():
                 decide()
