@@ -141,3 +141,16 @@ def test_a_transfer_given_up_on_gives_its_room_back(alice) -> None:
 
     _reserved(alice, "uploading", (datetime.now(UTC) - timedelta(days=30)).isoformat(), received=20)
     assert SyncUploadService.remaining_quota(alice, 1000) == 880
+
+
+def test_saving_an_item_whose_file_was_lost_takes_the_copy(alice, tmp_path: Path) -> None:
+    alice.media_root.mkdir(parents=True, exist_ok=True)
+    original = alice.media_root / "IMG_0001.jpg"
+    original.write_bytes(b"x" * 100)
+    (alice.media_root / "IMG_0002.jpg").write_bytes(b"another photo")
+    shared = tmp_path / "IMG_0001.jpg"
+    shared.write_bytes(b"x" * 100)
+    assert _save(alice, shared, "a" * 64, quota=1000).state == "duplicate"
+
+    original.unlink()
+    assert _save(alice, shared, "a" * 64, quota=1000).created

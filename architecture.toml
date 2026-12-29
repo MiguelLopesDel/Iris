@@ -33,6 +33,7 @@ util = [
     "core.ai.compute_device",    # which device a model runs on, from the instance's GPU choice
     "routers.deps",              # who may call an administrator's route
     "core.library.file_digest",       # hashing a file in chunks
+    "core.sync.original_files",       # whether a catalogued item still has its original on disk
     "core.library.stored_name",       # a client's file name, short enough to store
     "core.library.read_cost",         # what reading parts of a mapped file costs, measured on its device
     "core.ai.florence_decoder",  # Florence-2's text written by our own loop, or by generate

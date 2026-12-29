@@ -36,6 +36,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core.accounts.users_db import IrisUser
 from core.library.file_durability import FileDurabilityBusy, FileDurabilityService
+from core.sync.original_files import held_media_id
 from core.sync.sync_db import now_iso
 from core.sync.upload_finalization import record_upload_finalized
 
@@ -279,14 +280,16 @@ class SyncIngestPipeline:
                 else:
                     item.filename, item.expected_hash, item.captured_at = row[0], row[2], row[7]
                     candidates.append((item, row))
-            known = dict(_select_in(
+            known = {row[0] for row in _select_in(
                 connection,
-                "SELECT content_hash, id FROM media WHERE content_hash IN ({marks})",
+                "SELECT content_hash FROM media WHERE content_hash IN ({marks})",
                 sorted({row[2] for _, row in candidates}),
-            ))
+            )}
             fresh: list[tuple[_Item, Any, Path, Path]] = []
             for item, row in candidates:
-                media_id = known.get(row[2])
+                media_id = (
+                    held_media_id(connection, row[2], user.media_root) if row[2] in known else None
+                )
                 if media_id is not None:
                     connection.execute(
                         "UPDATE sync_uploads SET state = 'duplicate', updated_at = ? WHERE id = ?",
@@ -298,7 +301,7 @@ class SyncIngestPipeline:
                         "generation": row[13], "media_kind": row[14],
                     }
                     item.answer = _known_duplicate(
-                        connection, item.upload_id, int(media_id), device_id, source,
+                        connection, item.upload_id, media_id, device_id, source,
                         chunk_size=self._policy.max_bytes,
                     )
                 elif row[5] == "receiving" and row[15]:

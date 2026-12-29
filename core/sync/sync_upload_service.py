@@ -24,6 +24,7 @@ from core.catalog.sqlite_write_coordinator import SQLiteWriteQueueFull
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
 from core.library.stored_name import stored_name
+from core.sync.original_files import held_media_id
 from core.sync.sync_db import append_change, ensure_tables, now_iso, record_origin
 from core.sync.sync_durability import connect_deferred
 from core.sync.sync_file_ops import VerifiedUploadSource, fsync_directory, matches_original
@@ -238,7 +239,9 @@ class SyncUploadService:
 
         def reserve(connection: sqlite3.Connection) -> dict[str, Any]:
             created_at = now_iso()
-            media_id = UploadReservationStore.catalogued_media_id(connection, metadata.sha256)
+            media_id = held_media_id(
+                connection, metadata.sha256, user.media_root
+            )
             # Bytes already in the library cost nothing: they are never sent.
             if media_id is None and metadata.size > UploadReservationStore.remaining_bytes(
                 connection, quota_bytes
@@ -401,10 +404,27 @@ class SyncUploadService:
                             # background sync leaves it deleted; a person who
                             # chose the file again wants it back.
                             answer["removed"] = True
+                        elif state in {"ready", "duplicate"} and (
+                            held_media_id(
+                                connection, item["sha256"], user.media_root
+                            )
+                            is None
+                        ):
+                            # Still in the library, but its file is gone: the
+                            # device has it, so the same upload starts over.
+                            connection.execute(
+                                "UPDATE sync_uploads SET state = 'uploading', received_size = 0, "
+                                "final_path = '', processing_attempts = 0, "
+                                "processing_next_attempt_at = '', updated_at = ? WHERE id = ?",
+                                (now_iso(), existing[0]),
+                            )
+                            answer.update(state="uploading", offset=0)
                         results.append(answer)
                     continue
 
-                media_id = UploadReservationStore.catalogued_media_id(connection, item["sha256"])
+                media_id = held_media_id(
+                    connection, item["sha256"], user.media_root
+                )
                 if media_id is None and item["size"] > remaining:
                     results.append(
                         {
@@ -1050,10 +1070,7 @@ class SyncUploadService:
                     break
             if (
                 recovered is None
-                and connection.execute(
-                    "SELECT 1 FROM media WHERE content_hash = ? LIMIT 1", (row[2],)
-                ).fetchone()
-                is None
+                and held_media_id(connection, row[2], user.media_root) is None
             ):
                 # Nothing to recover: ask for the bytes again rather
                 # than failing a photo the device still has.
@@ -1069,11 +1086,8 @@ class SyncUploadService:
             )
             raise SyncUploadError(422, "Hash do arquivo não confere")
 
-        duplicate = connection.execute(
-            "SELECT id FROM media WHERE content_hash = ? LIMIT 1", (row[2],)
-        ).fetchone()
-        if duplicate is not None:
-            media_id = int(duplicate[0])
+        media_id = held_media_id(connection, row[2], user.media_root)
+        if media_id is not None:
             connection.execute(
                 "UPDATE sync_uploads SET state = 'duplicate', updated_at = ? WHERE id = ?",
                 (now_iso(), upload_id),

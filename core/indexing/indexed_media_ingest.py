@@ -83,6 +83,9 @@ def ingest_upload_with_ai(
             # The indexer dated the item by the received file's mtime, which is
             # when it arrived; the gallery dates media by when it was taken.
             captured = capture_timestamp(upload["captured_at"])
+            if media_id is not None:
+                # The indexer skips content it knows, also an item that lost its file.
+                catalog.restore_original(media_id, file_path, media_root)
             if media_id is not None and captured is not None:
                 connection.execute(
                     "UPDATE media SET file_mtime = ? WHERE id = ?", (captured, media_id)

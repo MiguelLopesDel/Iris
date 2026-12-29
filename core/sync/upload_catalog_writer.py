@@ -5,7 +5,8 @@ import sqlite3
 from collections.abc import Mapping
 from pathlib import Path
 
-from core.sync.sync_db import record_origin
+from core.sync.original_files import held_media_id
+from core.sync.sync_db import now_iso, record_origin
 from core.sync.upload_processing_state import record_upload_processing_result
 from core.sync.upload_source import source_from_upload_row
 
@@ -32,6 +33,42 @@ class UploadCatalogWriter:
             (content_hash,),
         ).fetchone()
         return int(row[0]) if row is not None else None
+
+    def restore_original(self, media_id: int, file_path: Path, media_root: Path) -> bool:
+        """Give an item whose original is gone the same bytes, just received.
+
+        False when the library still holds this content: ``file_path`` is a copy.
+        """
+        (content_hash,) = self._connection.execute(
+            "SELECT content_hash FROM media WHERE id = ?", (media_id,)
+        ).fetchone()
+        if held_media_id(self._connection, content_hash, media_root) is not None:
+            return False
+        file_path, media_root = file_path.resolve(), media_root.resolve()
+        stored = file_path.relative_to(media_root).as_posix()
+        self._connection.execute(
+            "UPDATE media SET caminho = ?, relative_path = ?, storage_path = ?, library_id = ?, "
+            "file_size = ? WHERE id = ?",
+            (str(file_path), stored, stored, self.uploads_library(media_root),
+             file_path.stat().st_size, media_id),
+        )
+        return True
+
+    def uploads_library(self, media_root: Path) -> int:
+        """The library uploaded files belong to, created when it is the first."""
+        row = self._connection.execute(
+            "SELECT id FROM media_libraries WHERE name = 'device-uploads'"
+        ).fetchone()
+        if row is None:
+            cursor = self._connection.execute(
+                "INSERT INTO media_libraries (name, root_path, created_at) VALUES (?, ?, ?)",
+                ("device-uploads", str(media_root), now_iso()),
+            )
+            return int(cursor.lastrowid)
+        self._connection.execute(
+            "UPDATE media_libraries SET root_path = ? WHERE id = ?", (str(media_root), int(row[0]))
+        )
+        return int(row[0])
 
     def find_media_id_of_file(
         self, content_hash: str, file_path: Path, media_root: Path

@@ -7,6 +7,7 @@ import threading
 import time
 from types import ModuleType, SimpleNamespace
 
+from core.catalog.indexer_db import init_db
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.sync import upload_processing_store as processing_store_module
 from core.sync.sync_db import ensure_tables
@@ -155,6 +156,11 @@ def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
     conn = sqlite3.connect(database)
     conn.execute("ALTER TABLE media ADD COLUMN content_hash TEXT")
     conn.execute("ALTER TABLE media ADD COLUMN file_mtime REAL")
+    for column in ("caminho TEXT", "relative_path TEXT", "storage_path TEXT", "library_id INTEGER"):
+        conn.execute(f"ALTER TABLE media ADD COLUMN {column}")
+    conn.execute(
+        "CREATE TABLE media_libraries (id INTEGER PRIMARY KEY, name TEXT, root_path TEXT, created_at TEXT)"
+    )
     conn.execute(
         "UPDATE sync_uploads SET filename = ?, expected_size = ?, expected_hash = ?, "
         "temp_path = ?, captured_at = ?, source_id = ?, source_name = ?, "
@@ -649,3 +655,40 @@ def test_an_upload_the_ai_could_not_index_still_enters_the_library(tmp_path, mon
     ]
     assert conn.execute("SELECT state FROM sync_uploads").fetchone() == ("ready",)
     conn.close()
+
+
+def test_processing_with_ai_restores_an_item_whose_file_was_lost(tmp_path, monkeypatch) -> None:
+    database, media_root = tmp_path / "library.db", tmp_path / "media"
+    received = media_root / "uploads" / "IMG_0001-again.jpg"
+    received.parent.mkdir(parents=True)
+    received.write_bytes(b"photo bytes")
+    digest = hashlib.sha256(b"photo bytes").hexdigest()
+    init_db(database).close()
+    with sqlite3.connect(database) as conn:
+        ensure_tables(conn)
+        conn.execute(
+            "INSERT INTO media (id, arquivo, caminho, content_hash) VALUES (7, 'IMG_0001.jpg', ?, ?)",
+            (str(media_root / "uploads" / "IMG_0001.jpg"), digest),
+        )
+        conn.execute(
+            """INSERT INTO sync_uploads (id, device_id, filename, expected_size, expected_hash,
+                                         state, temp_path, created_at, updated_at)
+               VALUES ('again', 'device', 'IMG_0001.jpg', 11, ?, 'pending_processing', ?, '', '')""",
+            (digest, str(received)),
+        )
+    # The indexer skips content the library already has.
+    indexer = ModuleType("core.indexing.indexer")
+    indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
+    indexer.resolve_device = lambda _requested: "cpu"
+    indexer.process_images = lambda *_args, **_kwargs: None
+    indexer.create_faiss_indices = lambda *_args: None
+    monkeypatch.setitem(sys.modules, "core.indexing.indexer", indexer)
+
+    result = process_upload(
+        db_path=database, media_root=media_root, model_name="test-model", upload_id="again",
+        file_path=received, on_finished=lambda: None, use_ai=True,
+    )
+
+    assert result["state"] == "ready"
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT id, caminho FROM media").fetchall() == [(7, str(received))]

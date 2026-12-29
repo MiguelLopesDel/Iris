@@ -171,6 +171,14 @@ def _ingest_one(
             media_id=own_id,
         )
         state = "ready"
+    elif media_id is not None and catalog.restore_original(media_id, file_path, media_root):
+        sequence = catalog.complete_upload(
+            upload=upload,
+            upload_id=upload_id,
+            lease_token=processing_lease_token,
+            media_id=media_id,
+        )
+        state = "ready"
     elif media_id is not None:
         sequence = catalog.complete_upload(
             upload=upload,
@@ -181,21 +189,7 @@ def _ingest_one(
         )
         state = "duplicate"
     else:
-        library = connection.execute(
-            "SELECT id FROM media_libraries WHERE name = 'device-uploads'"
-        ).fetchone()
-        if library is None:
-            cursor = connection.execute(
-                "INSERT INTO media_libraries (name, root_path, created_at) VALUES (?, ?, ?)",
-                ("device-uploads", str(media_root), now_iso()),
-            )
-            library_id = int(cursor.lastrowid)
-        else:
-            library_id = int(library["id"])
-            connection.execute(
-                "UPDATE media_libraries SET root_path = ? WHERE id = ?",
-                (str(media_root), library_id),
-            )
+        library_id = catalog.uploads_library(media_root)
 
         metadata = json.dumps(
             {
