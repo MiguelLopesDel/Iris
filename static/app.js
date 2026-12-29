@@ -27,12 +27,12 @@ import {
 import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=80';
 import { openDetail } from './detail.js?v=34';
 import { albumNameError, initCollections } from './collections.js?v=59';
-import { initConcepts } from './concepts.js?v=53';
+import { initConcepts } from './concepts.js?v=54';
 import { initDuplicates } from './duplicates.js?v=52';
-import { initSystem, uploadDroppedFiles } from './system.js?v=100';
+import { initSystem, uploadDroppedFiles } from './system.js?v=101';
 import { choosePersonToMark, initPersons } from './persons.js?v=25';
 import { initImportReview } from './import-review.js?v=25';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=23';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=24';
 import { initTrash } from './trash.js?v=20';
 import { confirmModal, toast } from './ui.js?v=20';
 import { announceUpdate } from './updates.js?v=19';

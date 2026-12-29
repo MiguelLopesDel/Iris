@@ -336,7 +336,11 @@ window.__viewAssoc = async function(conceptId, page) {
   el.innerHTML = '<p style="color:var(--text-muted);">' + t('common.loading') + '</p>';
   try {
     var data = await getConceptAssociations(conceptId, page, 30);
-    if (!data.records.length) {
+    if (page > data.total_pages) {
+      // The last page's photos were removed: show the one that is last now.
+      return window.__viewAssoc(conceptId, data.total_pages);
+    }
+    if (!data.total) {
       el.innerHTML = '<p style="color:var(--text-muted);">' + t('concepts.none_recognised') + '</p>';
       return;
     }

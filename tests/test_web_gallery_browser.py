@@ -1201,3 +1201,58 @@ def test_a_concept_is_edited_and_confirms_only_its_own_suggestions(server) -> No
         body = sent.value.post_data or ""
         assert "\r\n4\r\n" in body and "3,4" not in body
         browser.close()
+
+
+def test_a_group_shows_only_its_own_photos_when_another_answers_late(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        spaces = []
+        for name, photo in (("Grupo Um", 1), ("Grupo Dois", 2)):
+            space = page.request.post(base + "/api/spaces", data={"name": name}).json()["space"]["id"]
+            sent = page.request.post(f"{base}/api/spaces/{space}/items", data={"record_id": photo})
+            assert sent.ok, sent.text()
+            spaces.append(space)
+        held = []
+        page.route(f"**/api/spaces/{spaces[0]}/items*", lambda route: held.append(route))
+        page.evaluate("window.location.hash = 'spaces'")
+        page.locator(f"[data-open-space='{spaces[0]}']").click()
+        sync_api.expect(page.locator("#space-name")).to_have_text("Grupo Um")
+        page.click("#space-back")
+        page.locator(f"[data-open-space='{spaces[1]}']").click()
+        cards = page.locator("#space-items .caption")
+        sync_api.expect(cards).to_have_text(["IMG_0001.jpg"])
+
+        with page.expect_response(f"**/api/spaces/{spaces[0]}/items*"):
+            held[0].continue_()
+        page.wait_for_timeout(300)
+        sync_api.expect(cards).to_have_text(["IMG_0001.jpg"])
+        browser.close()
+
+
+def test_removing_a_concepts_last_page_shows_the_page_before(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        concept = page.request.post(base + "/api/concepts", multipart={"name": "Praia"}).json()["id"]
+        photo = {"db_id": 1, "arquivo": "IMG_0000.jpg", "media_type": "image", "resolved_path": ""}
+
+        # 31 photos until one is removed, 30 to a page.
+        def pages(route):
+            asked = 2 if "page=2" in route.request.url else 1
+            total = 30 if removed else 31
+            count = 30 if asked == 1 else total - 30
+            route.fulfill(json={"page": asked, "per_page": 30, "total": total,
+                                "total_pages": 1 if total == 30 else 2, "records": [photo] * count})
+
+        removed = []
+        page.route(f"**/api/concepts/{concept}/associations*", pages)
+        page.evaluate("window.location.hash = 'concepts'")
+        extras = page.locator(f"#conc-extras-{concept}")
+        extras.wait_for(state="attached")
+        page.evaluate(f"window.__viewAssoc({concept}, 2)")
+        sync_api.expect(extras.locator(".assoc-reject")).to_have_count(1)
+        removed.append(True)
+        page.evaluate(f"window.__viewAssoc({concept})")
+        sync_api.expect(extras.locator(".assoc-reject")).to_have_count(30)
+        browser.close()
