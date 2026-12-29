@@ -34,6 +34,9 @@ class DuplicateItem:
     arquivo: str
     resolved_path: str | None
     score_to_anchor: float
+    # The item's lasting id, read from the same state of the catalogue as its
+    # position: the catalogue may have moved on by the time this is shown.
+    db_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +81,14 @@ def _peek_path(paths: Any, position: int) -> str | None:
     if hasattr(paths, "peek"):
         return paths.peek(position)
     return paths[position]
+
+
+def _db_id_at(catalog: Any, position: int) -> int | None:
+    columns = getattr(catalog, "columns", None)
+    ids = getattr(columns, "db_id", None) if columns is not None else None
+    if ids is not None:
+        return int(ids[position]) or None
+    return getattr(catalog[position], "db_id", None) or None
 
 
 def _filter_existing_groups(groups: list[DuplicateGroup], paths: Any) -> list[DuplicateGroup]:
@@ -351,6 +362,7 @@ def _find_duplicate_groups_scan(
                     arquivo=record.arquivo,
                     resolved_path=record.resolved_path,
                     score_to_anchor=score,
+                    db_id=_db_id_at(catalog, eng_i),
                 )
             )
         if len(items) < 2:
@@ -501,6 +513,7 @@ def _rebuild_group(items: list[DuplicateItem], matrix: np.ndarray) -> DuplicateG
                 arquivo=item.arquivo,
                 resolved_path=item.resolved_path,
                 score_to_anchor=score,
+                db_id=item.db_id,
             )
         )
     return DuplicateGroup(group_id=0, kind="exact_or_visual", score=min_score, items=new_items)

@@ -74,14 +74,22 @@ async def get_duplicates(
 
             ids = getattr(columns, "db_id", None) if columns is not None else None
 
-            def _db_id(index: int) -> int | None:
-                """The item's lasting id: its position changes when another leaves."""
-                if ids is not None:
-                    return int(ids[index]) or None
-                return getattr(records[index], "db_id", None) or None
+            def _still_there(item: Any) -> bool:
+                """Whether the item's position is still its own.
 
-            def _item_mtime(index: int, path: str) -> float:
-                if mtimes is not None and 0 <= index < len(mtimes):
+                The groups were worked out on an earlier state of the
+                catalogue; when another photo left meanwhile, the position now
+                belongs to a different one.
+                """
+                index = item.index
+                if not 0 <= index < len(records):
+                    return False
+                held = ids[index] if ids is not None else getattr(records[index], "db_id", None)
+                return int(held or 0) == int(item.db_id or 0)
+
+            def _item_mtime(item: Any) -> float:
+                index, path = item.index, item.resolved_path
+                if mtimes is not None and _still_there(item):
                     value = mtimes[index]
                     if value == value:  # not NaN
                         return float(value)
@@ -92,10 +100,10 @@ async def get_duplicates(
                         return 0
                 return 0
 
-            def _thumb_url(index: int, path: str, arquivo: str) -> str:
-                if ops.thumbnail_url_for_item is not None:
-                    return ops.thumbnail_url_for_item(index, path, arquivo)
-                return ops.thumbnail_url_from_path(path)
+            def _thumb_url(item: Any) -> str:
+                if ops.thumbnail_url_for_item is not None and _still_there(item):
+                    return ops.thumbnail_url_for_item(item.index, item.resolved_path, item.arquivo)
+                return ops.thumbnail_url_from_path(item.resolved_path)
 
             return {
                 "threshold": threshold,
@@ -121,12 +129,12 @@ async def get_duplicates(
                         "items": [
                             {
                                 "index": it.index,
-                                "db_id": _db_id(it.index),
+                                "db_id": it.db_id,
                                 "arquivo": it.arquivo,
                                 "resolved_path": it.resolved_path,
                                 "score_to_anchor": it.score_to_anchor,
-                                "thumbnail_url": _thumb_url(it.index, it.resolved_path, it.arquivo),
-                                "file_mtime": _item_mtime(it.index, it.resolved_path),
+                                "thumbnail_url": _thumb_url(it),
+                                "file_mtime": _item_mtime(it),
                             }
                             for it in g.items
                         ],
