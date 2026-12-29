@@ -470,6 +470,24 @@ def exchange_device_refresh_token(
     return RefreshExchange.INVALID
 
 
+def end_device_session(path: Path, device_id: str, presented_hash: str) -> bool:
+    """Revoke a device that shows its own refresh token, as it does to sign out.
+
+    The previous token counts too: the answer to the last exchange may never
+    have reached the device.
+    """
+    if not presented_hash:
+        return False
+    _ensure_schema(path)
+    with _connect(path) as conn:
+        cursor = conn.execute(
+            "UPDATE devices SET revoked_at = ?, token_version = token_version + 1 "
+            "WHERE id = ? AND revoked_at IS NULL AND ? IN (refresh_token_hash, previous_refresh_token_hash)",
+            (now_iso(), device_id, presented_hash),
+        )
+    return cursor.rowcount == 1
+
+
 def touch_device(
     path: Path,
     device_id: str,

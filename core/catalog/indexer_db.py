@@ -118,7 +118,7 @@ def ensure_collection_cover_column(conn: sqlite3.Connection) -> None:
     """The cover a person chose for an album (NULL: the newest item is the cover)."""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(collections)")}
     if cols and "cover_meme_id" not in cols:
-        conn.execute("ALTER TABLE collections ADD COLUMN cover_meme_id INTEGER DEFAULT NULL")
+        _add_column(conn, "collections", "cover_meme_id INTEGER DEFAULT NULL")
 
 
 def create_media_collections_table(conn: sqlite3.Connection) -> None:
@@ -139,7 +139,7 @@ def create_media_collections_table(conn: sqlite3.Connection) -> None:
     # don't fail with "no column named added_at".
     cols = {row[1] for row in conn.execute("PRAGMA table_info(media_collections)")}
     if "added_at" not in cols:
-        conn.execute("ALTER TABLE media_collections ADD COLUMN added_at TEXT NOT NULL DEFAULT ''")
+        _add_column(conn, "media_collections", "added_at TEXT NOT NULL DEFAULT ''")
 
 
 def find_or_create_collection(conn: sqlite3.Connection, name: str) -> int:
@@ -326,17 +326,24 @@ def rebuild_media_if_outdated(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _add_column(conn: sqlite3.Connection, table: str, declaration: str) -> None:
+    """Add a column, which another connection opening the library may have just added."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {declaration}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
 def migrate_schema(conn: sqlite3.Connection) -> None:
     # Add any canonical column missing from an older DB (idempotent).
     existing = {row[1] for row in conn.execute("PRAGMA table_info(media)")}
     for name, decl in _MEDIA_COLUMNS:
         if name not in existing:
-            conn.execute(f"ALTER TABLE media ADD COLUMN {name} {decl}")
+            _add_column(conn, "media", f"{name} {decl}")
     # Generated columns only show up in table_xinfo.
     if "file_ext" not in {row[1] for row in conn.execute("PRAGMA table_xinfo(media)")}:
-        conn.execute(
-            f"ALTER TABLE media ADD COLUMN file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL"
-        )
+        _add_column(conn, "media", f"file_ext TEXT GENERATED ALWAYS AS ({FILE_EXT_SQL}) VIRTUAL")
 
     conn.execute(
         "CREATE TABLE IF NOT EXISTS media_libraries (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, root_path TEXT, created_at TEXT)"

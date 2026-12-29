@@ -23,6 +23,7 @@ from core.catalog.indexer_db import init_db
 from core.catalog.sqlite_write_coordinator import SQLiteWriteQueueFull
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
+from core.library.stored_name import stored_name
 from core.sync.sync_db import append_change, ensure_tables, now_iso, record_origin
 from core.sync.sync_durability import connect_deferred
 from core.sync.sync_file_ops import VerifiedUploadSource, fsync_directory, matches_original
@@ -1301,7 +1302,8 @@ def _upload_destinations(
     device_token = hashlib.sha256(device_id.encode()).hexdigest()[:12]
     source_token = hashlib.sha256(str(row[8] or "unknown").encode()).hexdigest()[:12]
     directory = user.media_root / "uploads" / device_token / source_token / month
-    return directory, directory / f"{row[2][:12]}-{row[0]}", directory / f"{upload_id[:8]}-{row[0]}"
+    name = stored_name(row[0])
+    return directory, directory / f"{row[2][:12]}-{name}", directory / f"{upload_id[:8]}-{name}"
 
 
 def _referenced_elsewhere(

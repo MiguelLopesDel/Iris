@@ -43,6 +43,23 @@ def test_no_kfd_means_no_gpu(tmp_path):
     assert _read_amd_gpus(tmp_path / "missing") == []
 
 
+def test_a_gpu_the_container_was_not_given_is_no_gpu(tmp_path, monkeypatch):
+    """The driver shows its node and refuses the read; models must still start, on the CPU."""
+    _node(tmp_path, 0, 0)
+    _node(tmp_path, 1, 90002)
+    read = Path.read_text
+
+    def refuse(path, *args, **kwargs):
+        if path == tmp_path / "1" / "properties":
+            raise PermissionError(1, "Operation not permitted")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    assert _read_amd_gpus(tmp_path) == []
+    monkeypatch.setattr(gpu_runtime, "amd_gpus", lambda: _read_amd_gpus(tmp_path))
+    assert gpu_runtime.child_environment(tmp_path / "runtimes") == {}
+
+
 def test_a_vega_apu_gets_the_last_build_with_gfx900_kernels():
     choice = gpu_runtime.choose(["gfx902"])
     assert choice.runtime.name == "rocm6.3-torch2.9.1"

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime, timedelta
+
+_RESERVATION_LIFE = timedelta(days=7)
 
 
 def ensure_tables(conn: sqlite3.Connection) -> None:
@@ -66,13 +69,23 @@ def used_bytes(conn: sqlite3.Connection) -> int:
 
 
 def pending_upload_bytes(conn: sqlite3.Connection) -> int:
-    """Bytes reserved by transfers not yet represented in the media catalog."""
+    """Bytes reserved by transfers not yet represented in the media catalog.
+
+    A reservation with no word for days was given up on (the app removed, the
+    file deleted from the phone): it holds only the bytes that arrived, not
+    the room of the whole file for ever. A transfer that resumes counts whole
+    again from its next byte.
+    """
+    given_up = (datetime.now(UTC) - _RESERVATION_LIFE).isoformat()
     row = conn.execute(
-        """SELECT COALESCE(SUM(expected_size), 0)
+        """SELECT COALESCE(SUM(
+            CASE WHEN state = 'uploading' AND updated_at < ? THEN received_size ELSE expected_size END
+        ), 0)
         FROM sync_uploads
-        WHERE state IN ('uploading', 'finalizing', 'pending_processing', 'processing', 'failed_processing')
+        WHERE state IN ('uploading', 'receiving', 'finalizing', 'pending_processing', 'processing', 'failed_processing')
           AND NOT EXISTS (
               SELECT 1 FROM media WHERE media.content_hash = sync_uploads.expected_hash
-          )"""
+          )""",
+        (given_up,),
     ).fetchone()
     return max(0, int(row[0])) if row is not None else 0

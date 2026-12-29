@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -75,6 +76,7 @@ class ServerSettingsRepository(private val context: Context) {
         val lastChecked: androidx.datastore.preferences.core.Preferences.Key<Long>,
         val lastSuccessfulSync: androidx.datastore.preferences.core.Preferences.Key<Long>,
         val syncError: androidx.datastore.preferences.core.Preferences.Key<String>,
+        val notBackedUp: androidx.datastore.preferences.core.Preferences.Key<Int>,
     )
 
     val serverUrl: Flow<String> = context.dataStore.data.map { preferences ->
@@ -161,6 +163,7 @@ class ServerSettingsRepository(private val context: Context) {
                 lastCheckedAtMillis = preferences[keys.lastChecked],
                 lastSuccessfulSyncAtMillis = preferences[keys.lastSuccessfulSync],
                 syncError = preferences[keys.syncError],
+                notBackedUp = preferences[keys.notBackedUp] ?: 0,
             )
         }
     }
@@ -188,12 +191,13 @@ class ServerSettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun markCloudSyncSucceeded(accountKey: String) {
+    suspend fun markCloudSyncSucceeded(accountKey: String, notBackedUp: Int = 0) {
         val keys = cloudStatusKeys(accountKey)
         context.dataStore.edit { preferences ->
             preferences[keys.state] = CloudConnectionState.CONNECTED.name
             preferences[keys.lastChecked] = System.currentTimeMillis()
             preferences[keys.lastSuccessfulSync] = System.currentTimeMillis()
+            preferences[keys.notBackedUp] = notBackedUp
             preferences.remove(keys.syncError)
         }
     }
@@ -376,6 +380,7 @@ class ServerSettingsRepository(private val context: Context) {
             lastChecked = longPreferencesKey("cloud_checked_at_$digest"),
             lastSuccessfulSync = longPreferencesKey("cloud_synced_at_$digest"),
             syncError = stringPreferencesKey("cloud_sync_error_$digest"),
+            notBackedUp = intPreferencesKey("cloud_not_backed_up_$digest"),
         )
     }
 

@@ -17,6 +17,8 @@ from conftest import make_enrichment_conn
 from core.features.web_enrichment import (
     EnrichmentSuggestion,
     WebSource,
+    apply_suggestion,
+    count_cached_ids,
     create_job,
     insert_suggestion,
     list_suggestions,
@@ -126,3 +128,32 @@ def test_job_records_error_suggestion_on_failure(wired, monkeypatch) -> None:
 
     suggestion = list_suggestions(wired.conn, "pending")[0]
     assert "falha simulada" in suggestion["error_message"]
+
+
+def test_a_failed_lookup_is_tried_again_and_leaves_only_the_answer(wired) -> None:
+    found = wired.service.enrich_path
+
+    def offline(path, vocabulary=None):
+        raise RuntimeError("sem rede")
+
+    wired.service.enrich_path = offline  # type: ignore[method-assign]
+    enrichment._run_web_enrichment_job(wired.ops, create_job(wired.conn, [1]), [1])
+    [failure] = list_suggestions(wired.conn, "pending")
+    with pytest.raises(ValueError):
+        apply_suggestion(wired.conn, failure["id"], ["summary"])
+
+    wired.service.enrich_path = found  # type: ignore[method-assign]
+    enrichment._run_web_enrichment_job(wired.ops, create_job(wired.conn, [1]), [1])
+    assert [s["character"] for s in list_suggestions(wired.conn, "pending")] == ["FromLens"]
+    assert count_cached_ids(wired.conn, [1]) == 1
+
+
+def test_when_only_the_ai_failed_the_pages_found_are_reused(wired) -> None:
+    insert_suggestion(
+        wired.conn, "old-job", 1,
+        EnrichmentSuggestion(
+            provider="lens", error_message="IA falhou", sources=(WebSource(title="m", url="https://exemplo.local/x"),)
+        ),
+    )
+    enrichment._run_web_enrichment_job(wired.ops, create_job(wired.conn, [1]), [1])
+    assert wired.service.calls == [("redistill", 1)]

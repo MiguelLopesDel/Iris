@@ -168,6 +168,30 @@ def test_merging_keeps_marks_and_refusals(conn):
     assert _person_of(conn, stranger) != a
 
 
+def test_merging_into_a_person_who_is_gone_changes_nothing(conn):
+    media = _meme(conn, "a.jpg")
+    a = faces.create_person(conn, "A")
+    face = _face(conn, media, _unit([1, 0, 0]))
+    faces.set_face_person(conn, face, a)
+
+    with pytest.raises(ValueError):
+        faces.merge_persons(conn, a, 999)
+
+    assert _person_of(conn, face) == a
+    assert [(p["id"], p["name"]) for p in faces.list_persons(conn)] == [(a, "A")]
+
+
+@pytest.mark.parametrize(("source", "target", "kept"), [("A", "", "A"), ("A", "B", "B"), ("", "B", "B")])
+def test_merging_never_loses_the_only_name(conn, source: str, target: str, kept: str):
+    people = []
+    for number, name in enumerate((source, target)):
+        person = faces.create_person(conn, name)
+        faces.set_face_person(conn, _face(conn, _meme(conn, f"{number}.jpg"), _unit([1, number, 0])), person)
+        people.append(person)
+    faces.merge_persons(conn, *people)
+    assert [(p["id"], p["name"]) for p in faces.list_persons(conn)] == [(people[1], kept)]
+
+
 def test_deleting_a_person_forgets_their_marks(conn):
     m1 = _meme(conn, "a.jpg")
     ana = faces.create_person(conn, "Ana")

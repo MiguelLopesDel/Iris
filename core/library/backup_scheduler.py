@@ -208,6 +208,8 @@ class BackupService:
         if not settings.enabled:
             return None
         now = now or self._clock()
+        if self._missed_yesterday(settings, now):
+            return self.scheduled_for(settings, now - timedelta(days=1))
         today = self.scheduled_for(settings, now)
         return today if self._due_today(today, now) or now < today else today + timedelta(days=1)
 
@@ -234,7 +236,29 @@ class BackupService:
             return False
         now = now or self._clock()
         scheduled = self.scheduled_for(settings, now)
-        return now >= scheduled and self._due_today(scheduled, now)
+        if now < scheduled:
+            return self._missed_yesterday(settings, now)
+        return self._due_today(scheduled, now)
+
+    def _missed_yesterday(self, settings: BackupSettings, now: datetime) -> bool:
+        """Whether yesterday's backup is still owed, today's moment not having come.
+
+        A server switched off at night, with the backup set for late in the
+        evening, would otherwise never be on at a moment that counts.
+        """
+        yesterday = self.scheduled_for(settings, now - timedelta(days=1))
+        if now < self.scheduled_for(settings, now):
+            return self._existed_at(yesterday) and self._due_today(yesterday, now)
+        return False
+
+    def _existed_at(self, moment: datetime) -> bool:
+        """Whether this server had an account then: a new one owes no backup of the day before."""
+        connection = _connect(self.users_db)
+        try:
+            first = connection.execute("SELECT MIN(created_at) FROM users").fetchone()[0]
+        finally:
+            connection.close()
+        return first is not None and datetime.fromisoformat(first) <= moment
 
     # -- running ----------------------------------------------------------------
 

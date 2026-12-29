@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from core.accounts.users_db import create_user
 from core.catalog.indexer_db import init_db
 from core.library import fs_clone
 from core.library.library_intake import LibraryQuotaExceeded, save_copy
-from core.sync.sync_db import now_iso
+from core.sync.sync_db import ensure_tables, now_iso
 
 
 @pytest.fixture()
@@ -100,3 +101,43 @@ def test_a_half_photo_left_by_an_older_version_is_not_taken_for_the_photo(alice,
 
     assert _save(alice, source, sha, quota=10**6).path.read_bytes() == data
     assert half.read_bytes() == data[:100]
+
+
+def test_the_library_takes_other_writes_while_a_copy_is_being_made(alice, tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "VID_0001.mp4"
+    source.write_bytes(b"video")
+    copy = fs_clone.shutil.copyfile
+
+    def copying(origin, destination):
+        with sqlite3.connect(alice.db_path, timeout=0.1) as other:
+            other.execute("UPDATE media SET arquivo = 'IMG_0009.jpg'")
+        return copy(origin, destination)
+
+    monkeypatch.setattr(fs_clone.shutil, "copyfile", copying)
+    assert _save(alice, source, "d" * 64, quota=10**6).created
+
+
+def _reserved(user, state: str, updated_at: str, received: int = 0) -> None:
+    with sqlite3.connect(user.db_path) as conn:
+        ensure_tables(conn)
+        conn.execute(
+            """INSERT INTO sync_uploads
+            (id, device_id, filename, expected_size, expected_hash, received_size, state,
+             temp_path, created_at, updated_at)
+            VALUES (?, 'phone', 'VID_0002.mp4', 500, ?, ?, ?, '', ?, ?)""",
+            (state, "e" * 64, received, state, updated_at, updated_at),
+        )
+
+
+def test_a_transfer_in_progress_holds_its_room(alice) -> None:
+    from core.sync.sync_upload_service import SyncUploadService
+
+    _reserved(alice, "receiving", now_iso())
+    assert SyncUploadService.remaining_quota(alice, 1000) == 400
+
+
+def test_a_transfer_given_up_on_gives_its_room_back(alice) -> None:
+    from core.sync.sync_upload_service import SyncUploadService
+
+    _reserved(alice, "uploading", (datetime.now(UTC) - timedelta(days=30)).isoformat(), received=20)
+    assert SyncUploadService.remaining_quota(alice, 1000) == 880

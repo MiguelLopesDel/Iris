@@ -35,6 +35,7 @@ def test_the_installation_code_is_stable_private_and_forgiving_to_type(tmp_path:
     assert first_setup.code_matches(tmp_path, code)
     assert first_setup.code_matches(tmp_path, code.lower().replace("-", " "))
     assert not first_setup.code_matches(tmp_path, "AAAA-AAAA")
+    assert not first_setup.code_matches(tmp_path, "código-não")
     first_setup.clear_setup_code(tmp_path)
     assert not first_setup.code_matches(tmp_path, code)
 
@@ -201,6 +202,35 @@ def other_disk_for_media(src, dst, *args, **kwargs):
     return real_rename(src, dst, *args, **kwargs)
 os.rename = other_disk_for_media
 '''
+
+
+def test_photos_moved_to_another_disk_reach_it_before_the_originals_go(tmp_path: Path) -> None:
+    result = _run(tmp_path, _LEGACY_LIBRARY + r"""
+import server
+from core.instance import first_setup
+
+flushed = set()
+real_fsync, real_unlink = os.fsync, os.unlink
+def fsync(fd):
+    flushed.add(Path(os.readlink(f"/proc/self/fd/{fd}")))
+    real_fsync(fd)
+os.fsync = fsync
+originals = {(media / name).resolve() for name in ("a.jpg", "b.jpg", "c.jpg")}
+removed = []
+def unlink(path, *args, **kwargs):
+    if Path(path).resolve() in originals:
+        name = Path(path).name
+        assert any(p.name == name and p.parent.name == "media" and p not in originals for p in flushed), name
+        removed.append(name)
+    return real_unlink(path, *args, **kwargs)
+os.unlink = unlink
+
+with TestClient(server.app) as client:
+    code = first_setup.ensure_setup_code(Path("data"))
+    response = client.post("/api/setup", json={"code": code, "username": "alice", "password": "synthetic-password"})
+    print(response.status_code, response.text[:300], sorted(removed))
+""")
+    assert "['a.jpg', 'b.jpg', 'c.jpg']" in result
 
 
 def test_a_migration_that_runs_out_of_space_is_rolled_back_and_can_be_retried(tmp_path: Path) -> None:

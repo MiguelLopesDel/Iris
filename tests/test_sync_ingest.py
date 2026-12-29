@@ -603,6 +603,29 @@ print("ok")
     assert result.stdout.strip().endswith("ok")
 
 
+@pytest.mark.parametrize("long_name", ["é" * 122 + ".jpg", "写" * 80 + ".jpg", "a" * 251 + ".jpg"], ids=["accented", "japanese", "ascii"])
+def test_a_long_file_name_does_not_hold_back_its_batch(tmp_path: Path, long_name: str):
+    """Any name a phone may hold is accepted, whichever way it is sent."""
+    user, service = _user(tmp_path), _service()
+    photos = [_photo(index) for index in range(3)]
+    entries = service.reserve_upload_batch(user, DEVICE, 1 << 40, {"ingest": True, "uploads": [{
+        "client_upload_id": f"item-{index}", "filename": long_name if index == 1 else f"{index}.jpg",
+        "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "captured_at": "2026-09-09T12:00:00Z",
+    } for index, data in enumerate(photos)]})["uploads"]
+
+    results = _ingest(
+        service, user, [(entry["upload_id"], len(data)) for entry, data in zip(entries, photos, strict=True)],
+        photos,
+    )
+
+    assert [entry["state"] for entry in results] == ["ready"] * 3
+    assert [path.read_bytes() for path in _cataloged(user)] == photos
+    assert {path.suffix for path in _cataloged(user)} == {".jpg"}
+    with sqlite3.connect(user.db_path) as conn:
+        assert (long_name,) in conn.execute("SELECT arquivo FROM media").fetchall()
+
+
 def _reserve_one(service, user, data: bytes, **changes) -> dict:
     item = {
         "client_upload_id": "same-file", "filename": "IMG_0001.jpg", "size": len(data),

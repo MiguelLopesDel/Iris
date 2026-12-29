@@ -2,6 +2,7 @@ package com.iris.app.data.remote
 
 import com.iris.app.R
 import com.iris.app.data.local.DeviceAuthStore
+import com.iris.app.data.local.DeviceSessionCredentials
 import com.iris.app.performance.IrisPerformanceEventListener
 import com.iris.app.performance.PerformanceMonitor
 import com.iris.app.ui.text.appString
@@ -288,6 +289,32 @@ class IrisApiClient(
      */
     private val refreshOkHttpClient by lazy {
         bareOkHttpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+    }
+
+    /**
+     * Ends a device session on the server, with the refresh token the app is about to forget.
+     * Blocking. False when the server did not confirm it: the app signs out all the same.
+     */
+    fun endDeviceSession(credentials: DeviceSessionCredentials): Boolean {
+        val refreshToken = credentials.refreshToken?.takeIf(String::isNotBlank) ?: return false
+        val origin = credentials.serverOrigin
+        // The token belongs to the server that issued it, never to another one.
+        if (!origin.isNullOrBlank() && origin != getOrigin(baseUrl)) return false
+        val request = Request.Builder()
+            .url("${baseUrl.removeSuffix("/")}/api/auth/devices/logout")
+            .post(
+                FormBody.Builder()
+                    .add("device_id", credentials.deviceId)
+                    .add("refresh_token", refreshToken)
+                    .build()
+            )
+            .build()
+        return try {
+            identityRefusal(request)?.let { it.close(); return false }
+            bareOkHttpClient.newCall(request).execute().use { it.isSuccessful }
+        } catch (_: IOException) {
+            false
+        }
     }
 
     private val bareOkHttpClient by lazy {

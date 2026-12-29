@@ -28,6 +28,11 @@ internal object IngestItemPolicy {
         else -> Action.FAIL
     }
 
+    /** The same answer for a whole request, which fails its photos only when it is about them. */
+    fun ofRequestError(code: Int): Action = ofError(code).let { action ->
+        if (action == Action.FAIL && !ResumableUploadTransfer.refusesTheItem(code)) Action.SEND_AGAIN else action
+    }
+
     fun ofError(code: Int): Action = when {
         code == ResumableUploadTransfer.HASH_MISMATCH_STATUS -> Action.HASH_AGAIN
         code == 404 -> Action.RESERVE_AGAIN

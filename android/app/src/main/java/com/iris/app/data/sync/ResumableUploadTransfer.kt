@@ -243,6 +243,7 @@ internal class ResumableUploadTransfer(
                     }
                     response.code() == 401 || isTransientHttpStatus(response.code()) -> return@withContext ItemResult.RETRY
                     response.code() == 404 -> { db.resetUploadProgress(accountKey, job.id); return@withContext ItemResult.RETRY }
+                    !refusesTheItem(response.code()) -> return@withContext ItemResult.RETRY
                     else -> {
                         val error = response.errorBody()?.string()?.takeIf { it.isNotBlank() }
                             ?: UploadFailure.HTTP_ERROR.stored(response.code())
@@ -320,7 +321,7 @@ internal class ResumableUploadTransfer(
                 withContext(NonCancellable) { db.updateJobState(accountKey, job.id, UploadJobState.QUEUED) }
                 throw CancellationException("Device session changed during media sync")
             }
-            settleHttpFailure(accountKey, job, failure.code(), remoteUploadStarted,
+            settleHttpFailure(accountKey, job, requestFailureAction(failure.code(), remoteUploadStarted), failure.code(),
                 failure.localizedMessage ?: UploadFailure.HTTP_ERROR.stored(failure.code()))
         } catch (failure: UploadInitBatchItemException) {
             // The server's answer for this item within a batched reservation:
@@ -330,7 +331,7 @@ internal class ResumableUploadTransfer(
                 withContext(NonCancellable) { db.updateJobState(accountKey, job.id, UploadJobState.QUEUED) }
                 throw CancellationException("Device session changed during media sync")
             }
-            settleHttpFailure(accountKey, job, failure.statusCode, remoteUploadStarted,
+            settleHttpFailure(accountKey, job, httpFailureAction(failure.statusCode, remoteUploadStarted), failure.statusCode,
                 failure.message ?: UploadFailure.HTTP_ERROR.stored(failure.statusCode))
         } catch (failure: Exception) {
             if (!context.isSessionCurrent()) {
@@ -348,10 +349,10 @@ internal class ResumableUploadTransfer(
     private suspend fun settleHttpFailure(
         accountKey: String,
         job: LocalUploadJob,
+        action: HttpFailureAction,
         code: Int,
-        remoteUploadStarted: Boolean,
         message: String,
-    ): ItemResult = when (httpFailureAction(code, remoteUploadStarted)) {
+    ): ItemResult = when (action) {
         HttpFailureAction.RESERVE_AGAIN -> {
             context.dbHelper.resetUploadProgress(accountKey, job.id)
             ItemResult.RETRY
@@ -389,7 +390,23 @@ internal class ResumableUploadTransfer(
          */
         fun isTransientHttpStatus(code: Int): Boolean = code == 408 || code == 429 || code >= 500
 
-        /** What a refused request means for one resumable upload. */
+        /**
+         * Whether a status answering a whole request is about the item it carried.
+         * Any other refusal (403 from a proxy or a blocked session, 404 from a server
+         * being updated, 421 from a wrong route) says nothing about the photos in it:
+         * failing them left every photo of the batch out of the backup for good.
+         */
+        internal fun refusesTheItem(code: Int): Boolean = code in ITEM_REFUSALS
+
+        private val ITEM_REFUSALS = setOf(400, 413, 415, 422)
+
+        /** What a whole refused request means for each item it carried. */
+        internal fun requestFailureAction(code: Int, remoteUploadStarted: Boolean): HttpFailureAction =
+            httpFailureAction(code, remoteUploadStarted).let { action ->
+                if (action == HttpFailureAction.FAIL && !refusesTheItem(code)) HttpFailureAction.SEND_AGAIN else action
+            }
+
+        /** What the server's answer for one item means for its resumable upload. */
         internal fun httpFailureAction(code: Int, remoteUploadStarted: Boolean): HttpFailureAction = when {
             // The server forgot an upload it had started: reserve it again.
             code == 404 && remoteUploadStarted -> HttpFailureAction.RESERVE_AGAIN

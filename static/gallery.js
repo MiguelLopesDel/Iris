@@ -5,7 +5,7 @@
 import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=75';
 import { onTypingPause } from './typing_pause.js?v=1';
 import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=12';
-import { openDetail } from './detail.js?v=34';
+import { openDetail } from './detail.js?v=35';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -22,6 +22,8 @@ let sortBy = 'data';
 let sortAsc = 0;
 let searchActive = false;
 let loadingMore = false;
+// The first batch of a new listing is on its way: there is no next one yet.
+let loadingFirst = false;
 // Bumped whenever what the grid shows is replaced, so a late batch of the
 // previous listing is dropped instead of appended to the new one.
 let browseToken = 0;
@@ -193,6 +195,7 @@ async function loadFirst({ quiet = false } = {}) {
   const cached = !quiet ? browsePageCache.get(cacheKey) : null;
   if (cached && Date.now() - cached.at < BROWSE_CACHE_TTL_MS) {
     const data = cached.data;
+    loadingFirst = false;
     loadedPages = data.page;
     totalPages = data.total_pages;
     totalItems = data.total;
@@ -203,6 +206,9 @@ async function loadFirst({ quiet = false } = {}) {
   }
   const controller = new AbortController();
   browseController = controller;
+  // The pages counted so far are of the listing being replaced: going on from
+  // them would skip the first pages of the new one.
+  loadingFirst = true;
   const grid = document.getElementById('gallery-grid');
   if (!quiet) grid.innerHTML = renderSkeletons(36);
   try {
@@ -219,13 +225,16 @@ async function loadFirst({ quiet = false } = {}) {
     updateBrowseInfo();
   } catch (err) {
     if (token !== browseToken || err?.name === 'AbortError') return;
+    if (!quiet) loadedPages = 0;
     if (!quiet) grid.innerHTML = `<p style="color:var(--accent);padding:20px;">${escapeHtml(t('common.error', { message: err.message }))}</p>`;
+  } finally {
+    if (token === browseToken) loadingFirst = false;
   }
   loadMoreIfSentinelVisible();
 }
 
 async function loadMore() {
-  if (searchActive || loadingMore || !loadedPages || loadedPages >= totalPages) return;
+  if (searchActive || loadingFirst || loadingMore || !loadedPages || loadedPages >= totalPages) return;
   loadingMore = true;
   const token = browseToken;
   updateBrowseInfo();
@@ -242,6 +251,8 @@ async function loadMore() {
     return;
   } finally {
     loadingMore = false;
+    // This batch held back the next one of the listing that replaced its own.
+    if (token !== browseToken) loadMoreIfSentinelVisible();
   }
   updateBrowseInfo();
   loadMoreIfSentinelVisible();

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from PIL import Image
+from PIL.TiffImagePlugin import IFDRational
 
 from core.indexing.media_metadata import (
     _gps_from_ifd,
@@ -41,6 +42,20 @@ class ImageMetadataTests(unittest.TestCase):
             self.assertEqual(meta["captured_at"], "2026-06-18T14:30:00")
             self.assertEqual(meta["device"], "Apple iPhone 13")
             self.assertEqual(meta["source_app"], "WhatsApp")
+
+    def test_a_camera_without_a_position_fix_has_no_place(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "photo.jpg"
+            exif = Image.Exif()
+            gps = exif.get_ifd(0x8825)
+            unknown = (IFDRational(0, 0),) * 3
+            gps.update({1: "N", 2: unknown, 3: "W", 4: unknown})
+            Image.new("RGB", (8, 8)).save(path, exif=exif)
+            meta = extract_metadata(path)
+            self.assertIsNone(meta["gps"])
+            self.assertEqual(meta["location_label"], "")
+            # What the detail screen receives is valid JSON.
+            json.dumps(extract_full_metadata(path), allow_nan=False)
 
     def test_no_exif_falls_back_to_filename_app_heuristic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

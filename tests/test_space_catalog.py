@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -401,3 +402,37 @@ def test_items_of_another_space_cannot_enter_an_album(tmp_path: Path) -> None:
     album = space_catalog.create_album(root, "A", actor_id=1, role="manager")
     with pytest.raises(SpaceItemNotFound):
         space_catalog.add_to_album(root, album.id, [999], actor_id=1, role="manager")
+
+
+def test_a_photo_added_again_while_its_old_copy_is_purged_keeps_its_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "space"
+    sources = [_file(tmp_path, f"{n}.jpg", f"photo {n}".encode()) for n in range(3)]
+    for source in sources:
+        item, _ = space_catalog.add_item(root, source, source.name, added_by=1)
+        space_catalog.remove_item(root, item.id, 1, "manager")
+
+    added: list[int] = []
+    unlink = Path.unlink
+
+    def add_the_others_meanwhile(path: Path, *args, **kwargs) -> None:
+        unlink(path, *args, **kwargs)
+        if path.is_relative_to(root / "media") and not added:
+            added.append(0)  # once, and not from the adds below
+            adding = threading.Thread(target=lambda: added.extend(
+                space_catalog.add_item(root, source, source.name, added_by=2)[0].id for source in sources
+            ))
+            adding.start()
+            threads.append(adding)
+            adding.join(timeout=1)  # it may have to wait for the purge
+
+    threads: list[threading.Thread] = []
+    monkeypatch.setattr(Path, "unlink", add_the_others_meanwhile)
+    space_catalog.purge_expired(root, 30, now=datetime.now(UTC) + timedelta(days=31))
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert len(added) == 4
+    for item_id, source in zip(added[1:], sources, strict=True):
+        assert space_catalog.item_original(root, item_id)[1].read_bytes() == source.read_bytes()

@@ -1775,7 +1775,7 @@ def _chromaprint_file(path: Path) -> str | None:
     try:
         import acoustid
         _dur, fp = acoustid.fingerprint_file(str(path))
-        return fp
+        return fp.decode("ascii") if isinstance(fp, bytes) else fp
     except Exception:
         return None
 

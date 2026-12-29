@@ -154,8 +154,24 @@ def _ingest_one(
     if upload is None:
         raise RuntimeError("Processing lease was lost before catalog commit")
 
-    media_id = catalog.find_media_id_by_hash(upload["expected_hash"])
-    if media_id is not None:
+    own_id = catalog.find_media_id_of_file(upload["expected_hash"], file_path, media_root)
+    media_id = own_id or catalog.find_media_id_by_hash(upload["expected_hash"])
+    if own_id is not None:
+        # An earlier attempt cataloged this very file and stopped before
+        # settling the upload. It is not a duplicate: its file must stay.
+        captured = capture_timestamp(upload["captured_at"])
+        if captured is not None:
+            connection.execute(
+                "UPDATE media SET file_mtime = ? WHERE id = ?", (captured, own_id)
+            )
+        sequence = catalog.complete_upload(
+            upload=upload,
+            upload_id=upload_id,
+            lease_token=processing_lease_token,
+            media_id=own_id,
+        )
+        state = "ready"
+    elif media_id is not None:
         sequence = catalog.complete_upload(
             upload=upload,
             upload_id=upload_id,

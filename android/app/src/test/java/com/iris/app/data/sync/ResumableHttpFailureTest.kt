@@ -1,6 +1,7 @@
 package com.iris.app.data.sync
 
 import com.iris.app.data.sync.ResumableUploadTransfer.Companion.httpFailureAction
+import com.iris.app.data.sync.ResumableUploadTransfer.Companion.requestFailureAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -21,6 +22,15 @@ class ResumableHttpFailureTest {
     @Test
     fun `a full library keeps the item waiting for room`() {
         assertEquals(HttpFailureAction.SEND_AGAIN, httpFailureAction(413, remoteUploadStarted = false))
+    }
+
+    @Test
+    fun `a refused request that says nothing about the photo does not fail it`() {
+        for (code in listOf(403, 404, 405, 421, 426)) {
+            assertEquals("HTTP $code", HttpFailureAction.SEND_AGAIN, requestFailureAction(code, remoteUploadStarted = false))
+        }
+        assertEquals(HttpFailureAction.RESERVE_AGAIN, requestFailureAction(404, remoteUploadStarted = true))
+        assertEquals(HttpFailureAction.FAIL, requestFailureAction(400, remoteUploadStarted = false))
     }
 
     @Test
