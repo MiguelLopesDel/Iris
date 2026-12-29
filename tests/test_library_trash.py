@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -145,6 +147,70 @@ def test_a_failed_move_leaves_the_catalogue_untouched(library, monkeypatch) -> N
     assert _count(db, "SELECT COUNT(*) FROM media_collections") == 1
     assert library_trash.list_trash(db, days=30) == []
     assert files["praia.jpg"].exists()
+
+
+def _across_filesystems(monkeypatch, steps: list[str] | None = None) -> None:
+    """The library and its trash on two mounts; ``steps`` records the order on disk."""
+    real_replace, real_fsync, real_unlink = os.replace, os.fsync, Path.unlink
+
+    def replace(source, target):
+        if Path(source).parent != Path(target).parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_replace(source, target)
+
+    def rename(source, target, **_kwargs):
+        replace(source, target)
+
+    def fsync(descriptor):
+        real_fsync(descriptor)
+        if steps is not None:
+            steps.append("synced " + Path(f"/proc/self/fd/{descriptor}").readlink().suffix)
+
+    def unlink(self, missing_ok=False):
+        if steps is not None and self.exists():
+            steps.append(f"removed {self.suffix}")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
+def test_a_photo_changes_disk_only_after_its_copy_is_safe(library, monkeypatch) -> None:
+    db, files = library
+    photo = files["praia.jpg"]
+    data = photo.read_bytes()
+    steps: list[str] = []
+    _across_filesystems(monkeypatch, steps)
+
+    # The copy, then the folders that name it, and only then the original goes.
+    safe = ["synced .part", "synced ", "synced ", "removed .jpg"]
+    library_trash.move_to_trash(db, {1: photo}, now=T0)
+    assert steps == safe
+    assert library_trash.trashed_file(db, 1).read_bytes() == data and not photo.exists()
+    steps.clear()
+    library_trash.restore(db, [1])
+    assert steps == safe
+    assert photo.read_bytes() == data
+
+
+def test_a_disk_that_fills_up_while_trashing_keeps_the_photo(library, monkeypatch) -> None:
+    db, files = library
+    photo = files["praia.jpg"]
+    data = photo.read_bytes()
+    _across_filesystems(monkeypatch)
+
+    def disk_full(_source, target, **_kwargs):
+        Path(target).write_bytes(data[:3])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(library_trash.shutil, "copy2", disk_full)
+    with pytest.raises(OSError):
+        library_trash.move_to_trash(db, {1: photo}, now=T0)
+    assert photo.read_bytes() == data
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 1
+    assert [path for path in library_trash.trash_root(db).rglob("*") if path.is_file()] == []
 
 
 def test_purge_waits_for_retention_then_deletes_the_original(library) -> None:
