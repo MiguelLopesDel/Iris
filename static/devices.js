@@ -1,7 +1,7 @@
 // "Dispositivos conectados": every phone and browser signed in to this account.
 // Disconnecting one invalidates its session; disconnecting this browser signs out.
-import { disconnectDevice, escapeHtml, listDevices } from './api.js?v=74';
-import { confirmModal } from './ui.js?v=19';
+import { disconnectDevice, escapeHtml, listDevices } from './api.js?v=75';
+import { confirmModal } from './ui.js?v=20';
 const { t, tn } = window.irisI18n;
 
 const PLATFORM_LABELS = { web: 'devices.platform_web', android: 'devices.platform_android', desktop: 'devices.platform_desktop' };

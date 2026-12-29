@@ -8,8 +8,8 @@ import {
   escapeHtml, finishMigration, forgetMyAi, forgetWorkerResults, getAdminAi, getMyAi, getMyWorkers, redoMyFaces,
   retryFailedAi, setAnnotationLanguage, setMyAi, unloadSearchModel, setMyAiPaused, setMyFaces, setMyWorkerPaused,
   setWorkerPaused,
-} from './api.js?v=74';
-import { confirmModal, toast } from './ui.js?v=19';
+} from './api.js?v=75';
+import { confirmModal, toast } from './ui.js?v=20';
 const { t, tn } = window.irisI18n;
 
 // ── Navigation ────────────────────────────────────────────────────────────

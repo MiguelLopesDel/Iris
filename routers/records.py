@@ -1089,6 +1089,14 @@ def _position_for_db_id(backend, db_id: int) -> int | None:
     return None
 
 
+def _named_position(backend, idx: int, db_id: int | None) -> int:
+    """Where the item is: the position a page knew, or the current one of its lasting id."""
+    position = _position_for_db_id(backend, db_id) if db_id is not None else idx
+    if position is None:
+        raise HTTPException(404, "Record not found")
+    return position
+
+
 @router.get("/api/records/by-id/{db_id}", response_model=RecordDetailOut)
 def get_record_detail_by_id(request: Request, db_id: int):
     """Fetch a record by its stable database id rather than a positional catalogue index."""
@@ -1118,9 +1126,7 @@ def get_record_detail(
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_detail"):
-        position = _position_for_db_id(backend, db_id) if db_id is not None else idx
-        if position is None:
-            raise HTTPException(404, "Record not found")
+        position = _named_position(backend, idx, db_id)
         result = _record_detail(operations, backend, position)
         if result is None:
             raise HTTPException(404, "Record not found")
@@ -1164,10 +1170,12 @@ def _library_database(backend):
 
 
 @router.post("/api/records/{idx}/favorite", response_model=OkOut)
-async def set_record_favorite(request: Request, idx: int, favorite: bool = Form(...)):
+async def set_record_favorite(
+    request: Request, idx: int, favorite: bool = Form(...), db_id: int | None = Form(None, ge=1)
+):
     """Mark or unmark an item with a heart; the catalogue itself is untouched."""
     backend = _operations(request).get_backend()
-    record = backend.get_record(idx)
+    record = backend.get_record(_named_position(backend, idx, db_id))
     if record is None or not record.db_id:
         raise HTTPException(404, "Record not found")
     conn, db_path = _library_database(backend)
@@ -1229,12 +1237,12 @@ def get_favorites(
 
 
 @router.get("/api/records/{idx}/metadata", response_model=RecordMetadataOut)
-def get_record_metadata(request: Request, idx: int):
+def get_record_metadata(request: Request, idx: int, db_id: int | None = Query(None, ge=1)):
     """Return stored metadata and full metadata read from the original."""
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_metadata"):
-        record = backend.get_record(idx)
+        record = backend.get_record(_named_position(backend, idx, db_id))
         if record is None:
             raise HTTPException(404, "Record not found")
         path = record.resolved_path or ""
@@ -1268,12 +1276,14 @@ def get_record_metadata(request: Request, idx: int):
 
 
 @router.post("/api/records/{idx}/rename", response_model=OkOut)
-async def rename_record(request: Request, idx: int, name: str = Form(...)):
+async def rename_record(
+    request: Request, idx: int, name: str = Form(...), db_id: int | None = Form(None, ge=1)
+):
     """Rename the source file while keeping all catalog path columns in sync."""
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.records.rename"):
-        record = backend.get_record(idx)
+        record = backend.get_record(_named_position(backend, idx, db_id))
         if record is None:
             raise HTTPException(404, "Record not found")
 

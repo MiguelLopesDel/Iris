@@ -28,9 +28,9 @@ import {
   searchSimilar,
   setFavorite,
   trashRecords,
-} from './api.js?v=74';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=19';
-import { choosePersonToMark, pickPersonModal } from './persons.js?v=24';
+} from './api.js?v=75';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=20';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=25';
 const { t, tn } = window.irisI18n;
 
 const modal = document.getElementById('detail-modal');
@@ -89,8 +89,8 @@ export function openDetail(records, pos) {
   render();
 }
 
-export function openDetailByIndex(index) {
-  openDetail([{ index }], 0);
+export function openDetailByIndex(index, dbId) {
+  openDetail([dbId ? { index, db_id: dbId } : { index }], 0);
 }
 
 function closeDetail() {
@@ -199,7 +199,7 @@ function schedulePreloadNeighbors(token) {
         continue;
       }
       // A list item has no path: ask for the item, keep it for when it opens.
-      fetchRecord(r.index)
+      fetchRecord(r.index, { dbId: r.db_id })
         .then((full) => {
           if (!full || token !== state.token || state.records[at] !== r) return;
           if (r.db_id && full.db_id && full.db_id !== r.db_id) return;
@@ -234,7 +234,7 @@ async function render() {
 
   let r;
   try {
-    r = await fetchRecord(stub.index, { signal }).catch((err) => {
+    r = await fetchRecord(stub.index, { dbId: stub.db_id, signal }).catch((err) => {
       throw err?.name === 'AbortError' ? err : new Error(t('detail.not_found'));
     });
     // The library changed under the viewer (a photo left on another tab, say):
@@ -374,7 +374,7 @@ async function loadWhenWhere(r, token, signal) {
   let data = state.metadataByIndex.get(r.index);
   if (!data) {
     try {
-      data = await getRecordMetadata(r.index, { signal });
+      data = await getRecordMetadata(r.index, { dbId: r.db_id, signal });
       state.metadataByIndex.set(r.index, data);
     } catch (err) {
       return; // the file date already heads the panel
@@ -408,7 +408,7 @@ async function toggleFavorite(r) {
   r.favorite = wanted;
   paint(wanted);
   try {
-    await setFavorite(r.index, wanted);
+    await setFavorite(r.index, wanted, r.db_id);
   } catch (err) {
     r.favorite = !wanted;
     paint(!wanted);
@@ -425,7 +425,7 @@ async function renameCurrent(r) {
   });
   if (name == null || !name.trim() || name.trim() === stem) return;
   try {
-    await renameRecord(r.index, name.trim());
+    await renameRecord(r.index, name.trim(), r.db_id);
   } catch (err) {
     toast(err.message, 'error');
     return;
@@ -484,6 +484,9 @@ async function trashCurrent(r) {
   // Records are addressed by their position in the catalogue, which is in id
   // order: every one after the photo that left moves up a place.
   const removed = r.index;
+  // Kept by position too: they are now of the photo before.
+  state.similarByIndex.clear();
+  state.metadataByIndex.clear();
   state.records = state.records
     .filter((_, i) => i !== state.pos)
     .map((record) => (record.index > removed ? { ...record, index: record.index - 1 } : record));
@@ -600,7 +603,7 @@ async function loadFaces(r, token, signal) {
   if (!container) return;
   let faces = [];
   try {
-    const data = await getRecordFaces(r.index, { signal });
+    const data = await getRecordFaces(r.index, { dbId: r.db_id, signal });
     faces = data.faces || [];
   } catch (err) {
     if (err?.name === 'AbortError') return;
@@ -753,7 +756,7 @@ async function loadMetadata(r, btn) {
   btn.textContent = t('common.loading');
   const target = document.getElementById('detail-metadata');
   try {
-    const data = state.metadataByIndex.get(r.index) || await getRecordMetadata(r.index, { signal: state.abortController?.signal });
+    const data = state.metadataByIndex.get(r.index) || await getRecordMetadata(r.index, { dbId: r.db_id, signal: state.abortController?.signal });
     state.metadataByIndex.set(r.index, data);
     const c = data.curated || {};
     let html = '';
@@ -860,5 +863,5 @@ function toggleInfoPanel(force) {
 
 // Other tabs still open details by index (single-item mode).
 window.addEventListener('iris:detail', (e) => {
-  if (e.detail && typeof e.detail.index === 'number') openDetailByIndex(e.detail.index);
+  if (e.detail && typeof e.detail.index === 'number') openDetailByIndex(e.detail.index, e.detail.db_id);
 });

@@ -48,18 +48,25 @@ async function apiFilePost(path, formData, { signal } = {}) {
   return res.json();
 }
 
-/** One item of the catalogue, whole, by its position. */
-export async function fetchRecord(index, { signal } = {}) {
-  return apiGet(`/api/records/${index}`, {}, { signal });
+// An item is addressed by its position in the catalogue, which changes when an
+// earlier one leaves or returns. `dbId`, its lasting id, names the item meant:
+// the server then answers for it wherever it is, never for the one that took
+// its place.
+
+/** One item of the catalogue, whole. */
+export async function fetchRecord(index, { dbId, signal } = {}) {
+  return apiGet(`/api/records/${index}`, { db_id: dbId }, { signal });
 }
 
-export async function renameRecord(index, name) {
-  const res = await fetch(`/api/records/${index}/rename`, { method: 'POST', body: new URLSearchParams({ name }) });
+export async function renameRecord(index, name, dbId) {
+  const body = new URLSearchParams({ name });
+  if (dbId) body.set('db_id', dbId);
+  const res = await fetch(`/api/records/${index}/rename`, { method: 'POST', body });
   if (res.status === 401) { window.location.assign('/login'); throw new Error(t('common.session_expired')); }
-  const body = await res.json().catch(() => ({}));
+  const answer = await res.json().catch(() => ({}));
   // The server's own words: a name already taken, a character it refuses.
-  if (!res.ok) throw new Error(body.detail || t('detail.rename_failed'));
-  return body;
+  if (!res.ok) throw new Error(answer.detail || t('detail.rename_failed'));
+  return answer;
 }
 
 /** Adds an item to an album, or takes it out. */
@@ -313,8 +320,8 @@ export async function resetInstanceSetting(key) {
 // ── Records ───────────────────────────────────────────────────────────────
 
 /** Marks or unmarks an item with a heart. */
-export async function setFavorite(idx, favorite) {
-  return apiPost(`/api/records/${idx}/favorite`, { favorite: favorite ? 'true' : 'false' });
+export async function setFavorite(idx, favorite, dbId) {
+  return apiPost(`/api/records/${idx}/favorite`, { favorite: favorite ? 'true' : 'false', db_id: dbId });
 }
 
 /** Earlier years' media from this date; `date` is the viewer's own day (YYYY-MM-DD). */
@@ -544,12 +551,12 @@ export async function removePersonMedia(personId, mediaIds) {
   return apiJson('POST', `/api/persons/${personId}/media/remove`, { media_ids: mediaIds });
 }
 
-export async function getRecordFaces(idx, requestOptions = {}) {
-  return apiGet(`/api/records/${idx}/faces`, {}, requestOptions);
+export async function getRecordFaces(idx, { dbId, ...requestOptions } = {}) {
+  return apiGet(`/api/records/${idx}/faces`, { db_id: dbId }, requestOptions);
 }
 
-export async function getRecordMetadata(idx, requestOptions = {}) {
-  return apiGet(`/api/records/${idx}/metadata`, {}, requestOptions);
+export async function getRecordMetadata(idx, { dbId, ...requestOptions } = {}) {
+  return apiGet(`/api/records/${idx}/metadata`, { db_id: dbId }, requestOptions);
 }
 
 export function faceThumbUrl(faceId) {

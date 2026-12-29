@@ -3,8 +3,8 @@
 // (scripts/server.sh updater install). The server restarts during an update,
 // so progress is polled until it answers again.
 
-import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=74';
-import { toast } from './ui.js?v=19';
+import { applyUpdate, checkForUpdate, getUpdateStatus } from './api.js?v=75';
+import { toast } from './ui.js?v=20';
 const { t, tn } = window.irisI18n;
 
 let poll = null;

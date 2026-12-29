@@ -1,6 +1,6 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, fetchRecord, mediaUrl } from './api.js?v=74';
+import { escapeHtml, fetchDuplicates, fetchRecord, mediaUrl } from './api.js?v=75';
 const { t, tn } = window.irisI18n;
 
 var viewMode = 'groups'; // 'groups' | 'flat'
@@ -113,7 +113,7 @@ async function hydrateMissingThumbnails(groups, signal) {
     while (queue.length && !signal?.aborted) {
       var item = queue.shift();
       try {
-        var record = await fetchRecord(item.index, { signal });
+        var record = await fetchRecord(item.index, { dbId: item.db_id, signal });
         item.thumbnail_url = record.thumbnail_url || '';
         item.resolved_path = item.resolved_path || record.resolved_path || '';
         item.media_type = item.media_type || record.media_type || '';
@@ -209,7 +209,7 @@ function renderItem(item) {
     + '<div style="color:var(--text-muted);">' + escapeHtml(dateText) + '</div>'
     + '<div style="margin-top:2px;display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">'
     + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:similar\',{detail:{index:' + item.index + '}}))">' + t('duplicates.similar') + '</button>'
-    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + '}}))">' + t('duplicates.details') + '</button>'
+    + '<button class="btn" style="font-size:9px;padding:1px 4px;" onclick="window.dispatchEvent(new CustomEvent(\'iris:detail\',{detail:{index:' + item.index + ',db_id:' + (item.db_id || 0) + '}}))">' + t('duplicates.details') + '</button>'
     + '<button class="btn" style="font-size:9px;padding:1px 4px;" id="' + pathId + '" data-path="' + escapeHtml(item.resolved_path || '') + '">' + t('duplicates.path') + '</button>'
     + '</div></div>';
 }
