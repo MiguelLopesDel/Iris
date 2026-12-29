@@ -259,7 +259,7 @@ def test_daily_backups_read_an_unchanged_photo_once_a_month_not_every_day(
     assert len(reads) == 1 and reads[0].is_relative_to(dest)
 
 
-def test_daily_backups_notice_a_stored_copy_that_rotted(
+def test_daily_backups_replace_a_stored_copy_that_rotted(
     instance: dict[str, Path], tmp_path: Path
 ) -> None:
     dest = tmp_path / "backups"
@@ -270,9 +270,38 @@ def test_daily_backups_notice_a_stored_copy_that_rotted(
         handle.seek(10)
         handle.write(b"\xff")
 
-    with pytest.raises(instance_backup.BackupError, match="conteúdo alterado.*bob.jpg"):
-        for day in range(1, 31):
-            instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=day))
+    results = [
+        instance_backup.create(_roots(instance), dest, now=T0 + timedelta(days=day))
+        for day in range(1, 31)
+    ]
+
+    noticed = [result for result in results if result.warnings]
+    assert len(noticed) == 1 and "bob.jpg" in noticed[0].warnings[0]
+    original = (instance["data"] / "users" / "2" / "media" / "bob.jpg").read_bytes()
+    assert (results[-1].snapshot / "data/users/2/media/bob.jpg").read_bytes() == original
+    assert instance_backup.verify(results[-1].snapshot) == []
+
+
+def test_a_moved_photo_is_not_linked_to_a_stored_copy_that_rotted(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    dest = tmp_path / "backups"
+    old = instance["data"] / "import" / "clip.mp4"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(os.urandom(300_000))
+    first = instance_backup.create(_roots(instance), dest, now=T0).snapshot
+    stored = first / "data" / "import" / "clip.mp4"
+    os.chmod(stored, 0o644)
+    with stored.open("r+b") as handle:
+        handle.write(b"damaged")
+    moved = instance["data"] / "archive" / "clip.mp4"
+    moved.parent.mkdir(parents=True)
+    os.rename(old, moved)
+
+    second = instance_backup.create(_roots(instance), dest, now=T0 + timedelta(hours=1))
+
+    assert (second.snapshot / "data/archive/clip.mp4").read_bytes() == moved.read_bytes()
+    assert instance_backup.verify(second.snapshot) == []
 
 
 def test_a_moved_file_is_linked_by_content_not_copied_again(
