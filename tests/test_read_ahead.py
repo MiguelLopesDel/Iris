@@ -500,3 +500,13 @@ def test_asking_if_something_changed_leaves_read_ahead_its_quiet(library, monkey
     assert not requests.busy()
     _get("/api/records", page=1, per_page=12, light=1)
     assert requests.busy()
+
+
+def test_a_long_stretch_is_asked_for_in_pieces_the_kernel_takes_whole(tmp_path, monkeypatch):
+    path = _file(tmp_path, "pack", 1_000_000)
+    asked = []
+    monkeypatch.setattr(read_ahead.os, "posix_fadvise", lambda _fd, start, length, _a: asked.append((start, length)))
+    read_ahead.PageReads(budget=600_000).submit(lambda: [Read(path, 1000, 900_000)]).result()
+    assert asked[0][0] == 1000 and sum(length for _, length in asked) == 600_000
+    assert max(length for _, length in asked) <= 128 * 1024
+    assert all(a + n == b for (a, n), (b, _) in zip(asked, asked[1:], strict=False))

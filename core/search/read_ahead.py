@@ -329,6 +329,11 @@ class ReadAhead:
 _JOIN_GAP = 256 * 1024
 
 
+# The kernel cuts a longer request short, to its read-ahead window (128 KB by
+# default) or the disk's largest transfer. Asked in a row, they merge in its queue.
+_ADVISED = 128 * 1024
+
+
 def joined(reads: Iterable[Read], gap: int = _JOIN_GAP) -> list[Read]:
     """``reads`` in file order, those close to each other made one; whole files as they are."""
     ranges: list[tuple[str, int, int]] = []
@@ -383,7 +388,9 @@ class PageReads:
                     break
                 fd = os.open(read.path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
                 try:
-                    os.posix_fadvise(fd, read.offset, length, os.POSIX_FADV_WILLNEED)
+                    for start in range(read.offset, read.offset + length, _ADVISED):
+                        size = min(_ADVISED, read.offset + length - start)
+                        os.posix_fadvise(fd, start, size, os.POSIX_FADV_WILLNEED)
                 finally:
                     os.close(fd)
                 left -= length
