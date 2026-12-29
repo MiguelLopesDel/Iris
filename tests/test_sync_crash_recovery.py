@@ -12,6 +12,10 @@ Two kinds of interruption are simulated at each stage of the upload protocol:
 
 After the interruption a client retries the way the app does, and the photo
 must end cataloged once, its file intact, and nothing marked as failed.
+
+The server that comes back need not be configured like the one that stopped:
+the tests at the end change where AI runs between the two. What an attempt
+under one configuration left behind is then finished under the other.
 """
 from __future__ import annotations
 
@@ -21,8 +25,10 @@ import gc
 import hashlib
 import io
 import sqlite3
+import sys
 import threading
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -125,6 +131,8 @@ class Server:
         self.crash_at: str | None = None
         # Another photo's request syncing the disk right after this chunk.
         self.other_request_syncs_after_chunk = False
+        self.ai = False  # whether this server runs AI on what it receives
+        self.fail_at: str | None = None
         self.write_registry = _CrashAwareRegistry(self)
         self._processor_hook = None
         self.service = None
@@ -162,7 +170,36 @@ class Server:
         monkeypatch.setattr(ingest_module, "_open_targets", open_targets)
         monkeypatch.setattr(ingest_module, "_write_segments", write_segments)
         monkeypatch.setattr(ingest_module.SyncIngestPipeline, "_commit", commit)
+        monkeypatch.setitem(sys.modules, "core.indexing.indexer", self._indexer())
         self.restart()
+
+    def _indexer(self) -> ModuleType:
+        """The AI indexer without its models: it writes the item itself, before
+        the upload is settled, and leaves content it already knows alone."""
+        indexer = ModuleType("core.indexing.indexer")
+        indexer.IndexerConfig = lambda **options: SimpleNamespace(**options)
+        indexer.resolve_device = lambda _requested: "cpu"
+
+        def process_images(config, explicit_files, **_options):
+            self._maybe_crash("ai_started")
+            connection = sqlite3.connect(config.db_path)
+            for path in explicit_files:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                if connection.execute(
+                    "SELECT 1 FROM media WHERE content_hash = ?", (digest,)
+                ).fetchone() is None:
+                    connection.execute(
+                        "INSERT INTO media (arquivo, caminho, content_hash, model_name) "
+                        "VALUES (?, ?, ?, 'test-model')", (path.name, str(path), digest),
+                    )
+            connection.commit()
+            connection.close()
+            self._take_snapshot()
+            self._maybe_crash("ai_item_written")
+
+        indexer.process_images = process_images
+        indexer.create_faiss_indices = lambda *_args: self._maybe_crash("ai_indexed")
+        return indexer
 
     def _processor(self, **kwargs):
         self._maybe_crash("before_catalog")
@@ -180,6 +217,9 @@ class Server:
         if self.crash_at == stage:
             self.crash_at = None
             raise Crash(stage)
+        if self.fail_at == stage:
+            self.fail_at = None
+            raise RuntimeError(stage)
 
     def _take_snapshot(self) -> None:
         # Through SQLite's backup API, so the copy is consistent while other
@@ -212,13 +252,14 @@ class Server:
         self.service = SyncUploadService(
             upload_processor=self._processor, batch_processor=self._batch_processor,
             write_registry=self.write_registry,
+            processing_workers=InlineWorkers(self.write_registry),
             ingest_policy=IngestPolicy(durability_window_s=0),
         )
         if self.user.db_path.exists():
             # What the server does when it starts: resume persisted work.
             recover_pending_uploads(
                 users_db_path=self.user.db_path.parent / "users.db",
-                sync_ai_processing=False, load_model=False, on_finished=lambda *_: None,
+                sync_ai_processing=self.ai, load_model=True, on_finished=lambda *_: None,
                 stop_event=threading.Event(), processing_workers=InlineWorkers(self.write_registry),
                 write_registry=self.write_registry,
                 users=[self.user],
@@ -257,7 +298,7 @@ class Server:
         manifest = ",".join(f"{upload_id}:{len(data)}" for upload_id, data in entries)
         return asyncio.run(self.service.ingest_pipeline.ingest(
             self.user, DEVICE, manifest, sum(len(data) for _, data in entries), body(),
-            sync_ai_processing=False, load_model=False,
+            sync_ai_processing=self.ai, load_model=True,
             on_finished=lambda: None, log_phase=lambda *a, **k: None,
         ))["uploads"]
 
@@ -267,7 +308,7 @@ class Server:
     def complete_many(self, upload_ids: list[str]) -> list[dict]:
         return asyncio.run(self.service.complete_upload_batch(
             self.user, DEVICE, {"uploads": [{"upload_id": value} for value in upload_ids]},
-            sync_ai_processing=False, load_model=False,
+            sync_ai_processing=self.ai, load_model=True,
             on_finished=lambda: None, log_phase=lambda *a, **k: None,
         ))["uploads"]
 
@@ -442,7 +483,7 @@ def _copies_under_way(user: IrisUser) -> list[tuple[Path, int]]:
 def _recover_now(server: Server) -> None:
     recover_pending_uploads(
         users_db_path=server.user.db_path.parent / "users.db",
-        sync_ai_processing=False, load_model=False, on_finished=lambda *_: None,
+        sync_ai_processing=server.ai, load_model=True, on_finished=lambda *_: None,
         stop_event=threading.Event(), processing_workers=InlineWorkers(server.write_registry),
         write_registry=server.write_registry, users=[server.user], settle_batches=False,
     )
@@ -745,3 +786,108 @@ def test_an_upload_whose_file_was_lost_while_finishing_is_asked_for_again(tmp_pa
     assert (status["state"], status["offset"]) == ("uploading", 0)
     assert _sync_like_the_app(server, data, power_loss=False) == "ready"
     _assert_stored_once(user, data)
+
+
+# -- The server comes back with AI turned on or off --------------------------
+#
+# Cataloging with AI and without it leave different things behind when they
+# stop halfway. An attempt finished under the other setting once took the item
+# the first had written for another photo's, and deleted the only original.
+
+AI_STAGES = [
+    "ai_started",       # the AI has the photo, nothing written
+    "ai_item_written",  # the item is in the library, the upload not settled
+    "ai_indexed",       # the search index is built, the upload still not settled
+]
+AI_SWITCHES = {"on-to-off": (True, False), "off-to-on": (False, True), "stays-on": (True, True)}
+
+
+def _interruptions(upload_stages: list[str]) -> list:
+    """Every (stage, AI before, AI after) an upload can be interrupted at."""
+    return [
+        pytest.param(stage, before, after, id=f"{stage}-{name}")
+        for name, (before, after) in AI_SWITCHES.items()
+        for stage in upload_stages + (AI_STAGES if before else [])
+    ]
+
+
+def _switch_ai_on_restart(server: Server, after: bool) -> None:
+    restart = server.restart
+
+    def restarted(**options) -> None:
+        server.ai = after
+        restart(**options)
+
+    server.restart = restarted
+
+
+def _assert_confirmed_photos_are_kept(server: Server, photos: list[bytes]) -> None:
+    """Every photo the device was told is safe is in the library, whole, once.
+
+    Once more after another restart: nothing left pending may undo it.
+    """
+    for _ in range(2):
+        stored = sorted(path for path in server.user.media_root.rglob("*") if path.is_file())
+        assert sorted(path.read_bytes() for path in stored) == sorted(photos)
+        assert sorted(_cataloged(server.user)) == stored
+        server.restart()
+
+
+@pytest.mark.parametrize("power_loss", [False, True], ids=["process-crash", "power-loss"])
+@pytest.mark.parametrize(
+    ("stage", "before", "after"),
+    _interruptions(["before_full_commit", "after_full_commit", "after_chunk_written", "before_move", "after_move"]),
+)
+def test_a_photo_interrupted_under_one_ai_setting_is_finished_under_the_other(
+    tmp_path: Path, monkeypatch, stage, before, after, power_loss,
+):
+    server = Server(_user(tmp_path), monkeypatch)
+    server.ai = before
+    _switch_ai_on_restart(server, after)
+    data = _photo()
+    server.crash_at = stage
+
+    assert _sync_like_the_app(server, data, power_loss=power_loss) == "ready"
+
+    assert server.crash_at is None, f"the flow never reached {stage}"
+    _assert_confirmed_photos_are_kept(server, [data])
+
+
+@pytest.mark.parametrize("power_loss", [False, True], ids=["process-crash", "power-loss"])
+@pytest.mark.parametrize(("stage", "before", "after"), _interruptions(INGEST_STAGES))
+def test_a_batch_interrupted_under_one_ai_setting_is_finished_under_the_other(
+    tmp_path: Path, monkeypatch, stage, before, after, power_loss,
+):
+    server = Server(_user(tmp_path), monkeypatch)
+    server.ai = before
+    _switch_ai_on_restart(server, after)
+    photos = [_photo(shade) for shade in (15, 95, 175)]
+    server.crash_at = stage
+
+    assert _ingest_like_the_app(server, photos, power_loss=power_loss) == ["ready"] * 3
+
+    assert server.crash_at is None, f"the batch never reached {stage}"
+    _assert_confirmed_photos_are_kept(server, photos)
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["ai-turned-off", "ai-still-on"])
+@pytest.mark.parametrize("stage", AI_STAGES)
+def test_a_photo_the_ai_failed_on_is_kept_when_it_is_tried_again(tmp_path: Path, monkeypatch, stage, after):
+    # The server goes on running: the attempt fails, and its retry finds the
+    # setting as the administrator left it meanwhile.
+    server = Server(_user(tmp_path), monkeypatch)
+    server.ai = True
+    data = _photo()
+    server.fail_at = stage
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+    server.complete(upload_id)
+    assert server.fail_at is None, f"the flow never reached {stage}"
+
+    server.ai = after
+    with sqlite3.connect(server.user.db_path) as connection:
+        connection.execute("UPDATE sync_uploads SET processing_next_attempt_at = ''")  # its time came
+    _recover_now(server)
+
+    assert server.status(upload_id)["state"] == "ready"
+    _assert_confirmed_photos_are_kept(server, [data])
