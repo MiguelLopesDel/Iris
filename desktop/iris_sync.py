@@ -561,12 +561,64 @@ def tls_context(ca_file: str = "") -> ssl.SSLContext:
     return ssl.create_default_context(cafile=ca_file or None)
 
 
-def _unverified_get(url: str) -> bytes:
+def _der_fields(data: bytes) -> list[tuple[int, bytes, bytes]]:
+    """The elements of a DER sequence's contents: (tag, whole element, its contents)."""
+    fields = []
+    at = 0
+    while at < len(data):
+        size, start = data[at + 1], at + 2
+        if size & 0x80:
+            octets = size & 0x7F
+            size, start = int.from_bytes(data[start:start + octets], "big"), start + octets
+        end = start + size
+        if end > len(data):
+            raise ValueError("truncated DER")
+        fields.append((data[at], data[at:end], data[start:end]))
+        at = end
+    return fields
+
+
+def certificate_key(der: bytes) -> bytes:
+    """The public key of a certificate (SubjectPublicKeyInfo), read without anything installed."""
+    try:
+        signed = _der_fields(_der_fields(_der_fields(der)[0][2])[0][2])
+        # version [0] (absent in v1), serial, algorithm, issuer, validity, subject, key
+        return signed[6 if signed[0][0] == 0xA0 else 5][1]
+    except IndexError as exc:
+        raise ValueError("not a certificate") from exc
+
+
+def identity_code(key: bytes) -> str:
+    """The code Iris shows for its key (core/accounts/server_identity.short_code)."""
+    head = hashlib.sha256(key).hexdigest()[:12].upper()
+    return "-".join(head[i:i + 4] for i in range(0, 12, 4))
+
+
+def _offered_authority(base: str) -> tuple[str, bytes]:
+    """The identity code of the key this server proved to hold, and the authority it offers.
+
+    Nothing is verified against an authority yet, so what the server says of
+    itself proves nothing: anyone on the way can repeat the real one's code.
+    The key is another matter -- the TLS handshake proves the server holds it,
+    and Iris's own certificate is for its identity key. The authority is read
+    over that same connection, so it comes from the holder of the key.
+    """
+    address = urllib.parse.urlsplit(base)
     context = ssl.create_default_context()
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    with urllib.request.urlopen(url, timeout=30, context=context) as response:
-        return response.read()
+    connection = http.client.HTTPSConnection(address.hostname or "", address.port, timeout=30, context=context)
+    try:
+        connection.connect()
+        code = identity_code(certificate_key(connection.sock.getpeercert(binary_form=True) or b""))
+        connection.request("GET", address.path + "/api/tls/ca.crt")
+        response = connection.getresponse()
+        pem = response.read()
+        if response.status != 200:
+            raise ValueError(f"HTTP {response.status}")
+        return code, pem
+    finally:
+        connection.close()
 
 
 def trust_server(server: str, store_dir: Path, confirm) -> str:
@@ -574,9 +626,9 @@ def trust_server(server: str, store_dir: Path, confirm) -> str:
 
     A server with a certificate from a public authority needs nothing. One with
     its own authority (an Iris local CA) offers it at /api/tls/ca.crt; it is
-    trusted only after the person confirms the server's identity code -- the
-    one Iris shows on its pages -- matches, as a phone does when pairing. No
-    password is sent before that.
+    trusted only after the person confirms that the identity code of the key
+    the server holds is the one Iris shows on its pages, as a phone does when
+    pairing. No password is sent before that.
     """
     base = server.rstrip("/")
     try:
@@ -587,11 +639,10 @@ def trust_server(server: str, store_dir: Path, confirm) -> str:
         if not isinstance(exc.reason, ssl.SSLCertVerificationError):
             raise SyncError(f"Servidor inacessível: {exc.reason}") from exc
     try:
-        identity = json.loads(_unverified_get(base + "/healthz")).get("identity_code", "")
-        pem = _unverified_get(base + "/api/tls/ca.crt")
-    except (OSError, ValueError) as exc:
+        identity, pem = _offered_authority(base)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise SyncError(f"O servidor não ofereceu um certificado de autoridade: {exc}") from exc
-    if not identity or not confirm(identity):
+    if not confirm(identity):
         raise SyncError("Identidade do servidor não confirmada; nada foi enviado.")
     store_dir.mkdir(parents=True, exist_ok=True)
     ca_file = store_dir / "server-ca.pem"
