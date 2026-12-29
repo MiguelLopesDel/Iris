@@ -101,6 +101,9 @@ _VOLATILE_LISTS = {"databases", "warnings"}
 # decodifica estes arquivos e mudar o tipo quebraria a leitura.
 _VOLATILE_NUMBERS = {"score"}
 
+# Whether something exists on this machine's disk; kept a boolean for the same reason.
+_VOLATILE_FLAGS = {"dir_ok"}
+
 # Dicionários de diagnóstico, com os mesmos floats instáveis dentro.
 _VOLATILE_DICTS = {"score_details"}
 
@@ -118,6 +121,8 @@ def _mask_volatile(value):
                 masked[k] = {}
             elif k in _VOLATILE_NUMBERS:
                 masked[k] = 0.0
+            elif k in _VOLATILE_FLAGS:
+                masked[k] = False
             elif k == "resolved_path" and v is None:
                 # A light list answers null whatever the machine: that null is
                 # the contract, not a local path.
@@ -321,3 +326,7 @@ def test_fixtures_hold_no_computed_floats():
             f"{arquivo.name} guarda valor calculado, que difere entre máquinas: "
             + ", ".join(achados)
         )
+
+
+def test_what_exists_on_this_machine_does_not_reach_the_fixtures() -> None:
+    assert _mask_volatile({"dir_ok": True}) == _mask_volatile({"dir_ok": False})
