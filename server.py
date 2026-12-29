@@ -1542,6 +1542,8 @@ async def authenticate_library_request(request: Request, call_next):
         "/api/auth/login",
         "/api/auth/devices/login",
         "/api/auth/devices/refresh",
+        # The refresh token it shows is what proves the device.
+        "/api/auth/devices/logout",
         # A computer's installer, with the one-time code made on the web.
         "/api/auth/devices/claim-desktop",
         "/api/pairing/ca.pem",

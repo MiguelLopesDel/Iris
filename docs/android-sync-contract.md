@@ -17,6 +17,9 @@ next request.
 3. Access tokens expire after 900 seconds. Renew with `POST /api/auth/devices/refresh`
    form data: `device_id`, `refresh_token`. Replace both tokens atomically.
 4. A revoked device receives `401`; erase its local credentials and stop background work.
+5. To sign out, erase the local credentials and send `POST /api/auth/devices/logout`
+   with form data `device_id` and `refresh_token`, so the session ends on the server too.
+   It needs no access token and always answers `{"ok": true}`.
 
 ## Upload protocol
 
