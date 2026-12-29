@@ -293,6 +293,13 @@ def test_an_installer_signs_the_computer_in_once_without_a_password(server, desk
         iris_sync.setup(base, code, "", "Outro")
     with pytest.raises(iris_sync.SyncError):
         iris_sync.setup(base, "made-up", "", "Outro")
+    # Nor one whose browser session was signed out before it was used.
+    left = re.search(r"IRIS_CODE='([^']+)'", _installer(web, "linux", base)).group(1)
+    current = next(d for d in web("GET", "/api/sync/devices")[1]["devices"] if d["current"])
+    assert _browser(base)("DELETE", f"/api/sync/devices/{current['id']}")[0] == 200
+    with pytest.raises(iris_sync.SyncError, match="vencido"):
+        iris_sync.setup(base, left, "", "Outro")
+    web = _browser(base)
     # Nothing but a plain address goes into the script.
     assert web("POST", "/api/sync/desktop/installer", {"os": "linux", "server": "http://x'; rm -rf ~"})[0] == 400
     assert web("POST", "/api/sync/desktop/installer", {"os": "mac", "server": base})[0] == 400
