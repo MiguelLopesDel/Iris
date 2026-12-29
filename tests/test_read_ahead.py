@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import re
 import sqlite3
+import threading
 import time
 
 import httpx
@@ -134,6 +135,10 @@ def test_dropped_when_too_old_or_the_machine_is_busy(tmp_path):
     busy.run_pending()
     assert (ahead.stats.bytes_read, ahead.stats.dropped_old) == (0, 1)
     assert (busy.stats.bytes_read, busy.stats.dropped_busy) == (0, 1)
+    # A page of thumbnails is a few reads: worth it on a busy machine too.
+    busy.schedule("s", lambda: [Read(path)], budget=10**6, small=True)
+    busy.run_pending()
+    assert busy.stats.bytes_read == 1000
 
 
 def test_the_queue_is_bounded(tmp_path):
@@ -298,7 +303,7 @@ def test_thumbnails_in_the_pack_are_read_from_it(library):
     _get("/api/records", page=1, per_page=12, light=1)
     ahead.run_pending()
     from_pack = [end - start for path, start, end in ahead.stats.reads if path == str(pack.pack_path)]
-    assert len(from_pack) == len(nxt["records"]) and set(from_pack) == {HEADER.size + 50}
+    assert from_pack == [len(nxt["records"]) * (HEADER.size + 50)]  # stored together: one read
     assert not files & _read(ahead)  # their files of before the pack are left alone
 
 
@@ -463,3 +468,35 @@ def test_requests_are_counted_while_in_progress(library):
     finally:
         read_ahead.REQUESTS.active = real
     assert seen
+
+
+def test_reads_close_to_each_other_become_one():
+    reads = [Read("b", 0, 10), Read("a", 500, 10), Read("a", 0, 10), Read("a", 100, 50), Read("c")]
+    assert read_ahead.joined(reads, gap=100) == [Read("a", 0, 150), Read("a", 500, 10), Read("b", 0, 10), Read("c")]
+
+
+def test_a_page_asks_for_its_own_thumbnails_at_once(library, monkeypatch):
+    backend, _, thumbs = library
+    pack = open_pack(thumbs)
+    for record in backend.get_all_records():
+        pack.put(record.db_id, key_bytes(server._record_thumbnail_key(record)), b"j" * 50)
+    asked = []
+    done = threading.Event()
+
+    def advise(_fd, offset, length, _advice):
+        asked.append((offset, length))
+        done.set()
+
+    monkeypatch.setattr(read_ahead.os, "posix_fadvise", advise)
+    _get("/api/records", page=1, per_page=12, light=1)
+    assert done.wait(5)
+    assert len(asked) == 1 and asked[0][1] == 12 * (HEADER.size + 50)
+
+
+def test_asking_if_something_changed_leaves_read_ahead_its_quiet(library, monkeypatch):
+    requests = Foreground(quiet_s=60)
+    monkeypatch.setattr(read_ahead, "REQUESTS", requests)
+    _get("/api/records/version")
+    assert not requests.busy()
+    _get("/api/records", page=1, per_page=12, light=1)
+    assert requests.busy()

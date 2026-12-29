@@ -23,7 +23,10 @@ gaps between real requests:
   one and stops the running one at its next chunk.
 * **Dropped, not delayed.** A read-ahead that could not start within
   ``max_age_s`` is no longer about what the person looks at: it is dropped, as
-  is any while the machine is already under disk or CPU pressure.
+  is any while the machine is already under disk or CPU pressure. A ``small``
+  one (a page of thumbnails, a few reads) is kept under pressure: a disk
+  shared with other services is always under some, and that is when the next
+  page costs the most without it.
 * **Except what every list reads.** A ``patient`` read-ahead is not a guess
   about one person's next click but a small index all of a library's lists
   share (record_catalog.short_column_reads), read once when the library opens.
@@ -31,7 +34,10 @@ gaps between real requests:
   its pieces the guesses waiting go first.
 * **Off** with the ``read_ahead`` instance setting.
 
-``posix_fadvise(WILLNEED)`` is not used for the files: it queues the whole
+The thumbnails of the page just served are another matter (:class:`PageReads`):
+they are no guess, the client asks for them right away.
+
+``posix_fadvise(WILLNEED)`` is not used for the guesses: it queues the whole
 range at once and cannot be withdrawn, so a request arriving right after would
 wait behind all of it. Chunks read one at a time keep that wait to one chunk.
 """
@@ -46,6 +52,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import count
 
@@ -96,6 +103,8 @@ class Job:
     context: contextvars.Context
     # Kept until done, whatever its age or the machine's pressure; others go first.
     patient: bool = False
+    # A few reads: worth doing on a machine under pressure too.
+    small: bool = False
     spent: int = 0
 
 
@@ -152,19 +161,20 @@ class ReadAhead:
 
     # ── Scheduling (request threads) ─────────────────────────────────────────
 
-    def schedule(self, session: Hashable, plan: Plan, *, budget: int, patient: bool = False) -> bool:
+    def schedule(self, session: Hashable, plan: Plan, *, budget: int, patient: bool = False, small: bool = False) -> bool:
         """Queue ``plan`` for ``session``, replacing that session's earlier one.
 
         Cheap and never blocking: the plan runs on the worker, so it may stat
         and read; here nothing is touched but the queue. The plan runs in a
         copy of the caller's context (the request's user and library).
         ``patient``: wait for quiet as long as it takes instead of being dropped.
+        ``small``: not dropped for the machine's pressure.
         """
         if budget <= 0 or not self._enabled():
             return False
         with self._lock:
             job = Job(
-                session, plan, budget, self._clock(), next(self._numbers), contextvars.copy_context(), patient
+                session, plan, budget, self._clock(), next(self._numbers), contextvars.copy_context(), patient, small
             )
             if self._pending.pop(session, None) is not None or session in self._latest:
                 self.stats.replaced += 1
@@ -252,7 +262,7 @@ class ReadAhead:
             if not job.patient and self._clock() - job.created > self.max_age_s:
                 self.stats.dropped_old += 1
                 return
-            if not job.patient and self._machine_busy():
+            if not (job.patient or job.small) and self._machine_busy():
                 self.stats.dropped_busy += 1
                 return
             pieces: Iterator[Piece] = job.context.run(lambda: iter(job.plan()))
@@ -312,6 +322,75 @@ class ReadAhead:
         finally:
             with contextlib.suppress(OSError):
                 os.close(fd)
+
+
+# A gap up to this many bytes between two reads is read through: a hard disk
+# streams it in less time than it takes to move over it.
+_JOIN_GAP = 256 * 1024
+
+
+def joined(reads: Iterable[Read], gap: int = _JOIN_GAP) -> list[Read]:
+    """``reads`` in file order, those close to each other made one; whole files as they are."""
+    ranges: list[tuple[str, int, int]] = []
+    whole: list[Read] = []
+    for read in reads:
+        if read.length is None:
+            whole.append(read)
+        else:
+            ranges.append((read.path, read.offset, read.offset + read.length))
+    spans: list[tuple[str, int, int]] = []
+    for path, start, end in sorted(ranges):
+        if spans and spans[-1][0] == path and start <= spans[-1][2] + gap:
+            spans[-1] = (path, spans[-1][1], max(spans[-1][2], end))
+        else:
+            spans.append((path, start, end))
+    return [Read(path, start, end - start) for path, start, end in spans] + whole
+
+
+class PageReads:
+    """Asks the kernel for what a page just served is about to be asked for.
+
+    The requests that follow a list come at once, so nothing waits for a quiet
+    moment here: each range is queued with ``posix_fadvise(WILLNEED)``, which
+    returns before the disk has read it. Bounded: a page's ranges only, a cap on
+    the bytes of one page, and past ``max_waiting`` pages a page is let go (its
+    requests then read for themselves, as they would anyway).
+    """
+
+    def __init__(self, *, budget: int = 8 * 1024**2, max_waiting: int = 16) -> None:
+        self._budget = budget
+        self._waiting = threading.BoundedSemaphore(max_waiting)
+        self._workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="iris-page-reads")
+
+    def submit(self, plan: Callable[[], Iterable[Read]]) -> Future | None:
+        """Run ``plan`` and ask for its ranges, off the calling thread and in its context."""
+        if not hasattr(os, "posix_fadvise") or not self._waiting.acquire(blocking=False):
+            return None
+        try:
+            return self._workers.submit(contextvars.copy_context().run, self._ask, plan)
+        except RuntimeError:  # the process is ending
+            self._waiting.release()
+            return None
+
+    def _ask(self, plan: Callable[[], Iterable[Read]]) -> None:
+        try:
+            left = self._budget
+            for read in plan():
+                if read.length is None:
+                    continue  # its own file: opening it here is the seek its request pays
+                length = min(read.length, left)
+                if length <= 0:
+                    break
+                fd = os.open(read.path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+                try:
+                    os.posix_fadvise(fd, read.offset, length, os.POSIX_FADV_WILLNEED)
+                finally:
+                    os.close(fd)
+                left -= length
+        except Exception as exc:  # only a head start: the requests read for themselves
+            logger.debug("a page's thumbnails were not asked for ahead: %s", exc)
+        finally:
+            self._waiting.release()
 
 
 @dataclass

@@ -6,6 +6,7 @@ Serves the SPA shell and a REST JSON API consumed by vanilla JavaScript modules.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import datetime as dt
 import hashlib
@@ -135,7 +136,7 @@ from core.search import (
     vector_sidecar,
 )
 from core.search.backend import create_backend
-from core.search.backend_registry import BackendRegistry
+from core.search.backend_registry import BackendRegistry, cache_size_from
 from core.search.search_backend import SearchBackend
 from core.search.search_engine import (
     DEFAULT_MODEL,
@@ -1477,13 +1478,9 @@ app.state.translation_queue = annotation_translation.WorkerQueue(app.state.trans
 app.state.ai_fallback = None
 app.state.translation = None
 if app.state.multiuser_enabled:
-    try:
-        engine_cache_size = int(os.environ.get("IRIS_ENGINE_CACHE_SIZE", "4"))
-    except ValueError:
-        engine_cache_size = 4
     app.state.backend_registry = BackendRegistry(
         _USERS_DB,
-        cache_size=engine_cache_size,
+        cache_size=cache_size_from(os.environ.get("IRIS_ENGINE_CACHE_SIZE")),
         load_model=_LOAD_MODEL,
         on_new_backend=_library_opened,
         on_refresh=lambda _user_id: app.state.ai_dispatch.notify(),
@@ -1790,7 +1787,10 @@ class _CountRequests:
         client = scope.get("client") or ("", 0)
         token = _request_client.set(str(client[0]))
         try:
-            with read_ahead.REQUESTS.active():
+            # Every open page asks this every few seconds and it is answered from
+            # memory: counted, a few people left read-ahead no moment to work.
+            quiet = scope.get("path") == "/api/records/version"
+            with contextlib.nullcontext() if quiet else read_ahead.REQUESTS.active():
                 await self.app(scope, receive, send)
         finally:
             _request_client.reset(token)
@@ -3760,6 +3760,7 @@ def _mark_removed_in_graph(content_hashes: list[str]) -> None:
 # (their rows and details, thumbnails and originals: a video only its ends).
 
 _READ_AHEAD_PAGE_ITEMS = 60
+_READ_AHEAD_SHOWN_ITEMS = 120
 _READ_AHEAD_PAGE_BYTES = 4 * 1024**2
 _READ_AHEAD_NEIGHBOUR_BYTES = 24 * 1024**2
 _READ_AHEAD_IMAGE_BYTES = 12 * 1024**2
@@ -3783,6 +3784,7 @@ def _read_ahead_enabled() -> bool:
 
 _read_ahead = read_ahead.ReadAhead(enabled=_read_ahead_enabled, machine_busy=PressureGate().busy)
 _read_ahead_sets = read_ahead.SetWindows()
+_page_reads = read_ahead.PageReads()
 
 
 def _read_ahead_session() -> tuple[object, object]:
@@ -3813,7 +3815,11 @@ def _read_ahead_thumbnail(record: IndexRecord, thumb_dir: Path) -> read_ahead.Re
 
 
 def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: bool, text: bool) -> None:
-    """A list was served: remember it, and warm what comes next in it.
+    """A list was served: ask for its thumbnails, remember it, and warm what comes next in it.
+
+    The thumbnails of the items served are what the client asks for next, one
+    request each, and they lie together in the pack: read now as the few
+    stretches they are, a hard disk moves once or twice instead of per item.
 
     ``paged``: the client asks for the rest page by page, so the next page is
     warmed (rows and thumbnails). Otherwise the whole list was served, and the
@@ -3823,23 +3829,28 @@ def _read_ahead_list(positions: Sequence[int], start: int, end: int, *, paged: b
         return
     session = _read_ahead_session()
     _read_ahead_sets.remember(session, positions, start, end)
-    first = end if paged else start
+    backend = _get_backend()
+    thumb_dir = _thumbnail_dir()
+
+    def thumbnails(wanted: list[int]) -> list[read_ahead.Read]:
+        records = (backend.get_record(position) for position in wanted)
+        found = (_read_ahead_thumbnail(record, thumb_dir) for record in records if record is not None)
+        return read_ahead.joined(thumb for thumb in found if thumb)
+
+    shown = [int(p) for p in positions[start : min(end, start + _READ_AHEAD_SHOWN_ITEMS)]]
+    if shown:
+        _page_reads.submit(lambda: thumbnails(shown))
+    first = end if paged else start + len(shown)
     ahead = [int(p) for p in positions[first : first + _READ_AHEAD_PAGE_ITEMS]]
     if not ahead:
         return
-    backend = _get_backend()
-    thumb_dir = _thumbnail_dir()
 
     def plan():
         if paged:
             yield read_ahead.Call(lambda: backend.prefetch_records(ahead, text=text))
-        for position in ahead:
-            record = backend.get_record(position)
-            thumb = _read_ahead_thumbnail(record, thumb_dir) if record is not None else None
-            if thumb:
-                yield thumb
+        yield from thumbnails(ahead)
 
-    _read_ahead.schedule(session, plan, budget=_READ_AHEAD_PAGE_BYTES)
+    _read_ahead.schedule(session, plan, budget=_READ_AHEAD_PAGE_BYTES, small=True)
 
 
 def _warm_search_vectors() -> None:
