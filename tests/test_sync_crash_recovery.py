@@ -706,3 +706,21 @@ def test_an_account_created_while_the_server_runs_has_its_uploads_resumed(tmp_pa
         stop.set()
         thread.join(timeout=5)
         workers.stop()
+
+
+def test_an_upload_stuck_on_a_name_too_long_to_store_is_finished(tmp_path: Path, monkeypatch):
+    """Older versions claimed a destination the file system refuses, and retried it forever."""
+    server = Server(_user(tmp_path), monkeypatch)
+    data = _photo()
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+    refused = server.user.media_root / "uploads" / f"{'a' * 13}{'b' * 248}.jpg"
+    with sqlite3.connect(server.user.db_path) as connection:
+        connection.execute(
+            "UPDATE sync_uploads SET state = 'finalizing', filename = ?, final_path = ? WHERE id = ?",
+            (f"{'b' * 248}.jpg", str(refused), upload_id),
+        )
+
+    server.restart()
+
+    _assert_stored_once(server.user, data)

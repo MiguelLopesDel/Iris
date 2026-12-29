@@ -27,7 +27,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import AsyncIterable, Callable
-from contextlib import AsyncExitStack, closing
+from contextlib import AsyncExitStack, closing, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -402,7 +402,10 @@ class SyncIngestPipeline:
                 os.close(item.descriptor)
                 item.descriptor = None
             if item.destination is not None and not item.stored:
-                item.destination.unlink(missing_ok=True)
+                # Whatever stopped the batch may stop this too (a name the
+                # file system refuses); the reset below must still run.
+                with suppress(OSError):
+                    item.destination.unlink(missing_ok=True)
         unfinished = [item.upload_id for item in writing if not item.stored]
 
         def reset(connection: sqlite3.Connection) -> None:

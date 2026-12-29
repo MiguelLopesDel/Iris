@@ -51,7 +51,10 @@ capture timestamp, `upload_id`, and next byte offset.
 
 - `POST /api/sync/uploads/batch` reserves 1–16 jobs at once. Each item has a
   stable `client_upload_id`; retrying it with identical metadata returns the
-  existing reservation. An item-level `error_code` does not invalidate sibling
+  existing reservation (only `captured_at` may differ). A `ready` or `duplicate`
+  answer with `"removed": true` says the photo was deleted from the library
+  since: a background sync leaves it so; to store it again, reserve it under
+  another `client_upload_id`. An item-level `error_code` does not invalidate sibling
   reservations.
 - `POST /api/sync/uploads/complete-batch` finalizes 1–16 upload IDs. Results are
   per item; retry only failed/transient items. Byte transfer is still
