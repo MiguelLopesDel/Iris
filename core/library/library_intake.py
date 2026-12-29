@@ -80,6 +80,9 @@ def save_copy(
     conn = sqlite3.connect(user.db_path)
     try:
         ensure_tables(conn)
+        # Copying a large video takes a while: the account's uploads and edits
+        # must not wait for it on a transaction left open here.
+        conn.commit()
         known = _known(conn, sha256)
         if known is not None:
             return known

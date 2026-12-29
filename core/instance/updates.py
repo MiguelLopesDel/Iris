@@ -184,13 +184,34 @@ class UpdaterState:
     status: dict | None
 
 
-def updater_state(data_dir: Path) -> UpdaterState:
+# No update takes this long, image downloads on a slow line included.
+_UPDATE_LIMIT = 6 * 3600
+
+
+def updater_state(data_dir: Path, *, clock: Callable[[], float] = time.time) -> UpdaterState:
     folder = Path(data_dir) / UPDATER_DIR
+    status = _read_json(folder / STATUS_FILE)
+    if _was_cut_short(status, clock()):
+        # The host stopped half-way and nothing was left to write the result:
+        # still "running", it would refuse every update from here on.
+        status = {**status, "state": "failed"}
     return UpdaterState(
         installed=(folder / AGENT_FILE).is_file(),
         pending=(folder / REQUEST_FILE).exists(),
-        status=_read_json(folder / STATUS_FILE),
+        status=status,
     )
+
+
+def _was_cut_short(status: dict | None, now: float) -> bool:
+    if not status or status.get("state") != "running":
+        return False
+    try:
+        started = datetime.fromisoformat(str(status.get("started_at")))
+    except ValueError:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return now - started.timestamp() > _UPDATE_LIMIT
 
 
 class UpdateRequestError(RuntimeError):
@@ -199,7 +220,7 @@ class UpdateRequestError(RuntimeError):
 
 def request_update(data_dir: Path, *, requested_by: str, clock: Callable[[], float] = time.time) -> dict:
     """Leave a request for the host agent; refuse when none is installed or one is under way."""
-    state = updater_state(data_dir)
+    state = updater_state(data_dir, clock=clock)
     if not state.installed:
         raise UpdateRequestError(
             "A atualização pelo navegador não está ativada neste servidor. "

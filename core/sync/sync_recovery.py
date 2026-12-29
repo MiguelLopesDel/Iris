@@ -442,18 +442,18 @@ def _run_pending_upload_recovery(
 ) -> None:
     from core.accounts.users_db import list_users
 
-    try:
-        # Account definitions do not change the set of recovery jobs for an
-        # existing process: a restart refreshes this snapshot. Avoid rerunning
-        # users-db migrations every polling interval alongside auth traffic.
-        users = list_users(users_db_path)
-    except Exception as exc:
-        _logger.error("sync_recovery_users_failed error_type=%s", type(exc).__name__)
-        users = None
     # Batch uploads left by a stop were settled at startup, before uploads
     # were accepted (settle_interrupted_batches): a periodic pass never races
     # a request for the same file.
     while not stop_event.is_set():
+        try:
+            # Read on every pass: an account created while the server runs has
+            # uploads to resume too. A plain read; the schema is only checked
+            # once per process.
+            users = list_users(users_db_path)
+        except Exception as exc:
+            _logger.error("sync_recovery_users_failed error_type=%s", type(exc).__name__)
+            users = []
         recover_pending_uploads(
             settle_batches=False,
             users_db_path=users_db_path,

@@ -16,10 +16,12 @@ from core.accounts.users_db import (
     RefreshExchange,
     create_device,
     create_user,
+    end_device_session,
     exchange_device_refresh_token,
     get_device,
     get_user_by_id,
     get_user_by_username,
+    revoke_device,
 )
 from core.accounts.web_sessions import end_web_session, start_web_session
 
@@ -168,9 +170,28 @@ async def refresh_device_token(request: Request, refresh_token: str = Form(...),
     }
 
 
+@router.post("/devices/logout")
+async def device_logout(request: Request, device_id: str = Form(...), refresh_token: str = Form(...)):
+    """End a device's session. Works with an expired access token, unlike /logout.
+
+    The answer is the same whether or not there was a session to end: a device
+    that signs out twice, or was already disconnected, is signed out.
+    """
+    await run_in_threadpool(
+        end_device_session, request.app.state.users_db_path, device_id, token_hash(refresh_token)
+    )
+    return {"ok": True}
+
+
 @router.post("/logout")
 async def logout(request: Request):
-    await run_in_threadpool(end_web_session, request.session, request.app.state.users_db_path)
+    users_path = request.app.state.users_db_path
+    user = getattr(request.state, "iris_user", None)
+    device_id = getattr(request.state, "iris_device_id", None)
+    if user is not None and device_id:
+        # An app signs in with a token and has no web session to end.
+        await run_in_threadpool(revoke_device, users_path, user.id, device_id)
+    await run_in_threadpool(end_web_session, request.session, users_path)
     return {"ok": True}
 
 

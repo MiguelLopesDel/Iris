@@ -258,3 +258,70 @@ def test_an_item_trashed_before_the_vectors_moved_comes_back_with_them(library) 
         assert connection.execute(
             "SELECT embedding, desc_embedding FROM media_vectors WHERE media_id = 2"
         ).fetchone() == (b"\x02" * 16, None)
+
+
+def _stop_after_the_move(action) -> None:
+    move = library_trash._move
+    pid = os.fork()
+    if pid == 0:  # a real process that ends mid-way, its transaction never committed
+        def then_die(source: Path, target: Path) -> None:
+            move(source, target)
+            os._exit(0)
+
+        library_trash._move = then_die
+        action()
+        os._exit(1)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def test_a_stop_while_trashing_leaves_the_photo_in_the_library(library) -> None:
+    db, files = library
+    photo = files["praia.jpg"]
+    _stop_after_the_move(lambda: library_trash.move_to_trash(db, {1: photo}, now=T0))
+    assert not photo.exists()
+
+    assert library_trash.settle_interrupted_moves(db) == 1
+
+    assert photo.read_bytes() == b"photo 1"
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 1
+    assert library_trash.move_to_trash(db, {1: photo}, now=T0) == [1]
+
+
+def test_a_stop_while_restoring_still_brings_the_photo_back(library) -> None:
+    db, files = library
+    photo = files["praia.jpg"]
+    library_trash.move_to_trash(db, {1: photo, 2: files["bolo.jpg"]}, now=T0)
+    _stop_after_the_move(lambda: library_trash.restore(db, [1]))
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 0
+
+    assert library_trash.settle_interrupted_moves(db) == 1
+
+    assert photo.read_bytes() == b"photo 1"
+    assert _count(db, "SELECT COUNT(*) FROM media WHERE id = 1") == 1
+    assert _count(db, "SELECT COUNT(*) FROM media_collections") == 1  # its album too
+    assert [item.id for item in library_trash.list_trash(db, days=30)] == [2]
+
+
+def test_nothing_is_settled_when_nothing_was_interrupted(library) -> None:
+    db, files = library
+    library_trash.move_to_trash(db, {1: files["praia.jpg"]}, now=T0)
+    files["praia.jpg"].write_bytes(b"photo 9")  # a new file in the old place
+
+    assert library_trash.settle_interrupted_moves(db) == 0
+    assert [item.id for item in library_trash.list_trash(db, days=30)] == [1]
+
+
+def test_the_preview_of_a_purged_photo_goes_with_it(library) -> None:
+    db, files = library
+    library_trash.move_to_trash(db, {1: files["praia.jpg"], 2: files["bolo.jpg"]}, now=T0)
+    folder = library_trash.trash_root(db) / "1"
+    (folder / library_trash.PREVIEW_NAME).write_bytes(b"preview")
+    # One left by an older version, whose photo is long gone.
+    old = library_trash.trash_root(db) / "77"
+    old.mkdir()
+    (old / library_trash.PREVIEW_NAME).write_bytes(b"preview")
+
+    library_trash.purge_expired(db, 30, now=T0 + timedelta(days=31))
+    library_trash.settle_interrupted_moves(db)
+
+    assert list(library_trash.trash_root(db).iterdir()) == []

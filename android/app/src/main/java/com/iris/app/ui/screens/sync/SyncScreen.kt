@@ -262,7 +262,8 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
         ) {
             if (uiState.isLoggedIn && (
                     uiState.cloudSyncStatus.connectionState == CloudConnectionState.OFFLINE ||
-                        uiState.cloudSyncStatus.syncError != null || uiState.queueRefreshFailed
+                        uiState.cloudSyncStatus.syncError != null || uiState.queueRefreshFailed ||
+                        uiState.cloudSyncStatus.notBackedUp > 0
                     )
             ) {
                 item {

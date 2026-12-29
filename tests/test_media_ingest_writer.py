@@ -163,3 +163,32 @@ def test_writer_rolls_back_entire_catalog_batch_before_cleanup_or_callbacks(
         assert connection.execute(
             "SELECT COUNT(*) FROM sync_uploads WHERE state != 'processing'"
         ).fetchone()[0] == 0
+
+
+def test_a_retry_keeps_the_file_an_earlier_attempt_already_cataloged(tmp_path: Path) -> None:
+    """The AI attempt commits the item, then stops; the retry runs without AI."""
+    payload = b"the only copy"
+    db_path, media_root, token, uploads = _database_with_processing_uploads(tmp_path, [payload])
+    upload_id, file_path = uploads[0]
+    with sqlite3.connect(db_path) as connection:
+        media_id = connection.execute(
+            "INSERT INTO media (arquivo, caminho, content_hash, model_name, embedding_dim, "
+            "schema_version, created_at) VALUES (?, ?, ?, '', 0, 0, '')",
+            (file_path.name, str(file_path), hashlib.sha256(payload).hexdigest()),
+        ).lastrowid
+
+    results = ingest_uploads_without_ai(
+        db_path=db_path,
+        media_root=media_root,
+        processing_lease_token=token,
+        uploads=uploads,
+    )
+
+    assert file_path.read_bytes() == payload
+    assert results[upload_id]["state"] == "ready"
+    assert results[upload_id]["media_id"] == media_id
+    with sqlite3.connect(db_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT state FROM sync_uploads WHERE id = ?", (upload_id,)
+        ).fetchone()[0] == "ready"

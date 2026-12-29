@@ -17,7 +17,9 @@ import kotlinx.coroutines.sync.Mutex
 
 class ChangeFeedSyncManager(
     private val dbHelper: UploadDatabaseHelper,
-    private val apiServiceProvider: (String) -> IrisApiService
+    private val apiServiceProvider: (String) -> IrisApiService,
+    /** Offers this account's items again after the server lost history; false when it cannot now. */
+    private val onServerWentBack: suspend (accountKey: String) -> Boolean = { true },
 ) {
 
     private val syncMutex = Mutex()
@@ -55,6 +57,9 @@ class ChangeFeedSyncManager(
 
                 val rewind = ChangeFeedCursor.rewindTo(cursor, response)
                 if (rewind != null && !rewound) {
+                    // The stored cursor stays until the items are queued again: it is what
+                    // makes the server say, on the next poll, that it went back.
+                    if (response.reset && !onServerWentBack(accountKey)) break
                     // Store it before reading on: an empty page must not leave
                     // the old cursor in place, past the entries recorded again.
                     dbHelper.runInWriteTransaction { db -> saveCursor(db, accountKey, rewind) }

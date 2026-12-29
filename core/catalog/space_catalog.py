@@ -549,13 +549,16 @@ def purge_expired(root: Path, trash_days: int, now: datetime | None = None) -> i
             connection.execute(
                 "UPDATE usage SET bytes = MAX(0, bytes - ?) WHERE id = 1", (released,)
             )
+        # After the commit: a crash here leaves orphan bytes, never a live row
+        # pointing at a missing file. Each under the write lock and asked
+        # again: the same photo added since is stored under this very name.
+        for sha256, storage_name in freed:
+            with _write(connection):
+                if not _stored(connection, sha256):
+                    (root / "media" / storage_name).unlink(missing_ok=True)
+                    (root / "thumbnails" / f"{sha256}.jpg").unlink(missing_ok=True)
     finally:
         connection.close()
-    # After the commit: a crash here leaves orphan bytes, never a live row
-    # pointing at a missing file.
-    for sha256, storage_name in freed:
-        (root / "media" / storage_name).unlink(missing_ok=True)
-        (root / "thumbnails" / f"{sha256}.jpg").unlink(missing_ok=True)
     return len(rows)
 
 
