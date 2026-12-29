@@ -100,6 +100,7 @@ from core.catalog.record_catalog import (
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.features import face_thumbnails, favorites
 from core.features import faces as faces_mod
+from core.features.concepts import ConceptNameTaken
 from core.features.web_enrichment import (
     create_web_enrichment_tables,
 )
@@ -1421,6 +1422,11 @@ async def _search_model_unavailable(_request: Request, exc: model_host.ModelUnav
 
 @app.exception_handler(CollectionNameTaken)
 async def _collection_name_taken(_request: Request, exc: CollectionNameTaken):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
+@app.exception_handler(ConceptNameTaken)
+async def _concept_name_taken(_request: Request, exc: ConceptNameTaken):
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 

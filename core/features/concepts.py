@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -102,6 +104,30 @@ def list_concepts(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+class ConceptNameTaken(ValueError):
+    """Another concept of this library already has the name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Já existe um conceito chamado “{name}”")
+        self.name = name
+
+
+@contextmanager
+def _naming_concept(conn: sqlite3.Connection, name: str) -> Iterator[None]:
+    """Commit the write that gives a concept its name, or undo it.
+
+    A refused statement leaves its transaction open on this thread's lasting
+    connection, and with it the write lock: every other writer would wait.
+    """
+    try:
+        with conn:
+            yield
+    except sqlite3.IntegrityError as exc:
+        if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE and "concepts.name" in str(exc):
+            raise ConceptNameTaken(name) from exc
+        raise
+
+
 def create_concept(
     conn: sqlite3.Connection,
     name: str,
@@ -110,11 +136,11 @@ def create_concept(
     search_terms: str = "",
     auto_threshold: float = 0.65,
 ) -> int:
-    cursor = conn.execute(
-        "INSERT INTO concepts (name, description, category, search_terms, auto_threshold, created_at) VALUES (?,?,?,?,?,?)",
-        (name.strip(), description.strip(), category, search_terms.strip(), auto_threshold, UtcTimestamp.now_iso_seconds()),
-    )
-    conn.commit()
+    with _naming_concept(conn, name.strip()):
+        cursor = conn.execute(
+            "INSERT INTO concepts (name, description, category, search_terms, auto_threshold, created_at) VALUES (?,?,?,?,?,?)",
+            (name.strip(), description.strip(), category, search_terms.strip(), auto_threshold, UtcTimestamp.now_iso_seconds()),
+        )
     return int(cursor.lastrowid)
 
 
@@ -124,11 +150,11 @@ def update_concept(conn: sqlite3.Connection, concept_id: int, **fields: Any) -> 
     if not updates:
         return
     set_clause = ", ".join(f"{k} = ?" for k in updates)
-    conn.execute(
-        f"UPDATE concepts SET {set_clause} WHERE id = ?",
-        list(updates.values()) + [concept_id],
-    )
-    conn.commit()
+    with _naming_concept(conn, str(updates.get("name", ""))):
+        conn.execute(
+            f"UPDATE concepts SET {set_clause} WHERE id = ?",
+            list(updates.values()) + [concept_id],
+        )
 
 
 def delete_concept(conn: sqlite3.Connection, concept_id: int) -> None:
