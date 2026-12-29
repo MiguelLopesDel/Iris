@@ -148,7 +148,10 @@ async def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOp
 async def merge_persons(source_id: int = Form(...), target_id: int = Form(...), ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.persons.merge"):
-        backend.merge_persons(source_id, target_id)
+        try:
+            backend.merge_persons(source_id, target_id)
+        except ValueError as exc:
+            raise HTTPException(404, "Pessoa não encontrada. Atualize a página e tente de novo.") from exc
         return {"ok": True}
 
 

@@ -688,8 +688,20 @@ def rename_person(conn: sqlite3.Connection, person_id: int, name: str) -> None:
 
 
 def merge_persons(conn: sqlite3.Connection, source_id: int, target_id: int) -> None:
+    """Everything of ``source`` becomes ``target``'s. Raises ``ValueError`` if either is missing."""
     if source_id == target_id:
         return
+    names = dict(
+        conn.execute("SELECT id, name FROM persons WHERE id IN (?, ?)", (source_id, target_id)).fetchall()
+    )
+    for person_id in (source_id, target_id):
+        if person_id not in names:
+            # A target that is gone (merged or regrouped meanwhile) would take
+            # the faces with it: nobody left to show them under.
+            raise ValueError(f"person {person_id} not found")
+    if not (names[target_id] or "").strip() and (names[source_id] or "").strip():
+        # The name was typed by someone; a group without one keeps nothing.
+        conn.execute("UPDATE persons SET name = ? WHERE id = ?", (names[source_id], target_id))
     conn.execute("UPDATE faces SET person_id = ? WHERE person_id = ?", (target_id, source_id))
     conn.execute(
         "INSERT OR IGNORE INTO person_media (person_id, meme_id, created_at)"
