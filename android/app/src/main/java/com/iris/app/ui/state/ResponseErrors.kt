@@ -1,5 +1,8 @@
 package com.iris.app.ui.state
 
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlinx.serialization.SerializationException
 
 /**
@@ -11,3 +14,13 @@ import kotlinx.serialization.SerializationException
  */
 fun isUnreadableResponse(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.take(8).any { it is SerializationException }
+
+/**
+ * Whether nothing answered: refused, no answer in time, no way there or an
+ * unknown name. Matched by type: the message varies with the Android version
+ * and the kind of failure.
+ */
+fun isServerUnreachable(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(8).any {
+        it is SocketException || it is SocketTimeoutException || it is UnknownHostException
+    }

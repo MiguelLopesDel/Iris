@@ -24,6 +24,7 @@ import com.iris.app.data.repository.IrisRepository
 import com.iris.app.data.repository.ServerSettingsRepository
 import com.iris.app.performance.Metric
 import com.iris.app.performance.PerformanceMonitor
+import com.iris.app.ui.state.isServerUnreachable
 import com.iris.app.ui.state.isUnreadableResponse
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.CoroutineDispatcher
@@ -373,6 +374,7 @@ class GalleryViewModel(
                         sections = mergedSections,
                         recordPositions = mergedPositions,
                         totalRecords = estimatedTotal,
+                        serverTotalPages = pagesFor(cachedTotal),
                         totalPages = maxOf(current.deviceTotalPages, pagesFor(cachedTotal))
                     )
                 }
@@ -731,6 +733,11 @@ class GalleryViewModel(
         val job = viewModelScope.launch {
             _uiState.update { it.loadingPage(page, isRefresh) }
 
+            // The server is known to be away: the mirror answers without waiting for it to time out.
+            if (page > 1 && _uiState.value.isServerOnline == false &&
+                showMirroredPage(page, requestedMediaType, requestedSessionKey)
+            ) return@launch
+
             val firstResult = galleryDataSource.serverPage(
                 page = page,
                 // A home server has noticeable request latency. One useful batch
@@ -829,8 +836,7 @@ class GalleryViewModel(
                     rawMsg.contains("401") -> "AUTH_REQUIRED"
                     isUnreadableResponse(ex) ->
                         appString(R.string.error_unexpected_response)
-                    rawMsg.contains("Connection refused", ignoreCase = true) || rawMsg.contains("ConnectException", ignoreCase = true) ->
-                        "SERVER_OFFLINE"
+                    isServerUnreachable(ex) -> "SERVER_OFFLINE"
                     else -> rawMsg.ifBlank { appString(R.string.gallery_error_load_library) }
                 }
                 if (errorMsg == "AUTH_REQUIRED" && currentSessionKey() == null) {
@@ -850,9 +856,42 @@ class GalleryViewModel(
                         offlineReason = if (errorMsg == "SERVER_OFFLINE") offlineReason(ex) else null,
                     )
                 }
+                if (errorMsg == "SERVER_OFFLINE" && (page > 1 || serverRecords.isEmpty())) {
+                    showMirroredPage(page, requestedMediaType, requestedSessionKey)
+                }
             }
         }
         if (page == 1) firstPageLoadJob = job else nextPageLoadJob = job
+    }
+
+    /**
+     * Shows [page] from the mirror while the server is away, so the library
+     * already seen can still be browsed. False when the mirror ends before it.
+     */
+    private suspend fun showMirroredPage(page: Int, mediaType: String, sessionKey: String): Boolean {
+        fun stillWanted() = currentSessionKey() == sessionKey && _uiState.value.mediaType == mediaType
+        val cached = runCatching {
+            galleryDataSource.cachedRecords((page - 1) * PAGE_SIZE, PAGE_SIZE, mediaType)
+        }.getOrNull().orEmpty()
+        val total = runCatching { galleryDataSource.cachedCount(mediaType) }.getOrDefault(0)
+        if (cached.isEmpty() || !stillWanted()) return false
+        val next = if (page == 1) cached else withContext(mergeDispatcher) { recordMerger.joined(serverRecords, cached) }
+        if (!stillWanted()) return false
+        serverRecords = next
+        serverTotalRecords = total
+        mergeVersion++
+        val merged = mergeLatestRecords()
+        if (!stillWanted()) return false
+        _uiState.update { current ->
+            current.withMergedIfCurrent(merged).copy(
+                isLoading = false,
+                isRefreshing = false,
+                page = page,
+                serverTotalPages = pagesFor(total),
+                totalPages = maxOf(pagesFor(total), current.deviceTotalPages),
+            )
+        }
+        return true
     }
 
     /** Clears both the in-memory view and its rebuildable private-library cache. */

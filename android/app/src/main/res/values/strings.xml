@@ -459,6 +459,9 @@
     <string name="search_error">Erro na busca</string>
     <string name="search_error_random">Erro ao buscar mídias aleatórias</string>
     <string name="search_error_no_face">Nenhum rosto detectado na imagem escolhida.</string>
+    <string name="search_phone_only">Sem o servidor: mostrando só o que está neste celular</string>
+    <string name="search_phone_text_progress">Texto lido em %1$d de %2$d fotos. O resto é lido enquanto o celular carrega.</string>
+    <string name="search_error_needs_server">Esta busca precisa do servidor, e ele não respondeu.</string>
     <string name="search_error_unavailable">Este modo de busca está indisponível neste servidor.</string>
     <string name="search_error_image_read">Não foi possível ler a imagem escolhida.</string>
     <!-- gallery -->

@@ -50,6 +50,10 @@ class MediaCatalogTest {
         }
 
         override suspend fun clear() = rows.clear()
+
+        override suspend fun prune(keep: Set<Int>, after: Double?) {
+            rows.values.removeAll { it.dbId !in keep && (after == null || (it.fileMtime ?: 0.0) > after) }
+        }
     }
 
     private fun record(dbId: Int, mtime: Double = dbId.toDouble(), type: String = "image") =
@@ -63,6 +67,39 @@ class MediaCatalogTest {
 
     private fun pageOf(records: List<MediaRecord>, page: Int, totalPages: Int, total: Int) =
         MediaCatalog.FetchedPage(records, page, totalPages, total)
+
+    @Test
+    fun `an item removed from the library leaves the mirror`() = runTest {
+        val store = InMemoryStore()
+        var library = (1..6).map { record(it) }.reversed()
+        val catalog = MediaCatalog(store) { page, _, _ ->
+            pageOf(library.chunked(2)[page - 1], page, totalPages = library.chunked(2).size, total = library.size)
+        }
+        catalog.reconcile()
+        library = library.filterNot { it.dbId == 5 || it.dbId == 1 }
+
+        // Only the newest page is read: nothing is known about what is older than it.
+        catalog.reconcile(maxPages = 1)
+        assertEquals(setOf(1, 2, 3, 4, 6), store.rows.keys)
+
+        catalog.reconcile()
+        assertEquals(setOf(2, 3, 4, 6), store.rows.keys)
+    }
+
+    @Test
+    fun `a library that changes while it is read loses nothing from the mirror`() = runTest {
+        val store = InMemoryStore()
+        store.upsertBatch((1..4).map { record(it) })
+        val catalog = MediaCatalog(store) { page, _, _ ->
+            // 4 went to the trash after page 1, so page 2 starts one later and skips 2.
+            if (page == 1) pageOf(listOf(record(4), record(3)), 1, totalPages = 2, total = 4)
+            else pageOf(listOf(record(1)), 2, totalPages = 2, total = 3)
+        }
+
+        catalog.reconcile()
+
+        assertTrue(2 in store.rows)
+    }
 
     @Test
     fun `writes once per page, not once per record`() = runTest {

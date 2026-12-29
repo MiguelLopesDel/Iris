@@ -96,7 +96,9 @@ class GalleryViewModelTest {
 
         override fun hasValidCredentials(): Boolean = sessionIdentity.value != null
         override fun offlineReason(failure: Throwable?): String? = null
-        override suspend fun checkServerHealth(): Result<HealthResponse> = Result.success(HealthResponse(status = "ok"))
+        var healthFailure: Throwable? = null
+        override suspend fun checkServerHealth(): Result<HealthResponse> =
+            healthFailure?.let { Result.failure(it) } ?: Result.success(HealthResponse(status = "ok"))
         override suspend fun getServerInfo(): Result<ServerInfo> = Result.success(ServerInfo())
         override suspend fun getOnThisDay(date: LocalDate): Result<OnThisDayResponse> =
             Result.success(OnThisDayResponse(date = date.toString()))
@@ -115,6 +117,8 @@ class GalleryViewModelTest {
         var deviceGate: CompletableDeferred<Unit>? = null
         var serverPageGate: CompletableDeferred<Unit>? = null
         val requestedServerPages = mutableListOf<Pair<Int, String>>()
+        var mirrored: List<MediaRecord> = emptyList()
+        var failure: Throwable? = null
 
         override suspend fun devicePage(page: Int, pageSize: Int, mediaType: String): DeviceGalleryPage {
             deviceGate?.await()
@@ -139,6 +143,7 @@ class GalleryViewModelTest {
         override suspend fun serverPage(page: Int, pageSize: Int, mediaType: String): Result<RecordsResponse> {
             requestedServerPages += page to mediaType
             serverPageGate?.await()
+            failure?.let { return Result.failure(it) }
             val filtered = if (mediaType == "all") serverItems else serverItems.filter { it.mediaType == mediaType }
             val start = ((page - 1) * pageSize).coerceAtLeast(0)
             val slice = if (start < filtered.size) {
@@ -161,11 +166,49 @@ class GalleryViewModelTest {
         override suspend fun serverTimeline(mediaType: String): Result<TimelineResponse> =
             Result.success(TimelineResponse())
 
-        override suspend fun cachedRecords(offset: Int, limit: Int, mediaType: String): List<MediaRecord> = emptyList()
-        override suspend fun cachedCount(mediaType: String): Int = 0
+        override suspend fun cachedRecords(offset: Int, limit: Int, mediaType: String): List<MediaRecord> =
+            mirrored.filter { mediaType == "all" || it.mediaType == mediaType }.drop(offset).take(limit)
+        override suspend fun cachedCount(mediaType: String): Int =
+            mirrored.count { mediaType == "all" || it.mediaType == mediaType }
         override suspend fun activateSession(sessionKey: String) {}
         override suspend fun remember(records: List<MediaRecord>, sessionKey: String, isSessionCurrent: () -> Boolean) {}
         override suspend fun clear() {}
+    }
+
+    @Test
+    fun `without the server the library already seen can be scrolled to its end`() = runTest(mainDispatcher) {
+        val pageSize = GalleryViewModel.PAGE_SIZE
+        val account = FakeAccountSource().apply { healthFailure = java.net.SocketTimeoutException("timeout") }
+        val data = FakeGalleryDataSource().apply {
+            mirrored = (1..(pageSize * 2 + 5)).map { serverRecord(it) }
+            failure = java.net.SocketTimeoutException("timeout")
+        }
+        val vm = createViewModel(account, data)
+        advanceUntilIdle()
+        assertEquals(pageSize, vm.uiState.value.records.size)
+
+        vm.loadNextPage()
+        advanceUntilIdle()
+        vm.loadNextPage()
+        advanceUntilIdle()
+
+        assertEquals(pageSize * 2 + 5, vm.uiState.value.records.size)
+        assertEquals("SERVER_OFFLINE", vm.uiState.value.error)
+        // The mirror answered: nothing waited for the server to time out.
+        assertTrue(data.requestedServerPages.isEmpty())
+    }
+
+    @Test
+    fun `a server that stops answering is offline, whatever the failure says`() = runTest(mainDispatcher) {
+        val data = FakeGalleryDataSource().apply {
+            failure = java.net.UnknownHostException("Unable to resolve host")
+            mirrored = (1..3).map { serverRecord(it) }
+        }
+        val vm = createViewModel(FakeAccountSource(), data)
+        advanceUntilIdle()
+
+        assertEquals("SERVER_OFFLINE", vm.uiState.value.error)
+        assertEquals(3, vm.uiState.value.records.size)
     }
 
     @Test

@@ -23,6 +23,8 @@ import com.iris.app.data.repository.GalleryDataSource
 import com.iris.app.data.repository.ServerSettingsRepository
 import com.iris.app.data.catalog.MediaCatalog
 import com.iris.app.data.catalog.SqliteCatalogStore
+import com.iris.app.data.search.DevicePhoneSearch
+import com.iris.app.data.search.PhoneSearchIndex
 import com.iris.app.data.local.DeviceGalleryReader
 import com.iris.app.data.sync.ChangeFeedSyncManager
 import com.iris.app.data.sync.BackgroundSyncPolicy
@@ -89,6 +91,12 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
     lateinit var mediaCatalog: MediaCatalog
         private set
 
+    lateinit var phoneSearchIndex: PhoneSearchIndex
+        private set
+
+    lateinit var phoneSearch: DevicePhoneSearch
+        private set
+
     lateinit var galleryDataSource: GalleryDataSource
         private set
 
@@ -150,6 +158,8 @@ class IrisApplication : Application(), ImageLoaderFactory, Configuration.Provide
         dbHelper = UploadDatabaseHelper(this)
 
         val catalogStore = SqliteCatalogStore(this)
+        phoneSearchIndex = PhoneSearchIndex(this)
+        phoneSearch = DevicePhoneSearch(this, phoneSearchIndex, DeviceGalleryReader(this, contentResolver))
 
         connectionSecurityStore = PreferencesServerSecurityStore(this)
         apiClient = IrisApiClient(

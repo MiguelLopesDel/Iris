@@ -459,6 +459,9 @@
     <string name="search_error">Search error</string>
     <string name="search_error_random">Error fetching random media</string>
     <string name="search_error_no_face">No face detected in the selected image.</string>
+    <string name="search_phone_only">Without the server: showing only what is on this phone</string>
+    <string name="search_phone_text_progress">Text read in %1$d of %2$d photos. The rest is read while the phone charges.</string>
+    <string name="search_error_needs_server">This search needs the server, and it did not answer.</string>
     <string name="search_error_unavailable">This search mode is unavailable on this server.</string>
     <string name="search_error_image_read">Could not read the selected image.</string>
     <!-- gallery -->

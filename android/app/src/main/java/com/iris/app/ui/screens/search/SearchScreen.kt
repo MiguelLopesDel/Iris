@@ -106,7 +106,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
-    onMediaClick: (Int) -> Unit
+    onMediaClick: (Int) -> Unit,
+    onDeviceMediaClick: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -371,6 +372,24 @@ fun SearchScreen(
                 }
             }
 
+            uiState.phoneOnly?.let { coverage ->
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        text = stringResource(R.string.search_phone_only),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = IrisText,
+                    )
+                    if (!coverage.complete) {
+                        Text(
+                            text = stringResource(R.string.search_phone_text_progress, coverage.read, coverage.total),
+                            fontSize = 12.sp,
+                            color = IrisTextSoft,
+                        )
+                    }
+                }
+            }
+
             // Results count + optional "search also by what the photo shows" CTA
             if (uiState.results.isNotEmpty() || uiState.closeInMeaning.isNotEmpty()) {
                 val countText = countPluralResource(R.plurals.search_result_count, uiState.total, uiState.total)
@@ -538,6 +557,7 @@ fun SearchScreen(
                                 onClick = {
                                     when {
                                         selection.active -> if (selectable) selection.toggle(record.index)
+                                        record.deviceUri != null -> onDeviceMediaClick(record.deviceUri)
                                         else -> onMediaClick(record.index)
                                     }
                                 },

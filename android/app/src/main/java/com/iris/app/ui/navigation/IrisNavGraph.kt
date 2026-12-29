@@ -277,7 +277,9 @@ fun IrisNavGraph(
 
             composable(NavRoute.Search.route) {
                 val viewModel: SearchViewModel = viewModel(
-                    factory = SearchViewModel.Factory(application.irisRepository, application.settingsRepository)
+                    factory = SearchViewModel.Factory(
+                        application.irisRepository, application.settingsRepository, application.phoneSearch
+                    )
                 )
                 // Text handed over from a photo ("Buscar no Iris") runs as the query.
                 LaunchedEffect(Unit) { PendingSearch.take()?.let(viewModel::onQueryChange) }
@@ -285,6 +287,10 @@ fun IrisNavGraph(
                     viewModel = viewModel,
                     onMediaClick = { index ->
                         navController.openServerMedia(viewModel.uiState.value.allResults, index)
+                    },
+                    onDeviceMediaClick = { uri ->
+                        ViewerSequence.setRecords(viewModel.uiState.value.allResults)
+                        navController.navigate(NavRoute.LocalMediaDetail.createRoute(uri))
                     }
                 )
             }
