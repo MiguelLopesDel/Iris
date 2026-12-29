@@ -683,9 +683,18 @@ restore_snapshot() {
     [ -d "$snapshot" ] || { echo "Not a backup folder: $snapshot" >&2; exit 2; }
     require_python3
     as_data_owner python3 -m core.library.instance_backup verify "$snapshot"
-    local data media owner
+    local data media owner folder
     data="$(data_dir)"
     media="$(media_dir)"
+    for folder in "$data" "$media"; do
+        # Folders are swapped by renaming them, which a mount point refuses:
+        # found out halfway, the catalogue was restored and the media was not.
+        if mountpoint -q "$folder"; then
+            echo "$folder is a mount point and cannot be swapped with the backup." >&2
+            echo "Point IRIS_DATA_DIR and IRIS_MEDIA_DIR to a folder inside the disk, then restore again." >&2
+            exit 1
+        fi
+    done
     echo "This replaces $data and $media with the backup. The current folders are"
     echo "kept next to them as *.before-restore-*, not deleted."
     read -r -p "Type 'restore' to continue: " answer
@@ -694,11 +703,16 @@ restore_snapshot() {
     docker compose stop iris
     if ! as_data_owner python3 -m core.library.instance_backup restore "$snapshot" \
         --target data="$data" --target media="$media"; then
-        echo "Restore failed; nothing was swapped. Starting the previous state." >&2
+        echo "Restore failed; the previous folders are in place. Starting them again." >&2
         docker compose up -d iris
         exit 1
     fi
-    [ -O "$data" ] || as_root chown -R "$owner" "$data" "$media"
+    # The restored folders belong to whoever ran this. Compared with the owner
+    # there was, not with this user: run as root, they are root's, which the
+    # container cannot read.
+    for folder in "$data" "$media"; do
+        [ "$(stat -c %u:%g "$folder")" = "$owner" ] || as_root chown -R "$owner" "$folder"
+    done
     # Restore swaps the host data/media directories atomically. Recreate the
     # stopped service so Docker binds the newly restored directory inodes.
     docker compose up -d --force-recreate iris
@@ -739,6 +753,9 @@ case "${1:-}" in
             follow_release || exit 1
         fi
         [ "$harden" = 1 ] && harden_files
+        # Databases are rewritten only while nothing has them open: run again,
+        # as to change the image, install finds the server up.
+        docker compose stop iris
         nocow_databases
         start_server
         wait_for_health
