@@ -54,6 +54,7 @@ class CollectionRefOut(_Out):
 # The ``light`` opt-in of the list endpoints (records, album members, searches,
 # a person's media): only what a grid shows. Off by default, so clients that read
 # the text from a list (installed apps) keep getting it.
+SUBJECT_HELP = "One of an item's tags (its subjects): only items tagged with it"
 LIGHT_HELP = (
     "Only what a grid shows: the text fields and the path come back null, persons"
     " empty and the score details without text; the items' text is not read and their files are not looked for. Both"
@@ -207,6 +208,8 @@ class OnThisDayYearOut(_Out):
     # Quantas há naquele dia; ``records`` traz no máximo ``per_year`` delas.
     total: int
     records: list[RecordOut] = []
+    # As que representam o dia no cartão: da câmera antes de capturas de tela.
+    covers: list[RecordOut] = []
 
 
 class OnThisDayOut(_Out):
@@ -225,6 +228,8 @@ class RecordsPageOut(_Out):
     # The whole library by kind ({"image": n, "video": n, "audio": n}), not
     # just this filter: the gallery header says what the library holds.
     type_counts: dict[str, int] = {}
+    # The subject the list was narrowed to; missing where the server does not know the filter.
+    subject: str = ""
 
 
 class SearchResponseOut(_Out):

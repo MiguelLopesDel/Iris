@@ -2462,6 +2462,10 @@ body.no-face-search .tile-action[data-action="face"] {
 }
 
 .home-memory-year {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
   margin: 12px 0 6px;
   color: var(--text-soft);
   font-weight: 600;

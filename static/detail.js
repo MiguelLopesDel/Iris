@@ -273,6 +273,13 @@ async function render() {
 
 // ── Aside ──────────────────────────────────────────────────────────────────
 
+// Each tag opens the photos that share it.
+function subjectChips(tags) {
+  const names = [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))];
+  return `<div class="detail-chips">${names.map((name) => `<button class="detail-chip" type="button"
+    data-subject="${escapeHtml(name)}" aria-label="${escapeHtml(t('common.open_named', { name }))}">${escapeHtml(name)}</button>`).join('')}</div>`;
+}
+
 function section(label, contentHtml, { id = '', open = true } = {}) {
   if (!contentHtml) return '';
   const idAttr = id ? ` id="${id}"` : '';
@@ -333,7 +340,7 @@ function renderAside(r, token, signal) {
     </section>
     ${section(t('detail.extracted_text'), r.texto_extraido ? `<pre class="detail-pre">${escapeHtml(r.texto_extraido)}</pre>` : '', { open: false })}
     ${section(t('detail.ai_description'), r.descricao_ia ? `<pre class="detail-pre">${escapeHtml(r.descricao_ia)}</pre>` : '', { open: false })}
-    ${r.tags ? section(t('detail.tags'), `<p class="detail-text">${escapeHtml(r.tags)}</p>`) : ''}
+    ${r.tags ? section(t('detail.tags'), subjectChips(r.tags)) : ''}
     ${classif ? section(t('detail.classification'), `<div class="detail-classif">${classif}</div>`) : ''}
     ${section(t('concepts.kicker'), `<div class="detail-chips" id="detail-concs">${t('common.loading')}</div>`)}
     <section class="detail-section" id="detail-metadata-section">
@@ -344,6 +351,12 @@ function renderAside(r, token, signal) {
   `;
 
   wireAsideActions(r);
+  asideEl.querySelectorAll('[data-subject]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      closeDetail();
+      window.dispatchEvent(new CustomEvent('iris:browse', { detail: { subject: chip.dataset.subject } }));
+    });
+  });
   loadWhenWhere(r, token, signal);
   loadToggles(r, token, signal);
   loadFaces(r, token, signal);

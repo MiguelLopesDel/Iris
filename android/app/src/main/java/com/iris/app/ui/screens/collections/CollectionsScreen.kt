@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -203,7 +204,9 @@ fun CollectionMediaScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
+    // Keyed on the page too, as in the gallery: a page shorter than what is read
+    // ahead leaves shouldLoadMore at true, and an effect keyed only on it never ran again.
+    LaunchedEffect(shouldLoadMore, uiState.page) {
         if (shouldLoadMore) viewModel.loadNextPage()
     }
 
@@ -340,6 +343,11 @@ fun CollectionMediaScreen(
                             } else null,
                             selected = if (selection.active && selectable) record.index in selection.keys else null,
                         )
+                    }
+                    if (uiState.error != null) {
+                        item(key = "retry-more", span = { GridItemSpan(maxLineSpan) }) {
+                            TextButton(onClick = viewModel::loadNextPage) { Text(stringResource(R.string.common_retry)) }
+                        }
                     }
                     if (uiState.isLoadingMore) {
                         item(key = "loading-more") {

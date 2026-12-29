@@ -2,6 +2,7 @@ package com.iris.app.ui.state
 
 import com.iris.app.ui.text.appString
 import com.iris.app.R
+import com.iris.app.data.repository.ServerTooOldException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -33,6 +34,7 @@ fun isServerUnreachable(error: Throwable): Boolean =
  * doing. Never the exception's own text, which is technical and in English.
  */
 fun userMessage(error: Throwable, fallback: String): String = when {
+    error is ServerTooOldException -> appString(R.string.error_server_too_old_for_this)
     isServerUnreachable(error) -> appString(R.string.error_server_unreachable)
     isUnreadableResponse(error) -> appString(R.string.error_unexpected_response)
     else -> fallback

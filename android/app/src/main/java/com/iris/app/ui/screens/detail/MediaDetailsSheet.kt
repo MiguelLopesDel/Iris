@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,6 +83,8 @@ import java.util.Locale
 fun MediaDetailsSheet(
     state: MediaDetailUiState,
     onPersonClick: (Int, String) -> Unit,
+    onAlbumClick: (Int, String) -> Unit,
+    onSubjectClick: (String) -> Unit,
     onMediaClick: (Int) -> Unit,
     onSearchText: (String) -> Unit,
     onPeopleChanged: () -> Unit = {},
@@ -152,12 +155,18 @@ fun MediaDetailsSheet(
 
         if (record.collections.isNotEmpty()) {
             Section(stringResource(R.string.detail_albums)) {
-                ChipRow(record.collections.map { it.name.ifBlank { stringResource(R.string.detail_album_fallback, it.id) } })
+                ChipRow(
+                    record.collections,
+                    label = { it.name.ifBlank { stringResource(R.string.detail_album_fallback, it.id) } },
+                    onClick = { album, name -> onAlbumClick(album.id, name) },
+                )
             }
         }
 
         if (record.tagsList.isNotEmpty()) {
-            Section(stringResource(R.string.detail_subjects)) { ChipRow(record.tagsList) }
+            Section(stringResource(R.string.detail_subjects)) {
+                ChipRow(record.tagsList, label = { it }, onClick = { subject, _ -> onSubjectClick(subject) })
+            }
         }
 
         if (state.isLoadingSimilars || state.similarRecords.isNotEmpty()) {
@@ -449,8 +458,9 @@ private fun PersonFace(person: MediaPersonRef, onPersonClick: (Int, String) -> U
     }
 }
 
+/** Chips in a row, each opening what it names. */
 @Composable
-private fun ChipRow(values: List<String>) {
+internal fun <T> ChipRow(values: List<T>, label: @Composable (T) -> String, onClick: (T, String) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -458,13 +468,17 @@ private fun ChipRow(values: List<String>) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         values.forEach { value ->
+            val text = label(value)
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clickable(role = Role.Button) { onClick(value, text) }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                Text(text = value, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                Text(text = text, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
