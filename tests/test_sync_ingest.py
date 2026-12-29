@@ -661,3 +661,48 @@ def test_a_file_deleted_since_it_was_sent_is_answered_as_removed(tmp_path: Path)
     assert (again["state"], again["removed"]) == ("ready", True)
     # Under a new id it is a new upload.
     assert _reserve_one(service, user, data, client_upload_id="chosen-again")["state"] == "uploading"
+
+
+@pytest.mark.parametrize("client_upload_id", ["same-file", "another-id"])
+def test_a_photo_sent_again_restores_an_item_whose_file_was_lost(tmp_path: Path, client_upload_id: str):
+    user, service = _user(tmp_path), _service()
+    kept, lost = _photo(1), _photo(2)
+    _ingest(service, user, [(_reserve(service, user, [kept])[0], len(kept))], [kept])
+    first = _reserve_one(service, user, lost)
+    _ingest(service, user, [(first["upload_id"], len(lost))], [lost])
+    with sqlite3.connect(user.db_path) as conn:
+        before = conn.execute("SELECT id, caminho FROM media ORDER BY id").fetchall()
+    Path(before[1][1]).unlink()
+
+    again = _reserve_one(service, user, lost, client_upload_id=client_upload_id)
+    assert (again["state"], again["offset"]) == ("uploading", 0)
+    result = _ingest(service, user, [(again["upload_id"], len(lost))], [lost])
+
+    assert result[0]["state"] == "ready"
+    # The same item, with its albums and favourite, has its photo again.
+    with sqlite3.connect(user.db_path) as conn:
+        assert conn.execute("SELECT id FROM media ORDER BY id").fetchall() == [(item[0],) for item in before]
+    assert [path.read_bytes() for path in _cataloged(user)] == [kept, lost]
+    assert _reserve_one(service, user, lost, client_upload_id="third-id")["state"] == "duplicate"
+
+
+def test_a_library_that_is_not_mounted_is_not_asked_for_again(tmp_path: Path):
+    user, service, data = _user(tmp_path), _service(), _photo(1)
+    _ingest(service, user, [(_reserve(service, user, [data])[0], len(data))], [data])
+    user.media_root.rename(tmp_path / "elsewhere")
+    user.media_root.mkdir()
+
+    assert _reserve_one(service, user, data)["state"] == "duplicate"
+
+
+def test_a_photo_another_item_still_holds_is_not_asked_for(tmp_path: Path):
+    user, service, data = _user(tmp_path), _service(), _photo(1)
+    _ingest(service, user, [(_reserve(service, user, [data])[0], len(data))], [data])
+    with sqlite3.connect(user.db_path) as conn:
+        conn.execute("UPDATE media SET id = 5")
+        conn.execute(
+            "INSERT INTO media (id, arquivo, caminho, content_hash) VALUES (2, 'IMG_0009.jpg', ?, ?)",
+            (str(user.media_root / "IMG_0009.jpg"), hashlib.sha256(data).hexdigest()),
+        )
+
+    assert _reserve_one(service, user, data)["state"] == "duplicate"

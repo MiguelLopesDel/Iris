@@ -21,6 +21,7 @@ from core.catalog.indexer_db import init_db
 from core.library.file_digest import FileDigest
 from core.library.fs_clone import clone_whole_file
 from core.library.stored_name import stored_name
+from core.sync.original_files import held_media_id
 from core.sync.sync_db import append_change, ensure_tables, now_iso
 from core.sync.upload_processing_workers import UploadProcessingWorkers
 from core.sync.upload_reservations import UploadReservationStore
@@ -41,13 +42,11 @@ class Intake:
     created: bool = False
 
 
-def _known(conn: sqlite3.Connection, sha256: str) -> Intake | None:
+def _known(conn: sqlite3.Connection, sha256: str, media_root: Path) -> Intake | None:
     """Already in the library, or already queued: saving twice is a no-op."""
-    media = conn.execute(
-        "SELECT id FROM media WHERE content_hash = ? LIMIT 1", (sha256,)
-    ).fetchone()
-    if media is not None:
-        return Intake("duplicate", None, int(media[0]), None)
+    media_id = held_media_id(conn, sha256, media_root)
+    if media_id is not None:
+        return Intake("duplicate", None, media_id, None)
     queued = conn.execute(
         """SELECT id, temp_path FROM sync_uploads
            WHERE expected_hash = ? AND state IN ('pending_processing', 'processing')
@@ -83,7 +82,7 @@ def save_copy(
         # Copying a large video takes a while: the account's uploads and edits
         # must not wait for it on a transaction left open here.
         conn.commit()
-        known = _known(conn, sha256)
+        known = _known(conn, sha256, user.media_root)
         if known is not None:
             return known
         # The catalogue's counter plus the uploads still queued: O(1), where
