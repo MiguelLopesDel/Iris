@@ -720,6 +720,7 @@ def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
         resolved_path=str(media_path), embedding=None, desc_embedding=None,
         content_hash="c" * 64, file_size=media_path.stat().st_size,
     )
+    backend.get_all_records.return_value = [SimpleNamespace(db_id=0)] * 7 + [backend.get_record.return_value]
     monkeypatch.setattr(server, "_backend", backend)
     monkeypatch.setattr(server, "_THUMB_DIR", tmp_path / "thumbs")
 
