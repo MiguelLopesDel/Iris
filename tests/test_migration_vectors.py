@@ -89,6 +89,39 @@ def _media(folder: Path) -> list[Path]:
     return files
 
 
+def test_a_file_named_by_the_caller_is_indexed_also_if_its_content_was_deleted_before(tmp_path):
+    from core.catalog.deleted_registry import register_deleted_hashes
+
+    (tmp_path / "media").mkdir()
+    photo = tmp_path / "media" / "IMG_0001.png"
+    _picture(photo, 1)
+    models = indexer.LoadedModels(
+        reader=_Reader(), florence_model=None, florence_processor=None, clip_model=_Encoder(),
+        whisper_model=None, dtype=torch.float32, taxonomy_rows=[], taxonomy_embeddings=None,
+    )
+    db = tmp_path / "work.db"
+    conn = init_db(db)
+    register_deleted_hashes(conn, [indexer.file_sha256(photo)])
+    conn.commit()
+    conn.close()
+    config = indexer.IndexerConfig(
+        media_dir=tmp_path / "media", db_path=db, model_name=MODEL, batch_size=8, device="cpu",
+        recursive=False, limit=None, rebuild_faiss_only=False, caption_model="none",
+        whisper_model="none", sample_manifest=None, library_name="media",
+        library_root=tmp_path, copy_to_library=False, extract_faces=False,
+    )
+
+    def indexed() -> list[tuple[str]]:
+        with sqlite3.connect(db) as connection:
+            return connection.execute("SELECT arquivo FROM media").fetchall()
+
+    # A folder scan does not bring back what the person deleted.
+    indexer.process_images(config, dedup_enabled=False, models=models)
+    assert indexed() == []
+    indexer.process_images(config, explicit_files=[photo], dedup_enabled=False, models=models)
+    assert indexed() == [("IMG_0001.png",)]
+
+
 def test_vectors_alone_equal_the_whole_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(
         indexer, "describe_images",

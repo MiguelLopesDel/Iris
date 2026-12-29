@@ -42,24 +42,29 @@ def process_upload(
         )
         heartbeat.start()
         try:
-            if not use_ai:
-                from core.indexing.media_ingest import ingest_upload_without_ai
+            if use_ai:
+                from core.indexing.indexed_media_ingest import ingest_upload_with_ai
 
-                return ingest_upload_without_ai(
+                result = ingest_upload_with_ai(
                     db_path=db_path,
                     media_root=media_root,
+                    model_name=model_name,
                     upload_id=upload_id,
                     processing_lease_token=token,
                     file_path=file_path,
                     on_finished=lambda: _notify_finished(on_finished, upload_id),
                     write_registry=write_registry,
                 )
-            from core.indexing.indexed_media_ingest import ingest_upload_with_ai
+                if result is not None:
+                    return result
+                # The AI is optional, the photo is not: reporting the upload
+                # ready here told the device it was safe with no item for it.
+                _logger.warning("sync_ai_left_no_item upload_id=%s", upload_id)
+            from core.indexing.media_ingest import ingest_upload_without_ai
 
-            return ingest_upload_with_ai(
+            return ingest_upload_without_ai(
                 db_path=db_path,
                 media_root=media_root,
-                model_name=model_name,
                 upload_id=upload_id,
                 processing_lease_token=token,
                 file_path=file_path,

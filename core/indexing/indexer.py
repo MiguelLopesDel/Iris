@@ -1027,7 +1027,13 @@ def process_images(
                                 continue
                             else:
                                 continue
-                        if content_hash in _deleted_hashes and not _is_force:
+                        # Files named by the caller are wanted, also one whose content was
+                        # deleted before; only a folder scan must not bring it back.
+                        if (
+                            content_hash in _deleted_hashes
+                            and not _is_force
+                            and explicit_files is None
+                        ):
                             if dedup is not None:
                                 import_review.quarantine_candidate(
                                     conn, job_id=job_id, candidate_path=str(source_path),
