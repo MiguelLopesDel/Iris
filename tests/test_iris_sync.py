@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -145,6 +146,58 @@ def test_a_folder_reaches_the_library_once(server, desktop):
     third = iris_sync.sync_once(iris_sync.Client(config), config, state, log=lambda _m: None)
     assert (third.sent, third.already, third.failed) == (1, 1, 0)
     _wait_for_library(data, 4)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux file names are plain bytes")
+def test_a_name_that_is_not_utf8_does_not_stop_the_others(server, desktop, capsys):
+    base, data = server
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40))
+    # "férias" as an old Windows disk or zip wrote it.
+    old = os.fsencode(desktop) + b"/f\xe9rias"
+    os.mkdir(old)
+    os.rename(_photo(desktop / "x.jpg", (40, 200, 40)), old + b"/praia_\xe7.jpg")
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop)]
+    state = iris_sync.State()
+    seen = []
+
+    first = iris_sync.sync_once(iris_sync.Client(config), config, state,
+                                progress=lambda _done, _total, current: seen.append(current.encode()))
+    assert (first.sent, first.failed) == (2, 0)
+    _wait_for_library(data, 2)
+    second = iris_sync.sync_once(iris_sync.Client(config), config, state)
+    assert (second.sent, second.already, second.failed) == (0, 0, 0)
+    with sqlite3.connect(next((data / "users").glob("*/*.db"))) as conn:
+        names = {row[0] for row in conn.execute("SELECT arquivo FROM media")}
+    assert "praia_ç.jpg" in names, names
+
+
+def test_a_photo_dated_in_the_future_is_sent(server, desktop):
+    base, _data = server
+    _photo(desktop / "IMG_0001.jpg", (200, 40, 40), age_seconds=-10 * 365 * 86400)
+    config = iris_sync.login(base, "ana", PASSWORD, "Computador de teste")
+    config.folders = [str(desktop)]
+
+    summary = iris_sync.sync_once(iris_sync.Client(config), config, iris_sync.State(), log=lambda _m: None)
+
+    assert (summary.sent, summary.waiting) == (1, 0)
+
+
+def test_adding_a_folder_while_the_service_runs_is_kept_when_it_renews_its_session(server, desktop):
+    base, _data = server
+    service = iris_sync.Client(iris_sync.login(base, "ana", PASSWORD, "Computador de teste"))
+    before = iris_sync.Config.load().refresh_token
+
+    iris_sync.cmd_add(SimpleNamespace(folder=str(desktop)))
+    service.refresh()
+
+    saved = iris_sync.Config.load()
+    assert saved.folders == [str(desktop.resolve())]
+    assert saved.refresh_token != before
+
+    iris_sync.cmd_remove(SimpleNamespace(folder=str(desktop)))
+    service.refresh()
+    assert iris_sync.Config.load().folders == []
 
 
 def test_a_file_still_being_written_waits_for_the_next_pass(server, desktop):
