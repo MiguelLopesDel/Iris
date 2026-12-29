@@ -43,6 +43,15 @@ let trashCursor = null;
 let album = null; // the album open in the Álbuns tab
 let albumCursor = null;
 
+/* Each area shows the answer to its latest request only: a slow one, from the
+   group or album just left, must not fill the page of the one open now. */
+const latest = {};
+function newest(area) {
+  const mine = (latest[area] || 0) + 1;
+  latest[area] = mine;
+  return () => latest[area] === mine;
+}
+
 const $ = (id) => document.getElementById(id);
 
 function formatBytes(bytes) {
@@ -165,6 +174,7 @@ let loadingItems = false;
 async function loadItems(reset) {
   if (!current || (loadingItems && !reset)) return;
   loadingItems = true;
+  const wanted = newest('items');
   const grid = $('space-items');
   const moreBtn = $('space-more');
   if (moreBtn) moreBtn.disabled = true;
@@ -174,6 +184,7 @@ async function loadItems(reset) {
   }
   try {
     const page = await listSpaceItems(current.id, { before: itemsCursor });
+    if (!wanted()) return;
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map((item) => itemCard(item)).join(''));
     if (reset && !page.items.length) {
@@ -183,10 +194,13 @@ async function loadItems(reset) {
     itemsCursor = page.next_before;
     moreBtn.hidden = !itemsCursor;
   } catch (error) {
+    if (!wanted()) return;
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   } finally {
-    loadingItems = false;
-    if (moreBtn) moreBtn.disabled = false;
+    if (wanted()) {
+      loadingItems = false;
+      if (moreBtn) moreBtn.disabled = false;
+    }
   }
 }
 
@@ -225,12 +239,14 @@ async function search(event) {
   event.preventDefault();
   const q = $('space-search-input').value.trim();
   if (!q) return loadItems(true);
+  const wanted = newest('items');
   const grid = $('space-items');
   grid.innerHTML = `<p class="filter-empty">${t('gallery.searching')}</p>`;
   $('space-more').hidden = true;
   $('space-search-clear').hidden = false;
   try {
     const result = await searchSpace(current.id, q);
+    if (!wanted()) return null;
     grid.innerHTML = result.items.length
       ? result.items.map((item) => itemCard(item)).join('')
       : `<div class="empty-state"><span class="empty-state-icon"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg></span>
@@ -239,6 +255,7 @@ async function search(event) {
       ? t('spaces.results_semantic')
       : t('spaces.results_text');
   } catch (error) {
+    if (!wanted()) return null;
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
   return null;
@@ -257,9 +274,11 @@ async function showAlbums() {
   $('space-album-view').hidden = true;
   $('space-albums-list-view').hidden = false;
   const container = $('space-albums');
+  const wanted = newest('albums');
   container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   try {
     const { albums, can_create: canCreate } = await listSpaceAlbums(current.id);
+    if (!wanted()) return;
     $('space-album-new').hidden = !canCreate;
     container.innerHTML = albums.length
       ? albums.map((entry) => `
@@ -271,6 +290,7 @@ async function showAlbums() {
       : `<p class="filter-empty">${t('spaces.no_albums')}</p>`;
     container.dataset.albums = JSON.stringify(albums);
   } catch (error) {
+    if (!wanted()) return;
     container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
@@ -303,6 +323,7 @@ let loadingAlbumItems = false;
 async function loadAlbumItems(reset) {
   if (loadingAlbumItems && !reset) return;
   loadingAlbumItems = true;
+  const wanted = newest('album');
   const grid = $('space-album-items');
   const moreBtn = $('space-album-more');
   if (moreBtn) moreBtn.disabled = true;
@@ -312,6 +333,7 @@ async function loadAlbumItems(reset) {
   }
   try {
     const page = await listAlbumItems(current.id, album.id, { before: albumCursor });
+    if (!wanted()) return;
     if (reset) grid.innerHTML = '';
     grid.insertAdjacentHTML('beforeend', page.items.map((item) => itemCard(item, { inAlbum: true })).join(''));
     if (reset && !page.items.length) {
@@ -320,10 +342,13 @@ async function loadAlbumItems(reset) {
     albumCursor = page.next_before;
     moreBtn.hidden = !albumCursor;
   } catch (error) {
+    if (!wanted()) return;
     grid.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   } finally {
-    loadingAlbumItems = false;
-    if (moreBtn) moreBtn.disabled = false;
+    if (wanted()) {
+      loadingAlbumItems = false;
+      if (moreBtn) moreBtn.disabled = false;
+    }
   }
 }
 
@@ -396,9 +421,11 @@ async function pickAlbum(itemId) {
 
 async function loadMembers() {
   const container = $('space-members');
+  const wanted = newest('members');
   container.innerHTML = `<p class="filter-empty">${t('common.loading')}</p>`;
   try {
     const { members } = await listSpaceMembers(current.id);
+    if (!wanted()) return;
     const manager = current.role === 'manager';
     container.innerHTML = members.map((member) => {
       const name = escapeHtml(member.display_name || member.username);
@@ -418,6 +445,7 @@ async function loadMembers() {
       </div>`;
     }).join('');
   } catch (error) {
+    if (!wanted()) return;
     container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   }
 }
@@ -486,6 +514,7 @@ let loadingTrash = false;
 async function loadTrash(reset) {
   if (loadingTrash && !reset) return;
   loadingTrash = true;
+  const wanted = newest('trash');
   const container = $('space-trash');
   const moreBtn = $('space-trash-more');
   if (moreBtn) moreBtn.disabled = true;
@@ -498,6 +527,7 @@ async function loadTrash(reset) {
   }
   try {
     const page = await listSpaceTrash(current.id, { before: trashCursor });
+    if (!wanted()) return;
     const rows = page.items.map((item) => `
       <div class="space-row" data-space-trashed="${item.id}">
         <span><b>${escapeHtml(item.name)}</b>
@@ -509,10 +539,13 @@ async function loadTrash(reset) {
     trashCursor = page.next_before;
     moreBtn.hidden = !trashCursor;
   } catch (error) {
+    if (!wanted()) return;
     container.innerHTML = `<p class="danger-text">${escapeHtml(t('common.error', { message: error.message }))}</p>`;
   } finally {
-    loadingTrash = false;
-    if (moreBtn) moreBtn.disabled = false;
+    if (wanted()) {
+      loadingTrash = false;
+      if (moreBtn) moreBtn.disabled = false;
+    }
   }
 }
 

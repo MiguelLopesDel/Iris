@@ -262,3 +262,39 @@ def test_the_same_photo_chosen_twice_does_not_fail_the_others(server, tmp_path: 
         browser.close()
 
     assert len(_catalog(account)) == 5
+
+
+def test_files_dropped_during_an_upload_go_after_it(server) -> None:
+    drop = """(name) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array([255, 216, 255, name.length]), name], name, { type: 'image/jpeg' }));
+        document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    }"""
+    base, account = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_system_tab(playwright, base)
+        held = []
+        page.route("**/api/sync/uploads/batch", lambda route: held.append(route))
+        page.evaluate(drop, "one.jpg")
+        stop = page.locator("#import-stop")
+        sync_api.expect(stop).to_be_visible()
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        page.evaluate(drop, "second.jpg")
+        page.wait_for_timeout(1000)
+        assert len(held) == 1, "the second upload ran beside the first"
+        sync_api.expect(stop).to_be_visible()
+
+        held[0].continue_()
+        for _ in range(200):
+            if len(held) == 2:
+                break
+            page.wait_for_timeout(50)
+        sync_api.expect(stop).to_be_visible()
+        held[1].continue_()
+        sync_api.expect(page.locator("#import-status")).to_contain_text("Concluído", timeout=30_000)
+        sync_api.expect(stop).to_be_hidden()
+        browser.close()
+    assert sorted(_catalog(account).values()) == ["one.jpg", "second.jpg"]
