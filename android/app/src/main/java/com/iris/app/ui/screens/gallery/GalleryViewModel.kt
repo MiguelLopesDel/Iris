@@ -572,7 +572,11 @@ class GalleryViewModel(
                     page = if (page == 1 && keepLoadedPages && serverRecords.isEmpty()) {
                         nextDevicePage.coerceAtLeast(1)
                     } else {
-                        DevicePaging.pageAfter(current.page, page, hasServerRecords = serverRecords.isNotEmpty())
+                        DevicePaging.pageAfter(
+                            current.page,
+                            page,
+                            serverPages = if (serverRecords.isEmpty()) 0 else current.serverTotalPages,
+                        )
                     },
                     totalPages = maxOf(current.serverTotalPages, devicePages),
                 )
