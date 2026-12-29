@@ -1073,7 +1073,10 @@ def _create(
                             manifest.warnings.append(
                                 f"original alterado sem mudar de data: {name}/{relative.as_posix()}"
                             )
-                        by_content[(digest, stat.st_size)] = target
+                        if by_content.get((digest, stat.st_size)) in damaged:
+                            by_content[(digest, stat.st_size)] = target
+                        else:
+                            by_content.setdefault((digest, stat.st_size), target)
                         known_sizes.add(stat.st_size)
                         copied += 1
                     else:
