@@ -107,10 +107,18 @@ class Choice:
 
 
 def amd_gpus(nodes: Path = _KFD_NODES) -> list[str]:
-    """The gfx architecture of each AMD GPU the kernel driver exposes ("gfx902")."""
+    """The gfx architecture of each AMD GPU this process may use ("gfx902").
+
+    A container without the GPU's device still sees its node, but the driver
+    refuses to describe it: that GPU cannot be used from here.
+    """
     found = []
     for properties in sorted(nodes.glob("*/properties")):
-        fields = dict(line.split(maxsplit=1) for line in properties.read_text().splitlines() if " " in line)
+        try:
+            text = properties.read_text()
+        except OSError:
+            continue
+        fields = dict(line.split(maxsplit=1) for line in text.splitlines() if " " in line)
         version = int(fields.get("gfx_target_version", "0"))
         if version:  # 0 is a CPU node
             major, minor, step = version // 10000, version // 100 % 100, version % 100
