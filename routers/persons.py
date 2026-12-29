@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from core.catalog.api_models import LIGHT_HELP, OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
-from core.imaging.http_cache import cached_bytes_response
+from core.imaging.http_cache import PER_ACCOUNT, cached_bytes_response
 from core.instance.perf import trace
 
 router = APIRouter(tags=["persons"])
@@ -253,5 +253,5 @@ def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS
         if not blob:
             raise HTTPException(404, "Rosto não encontrado.")
         return cached_bytes_response(
-            request, blob, media_type="image/jpeg", cache_control="private, max-age=86400"
+            request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
         )
