@@ -29,10 +29,20 @@ export IRIS_COMMIT
 # one, pre-releases such as 0.6.0-rc.1 included.
 # Without git (an unpacked archive) the version is the one in pyproject.toml.
 requested_version="${IRIS_VERSION:-}"
+env_value() {
+    # As Docker Compose reads it: quotes around the value and a comment after
+    # it are not part of it. Taken literally, IRIS_DATA_DIR="/disk/iris" was a
+    # second library in a folder named with the quotes.
+    [ -f .env ] && sed -n "s/^$1=//p" .env | tail -n 1 | sed \
+        -e 's/[[:space:]]*$//' -e 't trimmed' -e ':trimmed' \
+        -e 's/^"\([^"]*\)"\([[:space:]]\{1,\}#.*\)\{0,1\}$/\1/' -e t \
+        -e "s/^'\([^']*\)'\([[:space:]]\{1,\}#.*\)\{0,1\}$/\1/" -e t \
+        -e 's/[[:space:]]\{1,\}#.*$//'
+}
 configured_version() {
     local configured="$requested_version"
     if [ -z "$configured" ] && [ -f .env ]; then
-        configured="$(sed -n 's/^IRIS_VERSION=//p' .env | tail -n 1)"
+        configured="$(env_value IRIS_VERSION)"
     fi
     printf '%s\n' "${configured:-latest}"
 }
@@ -365,7 +375,7 @@ host_timezone() {
 configured_port() {
     if [ -f .env ]; then
         local configured
-        configured="$(sed -n 's/^IRIS_PORT=//p' .env | tail -n 1)"
+        configured="$(env_value IRIS_PORT)"
         if [ -n "$configured" ]; then
             printf '%s' "$configured"
             return
@@ -499,10 +509,6 @@ show_storage() {
     # spaces and private libraries live, so it decides whether reflinks work.
     docker compose run --rm --no-deps iris python -m core.library.fs_clone /app/data/spaces \
         "$(sed -n 's/^IRIS_SPACE_STORAGE=//p' .env | tail -n 1)"
-}
-
-env_value() {
-    [ -f .env ] && sed -n "s/^$1=//p" .env | tail -n 1
 }
 
 require_python3() {
