@@ -1291,7 +1291,7 @@ def test_marking_a_person_keeps_the_panel_on_the_photo_shown(server) -> None:
         sync_api.expect(meta).to_contain_text("IMG_0009.jpg")
         marking.release()
         sync_api.expect(page.get_by_text("Pessoa marcada").first).to_be_visible()
-        page.wait_for_load_state("networkidle")
+        page.wait_for_timeout(500)  # what a late refresh of the panel would need
         sync_api.expect(meta).to_contain_text("IMG_0009.jpg")
         sync_api.expect(faces).not_to_contain_text("Pessoa Dois")
         browser.close()
@@ -1328,6 +1328,23 @@ def test_a_new_order_shows_every_photo_after_several_batches(server) -> None:
         browser.close()
 
 
+def test_an_album_filter_works_while_the_concepts_are_still_loading(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        assert page.request.post(base + "/api/collections", multipart={"name": "Álbum Um"}).status == 200
+        [album] = page.request.get(base + "/api/collections").json()["collections"]
+        page.request.post(f"{base}/api/collections/{album['id']}/members", multipart={"db_ids": "3,4,5"})
+        concepts = _Held(page, "**/api/concepts*")
+        page.reload()
+        box = page.locator(f'.collection-filter[value="{album["id"]}"]')
+        sync_api.expect(box).to_be_attached()
+        concepts.wait()
+        box.evaluate("(box) => { box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); }")
+        sync_api.expect(page.locator("#gallery-grid .media-card")).to_have_count(3)
+        browser.close()
+
+
 def test_adding_photos_to_an_album_keeps_the_filters_ticked(server) -> None:
     base, _media = server
     with sync_api.sync_playwright() as playwright:
@@ -1341,7 +1358,7 @@ def test_adding_photos_to_an_album_keeps_the_filters_ticked(server) -> None:
         tiles = page.locator("#gallery-grid .media-card")
         album = page.locator(f'.collection-filter[value="{first}"]')
         sync_api.expect(album).to_be_attached()
-        album.evaluate("(box) => { box.checked = true; box.dispatchEvent(new Event('change')); }")
+        album.evaluate("(box) => { box.checked = true; box.dispatchEvent(new Event('change', { bubbles: true })); }")
         sync_api.expect(tiles).to_have_count(3)
 
         tiles.first.locator(".media-checkbox").check()
