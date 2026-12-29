@@ -192,3 +192,42 @@ def test_a_retry_keeps_the_file_an_earlier_attempt_already_cataloged(tmp_path: P
         assert connection.execute(
             "SELECT state FROM sync_uploads WHERE id = ?", (upload_id,)
         ).fetchone()[0] == "ready"
+
+
+def _catalogued_original(db_path: Path, original: Path, payload: bytes) -> None:
+    original.write_bytes(payload)
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO media (arquivo, caminho, content_hash) VALUES (?, ?, ?)",
+            (original.name, str(original), hashlib.sha256(payload).hexdigest()),
+        )
+
+
+def _ingest(root: Path, uploads_from: tuple[Path, Path, str, list[tuple[str, Path]]]) -> dict:
+    db_path, media_root, token, uploads = uploads_from
+    return ingest_uploads_without_ai(
+        db_path=db_path, media_root=media_root, processing_lease_token=token, uploads=uploads,
+    )
+
+
+def test_a_copy_goes_when_the_library_has_the_same_bytes(tmp_path: Path) -> None:
+    payload = b"synthetic photo"
+    prepared = _database_with_processing_uploads(tmp_path, [payload])
+    original = prepared[1] / "original.jpg"
+    _catalogued_original(prepared[0], original, payload)
+
+    assert _ingest(tmp_path, prepared)["upload-0"]["state"] == "duplicate"
+    assert not prepared[3][0][1].exists()
+    assert original.read_bytes() == payload
+
+
+def test_a_copy_stays_when_the_stored_original_rotted(tmp_path: Path) -> None:
+    payload = b"synthetic photo"
+    prepared = _database_with_processing_uploads(tmp_path, [payload])
+    original = prepared[1] / "original.jpg"
+    _catalogued_original(prepared[0], original, payload)
+    original.write_bytes(b"synthetic ph\0to")
+
+    _ingest(tmp_path, prepared)
+
+    assert prepared[3][0][1].read_bytes() == payload, "the only whole copy was deleted"

@@ -36,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core.accounts.users_db import IrisUser
 from core.library.file_durability import FileDurabilityBusy, FileDurabilityService
-from core.sync.original_files import held_media_id, listed_hashes
+from core.sync.original_files import discard_copy, discard_unfinished, held_media_id, listed_hashes
 from core.sync.sync_db import now_iso
 from core.sync.upload_finalization import record_upload_finalized
 
@@ -402,7 +402,7 @@ class SyncIngestPipeline:
                 # Whatever stopped the batch may stop this too (a name the
                 # file system refuses); the reset below must still run.
                 with suppress(OSError):
-                    item.destination.unlink(missing_ok=True)
+                    discard_unfinished(item.destination)
         unfinished = [item.upload_id for item in writing if not item.stored]
 
         def reset(connection: sqlite3.Connection) -> None:
@@ -520,7 +520,7 @@ class SyncIngestPipeline:
         self._service._submit_write(user, commit, durable=False)
         # After the commit: the catalog points to the kept copy only.
         for path in duplicates:
-            path.unlink(missing_ok=True)
+            discard_copy(user.db_path, user.media_root, path)
         if on_finished is not None and any(item.outcome for item in writing):
             on_finished()
 
@@ -593,7 +593,7 @@ def _close_and_verify(items: list[_Item]) -> None:
             item.stored = True
         else:
             item.error = SyncUploadError(422, "Hash do arquivo não confere")
-            item.destination.unlink(missing_ok=True)
+            discard_unfinished(item.destination)
 
 
 def _directories_to_sync(items: list[_Item]) -> set[Path]:

@@ -33,7 +33,7 @@ util = [
     "core.ai.compute_device",    # which device a model runs on, from the instance's GPU choice
     "routers.deps",              # who may call an administrator's route
     "core.library.file_digest",       # hashing a file in chunks
-    "core.sync.original_files",       # whether a catalogued item still has its original on disk
+    "core.sync.original_files",       # whether the library has a photo's original, and the one door to delete a copy
     "core.library.stored_name",       # a client's file name, short enough to store
     "core.library.read_cost",         # what reading parts of a mapped file costs, measured on its device
     "core.ai.florence_decoder",  # Florence-2's text written by our own loop, or by generate
@@ -151,3 +151,13 @@ instead = "Pergunte a ele: `held_media_id` (tem o item e o original) para recusa
 "core.indexing.indexed_media_ingest" = "só confere se o indexador criou o item do próprio envio"
 "core.indexing.indexer" = "importação de pasta: conteúdo conhecido é pulado ou vai para revisão, e o arquivo de origem fica"
 "core.library.library_quota" = "soma dos envios que ainda vão ocupar espaço, numa consulta só"
+
+[[owned]]
+what = "remoção de arquivo"
+owner = "core.sync.original_files"
+calls = ["unlink", "os.remove", "rmtree"]
+modules = ["core.sync", "core.indexing", "core.library.library_intake", "core.library.library_trash"]
+instead = "Use `discard_copy` (confere em disco que outro original existe) ou `discard_unfinished` (bytes que nunca viraram foto)."
+[owned.exceptions]
+"core.sync.sync_file_ops" = "mover entre discos: a origem sai depois de o destino ser conferido por tamanho e hash"
+"core.library.library_trash" = "mover para a lixeira e esvaziá-la depois do prazo, que é o pedido do usuário"

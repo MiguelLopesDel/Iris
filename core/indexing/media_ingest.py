@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.indexing.media_dates import capture_timestamp
-from core.sync.original_files import listed_media_id, media_id_of_file
+from core.sync.original_files import discard_copy, listed_media_id, media_id_of_file
 from core.sync.sync_db import now_iso
 from core.sync.sync_durability import connect_deferred
 from core.sync.upload_catalog_writer import UploadCatalogWriter
@@ -108,7 +108,7 @@ def ingest_uploads_without_ai(
             connection.close()
 
     for file_path in duplicates:
-        file_path.unlink(missing_ok=True)
+        discard_copy(db_path, media_root, file_path)
     if on_finished is not None:
         for upload in prepared:
             on_finished(upload.upload_id)

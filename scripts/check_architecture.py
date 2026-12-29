@@ -203,11 +203,13 @@ def _texts(tree: ast.AST) -> list[str]:
 
 
 def _calls(tree: ast.AST) -> set[str]:
-    """Names called, without what they are called on: ``path.unlink()`` is ``unlink``."""
-    return {
-        node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        for node in ast.walk(tree) if isinstance(node, ast.Call)
-    }
+    """Names called: ``path.unlink()`` is ``unlink``, ``os.remove()`` is also ``os.remove``."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            names.add(node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", ""))
+            names.add(ast.unparse(node.func))
+    return names
 
 
 def owned_problems(rules: list[dict], modules: dict[str, Path]) -> list[str]:

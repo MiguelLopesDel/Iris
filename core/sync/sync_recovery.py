@@ -12,6 +12,7 @@ from pathlib import Path
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.library.library_operation_lock import serialize_library_operations
 from core.library.stored_name import stored_name
+from core.sync.original_files import discard_unfinished
 from core.sync.sync_db import append_change, now_iso
 from core.sync.sync_file_ops import matches_original
 from core.sync.upload_finalization import (
@@ -233,7 +234,7 @@ def _settle_interrupted_batches(user, write_registry=None, before: str = "") -> 
     # After the reset is committed: nothing points to these partial files now.
     for path in reset:
         with suppress(OSError):  # such as a name too long to exist at all
-            path.unlink(missing_ok=True)
+            discard_unfinished(path)
 
 
 def _mark_recovery_failure(
