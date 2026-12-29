@@ -80,7 +80,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Collection, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -263,6 +263,25 @@ def _walk(root: Path) -> Iterator[Path]:
 
 
 def _is_sqlite(path: Path) -> bool:
+    """Whether the file is an SQLite database.
+
+    A ``.db`` is asked of SQLite, not opened here: the backup also runs inside
+    the server, and closing any descriptor of a file drops every POSIX lock
+    the process holds on it, SQLite's included. Another process closing the
+    database would then remove the WAL the server is still writing to.
+    """
+    if path.suffix.lower() == ".db":
+        try:
+            if path.stat().st_size == 0:
+                return False
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+                connection.execute("PRAGMA schema_version").fetchone()
+        except OSError:
+            return False
+        except sqlite3.DatabaseError as exc:
+            # Any other error is of a database: its capture reports it.
+            return exc.sqlite_errorcode != sqlite3.SQLITE_NOTADB
+        return True
     try:
         with path.open("rb") as handle:
             return handle.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
