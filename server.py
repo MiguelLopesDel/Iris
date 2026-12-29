@@ -3062,14 +3062,14 @@ async def create_collection_from_suggestion(
 
 @app.get("/api/import/review/{item_id}/thumb")
 async def import_review_thumb(request: Request, item_id: int):
-    from core.imaging.http_cache import cached_bytes_response
+    from core.imaging.http_cache import PER_ACCOUNT, cached_bytes_response
 
     with _import_db() as conn:
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Sem miniatura")
     return cached_bytes_response(
-        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
@@ -3081,7 +3081,12 @@ async def import_review_full(request: Request, item_id: int):
     /media. Serve it straight from its recorded path; if the file is gone (e.g. the
     source was unmounted), fall back to the stored thumbnail so the panel still works.
     """
-    from core.imaging.http_cache import cached_bytes_response, cached_file_response
+    from core.imaging.http_cache import (
+        PER_ACCOUNT,
+        cached_bytes_response,
+        cached_file_response,
+        original_file_headers,
+    )
 
     with _import_db() as conn:
         row = conn.execute(
@@ -3089,14 +3094,16 @@ async def import_review_full(request: Request, item_id: int):
         ).fetchone()
         path = row[0] if row else None
         if path and os.path.exists(path):
+            mime = _guess_mime(path)
             return cached_file_response(
-                request, path, media_type=_guess_mime(path), cache_control="private, max-age=3600"
+                request, path, media_type=mime, cache_control=PER_ACCOUNT,
+                headers=original_file_headers(mime),
             )
         blob = import_review.get_thumb(conn, item_id)
     if not blob:
         raise HTTPException(404, "Arquivo indisponível")
     return cached_bytes_response(
-        request, blob, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
@@ -4091,16 +4098,18 @@ def serve_media(request: Request, file_path: str):
     Not async, like the other routes that read the catalogue or look for files:
     on the event loop, each wait for the disk holds every other request.
     """
-    from core.imaging.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response, original_file_headers
 
     path = _media_request_path(file_path)
     if path is None or not os.path.exists(path):
         raise HTTPException(404, f"File not found: {file_path}")
+    mime = _guess_mime(path)
     return cached_file_response(
         request,
         path,
-        media_type=_guess_mime(path),
+        media_type=mime,
         cache_control="private, max-age=3600",
+        headers=original_file_headers(mime),
     )
 
 

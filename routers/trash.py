@@ -23,7 +23,7 @@ from core.catalog import equivalence_graph
 from core.catalog.api_models import (
     TrashOut,
 )
-from core.imaging.http_cache import cached_file_response
+from core.imaging.http_cache import PER_ACCOUNT, cached_file_response
 from core.instance.perf import trace
 from core.library import library_trash
 from core.search.search_types import IndexRecord
@@ -176,7 +176,7 @@ async def trashed_thumbnail(request: Request, item_id: int, ops: TrashRouteOpera
     if not thumb.exists():
         raise HTTPException(404, "Sem miniatura")
     return cached_file_response(
-        request, thumb, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, thumb, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
