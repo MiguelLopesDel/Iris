@@ -127,7 +127,12 @@ def ensure(conn: sqlite3.Connection) -> None:
     """
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     if "changed_seq" not in {row[1] for row in conn.execute("PRAGMA table_info(media)")}:
-        conn.execute("ALTER TABLE media ADD COLUMN changed_seq INTEGER NOT NULL DEFAULT 0")
+        try:
+            conn.execute("ALTER TABLE media ADD COLUMN changed_seq INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError as exc:
+            # Another connection opening the library added it in between.
+            if "duplicate column name" not in str(exc):
+                raise
     conn.execute(
         "CREATE TABLE IF NOT EXISTS catalog_state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
     )
