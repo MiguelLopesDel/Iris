@@ -359,6 +359,8 @@ async def redo_my_item(request: Request, db_id: int):
             return False
         ai_steps.request(conn, ai_steps.FULL, [db_id], priority=ai_steps.PRIORITY_ITEM)
         ai_steps.request(conn, ai_steps.FACES, [db_id], priority=ai_steps.PRIORITY_ITEM)
+        # One that failed every attempt would otherwise never be offered again.
+        ai_jobs.forget_failures(conn, db_id)
         return True
 
     if not await run_in_threadpool(_ask_again, user, run):
@@ -374,10 +376,13 @@ async def redo_my_faces(request: Request):
     and faces found again join them.
     """
     user = _user(request)
-    count = await run_in_threadpool(
-        _ask_again, user,
-        lambda conn: ai_steps.request(conn, ai_steps.FACES, None, priority=ai_steps.PRIORITY_LIBRARY),
-    )
+
+    def run(conn) -> int:
+        asked = ai_steps.request(conn, ai_steps.FACES, None, priority=ai_steps.PRIORITY_LIBRARY)
+        ai_jobs.forget_failures(conn)
+        return asked
+
+    count = await run_in_threadpool(_ask_again, user, run)
     return {"ok": True, "items": count}
 
 

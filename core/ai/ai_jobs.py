@@ -232,6 +232,29 @@ def has_caption(description: str | None) -> bool:
     return len(caption) > 3 and not caption.startswith("N/A")
 
 
+def _open_to(wanted: str) -> str:
+    """SQL: the item may be handed out (parameters: MAX_ATTEMPTS, NO_CAPTION_ERROR).
+
+    Its attempts are not used up. An item marked as having no caption to write
+    did not fail: the mark keeps it from being offered for a caption again,
+    and not from work it is ``wanted`` for besides that.
+    """
+    return f"(COALESCE(j.attempts, 0) < ? OR (j.last_error = ? AND ({wanted})))"
+
+
+_OPEN_PARAMS = (MAX_ATTEMPTS, NO_CAPTION_ERROR)
+
+
+# Faces asked for or failed, not merely never looked for: what a worker that
+# does not say whether it looked leaves behind would be offered forever.
+_FACES_RECORDED = f"EXISTS (SELECT 1 FROM ai_steps f WHERE f.meme_id = m.id AND f.step = '{ai_steps.FACES}')"
+
+
+def _wanted_besides_caption(target: str) -> str:
+    # While moving to another model, every item needs its new vectors.
+    return "1" if target else f"{_NO_AI} OR {ai_steps.full_requested_sql()}"
+
+
 def _pending_where(target: str, only: str = "", captions: bool = False) -> tuple[str, tuple]:
     """Items still to process: without AI or, while moving, without new vectors.
 
@@ -428,20 +451,22 @@ def pending_count(
             followed = _follow_order(conn)
         if followed:
             count = conn.execute(
-                """SELECT COUNT(*) FROM ai_queue_order q LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
+                f"""SELECT COUNT(*) FROM ai_queue_order q LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
                    WHERE (q.tier <= ? OR (? AND q.faces_priority IS NOT NULL))
-                     AND COALESCE(j.attempts, 0) < ?""",
-                (_highest_tier(only, captions), 1 if with_faces else 0, MAX_ATTEMPTS),
+                     AND {_open_to(f"q.tier <= 1 OR (? AND q.faces_priority IS NOT NULL AND {_FACES_RECORDED.replace('m.id', 'q.meme_id')})")}""",
+                (_highest_tier(only, captions), int(with_faces), *_OPEN_PARAMS, int(with_faces)),
             ).fetchone()[0]
             _remember(key, state, math.inf, count)
             return count
     where, params = _pending_where(target, only, captions)
+    wanted = _wanted_besides_caption(target)
     if with_faces:
         where = f"({where} OR (NOT {_NO_AI} AND {ai_steps.faces_pending_sql()}))"
+        wanted = f"{wanted} OR ({ai_steps.faces_pending_sql()} AND {_FACES_RECORDED})"
     count = conn.execute(
         f"""SELECT COUNT(*) FROM media m LEFT JOIN ai_jobs j ON j.meme_id = m.id
-            WHERE {where} AND COALESCE(j.attempts, 0) < ?""",
-        (*params, MAX_ATTEMPTS),
+            WHERE {where} AND {_open_to(wanted)}""",
+        (*params, *_OPEN_PARAMS),
     ).fetchone()[0]
     # The count does not depend on time: attempts change only by a write.
     _remember(key, state, math.inf, count)
@@ -481,13 +506,15 @@ def claim(
     if _remembered(quiet_key, state, now)[0]:
         return []
     where, params = _pending_where(target, only, captions)
-    free = "COALESCE(j.attempts, 0) < ? AND (j.meme_id IS NULL OR j.lease_expires_at < ?"
-    free_params: tuple = (MAX_ATTEMPTS, now)
+    not_leased = "(j.meme_id IS NULL OR j.lease_expires_at < ?"
+    free_params: tuple = (*_OPEN_PARAMS, now)
     if ahead:
-        free += ")"
+        not_leased += ")"
     else:
-        free += " OR j.device_id = ?)"
+        not_leased += " OR j.device_id = ?)"
         free_params += (device_id,)
+    free = f"{_open_to(_wanted_besides_caption(target))} AND {not_leased}"
+    free_for_faces = f"{_open_to(_FACES_RECORDED)} AND {not_leased}"
     columns = (
         "m.id, COALESCE(m.arquivo, ''), COALESCE(m.file_size, 0), COALESCE(m.content_hash, ''),"
         f" NOT {_NO_AI}"
@@ -536,7 +563,7 @@ def claim(
                         FROM ai_queue_order q CROSS JOIN media m ON m.id = q.meme_id
                         LEFT JOIN ai_jobs j ON j.meme_id = q.meme_id
                         WHERE q.faces_priority IS NOT NULL
-                          AND NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
+                          AND NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free_for_faces}
                         ORDER BY q.faces_priority, q.mtime DESC, q.meme_id DESC
                         LIMIT ?""",  # noqa: S608
                     (*free_params, limit),
@@ -545,7 +572,7 @@ def claim(
                 face_rows = conn.execute(
                     f"""SELECT {columns}
                         FROM media m LEFT JOIN ai_jobs j ON j.meme_id = m.id
-                        WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free}
+                        WHERE NOT {_NO_AI} AND {ai_steps.faces_pending_sql()} AND {free_for_faces}
                         ORDER BY {ai_steps.faces_priority_sql()},
                                  COALESCE(m.file_mtime, 0) DESC, m.id DESC
                         LIMIT ?""",  # noqa: S608
@@ -556,8 +583,10 @@ def claim(
         conn.executemany(
             """INSERT INTO ai_jobs (meme_id, device_id, lease_expires_at) VALUES (?, ?, ?)
                ON CONFLICT(meme_id) DO UPDATE SET device_id = excluded.device_id,
-                   lease_expires_at = excluded.lease_expires_at""",
-            [(job.media_id, device_id, now + LEASE_SECONDS) for job in jobs],
+                   lease_expires_at = excluded.lease_expires_at,
+                   -- Other work than the caption it had none of: its own attempts.
+                   attempts = CASE WHEN last_error = ? THEN 0 ELSE attempts END""",
+            [(job.media_id, device_id, now + LEASE_SECONDS, NO_CAPTION_ERROR) for job in jobs],
         )
     if not jobs:
         _remember(quiet_key, state, _next_lease_end(conn, now), None)
@@ -741,11 +770,31 @@ def record_failure(conn: sqlite3.Connection, media_id: int, device_id: str, erro
         )
 
 
+def _finish(conn: sqlite3.Connection, media_id: int) -> None:
+    """End an item's lease with its work done; it keeps the mark of having no caption to write."""
+    conn.execute("DELETE FROM ai_jobs WHERE meme_id = ? AND last_error != ?", (media_id, NO_CAPTION_ERROR))
+    conn.execute(
+        "UPDATE ai_jobs SET attempts = ?, lease_expires_at = 0, device_id = '' WHERE meme_id = ?",
+        (MAX_ATTEMPTS, media_id),
+    )
+
+
 def failed_count(conn: sqlite3.Connection) -> int:
     """Items skipped after failing every attempt."""
     return conn.execute(
         "SELECT COUNT(*) FROM ai_jobs WHERE attempts >= ?", (MAX_ATTEMPTS,)
     ).fetchone()[0]
+
+
+def forget_failures(conn: sqlite3.Connection, media_id: int | None = None) -> None:
+    """Give an item (``None``: every one) that used up its attempts new ones, as someone asked for it."""
+    ensure_table(conn)
+    with conn:
+        conn.execute(
+            """UPDATE ai_jobs SET attempts = 0, last_error = '', lease_expires_at = 0, device_id = ''
+               WHERE attempts >= ? AND last_error != ? AND (? IS NULL OR meme_id = ?)""",
+            (*_OPEN_PARAMS, media_id, media_id),
+        )
 
 
 def retry_failed(conn: sqlite3.Connection) -> int:
@@ -968,8 +1017,10 @@ def store_result(
                        last_error = ? WHERE meme_id = ?""",
                 (MAX_ATTEMPTS, NO_CAPTION_ERROR, media_id),
             )
-        else:
+        elif has_caption(columns.get("descricao_ia")):
             conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+        else:
+            _finish(conn, media_id)
 
 
 def store_vectors_result(
@@ -1004,7 +1055,7 @@ def store_vectors_result(
                 (media_id, model_name, columns["embedding_dim"], columns["embedding"],
                  columns.get("desc_embedding")),
             )
-        conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+        _finish(conn, media_id)
 
 
 def _faces_allowed(conn: sqlite3.Connection) -> bool:
@@ -1072,7 +1123,7 @@ def store_faces_result(
     with conn:
         if not _faces_allowed(conn):
             # Turned off while the job was out: what it found is not kept.
-            conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+            _finish(conn, media_id)
             return
         if payload.get("faces_done") is False:
             ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.FAILED, producer=producer,
@@ -1085,7 +1136,7 @@ def store_faces_result(
             written = _merge_faces(conn, media_id, faces, now)
             ai_steps.record(conn, media_id, ai_steps.FACES, ai_steps.DONE, producer=producer,
                             device_id=device_id, via=ai_steps.FACES, found=written)
-        conn.execute("DELETE FROM ai_jobs WHERE meme_id = ?", (media_id,))
+        _finish(conn, media_id)
 
 
 def rebuild_vector_indices(db_path: Path) -> None:
