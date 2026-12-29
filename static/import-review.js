@@ -6,8 +6,8 @@
    one import job, so importing many at once never collides), plus a lightbox
    to inspect any candidate (and its match) at full size. */
 
-import { escapeHtml, getImportReview, resolveImportReview } from './api.js?v=73';
-import { confirmModal, toast } from './ui.js?v=18';
+import { escapeHtml, getImportReview, resolveImportReview } from './api.js?v=74';
+import { confirmModal, toast } from './ui.js?v=19';
 const { t, tn } = window.irisI18n;
 
 let busy = false;

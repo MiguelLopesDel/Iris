@@ -11,6 +11,7 @@ import {
   setAnnotationLanguage,
   fetchLibraryVersion,
   fetchOnThisDay,
+  fetchRecord,
   fetchRecords,
   getEnrichmentJob,
   listEnrichmentSuggestions,
@@ -22,19 +23,19 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=73';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=78';
-import { openDetail } from './detail.js?v=32';
-import { albumNameError, initCollections } from './collections.js?v=57';
-import { initConcepts } from './concepts.js?v=50';
-import { initDuplicates } from './duplicates.js?v=50';
-import { initSystem, uploadDroppedFiles } from './system.js?v=98';
-import { choosePersonToMark, initPersons } from './persons.js?v=23';
-import { initImportReview } from './import-review.js?v=23';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=21';
-import { initTrash } from './trash.js?v=18';
-import { confirmModal, toast } from './ui.js?v=18';
-import { announceUpdate } from './updates.js?v=17';
+} from './api.js?v=74';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=79';
+import { openDetail } from './detail.js?v=33';
+import { albumNameError, initCollections } from './collections.js?v=58';
+import { initConcepts } from './concepts.js?v=51';
+import { initDuplicates } from './duplicates.js?v=51';
+import { initSystem, uploadDroppedFiles } from './system.js?v=99';
+import { choosePersonToMark, initPersons } from './persons.js?v=24';
+import { initImportReview } from './import-review.js?v=24';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=22';
+import { initTrash } from './trash.js?v=19';
+import { confirmModal, toast } from './ui.js?v=19';
+import { announceUpdate } from './updates.js?v=18';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -612,9 +613,8 @@ async function resolveSelectedDbIds() {
   for (var start = 0; start < missing.length; start += 8) {
     var batch = missing.slice(start, start + 8);
     var records = await Promise.all(batch.map(function(index) {
-      return fetch('/api/records/' + index).then(function(response) {
-        if (!response.ok) throw new Error(t('app.item_not_found', { index: index }));
-        return response.json();
+      return fetchRecord(index).catch(function() {
+        throw new Error(t('app.item_not_found', { index: index }));
       });
     }));
     records.forEach(function(record) {

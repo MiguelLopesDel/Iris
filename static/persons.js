@@ -11,8 +11,8 @@ import {
   listPersons,
   mergePersons,
   renamePerson,
-} from './api.js?v=73';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=18';
+} from './api.js?v=74';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=19';
 const { t, tn } = window.irisI18n;
 
 let _persons = [];

@@ -1,6 +1,6 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, mediaUrl } from './api.js?v=73';
+import { escapeHtml, fetchDuplicates, fetchRecord, mediaUrl } from './api.js?v=74';
 const { t, tn } = window.irisI18n;
 
 var viewMode = 'groups'; // 'groups' | 'flat'
@@ -113,9 +113,7 @@ async function hydrateMissingThumbnails(groups, signal) {
     while (queue.length && !signal?.aborted) {
       var item = queue.shift();
       try {
-        var response = await fetch('/api/records/' + item.index, signal ? { signal } : undefined);
-        if (!response.ok) throw new Error('API ' + response.status);
-        var record = await response.json();
+        var record = await fetchRecord(item.index, { signal });
         item.thumbnail_url = record.thumbnail_url || '';
         item.resolved_path = item.resolved_path || record.resolved_path || '';
         item.media_type = item.media_type || record.media_type || '';
