@@ -20,6 +20,7 @@ from core.accounts.users_db import IrisUser
 from core.catalog.indexer_db import init_db
 from core.library.file_digest import FileDigest
 from core.library.fs_clone import clone_whole_file
+from core.library.stored_name import stored_name
 from core.sync.sync_db import append_change, ensure_tables, now_iso
 from core.sync.upload_processing_workers import UploadProcessingWorkers
 from core.sync.upload_reservations import UploadReservationStore
@@ -86,7 +87,7 @@ def save_copy(
         # walking the media folder stat()ed every file of the library.
         if size > UploadReservationStore.remaining_bytes(conn, quota_bytes):
             raise LibraryQuotaExceeded
-        name = _SAFE_NAME.sub("_", Path(filename).name).strip() or "item"
+        name = stored_name(_SAFE_NAME.sub("_", Path(filename).name).strip() or "item")
         month = now_iso()[:7]
         destination_dir = user.media_root / "shared" / month
         destination_dir.mkdir(parents=True, exist_ok=True)
