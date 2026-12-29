@@ -1987,11 +1987,11 @@ def _thumbnail_url(r: IndexRecord) -> str:
     "collections take several seconds to open" report.
 
     The work itself is not avoidable, but it belongs to the request that
-    actually wants the pixels. ``/thumbs/{index}/{key}.jpg`` generates on
+    actually wants the pixels. ``/thumbs/item/{db_id}/{key}.jpg`` generates on
     demand, so the browser and the Android client pay it in parallel and only
-    for the items they really display. The record index makes the source file
+    for the items they really display. The item's id makes the source file
     recoverable from the URL alone; the key still identifies the content, so a
-    stale index cannot serve the wrong image.
+    stale address cannot serve the wrong image.
 
     The key is made of the catalogue's row (:func:`_record_thumbnail_key`), so
     a page of URLs reads no file: it used to stat each original, a disk seek
@@ -2010,6 +2010,11 @@ def _thumbnail_url(r: IndexRecord) -> str:
         return ""
     rev = _thumbnail_revision(getattr(r, "db_id", None))
     suffix = f"?v={rev}" if rev > 1 else ""
+    # By the item's own id: positions move when an older item is deleted, and
+    # every later thumbnail would be downloaded again under its new address.
+    db_id = getattr(r, "db_id", None)
+    if db_id:
+        return f"/thumbs/item/{int(db_id)}/{key}.jpg{suffix}"
     return f"/thumbs/{r.index}/{key}.jpg{suffix}"
 
 
@@ -2024,7 +2029,7 @@ def _thumbnail_revision(db_id: int | None) -> int:
 
 
 def _thumbnail_url_for_item(index: int, resolved_path: str, arquivo: str) -> str:
-    """Lazy /thumbs/{index}/{key}.jpg URL of the item at ``index``, without decoding pixels."""
+    """Lazy thumbnail URL of the item at ``index``, without decoding pixels."""
     record = _get_backend().get_record(index)
     if record is None:
         return ""
@@ -3993,7 +3998,16 @@ def _db_id_at(index: int) -> int | None:
 
 
 @app.get("/thumbs/{index}/{filename}")
-def serve_record_thumbnail(request: Request, index: int, filename: str, v: int = 0):
+def serve_thumbnail_at(request: Request, index: int, filename: str, v: int = 0):
+    """A thumbnail by catalogue position: addresses given out before they used the item's id."""
+    db_id = _db_id_at(index)
+    if db_id is None:
+        raise HTTPException(404, "Thumbnail not found")
+    return serve_record_thumbnail(request, db_id, filename, v)
+
+
+@app.get("/thumbs/item/{db_id}/{filename}")
+def serve_record_thumbnail(request: Request, db_id: int, filename: str, v: int = 0):
     """Serve a record's thumbnail from its library's pack, putting it there if missing.
 
     This is where the decode-and-resize moved to (see ``_thumbnail_url``). The
@@ -4011,14 +4025,16 @@ def serve_record_thumbnail(request: Request, index: int, filename: str, v: int =
     wanted = key_bytes(key)
     if wanted is None:
         raise HTTPException(404, "Thumbnail not found")
-    db_id = _db_id_at(index)
-    if db_id is None:
+    backend = _get_backend()
+    # Not in the catalogue: an item in the trash, whose thumbnail the pack still holds.
+    index = backend.index_of_db_id(db_id)
+    if index is None:
         raise HTTPException(404, "Thumbnail not found")
     pack = _thumbnail_pack()
     data = pack.get(db_id, wanted)
     if not data:
-        record = _get_backend().get_record(index)
-        # The key is derived from the source bytes, so a stale index (the
+        record = backend.get_record(index)
+        # The key is derived from the source bytes, so a stale address (the
         # catalog changed since the URL was built) fails this check instead of
         # quietly serving a different photo.
         if record is None or _record_thumbnail_key(record) != key or not record.resolved_path:

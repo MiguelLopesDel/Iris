@@ -209,8 +209,8 @@ def test_selective_repair_rebuilds_only_rotated_items_and_busts_their_cache(tmp_
         # URLs & ETags: normal item keeps original URL/ETag; rotated item busts immutable cache with ?v=2.
         normal_url = server._thumbnail_url(backend.get_record(0))
         rotated_url = server._thumbnail_url(backend.get_record(1))
-        assert normal_url == f"/thumbs/0/{normal_key}.jpg"
-        assert rotated_url == f"/thumbs/1/{rotated_key}.jpg?v=2"
+        assert normal_url == f"/thumbs/item/1/{normal_key}.jpg"
+        assert rotated_url == f"/thumbs/item/2/{rotated_key}.jpg?v=2"
 
         resp_normal = _get(normal_url)
         resp_rotated = _get(rotated_url)

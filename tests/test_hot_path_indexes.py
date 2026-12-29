@@ -246,7 +246,8 @@ def test_coverage_is_empty_without_a_local_catalogue(monkeypatch):
 
 
 _ROUTES_THAT_READ_DISK = {
-    "/media/{file_path:path}", "/thumbs/{index}/{filename}", "/thumbs/{filename}", "/api/info",
+    "/media/{file_path:path}", "/thumbs/{index}/{filename}",
+    "/thumbs/item/{db_id}/{filename}", "/thumbs/{filename}", "/api/info",
     "/api/records", "/api/records/{idx}", "/api/records/{idx}/metadata", "/api/records/{idx}/faces",
     "/api/records/timeline", "/api/favorites", "/api/collections", "/api/collections/{col_id}/members",
     "/api/concepts", "/api/faces/{face_id}/thumb",

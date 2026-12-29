@@ -738,7 +738,7 @@ def test_duplicates_list_lazy_thumbnail_urls(monkeypatch, tmp_path):
     thumbnail_url = payload["groups"][0]["items"][0]["thumbnail_url"]
     # Named from the catalogue's row (tests/test_thumbnail_keys.py).
     key = server._content_thumbnail_key("c" * 64, media_path.stat().st_size)
-    assert thumbnail_url == f"/thumbs/7/{key}.jpg"
+    assert thumbnail_url == f"/thumbs/item/1/{key}.jpg"
     assert not list((tmp_path / "thumbs").glob("*.jpg"))
 
 

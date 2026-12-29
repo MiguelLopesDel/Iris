@@ -92,7 +92,7 @@ def test_a_light_page_stats_no_original(library, original_stats, path):
     assert response.status_code == 200
     items = response.json()["records"]
     assert len(items) == 12
-    assert all(item["thumbnail_url"].startswith(f"/thumbs/{item['index']}/") for item in items)
+    assert all(item["thumbnail_url"].startswith(f"/thumbs/item/{item['db_id']}/") for item in items)
     assert all(item["resolved_path"] is None for item in items)
     assert original_stats == []
 
@@ -172,14 +172,13 @@ def test_a_thumbnail_saved_under_the_older_key_is_read_not_rebuilt(library, monk
 
 
 def test_a_stale_address_is_refused(library):
-    """The index now holds another item: its key differs, so nothing is served or built."""
+    """The address of one item with the key of another: nothing is served or built."""
     _album, _media, thumbs = library
     items = _get("/api/records", light=1, per_page=12).json()["records"]
     other_key = items[1]["thumbnail_url"].rsplit("/", 1)[1]
 
-    response = _get(f"/thumbs/{items[0]['index']}/{other_key}")
-
-    assert response.status_code == 404
+    for address in (f"/thumbs/{items[0]['index']}", f"/thumbs/item/{items[0]['db_id']}"):
+        assert _get(f"{address}/{other_key}").status_code == 404
     assert list(thumbs.iterdir()) == []
 
 

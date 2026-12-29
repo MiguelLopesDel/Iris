@@ -52,7 +52,7 @@ def test_building_the_url_does_not_decode_the_image(tmp_path, thumb_dir):
 
     url = server._thumbnail_url(record)
 
-    assert url.startswith("/thumbs/0/")
+    assert url.startswith("/thumbs/item/1/")
     assert list(thumb_dir.iterdir()) == [], "a miniatura foi gerada na montagem do JSON"
 
 
@@ -60,7 +60,7 @@ def test_a_missing_thumbnail_is_generated_when_it_is_requested(tmp_path, thumb_d
     record = _record(tmp_path)
     url = server._thumbnail_url(record)
     server._backend = None
-    backend = type("Backend", (), {"get_record": staticmethod(lambda idx: record)})()
+    backend = type("Backend", (), {"get_record": staticmethod(lambda idx: record), "index_of_db_id": staticmethod(lambda _: 0)})()
 
     import server as module
 
@@ -91,7 +91,7 @@ def test_a_stale_index_is_refused_instead_of_serving_another_photo(tmp_path, thu
 
     import server as module
 
-    module._backend = type("Backend", (), {"get_record": staticmethod(lambda idx: outra)})()
+    module._backend = type("Backend", (), {"get_record": staticmethod(lambda idx: outra), "index_of_db_id": staticmethod(lambda _: 0)})()
     try:
         response = _get(url)
     finally:
@@ -234,7 +234,7 @@ def test_a_file_without_a_picture_is_404_not_500(tmp_path, thumb_dir, name, body
 
     import server as module
 
-    module._backend = type("Backend", (), {"get_record": staticmethod(lambda idx: record)})()
+    module._backend = type("Backend", (), {"get_record": staticmethod(lambda idx: record), "index_of_db_id": staticmethod(lambda _: 0)})()
     try:
         response = _get(url)
     finally:
