@@ -358,8 +358,8 @@ async function loadSimilar(r, token, signal) {
   let items = state.similarByPhoto.get(photoKey(r));
   if (!items) {
     try {
-      const data = await searchSimilar(r.index, { top_k: 13, stage: 'first' }, { signal });
-      items = (data.results || []).filter((item) => item.index !== r.index).slice(0, 12);
+      const data = await searchSimilar(r.index, { top_k: 13, stage: 'first', db_id: r.db_id || '' }, { signal });
+      items = (data.results || []).filter((item) => (r.db_id ? item.db_id !== r.db_id : item.index !== r.index)).slice(0, 12);
       state.similarByPhoto.set(photoKey(r), items);
     } catch (_err) {
       return;
@@ -530,7 +530,7 @@ function wireAsideActions(r) {
   asideEl.querySelectorAll('[data-detail-action="similar"]').forEach((similar) => {
     similar.addEventListener('click', () => {
       closeDetail();
-      window.dispatchEvent(new CustomEvent('iris:similar', { detail: { index: r.index } }));
+      window.dispatchEvent(new CustomEvent('iris:similar', { detail: { index: r.index, db_id: r.db_id } }));
     });
   });
   const metaBtn = asideEl.querySelector('[data-detail-action="metadata"]');

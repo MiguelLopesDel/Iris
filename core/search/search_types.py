@@ -343,3 +343,14 @@ def image_group_threshold(model_name: str | None, mode: str = "balanced") -> flo
     normalized = (model_name or "").strip().lower()
     table = _SIGLIP_GROUP_THRESHOLDS if normalized.startswith(_SIGLIP_PREFIXES) else _CLIP_GROUP_THRESHOLDS
     return table.get((mode or "balanced").strip().lower(), table["balanced"])
+
+
+def position_for_db_id(records: Sequence[IndexRecord], db_id: int) -> int | None:
+    """Resolve a stable database id to its current catalogue position, or None if absent."""
+    positions = getattr(records, "id_positions", None)
+    if positions is not None:
+        return positions.get(db_id)
+    for position, record in enumerate(records):
+        if getattr(record, "db_id", None) == db_id:
+            return position
+    return None

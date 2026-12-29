@@ -44,6 +44,7 @@ from core.indexing.media_metadata import (
 from core.instance.perf import trace
 from core.search import search_filters
 from core.search.search_engine import MEDIA_KIND_EXTENSIONS
+from core.search.search_types import position_for_db_id
 
 router = APIRouter(tags=["records"])
 logger = logging.getLogger("iris")
@@ -1080,21 +1081,9 @@ async def get_records_on_this_day(
         return {"date": today.isoformat(), "years": years}
 
 
-def _position_for_db_id(backend, db_id: int) -> int | None:
-    """Resolve a stable database id to its current catalogue position, or None if absent."""
-    records = backend.get_all_records()
-    positions = getattr(records, "id_positions", None)
-    if positions is not None:
-        return positions.get(db_id)
-    for position, record in enumerate(records):
-        if getattr(record, "db_id", None) == db_id:
-            return position
-    return None
-
-
 def _named_position(backend, idx: int, db_id: int | None) -> int:
     """Where the item is: the position a page knew, or the current one of its lasting id."""
-    position = _position_for_db_id(backend, db_id) if db_id is not None else idx
+    position = position_for_db_id(backend.get_all_records(), db_id) if db_id is not None else idx
     if position is None:
         raise HTTPException(404, "Record not found")
     return position
@@ -1106,7 +1095,7 @@ def get_record_detail_by_id(request: Request, db_id: int):
     operations = _operations(request)
     backend = operations.get_backend()
     with trace("api.record_detail"):
-        position = _position_for_db_id(backend, db_id)
+        position = position_for_db_id(backend.get_all_records(), db_id)
         if position is None:
             raise HTTPException(404, "Record not found")
         result = _record_detail(operations, backend, position)
