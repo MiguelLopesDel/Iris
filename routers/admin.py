@@ -16,19 +16,9 @@ from core.instance import instance_settings, updates
 from core.instance.instance_settings import SettingError
 from core.library import fs_clone
 from core.library.instance_backup import BackupError, snapshots
+from routers.deps import require_admin
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
-
-
-def _admin(request: Request):
-    if not request.app.state.multiuser_enabled:
-        raise HTTPException(404, "Disponível apenas com contas privadas")
-    user = getattr(request.state, "iris_user", None)
-    if user is None:
-        raise HTTPException(401, "Autenticação necessária")
-    if not user.is_admin:
-        raise HTTPException(403, "Apenas administradores alteram a instalação")
-    return user
 
 
 def _spaces_dir(request: Request) -> Path:
@@ -86,13 +76,13 @@ def _state(request: Request) -> dict[str, Any]:
 
 @router.get("/settings")
 def read_settings(request: Request):
-    _admin(request)
+    require_admin(request)
     return _state(request)
 
 
 @router.put("/settings")
 def update_settings(request: Request, payload: dict[str, Any]):
-    actor = _admin(request)
+    actor = require_admin(request)
     if not payload:
         raise HTTPException(422, "Nenhuma configuração enviada")
     try:
@@ -116,7 +106,7 @@ def update_settings(request: Request, payload: dict[str, Any]):
 @router.delete("/settings/{key}")
 def reset_setting(request: Request, key: str):
     """Forget the interface value; the .env or built-in default applies again."""
-    actor = _admin(request)
+    actor = require_admin(request)
     path = request.app.state.users_db_path
     previous = instance_settings.resolve_all(path).get(key)
     try:
@@ -148,7 +138,7 @@ class RunBackupIn(BaseModel):
 
 @router.get("/backups")
 def backup_status(request: Request):
-    _admin(request)
+    require_admin(request)
     service = request.app.state.backup_service
     settings = service.settings()
     next_run = service.next_run()
@@ -180,7 +170,7 @@ def backup_status(request: Request):
 
 @router.post("/backups", status_code=202)
 def run_backup(request: Request, payload: RunBackupIn):
-    _admin(request)
+    require_admin(request)
     try:
         request.app.state.backup_service.run_in_background("manual", pinned=payload.pin)
     except BackupError as exc:
@@ -198,14 +188,14 @@ def _update_payload(request: Request) -> dict[str, Any]:
 @router.get("/update")
 def update_status(request: Request):
     """The running version, the newest release, and the host agent's progress."""
-    _admin(request)
+    require_admin(request)
     return _update_payload(request)
 
 
 @router.post("/update/check")
 def check_for_update(request: Request):
     """Ask GitHub now instead of waiting for the next periodic check."""
-    _admin(request)
+    require_admin(request)
     request.app.state.update_checker.check()
     return _update_payload(request)
 
@@ -213,7 +203,7 @@ def check_for_update(request: Request):
 @router.post("/update/apply", status_code=202)
 def apply_update(request: Request):
     """Leave a request for the host agent, which runs scripts/server.sh update."""
-    user = _admin(request)
+    user = require_admin(request)
     try:
         updates.request_update(Path(request.app.state.data_dir), requested_by=user.username)
     except updates.UpdateRequestError as exc:

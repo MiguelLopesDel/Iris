@@ -154,3 +154,13 @@ def test_vision_extension_loads_with_installed_torch() -> None:
     assert torch.version.cuda is None
     assert torchvision.__version__ == cpu["torchvision"]
     assert hasattr(torch.ops.torchvision, "nms")
+
+
+def test_the_package_ships_every_package_the_server_imports() -> None:
+    listed = set(tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["packages"])
+    present = {
+        str(init.parent.relative_to(ROOT)).replace("/", ".")
+        for top in ("core", "routers")  # scripts/perf_lab is a tool of the checkout
+        for init in (ROOT / top).rglob("__init__.py")
+    }
+    assert present <= listed, f"not in pyproject.toml: {sorted(present - listed)}"

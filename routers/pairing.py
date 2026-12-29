@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from core.accounts import pairing, server_identity, tls
 from core.instance import instance_settings
-from routers.admin import _admin
+from routers.deps import require_admin
 
 router = APIRouter(tags=["pairing"])
 
@@ -110,7 +110,7 @@ class CaIn(BaseModel):
 
 @router.put("/api/admin/pairing/ca")
 def set_pairing_ca(request: Request, payload: CaIn):
-    _admin(request)
+    require_admin(request)
     if len(payload.pem) > 64 * 1024:
         raise HTTPException(413, "Certificado grande demais")
     try:
@@ -122,7 +122,7 @@ def set_pairing_ca(request: Request, payload: CaIn):
 
 @router.delete("/api/admin/pairing/ca")
 def remove_pairing_ca(request: Request):
-    _admin(request)
+    require_admin(request)
     pairing.remove_ca(_data_dir(request))
     return {"ca_sha256": None}
 
