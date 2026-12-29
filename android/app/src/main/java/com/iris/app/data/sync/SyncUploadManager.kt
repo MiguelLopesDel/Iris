@@ -254,6 +254,9 @@ class SyncUploadManager(
         }
     }
 
+    /** Whether the file is still on the phone, readable or not. */
+    fun isOnDevice(uri: Uri): Boolean = mediaPayloadSource.isAvailable(uri)
+
     /**
      * Puts failed items back in the queue when what stopped them is over: the user gave access
      * to the photos again, the memory card is back. The scan leaves an item it already knows

@@ -551,6 +551,15 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                             Spacer(modifier = Modifier.height(12.dp))
                             BackupCounters(uiState.queueCounts)
                         }
+                        FailedUploads(
+                            failed = remember(uiState.queueCounts) { UploadQueueSummary.from(uiState.queueCounts).failed },
+                            retryable = uiState.retryableUploads,
+                            unreadable = uiState.unreadableFiles,
+                            jobs = uiState.failedUploads,
+                            expanded = uiState.isFailuresExpanded,
+                            onToggle = viewModel::toggleFailures,
+                            onRetry = { viewModel.retryFailedUploads(context) },
+                        )
 
                         val backupProgress = BackupProgress.of(
                             UploadQueueSummary.from(uiState.queueCounts),
@@ -824,7 +833,7 @@ val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
 /** Header that opens and closes a section, keeping its summary always visible. */
 @Composable
-private fun SectionToggle(
+internal fun SectionToggle(
     title: String,
     subtitle: String,
     expanded: Boolean,
@@ -876,14 +885,6 @@ private fun BackupCounters(counts: Map<UploadJobState, Int>) {
                 Text(label, fontSize = 12.sp, color = IrisTextSoft)
             }
         }
-    }
-    if (summary.failed > 0) {
-        Text(
-            stringResource(R.string.backup_counter_failed, summary.failed),
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(top = 4.dp),
-        )
     }
 }
 
@@ -951,7 +952,7 @@ private fun PreferenceSwitch(
 }
 
 @Composable
-private fun UploadJobCard(job: LocalUploadJob) {
+internal fun UploadJobCard(job: LocalUploadJob) {
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = IrisSurface),
@@ -1008,6 +1009,11 @@ private fun UploadJobCard(job: LocalUploadJob) {
                     color = IrisAccent,
                     trackColor = IrisSurfaceBright
                 )
+            }
+
+            if (job.state == UploadJobState.FAILED_PROCESSING) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(stringResource(R.string.upload_processing_failed_note), fontSize = 11.sp, color = IrisDanger)
             }
 
             if (job.state == UploadJobState.FAILED && !job.errorMessage.isNullOrBlank()) {

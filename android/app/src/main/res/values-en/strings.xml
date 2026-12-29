@@ -77,6 +77,10 @@
     <string name="backup_counter_saved">Saved</string>
     <string name="backup_counter_remaining">Remaining</string>
     <string name="backup_counter_failed">%1$d failed</string>
+    <string name="backup_failures_hint">Shows the reason for each one</string>
+    <string name="backup_failures_retry">Try sending again (%1$d)</string>
+    <string name="upload_processing_failed_note">The file reached the server, but Iris could not process it. Sending it again does not help.</string>
+    <plurals name="backup_unreadable_files"><item quantity="one">Android did not let Iris read %d file on this phone: it has no copy on the server.</item><item quantity="other">Android did not let Iris read %d files on this phone: they have no copy on the server.</item></plurals>
     <string name="sync_status_retry_pending">The last sync did not finish. Iris will retry on its own, but it may take a while; tap Retry now to skip the wait.</string>
     <string name="sync_status_idle">Ready to sync</string>
     <string name="sync_action_sync">Sync</string>
@@ -85,7 +89,7 @@
     <string name="cloud_connection_unavailable">No connection to the cloud. Your local media stays on the device; Iris will reconnect and sync automatically in the background.</string>
     <string name="tailscale_open">Open Tailscale</string>
     <string name="tailscale_vpn_off">Tailscale seems to be off. Open it and turn the connection on so Iris can sync again.</string>
-    <string name="cloud_items_not_backed_up">Some items could not be backed up. The upload list shows why for each one.</string>
+    <string name="cloud_items_not_backed_up">Some items could not be backed up. The backup screen shows why.</string>
     <string name="cloud_sync_retrying">The server is reachable, but the sync did not finish. Iris will try again in the background.</string>
     <string name="cloud_queue_numbers_stale">The queue numbers could not be updated. The last values are kept, and Iris will try again.</string>
     <!-- Sync speed and history -->
@@ -611,7 +615,7 @@
     <string name="backup_card_saved">Saved in Iris</string>
     <string name="backup_card_saved_note">Original quality</string>
     <string name="backup_card_failed">The upload failed</string>
-    <string name="backup_card_failed_note">It will not be sent again automatically</string>
+    <string name="backup_card_failed_note">Tap &quot;Try sending again&quot; on the backup screen</string>
     <string name="backup_card_processing_failed">Original saved in Iris</string>
     <string name="backup_card_processing_failed_note">Processing on the server failed; the file is still available</string>
     <string name="backup_card_not_yet">Not in Iris yet</string>

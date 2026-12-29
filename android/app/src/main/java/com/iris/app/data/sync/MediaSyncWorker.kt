@@ -228,7 +228,8 @@ class MediaSyncWorker(
 
             if (queueCompleted) {
                 app.settingsRepository.markCloudSyncSucceeded(
-                    accountKey, notBackedUp = app.dbHelper.countItemsNotBackedUp(accountKey),
+                    accountKey,
+                    notBackedUp = app.dbHelper.countItemsNotBackedUp(accountKey) + app.mediaStoreScanner.unreadable.value,
                 )
                 if (BackgroundSyncPolicy.shouldClearObsoleteRetry(
                         queueWasProcessed = shouldProcessMediaQueue,

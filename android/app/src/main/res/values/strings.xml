@@ -77,6 +77,10 @@
     <string name="backup_counter_saved">Salvas</string>
     <string name="backup_counter_remaining">Restantes</string>
     <string name="backup_counter_failed">%1$d com falha</string>
+    <string name="backup_failures_hint">Mostra o motivo de cada um</string>
+    <string name="backup_failures_retry">Tentar enviar de novo (%1$d)</string>
+    <string name="upload_processing_failed_note">O arquivo chegou ao servidor, mas o Iris não conseguiu processá-lo. Enviar de novo não resolve.</string>
+    <plurals name="backup_unreadable_files"><item quantity="one">O Android não deixou ler %d arquivo do aparelho: ele está sem cópia no servidor.</item><item quantity="other">O Android não deixou ler %d arquivos do aparelho: eles estão sem cópia no servidor.</item></plurals>
     <string name="sync_status_retry_pending">A última sincronização não terminou. O Iris tenta de novo sozinho, mas pode demorar; toque em Tentar agora para não esperar.</string>
     <string name="sync_status_idle">Pronto para sincronizar</string>
     <string name="sync_action_sync">Sincronizar</string>
@@ -85,7 +89,7 @@
     <string name="cloud_connection_unavailable">Sem conexão com a nuvem. Suas mídias locais continuam no aparelho; o Iris tentará reconectar e sincronizar automaticamente em segundo plano.</string>
     <string name="tailscale_open">Abrir Tailscale</string>
     <string name="tailscale_vpn_off">O Tailscale parece desligado. Abra-o e ative a conexão para o Iris voltar a sincronizar.</string>
-    <string name="cloud_items_not_backed_up">Alguns itens não puderam ser copiados para o servidor. O motivo de cada um está na lista de envios.</string>
+    <string name="cloud_items_not_backed_up">Alguns itens não puderam ser copiados para o servidor. O motivo está na tela de backup.</string>
     <string name="cloud_sync_retrying">Servidor acessível, mas a sincronização não terminou. O Iris tentará novamente em segundo plano.</string>
     <string name="cloud_queue_numbers_stale">Não foi possível atualizar os números da fila. Mantive os últimos valores e vou tentar novamente.</string>
     <!-- Sync speed and history -->
@@ -611,7 +615,7 @@
     <string name="backup_card_saved">Salva no Iris</string>
     <string name="backup_card_saved_note">Qualidade original</string>
     <string name="backup_card_failed">O envio falhou</string>
-    <string name="backup_card_failed_note">Não será reenviada automaticamente</string>
+    <string name="backup_card_failed_note">Toque em &quot;Tentar enviar de novo&quot; na tela de backup</string>
     <string name="backup_card_processing_failed">Original salvo no Iris</string>
     <string name="backup_card_processing_failed_note">O processamento no servidor falhou; o arquivo continua disponível</string>
     <string name="backup_card_not_yet">Ainda não está no Iris</string>
