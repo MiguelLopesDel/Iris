@@ -1201,3 +1201,22 @@ def test_a_concept_is_edited_and_confirms_only_its_own_suggestions(server) -> No
         body = sent.value.post_data or ""
         assert "\r\n4\r\n" in body and "3,4" not in body
         browser.close()
+
+
+@pytest.mark.parametrize("server", [{"embeddings": True}], indirect=True)
+def test_similar_items_are_of_the_photo_shown_when_another_left_the_library(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        photo = page.locator('#gallery-grid .media-card[title="IMG_0010.jpg"]')
+        sync_api.expect(photo).to_be_visible()
+        # Every photo after this one moves up a place: IMG_0011 takes the position.
+        _trash_elsewhere(page, base, 1)
+        photo.hover()
+        with page.expect_response("**/api/search/similar/**") as answer:
+            photo.locator('[data-action="similar"]').click()
+        source = answer.value.json()["source_index"]
+        assert page.request.get(f"{base}/api/records/{source}").json()["arquivo"] == "IMG_0010.jpg"
+        # One that left has nothing similar, rather than another photo's.
+        assert page.request.get(base + "/api/search/similar/0", params={"db_id": 1}).status == 404
+        browser.close()

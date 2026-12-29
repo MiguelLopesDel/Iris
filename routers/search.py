@@ -46,6 +46,7 @@ from core.search.search_types import (
     image_group_threshold,
     normalize_text,
     parse_query_terms,
+    position_for_db_id,
 )
 
 router = APIRouter(tags=["search"])
@@ -488,15 +489,27 @@ async def search_face(
         }
 
 
+_ITEM_ID_HELP = "The item's lasting id: used instead of its position, which changes when others leave."
+
+
+def _current_position(backend, idx: int, db_id: int | None) -> int:
+    position = idx if db_id is None else position_for_db_id(backend.get_all_records(), db_id)
+    if position is None:
+        raise HTTPException(404, "Mídia não encontrada")
+    return position
+
+
 @router.get("/api/search/face/by-record/{idx}", response_model=SourceSearchResponseOut)
 async def search_face_by_record(
     idx: int, top_k: int = Query(50), light: bool = Query(False, description=LIGHT_HELP),
+    db_id: int | None = Query(None, ge=1, description=_ITEM_ID_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
     with trace("api.search.face.by_record"):
         if not backend.has_face_tables():
             raise HTTPException(409, "Reconhecimento facial indisponível neste catálogo.")
+        idx = _current_position(backend, idx, db_id)
         results = await run_in_threadpool(
             backend.search_face_by_record, idx, max(1, min(top_k, ops.max_search_top_k)), light=light
         )
@@ -547,6 +560,7 @@ async def search_similar(
     # "first": a quick answer from the regions of the vector summary nearest
     # the item, for a screen to show while the exact one ("full") is asked.
     stage: Literal["first", "full"] = Query("full"),
+    db_id: int | None = Query(None, ge=1, description=_ITEM_ID_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
@@ -564,6 +578,7 @@ async def search_similar(
             concept_ids=concept_ids,
         )
         options = replace(options, allowed_db_ids=allowed, first_stage=stage == "first", light=light)
+        idx = _current_position(backend, idx, db_id)
         results = await _run_search(ops, backend.search_similar, idx, options)
         return {
             "source_index": idx,

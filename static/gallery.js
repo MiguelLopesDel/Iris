@@ -5,7 +5,7 @@
 import { escapeHtml, fetchRecords, getPersonMedia, mediaUrl, searchFace, searchFaceByFace, searchFaceByRecord, searchImage, searchMeaning, searchRandom, searchSimilar, searchText, searchWords, warmSearchModel } from './api.js?v=75';
 import { onTypingPause } from './typing_pause.js?v=1';
 import { chosenCollectionIds, filterParams, initGalleryFilters, onFiltersChanged } from './gallery_filters.js?v=12';
-import { openDetail } from './detail.js?v=34';
+import { openDetail } from './detail.js?v=35';
 const { t, tn } = window.irisI18n;
 
 // ── Module state ──────────────────────────────────────────────────────────
@@ -778,12 +778,12 @@ export async function runGalleryFaceSearch(file) {
 }
 
 // Busca por pessoa usando um item JÁ na galeria como referência (rosto mais forte).
-export async function runGalleryFaceByRecord(index) {
+export async function runGalleryFaceByRecord(index, dbId) {
   const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_person_library')}</p>`;
   try {
-    const data = await searchFaceByRecord(index, { top_k: parseInt(document.getElementById('search-topk')?.value) || 50 }, { signal });
+    const data = await searchFaceByRecord(index, { db_id: dbId || '', top_k: parseInt(document.getElementById('search-topk')?.value) || 50 }, { signal });
     if (run !== searchRun) return;
     document.getElementById('gallery-page-info').textContent = tn('gallery.with_that_person', data.total);
     setGalleryContext(`${t('gallery.person_of_media')} · ${tn('common.items', data.total)}`);
@@ -837,11 +837,12 @@ export async function runGalleryPerson(personId) {
 // Two answers: a quick one from the regions of the library nearest the item,
 // then the exact one, which only reorders what is below the screen -- the
 // items already in view never move.
-export async function runGallerySimilar(index) {
+export async function runGallerySimilar(index, dbId) {
   const { run, signal } = enterSearchMode();
   const grid = document.getElementById('gallery-grid');
   grid.innerHTML = `<p style="color:var(--text-muted);padding:20px;">${t('gallery.finding_similar')}</p>`;
-  const options = gallerySearchOptions();
+  // By its lasting id: the position names another photo once one has left.
+  const options = { ...gallerySearchOptions(), db_id: dbId || '' };
   try {
     const first = await searchSimilar(index, { ...options, stage: 'first' }, { signal });
     if (run !== searchRun) return;
@@ -1005,6 +1006,10 @@ function renderSkeletons(n) {
 
 // ── Event delegation (video play, similar, detail, checkbox) ──────────────
 
+function dbIdAt(index) {
+  return currentRecords.find((r) => r.index === index)?.db_id;
+}
+
 function openDetailAt(index) {
   const pos = currentRecords.findIndex((r) => r.index === index);
   if (pos >= 0) openDetail(currentRecords, pos);
@@ -1082,13 +1087,13 @@ document.addEventListener('click', (e) => {
 
   // Similar search
   if (btn.dataset.action === 'similar') {
-    window.dispatchEvent(new CustomEvent('iris:similar', { detail: { index } }));
+    window.dispatchEvent(new CustomEvent('iris:similar', { detail: { index, db_id: dbIdAt(index) } }));
     return;
   }
 
   // Search by person from this gallery item
   if (btn.dataset.action === 'face') {
-    runGalleryFaceByRecord(index);
+    runGalleryFaceByRecord(index, dbIdAt(index));
     return;
   }
 

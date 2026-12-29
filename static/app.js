@@ -24,11 +24,11 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=75';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=80';
-import { openDetail } from './detail.js?v=34';
-import { albumNameError, initCollections } from './collections.js?v=59';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=81';
+import { openDetail } from './detail.js?v=35';
+import { albumNameError, initCollections } from './collections.js?v=60';
 import { initConcepts } from './concepts.js?v=53';
-import { initDuplicates } from './duplicates.js?v=52';
+import { initDuplicates } from './duplicates.js?v=53';
 import { initSystem, uploadDroppedFiles } from './system.js?v=100';
 import { choosePersonToMark, initPersons } from './persons.js?v=25';
 import { initImportReview } from './import-review.js?v=25';
@@ -429,7 +429,7 @@ window.addEventListener('iris:library-changed', function() {
 window.addEventListener('iris:similar', function(e) {
   // Set the gallery into search mode (runGallerySimilar flips searchActive
   // synchronously) before switching, so initGallery won't load page 1 over it.
-  runGallerySimilar(e.detail.index);
+  runGallerySimilar(e.detail.index, e.detail.db_id);
   switchTab('gallery');
 });
 
@@ -453,7 +453,7 @@ window.addEventListener('iris:face', function(e) {
 });
 
 window.addEventListener('iris:face-record', function(e) {
-  runGalleryFaceByRecord(e.detail.index);
+  runGalleryFaceByRecord(e.detail.index, e.detail.db_id);
   switchTab('gallery');
 });
 
