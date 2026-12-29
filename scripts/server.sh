@@ -629,7 +629,9 @@ ensure_updater() {
         echo "To update from the web interface, run once: sudo ./scripts/server.sh updater install"
         return 0
     fi
-    ( updater_install ) || echo "The update agent was not installed; run ./scripts/server.sh updater install to retry." >&2
+    # A process of its own: on the left of ||, bash ignores set -e even in a
+    # subshell, and an install that failed halfway would report success.
+    bash "$script_dir/server.sh" updater install || echo "The update agent was not installed; run ./scripts/server.sh updater install to retry." >&2
 }
 
 updater_uninstall() {
