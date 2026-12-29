@@ -62,7 +62,7 @@ def _ingest(service, user, entries: list[tuple[str, int]], parts: list[bytes], p
     manifest = ",".join(f"{upload_id}:{size}" for upload_id, size in entries)
     return asyncio.run(service.ingest_pipeline.ingest(
         user, DEVICE, manifest, sum(size for _, size in entries), _body(parts, piece),
-        sync_ai_processing=False, load_model=False, on_finished=lambda: None,
+        on_finished=lambda: None,
         log_phase=lambda *a, **k: None,
     ))["uploads"]
 
@@ -177,7 +177,7 @@ def test_a_batch_cut_short_acknowledges_nothing_and_can_be_sent_again(tmp_path: 
         manifest = ",".join(f"{upload_id}:{size}" for upload_id, size in entries)
         asyncio.run(service.ingest_pipeline.ingest(
             user, DEVICE, manifest, sum(size for _, size in entries), _body(photos[:2], 1000),
-            sync_ai_processing=False, load_model=False, on_finished=lambda: None,
+            on_finished=lambda: None,
             log_phase=lambda *a, **k: None,
         ))
     assert cut.value.status_code == 400
@@ -218,19 +218,19 @@ def _left_receiving(tmp_path: Path, *, complete: bool) -> tuple[IrisUser, str, P
 
 def _recover(user: IrisUser, **options) -> None:
     class Inline:
-        def submit(self, user, upload_id, file_path, *, use_ai, on_finished):
+        def submit(self, user, upload_id, file_path, *, on_finished):
             from core.sync.sync_processor import process_upload
 
             process_upload(
-                db_path=user.db_path, media_root=user.media_root, model_name="",
-                upload_id=upload_id, file_path=file_path, on_finished=on_finished, use_ai=use_ai,
+                db_path=user.db_path, media_root=user.media_root,
+                upload_id=upload_id, file_path=file_path, on_finished=on_finished,
             )
 
     import threading
 
     recover_pending_uploads(
-        users_db_path=user.db_path.parent / "users.db", sync_ai_processing=False,
-        load_model=False, on_finished=lambda *_: None, stop_event=threading.Event(),
+        users_db_path=user.db_path.parent / "users.db",
+        on_finished=lambda *_: None, stop_event=threading.Event(),
         processing_workers=Inline(), users=[user], **options,
     )
 
@@ -442,7 +442,7 @@ def test_the_batch_commit_also_catalogs_it(tmp_path: Path, monkeypatch):
     manifest = ",".join(f"{upload_id}:{len(data)}" for upload_id, data in zip(ids, photos, strict=True))
     results = asyncio.run(service.ingest_pipeline.ingest(
         user, DEVICE, manifest, sum(map(len, photos)), _body(photos, 1000),
-        sync_ai_processing=False, load_model=False, on_finished=lambda: None,
+        on_finished=lambda: None,
         log_phase=lambda name, *a, **k: phases.append(name),
     ))["uploads"]
 

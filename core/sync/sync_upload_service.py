@@ -41,7 +41,6 @@ from core.sync.upload_finalization import (
     move_upload_into_library,
     record_upload_finalized,
 )
-from core.sync.upload_processing_workers import UploadProcessingWorkers
 from core.sync.upload_reservations import UploadReservationStore
 
 _MAX_UPLOAD_INIT_BATCH = 16
@@ -116,7 +115,6 @@ class SyncUploadService:
     def __init__(
         self,
         upload_processor: Callable[..., Any] = process_upload,
-        processing_workers: UploadProcessingWorkers | None = None,
         batch_processor: Callable[..., Any] | None = None,
         ingest_policy: IngestPolicy | None = None,
         write_registry: SQLiteWriteCoordinatorRegistry | None = None,
@@ -129,7 +127,6 @@ class SyncUploadService:
         if batch_processor is None and upload_processor is process_upload:
             batch_processor = process_uploads
         self._batch_processor = batch_processor
-        self._processing_workers = processing_workers
         # The app injects one registry shared by all account-scoped services.
         # Standalone service instances (tests/tools) own an isolated registry.
         self._write_registry = write_registry or SQLiteWriteCoordinatorRegistry()
@@ -713,8 +710,6 @@ class SyncUploadService:
         device_id: str | None,
         upload_id: str,
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, Any]:
@@ -724,8 +719,6 @@ class SyncUploadService:
             user,
             device_id,
             [upload_id],
-            sync_ai_processing=sync_ai_processing,
-            load_model=load_model,
             on_finished=on_finished,
             log_phase=log_phase,
         )
@@ -739,8 +732,6 @@ class SyncUploadService:
         device_id: str | None,
         payload: Any,
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, list[dict[str, Any]]]:
@@ -764,8 +755,6 @@ class SyncUploadService:
             user,
             device_id,
             upload_ids,
-            sync_ai_processing=sync_ai_processing,
-            load_model=load_model,
             on_finished=on_finished,
             log_phase=log_phase,
         )
@@ -808,8 +797,6 @@ class SyncUploadService:
         device_id: str,
         upload_ids: list[str],
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> list[dict[str, Any] | SyncUploadError]:
@@ -882,7 +869,6 @@ class SyncUploadService:
 
         outcomes.update(self.register_finalized(
             user, moved,
-            sync_ai_processing=sync_ai_processing, load_model=load_model,
             on_finished=on_finished, log_phase=log_phase,
         ))
         return [outcomes[upload_id] for upload_id in upload_ids]
@@ -892,18 +878,15 @@ class SyncUploadService:
         user: IrisUser,
         finalized: list[_Finalization],
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, dict[str, Any] | SyncUploadError]:
         """Hand stored, recorded uploads to the catalog; the outcome of each."""
         outcomes: dict[str, dict[str, Any] | SyncUploadError] = {}
-        inline = not (sync_ai_processing and load_model)
         batched = [
             finalization
             for finalization in finalized
-            if inline and finalization.sequence is not None and self._batch_processor is not None
+            if finalization.sequence is not None and self._batch_processor is not None
         ]
         if len(batched) > 1:
             outcomes.update(self._register_batch(user, batched, on_finished, log_phase))
@@ -912,8 +895,6 @@ class SyncUploadService:
                 outcomes[finalization.upload_id] = self._register(
                     user,
                     finalization,
-                    sync_ai_processing=sync_ai_processing,
-                    load_model=load_model,
                     on_finished=on_finished,
                     log_phase=log_phase,
                 )
@@ -932,7 +913,6 @@ class SyncUploadService:
             processor_options = dict(
                 db_path=user.db_path,
                 media_root=user.media_root,
-                model_name=user.model_name,
                 uploads=[(item.upload_id, item.destination) for item in batch],
                 on_finished=on_finished,
             )
@@ -1199,8 +1179,6 @@ class SyncUploadService:
         user: IrisUser,
         finalization: _Finalization,
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, Any] | SyncUploadError:
@@ -1208,32 +1186,14 @@ class SyncUploadService:
         upload_id, destination = finalization.upload_id, finalization.destination
         if finalization.sequence is None:
             return {"upload_id": upload_id, "state": "pending_processing"}
-        if sync_ai_processing and load_model:
-            if self._processing_workers is not None:
-                self._processing_workers.submit(
-                    user,
-                    upload_id,
-                    destination,
-                    use_ai=True,
-                    on_finished=lambda _user_id: on_finished(),
-                )
-            return {
-                "upload_id": upload_id,
-                "state": "pending_processing",
-                "cursor": finalization.sequence,
-                "path": str(destination),
-            }
-
         catalog_started = time.perf_counter()
         try:
             processor_options = dict(
                 db_path=user.db_path,
                 media_root=user.media_root,
-                model_name=user.model_name,
                 upload_id=upload_id,
                 file_path=destination,
                 on_finished=on_finished,
-                use_ai=False,
             )
             if self._upload_processor is process_upload:
                 processor_options["write_registry"] = self._write_registry

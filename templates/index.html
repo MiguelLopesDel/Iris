@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=32"></script>
-  <script src="/static/locales/en.js?v=32"></script>
+  <script src="/static/locales/pt.js?v=33"></script>
+  <script src="/static/locales/en.js?v=33"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
@@ -763,7 +763,8 @@
           <input type="hidden" data-setting="ai_processing">
           <button type="button" class="choice-card" data-ai-mode="server" aria-pressed="false">
             <strong data-i18n="page.on_this_server">Neste servidor</strong>
-            <span data-i18n="page.each_photo_is_analysed_as">Cada foto é analisada assim que chega. Pede um servidor com bom processador ou GPU.</span>
+            <span data-i18n="page.each_photo_is_analysed_as">Cada foto entra na galeria na hora e é analisada em seguida, uma por vez; as antigas que faltarem
+              também. Pede um servidor com bom processador ou GPU.</span>
           </button>
           <button type="button" class="choice-card" data-ai-mode="worker" aria-pressed="false">
             <strong data-i18n="page.on_processing_computers">Em computadores de processamento</strong>
@@ -788,11 +789,11 @@
           <label><span data-i18n="page.processing">Processamento</span>
             <select data-setting="ai_paused">
               <option value="off" data-i18n="page.running">Em andamento</option>
-              <option value="on" data-i18n="page.paused_the_computers_stop_receiving">Pausado — os computadores param de receber fotos; nada se perde</option>
+              <option value="on" data-i18n="page.paused_the_computers_stop_receiving">Pausado — nenhuma foto nova é analisada; nada se perde</option>
             </select>
             <small class="instance-source" data-source-for="ai_paused"></small>
-            <small class="system-hint" data-i18n="page.resuming_continues_where_it_stopped">Retomar continua de onde parou. Vale para os computadores de processamento; no modo
-              "Neste servidor" as fotos são analisadas ao chegar, e para parar é preciso escolher "Desligado".</small>
+            <small class="system-hint" data-i18n="page.resuming_continues_where_it_stopped">Retomar continua de onde parou. Vale para os computadores de processamento e para
+              este servidor.</small>
           </label>
           <label><span data-i18n="page.people_s_own_computers">Computadores das próprias pessoas</span>
             <select data-setting="ai_member_workers">
@@ -810,7 +811,7 @@
             </select>
             <small class="instance-source" data-source-for="ai_florence_ocr"></small>
           </label>
-          <label data-ai-auto-only><span data-i18n="page.server_ai_threads">Núcleos para a IA deste servidor (modo automático)</span>
+          <label data-ai-server-only><span data-i18n="page.server_ai_threads">Núcleos para a IA deste servidor</span>
             <input type="number" min="0" max="256" data-setting="ai_server_threads">
             <small class="instance-source" data-source-for="ai_server_threads"></small>
             <small class="system-hint" data-i18n="page.server_ai_threads_hint">0 usa metade dos núcleos. O resto fica livre para o que mais roda na máquina.</small>

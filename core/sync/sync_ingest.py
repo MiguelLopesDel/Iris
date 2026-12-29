@@ -111,8 +111,6 @@ class SyncIngestPipeline:
         content_length: int,
         stream: AsyncIterable[bytes],
         *,
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, list[dict[str, Any]]]:
@@ -173,13 +171,12 @@ class SyncIngestPipeline:
                 "ingest_durable", started, bytes=sum(item.size for item in stored),
                 item_count=len(stored), state="durable",
             )
-            inline = not (sync_ai_processing and load_model)
-            await run_in_threadpool(self._commit, user, device_id, writing, inline, on_finished)
+            await run_in_threadpool(self._commit, user, device_id, writing, on_finished)
             mark = phase("ingest_commit", mark, state="durable")
             outcomes = {item.upload_id: item.outcome for item in stored if item.outcome}
             outcomes.update(await run_in_threadpool(
                 self._catalog, user, [item for item in stored if not item.outcome],
-                sync_ai_processing, load_model, on_finished, log_phase,
+                on_finished, log_phase,
             ))
             phase("ingest_catalog", mark, state="ok")
         log_phase("ingest_batch", started, item_count=count, state="ok")
@@ -423,13 +420,11 @@ class SyncIngestPipeline:
         user: IrisUser,
         device_id: str,
         writing: list[_Item],
-        inline_catalog: bool = False,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
         """One writer transaction: stored files become finalized, bad ones failed.
 
-        With ``inline_catalog`` the same transaction also catalogs them: the
-        batch already owns these uploads, so the separate claim, catalog and
+        The same transaction also catalogs them: the batch already owns these uploads, so the separate claim, catalog and
         release transactions (three FULL commits) are not needed. Each upload
         is cataloged inside its own savepoint; one that fails stays
         ``pending_processing`` and goes through the usual processing path.
@@ -440,15 +435,14 @@ class SyncIngestPipeline:
 
         media_root = user.media_root.resolve()
         prepared = {}
-        if inline_catalog:
-            for item in writing:
-                if item.stored:
-                    try:
-                        prepared[item.upload_id] = _prepare_uploads(
-                            media_root, [(item.upload_id, item.destination)]
-                        )[0]
-                    except OSError:
-                        pass  # cataloged later by the usual path, which records why
+        for item in writing:
+            if item.stored:
+                try:
+                    prepared[item.upload_id] = _prepare_uploads(
+                        media_root, [(item.upload_id, item.destination)]
+                    )[0]
+                except OSError:
+                    pass  # cataloged later by the usual path, which records why
         token = f"ingest-{uuid.uuid4().hex}"
         duplicates: list[Path] = []
 
@@ -528,8 +522,6 @@ class SyncIngestPipeline:
         self,
         user: IrisUser,
         stored: list[_Item],
-        sync_ai_processing: bool,
-        load_model: bool,
         on_finished: Callable[[], None],
         log_phase: Callable[..., None],
     ) -> dict[str, Any]:
@@ -546,7 +538,6 @@ class SyncIngestPipeline:
         ]
         return self._service.register_finalized(
             user, finalizations,
-            sync_ai_processing=sync_ai_processing, load_model=load_model,
             on_finished=on_finished, log_phase=log_phase,
         )
 

@@ -1,8 +1,8 @@
 """Remote AI processing: another computer computes what this server cannot.
 
-A server without a GPU catalogues uploads without AI (``IRIS_SYNC_AI_PROCESSING
-=0``): no embeddings, OCR, taxonomy or faces, so search cannot reach them. A
-worker on a computer with a GPU (``desktop/iris_ai_worker.py``) signs in as a
+Uploads are always catalogued without AI: no embeddings, OCR, taxonomy or
+faces, so search cannot reach them until someone fills them in. Where that is
+not this server (core/ai/ai_fallback), a worker on a computer with a GPU (``desktop/iris_ai_worker.py``) signs in as a
 device of one account and pulls that library's items lacking AI: it claims a
 batch, downloads the originals, runs the same indexer pipeline with the same
 model, and posts back the columns and faces the server would have written.

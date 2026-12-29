@@ -347,11 +347,13 @@ def test_the_admin_page_says_who_processes_now(server, tmp_path, monkeypatch):  
     assert state["processing"]["server_working"] is False  # IRIS_LOAD_MODEL=0: no server fallback
 
 
-def test_the_servers_own_processing_writes_through_the_same_validation(tmp_path):
+@pytest.mark.parametrize("mode", ["server", "auto"])
+def test_the_servers_own_processing_writes_through_the_same_validation(tmp_path, mode):
     """server.py's composition, with a fake pipeline: claim, run, store, settle."""
     script = '''
 import hashlib, sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from PIL import Image
 from core.accounts.auth import hash_password
 from core.catalog.indexer_db import init_db
@@ -366,7 +368,7 @@ Image.new("RGB", (16, 16), (10, 80, 160)).save(path)
 with sqlite3.connect(alice.db_path) as conn:
     conn.execute("INSERT INTO media (arquivo, caminho, file_mtime, content_hash) VALUES (?, ?, ?, ?)",
                  (path.name, str(path), 1.7e9, hashlib.sha256(path.read_bytes()).hexdigest()))
-instance_settings.save(Path("data/users.db"), {"ai_processing": "auto"}, alice.id)
+instance_settings.save(Path("data/users.db"), {"ai_processing": MODE}, alice.id)
 
 import server
 from tests.test_ai_jobs import _result
@@ -386,6 +388,7 @@ class FakePipeline:
         self.loaded = False
 
 server.ai_pipeline.PipelineProcess = FakePipeline
+server.PressureGate = lambda: SimpleNamespace(wait_until_calm=lambda _stop: None)  # this machine may be busy
 fallback = server._build_ai_fallback(server.app)
 assert fallback.step() is True
 fallback.step()
@@ -401,6 +404,7 @@ print("ok")
 '''
     import os
     import subprocess
+    script = f"MODE = {mode!r}\n" + script
     env = dict(os.environ, PYTHONPATH=str(ROOT), IRIS_SERVER_MODE="private", IRIS_LOAD_MODEL="1",
                IRIS_THUMBNAIL_WARMUP="0", IRIS_BACKEND_PRELOAD="0", IRIS_MODEL=MODEL,
                IRIS_SESSION_HTTPS_ONLY="false")

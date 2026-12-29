@@ -52,7 +52,6 @@ def test_completion_does_not_add_a_second_durability_mark(tmp_path: Path):
 
     result = asyncio.run(service.complete_upload_batch(
         user, "phone-1", {"uploads": [{"upload_id": f"missing-{index}"} for index in range(3)]},
-        sync_ai_processing=False, load_model=False,
         on_finished=lambda: None, log_phase=lambda *a, **k: None,
     ))
 

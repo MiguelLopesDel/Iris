@@ -22,11 +22,9 @@ _STOP = object()
 class _ProcessingJob:
     db_path: Path
     media_root: Path
-    model_name: str
     user_id: int
     upload_id: str
     file_path: Path
-    use_ai: bool
     on_finished: Callable[[int], None]
 
 
@@ -65,18 +63,15 @@ class UploadProcessingWorkers:
         upload_id: str,
         file_path: Path,
         *,
-        use_ai: bool,
         on_finished: Callable[[int], None],
     ) -> bool:
         key = (str(user.db_path), upload_id)
         job = _ProcessingJob(
             db_path=user.db_path,
             media_root=user.media_root,
-            model_name=user.model_name,
             user_id=user.id,
             upload_id=upload_id,
             file_path=file_path,
-            use_ai=use_ai,
             on_finished=on_finished,
         )
         with self._keys_lock:
@@ -131,11 +126,9 @@ class UploadProcessingWorkers:
                 process_options = dict(
                     db_path=job.db_path,
                     media_root=job.media_root,
-                    model_name=job.model_name,
                     upload_id=job.upload_id,
                     file_path=job.file_path,
                     on_finished=lambda current=job: current.on_finished(current.user_id),
-                    use_ai=job.use_ai,
                 )
                 if self._write_registry is not None:
                     process_options["write_registry"] = self._write_registry

@@ -124,7 +124,6 @@ def start_processing(
     intake: Intake,
     on_finished,
     *,
-    use_ai: bool,
     workers: UploadProcessingWorkers,
 ) -> None:
     """Submit durable intake work to the server-owned processing worker."""
@@ -134,6 +133,5 @@ def start_processing(
         user,
         intake.upload_id,
         intake.path,
-        use_ai=use_ai,
         on_finished=lambda _user_id: on_finished(),
     )

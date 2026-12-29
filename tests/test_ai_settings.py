@@ -55,6 +55,7 @@ def test_accounts_consent_by_default_and_can_opt_out(users_db):
     [
         ("server", True, True, False),
         ("worker", True, False, True),
+        ("auto", True, True, True),
         ("off", True, False, False),
         ("server", False, False, False),
         ("worker", False, False, False),
@@ -64,14 +65,14 @@ def test_where_ai_runs_follows_the_instance_and_the_owner(users_db, mode, consen
     instance_settings.save(users_db, {"ai_processing": mode}, actor_id=1)
     set_user_ai_enabled(users_db, 1, consent)
 
-    assert ai_policy.on_server(users_db, _alice(users_db), load_model=True) is server
+    assert ai_policy.server_fallback(users_db, _alice(users_db), load_model=True) is server
     assert ai_policy.for_workers(users_db, _alice(users_db)) is workers
 
 
 def test_without_models_loaded_the_server_never_processes(users_db):
     instance_settings.save(users_db, {"ai_processing": "server"}, actor_id=1)
 
-    assert ai_policy.on_server(users_db, _alice(users_db), load_model=False) is False
+    assert ai_policy.server_fallback(users_db, _alice(users_db), load_model=False) is False
 
 
 def test_only_known_models_can_be_moved_to():

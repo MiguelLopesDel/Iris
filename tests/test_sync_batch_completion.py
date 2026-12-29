@@ -53,7 +53,7 @@ def _upload(service, user, photos: list[bytes], prefix: str = "item") -> list[st
 def _complete(service, user, upload_ids: list[str], *, on_finished=lambda: None) -> list[dict]:
     return asyncio.run(service.complete_upload_batch(
         user, DEVICE, {"uploads": [{"upload_id": value} for value in upload_ids]},
-        sync_ai_processing=False, load_model=False, on_finished=on_finished,
+        on_finished=on_finished,
         log_phase=lambda *a, **k: None,
     ))["uploads"]
 

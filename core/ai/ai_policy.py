@@ -14,15 +14,6 @@ from core.accounts.users_db import device_ai_paused, user_ai_enabled, user_ai_pa
 from core.instance import instance_settings
 
 
-def on_server(users_db_path: Path, user, load_model: bool) -> bool:
-    """Whether this account's uploads get AI here, at upload time."""
-    if not load_model:
-        return False
-    if instance_settings.ai_settings(users_db_path).mode != "server":
-        return False
-    return user_ai_enabled(users_db_path, user.id)
-
-
 def worker_may_process(users_db_path: Path, actor, user) -> bool:
     """Whether a processing computer signed in as ``actor`` may work on ``user``'s library.
 
@@ -83,10 +74,11 @@ def for_workers(users_db_path: Path, user) -> bool:
 
 
 def server_fallback(users_db_path: Path, user, load_model: bool) -> bool:
-    """Whether this server processes the account's queued items itself when no computer can."""
+    """Whether this server processes the account's queued items itself: all of them in the
+    server mode, in the automatic one those no computer can take."""
     if not load_model:
         return False
     settings = instance_settings.ai_settings(users_db_path)
-    if settings.mode != "auto" or settings.paused:
+    if settings.mode not in ("server", "auto") or settings.paused:
         return False
     return user_ai_enabled(users_db_path, user.id) and not library_paused(users_db_path, user)

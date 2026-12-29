@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-import sys
 import threading
 import time
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 from core.catalog.indexer_db import init_db
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
@@ -145,134 +144,52 @@ def test_processing_heartbeat_stops_after_lease_owner_changes(tmp_path, monkeypa
     assert stop_event.is_set()
 
 
-def test_process_upload_with_ai_holds_lease_and_records_catalog_origin(
-    tmp_path, monkeypatch
-) -> None:
-    database = tmp_path / "library.db"
-    media_root = tmp_path / "media"
+def test_a_processed_upload_is_dated_and_traced_to_its_source(tmp_path) -> None:
+    database, media_root = tmp_path / "library.db", tmp_path / "media"
     file_path = media_root / "uploads" / "photo.jpg"
-    digest = hashlib.sha256(b"photo bytes").hexdigest()
-    _database_with_jobs(database, "upload-ai")
-    conn = sqlite3.connect(database)
-    conn.execute("ALTER TABLE media ADD COLUMN content_hash TEXT")
-    conn.execute("ALTER TABLE media ADD COLUMN file_mtime REAL")
-    for column in ("caminho TEXT", "relative_path TEXT", "storage_path TEXT", "library_id INTEGER"):
-        conn.execute(f"ALTER TABLE media ADD COLUMN {column}")
-    conn.execute(
-        "CREATE TABLE media_libraries (id INTEGER PRIMARY KEY, name TEXT, root_path TEXT, created_at TEXT)"
-    )
-    conn.execute(
-        "UPDATE sync_uploads SET filename = ?, expected_size = ?, expected_hash = ?, "
-        "temp_path = ?, captured_at = ?, source_id = ?, source_name = ?, "
-        "source_relative_path = ?, source_volume = ?, source_media_store_id = ?, "
-        "source_generation = ?, source_media_kind = ? WHERE id = ?",
-        (
-            "photo.jpg", 11, digest, str(file_path), "2026-09-29T10:00:00Z",
-            "camera", "Camera", "DCIM/Camera", "external", "media-42", 7,
-            "image", "upload-ai",
-        ),
-    )
-    conn.commit()
-    conn.close()
-
-    calls: list[tuple[str, object]] = []
-    fake_indexer = ModuleType("core.indexing.indexer")
-    fake_indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    fake_indexer.resolve_device = lambda _requested: "cpu"
-
-    def fake_process_images(config, *, explicit_files, dedup_enabled):
-        assert config.db_path == database
-        assert config.library_root == media_root
-        assert explicit_files == [file_path]
-        assert dedup_enabled is False
-        conn = sqlite3.connect(database)
-        job = conn.execute(
-            "SELECT state, processing_lease_token, processing_attempts "
-            "FROM sync_uploads WHERE id = 'upload-ai'"
-        ).fetchone()
-        assert job[0] == "processing"
-        assert job[1]
-        assert job[2] == 1
-        # The indexer dates the item by the received file's mtime (arrival).
+    file_path.parent.mkdir(parents=True)
+    file_path.write_bytes(b"photo bytes")
+    init_db(database).close()
+    with sqlite3.connect(database) as conn:
+        ensure_tables(conn)
         conn.execute(
-            "INSERT INTO media (content_hash, file_size, file_mtime) VALUES (?, ?, ?)",
-            (digest, 11, 1_791_000_000.0),
+            """INSERT INTO sync_uploads (id, device_id, filename, expected_size, expected_hash, state,
+                   temp_path, captured_at, source_id, source_name, source_relative_path, source_volume,
+                   source_media_store_id, source_generation, source_media_kind, created_at, updated_at)
+               VALUES ('upload', 'device', 'photo.jpg', 11, ?, 'pending_processing', ?,
+                       '2026-09-29T10:00:00Z', 'camera', 'Camera', 'DCIM/Camera', 'external',
+                       'media-42', 7, 'image', '', '')""",
+            (hashlib.sha256(b"photo bytes").hexdigest(), str(file_path)),
         )
-        conn.commit()
-        conn.close()
-        calls.append(("process_images", config.model_name))
+    states: list[str] = []
 
-    fake_indexer.process_images = fake_process_images
-    fake_indexer.create_faiss_indices = lambda db_path, model_name: calls.append(
-        ("create_faiss_indices", (db_path, model_name))
-    )
-    monkeypatch.setitem(sys.modules, "core.indexing.indexer", fake_indexer)
-    callbacks: list[str] = []
+    def finished() -> None:
+        with sqlite3.connect(database) as conn:
+            states.append(conn.execute("SELECT state FROM sync_uploads").fetchone()[0])
+
     registry = SQLiteWriteCoordinatorRegistry()
-    submitted_callbacks = []
-    real_submit = registry.submit
-
-    def record_submit(db_path, callback):
-        submitted_callbacks.append(callback.__name__)
-        return real_submit(db_path, callback)
-
-    monkeypatch.setattr(registry, "submit", record_submit)
-
-    def finished_after_commit() -> None:
-        conn = sqlite3.connect(database)
-        state = conn.execute(
-            "SELECT state FROM sync_uploads WHERE id = 'upload-ai'"
-        ).fetchone()[0]
-        conn.close()
-        assert state == "ready"
-        callbacks.append("finished")
-
     try:
         result = process_upload(
-            db_path=database,
-            media_root=media_root,
-            model_name="test-model",
-            upload_id="upload-ai",
-            file_path=file_path,
-            on_finished=finished_after_commit,
-            use_ai=True,
-            write_registry=registry,
+            db_path=database, media_root=media_root, upload_id="upload", file_path=file_path,
+            on_finished=finished, write_registry=registry,
         )
     finally:
         assert registry.shutdown(timeout=5)
 
-    assert result == {"upload_id": "upload-ai", "state": "ready", "cursor": 2}
-    assert calls == [
-        ("process_images", "test-model"),
-        ("create_faiss_indices", (database, "test-model")),
-    ]
-    assert callbacks == ["finished"]
-    assert "catalog_upload" in submitted_callbacks
-    conn = sqlite3.connect(database)
-    upload = conn.execute(
-        "SELECT state, processing_attempts, processing_lease_token "
-        "FROM sync_uploads WHERE id = 'upload-ai'"
-    ).fetchone()
-    origin = conn.execute(
-        """SELECT o.device_id, o.source_id, o.media_store_id, o.source_generation,
-                  s.name, s.relative_path, s.volume, s.media_kind
-           FROM media_origins o JOIN device_sources s
-             ON s.device_id = o.device_id AND s.source_id = o.source_id"""
-    ).fetchone()
-    changes = conn.execute(
-        "SELECT revision, payload_json FROM sync_changes WHERE entity_id = 'upload-ai' "
-        "ORDER BY sequence"
-    ).fetchall()
-    conn.close()
-
-    assert upload == ("ready", 1, None)
-    # Dated by when the photo was taken (2026-09-29T10:00:00Z), not by arrival.
-    conn = sqlite3.connect(database)
-    assert conn.execute("SELECT file_mtime FROM media").fetchone()[0] == 1_790_676_000.0
-    conn.close()
-    assert origin == ("device", "camera", "media-42", 7, "Camera", "DCIM/Camera", "external", "image")
-    assert [change[0] for change in changes] == [2, 3]
-    assert '"state":"ready"' in changes[-1][1]
+    assert result["state"] == "ready"
+    assert states == ["ready"]  # told once, after the commit
+    with sqlite3.connect(database) as conn:
+        assert conn.execute(
+            "SELECT state, processing_attempts, processing_lease_token FROM sync_uploads"
+        ).fetchone() == ("ready", 1, None)
+        # Dated by when the photo was taken, not by arrival.
+        assert conn.execute("SELECT file_mtime FROM media").fetchone()[0] == 1_790_676_000.0
+        assert conn.execute(
+            """SELECT o.device_id, o.source_id, o.media_store_id, o.source_generation,
+                      s.name, s.relative_path, s.volume, s.media_kind
+               FROM media_origins o JOIN device_sources s
+                 ON s.device_id = o.device_id AND s.source_id = o.source_id"""
+        ).fetchone() == ("device", "camera", "media-42", 7, "Camera", "DCIM/Camera", "external", "image")
 
 
 def test_startup_recovery_uses_shared_idempotent_upload_finalization(tmp_path) -> None:
@@ -456,8 +373,6 @@ def test_recovery_scanner_does_not_migrate_an_old_library_database(
 
     recover_pending_uploads(
         users_db_path=tmp_path / "users.db",
-        sync_ai_processing=False,
-        load_model=False,
         on_finished=lambda _user_id: None,
         stop_event=threading.Event(),
         processing_workers=SimpleNamespace(submit=lambda *_args, **_kwargs: True),
@@ -504,8 +419,6 @@ def test_recovery_retries_a_durable_job_after_worker_queue_is_full(tmp_path) -> 
         workers.accept = accepted
         recover_pending_uploads(
             users_db_path=tmp_path / "users.db",
-            sync_ai_processing=True,
-            load_model=True,
             on_finished=lambda _user_id: None,
             stop_event=threading.Event(),
             users=[user],
@@ -521,7 +434,6 @@ def test_recovery_retries_a_durable_job_after_worker_queue_is_full(tmp_path) -> 
     assert len(workers.submitted) == 2
     args, kwargs = workers.submitted[-1]
     assert args[:3] == (user, "upload-one", accepted_file)
-    assert kwargs["use_ai"] is True
 
 
 def test_recovery_requeues_persisted_job_after_worker_shutdown(
@@ -567,15 +479,12 @@ def test_recovery_requeues_persisted_job_after_worker_shutdown(
         user,
         "blocker",
         media_root / "blocker.jpg",
-        use_ai=False,
         on_finished=lambda _user_id: None,
     )
     assert active_started.wait(timeout=2)
 
     recovery_args = {
         "users_db_path": tmp_path / "users.db",
-        "sync_ai_processing": False,
-        "load_model": False,
         "on_finished": lambda _user_id: None,
         "stop_event": stop_event,
         "users": [user],
@@ -609,86 +518,3 @@ def test_recovery_requeues_persisted_job_after_worker_shutdown(
     # The fake processor does not mutate database state; recovery itself must
     # neither mark the row complete nor lose it when the volatile queue drains.
     assert state_after_processing == "pending_processing"
-
-
-def test_an_upload_the_ai_could_not_index_still_enters_the_library(tmp_path, monkeypatch) -> None:
-    # The indexer goes on past a file it cannot read, and the upload was then
-    # reported ready with no item in the library.
-    from core.catalog.indexer_db import init_db
-
-    database = tmp_path / "library.db"
-    media_root = tmp_path / "media"
-    file_path = media_root / "uploads" / "IMG_0001.jpg"
-    file_path.parent.mkdir(parents=True)
-    file_path.write_bytes(b"not a picture the AI can open")
-    digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
-    init_db(database).close()
-    conn = sqlite3.connect(database)
-    ensure_tables(conn)
-    conn.execute(
-        """INSERT INTO sync_uploads
-        (id, device_id, filename, expected_size, expected_hash, state, temp_path,
-         created_at, updated_at)
-        VALUES ('upload-ai', 'device', 'IMG_0001.jpg', ?, ?, 'pending_processing', ?, '', '')""",
-        (file_path.stat().st_size, digest, str(file_path)),
-    )
-    conn.commit()
-    conn.close()
-    fake_indexer = ModuleType("core.indexing.indexer")
-    fake_indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    fake_indexer.resolve_device = lambda _requested: "cpu"
-    fake_indexer.process_images = lambda *_args, **_kwargs: {"imported": 0}
-    fake_indexer.create_faiss_indices = lambda *_args: None
-    monkeypatch.setitem(sys.modules, "core.indexing.indexer", fake_indexer)
-    finished: list[bool] = []
-
-    result = process_upload(
-        db_path=database, media_root=media_root, model_name="test-model",
-        upload_id="upload-ai", file_path=file_path, on_finished=lambda: finished.append(True),
-    )
-
-    assert result["state"] == "ready"
-    assert finished == [True]
-    conn = sqlite3.connect(database)
-    assert conn.execute("SELECT caminho, content_hash FROM media").fetchall() == [
-        (str(file_path), digest)
-    ]
-    assert conn.execute("SELECT state FROM sync_uploads").fetchone() == ("ready",)
-    conn.close()
-
-
-def test_processing_with_ai_restores_an_item_whose_file_was_lost(tmp_path, monkeypatch) -> None:
-    database, media_root = tmp_path / "library.db", tmp_path / "media"
-    received = media_root / "uploads" / "IMG_0001-again.jpg"
-    received.parent.mkdir(parents=True)
-    received.write_bytes(b"photo bytes")
-    digest = hashlib.sha256(b"photo bytes").hexdigest()
-    init_db(database).close()
-    with sqlite3.connect(database) as conn:
-        ensure_tables(conn)
-        conn.execute(
-            "INSERT INTO media (id, arquivo, caminho, content_hash) VALUES (7, 'IMG_0001.jpg', ?, ?)",
-            (str(media_root / "uploads" / "IMG_0001.jpg"), digest),
-        )
-        conn.execute(
-            """INSERT INTO sync_uploads (id, device_id, filename, expected_size, expected_hash,
-                                         state, temp_path, created_at, updated_at)
-               VALUES ('again', 'device', 'IMG_0001.jpg', 11, ?, 'pending_processing', ?, '', '')""",
-            (digest, str(received)),
-        )
-    # The indexer skips content the library already has.
-    indexer = ModuleType("core.indexing.indexer")
-    indexer.IndexerConfig = lambda **kwargs: SimpleNamespace(**kwargs)
-    indexer.resolve_device = lambda _requested: "cpu"
-    indexer.process_images = lambda *_args, **_kwargs: None
-    indexer.create_faiss_indices = lambda *_args: None
-    monkeypatch.setitem(sys.modules, "core.indexing.indexer", indexer)
-
-    result = process_upload(
-        db_path=database, media_root=media_root, model_name="test-model", upload_id="again",
-        file_path=received, on_finished=lambda: None, use_ai=True,
-    )
-
-    assert result["state"] == "ready"
-    with sqlite3.connect(database) as conn:
-        assert conn.execute("SELECT id, caminho FROM media").fetchall() == [(7, str(received))]

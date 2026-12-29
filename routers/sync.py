@@ -287,8 +287,6 @@ async def ingest(request: Request):
             request.headers.get("x-iris-ingest", ""),
             int(request.headers.get("content-length", "0") or 0),
             request.stream(),
-            sync_ai_processing=request.app.state.ai_on_server(user),
-            load_model=request.app.state.load_model,
             on_finished=_finished_callback(request, user.id),
             log_phase=lambda phase, started, **fields: _log_sync_phase(request, phase, started, **fields),
         )
@@ -329,8 +327,6 @@ async def complete_upload(request: Request, upload_id: str):
             user,
             device_id,
             upload_id,
-            sync_ai_processing=request.app.state.ai_on_server(user),
-            load_model=request.app.state.load_model,
             on_finished=_finished_callback(request, user.id),
             log_phase=lambda phase, started, **fields: _log_sync_phase(request, phase, started, **fields),
         )
@@ -350,8 +346,6 @@ async def complete_upload_batch(request: Request):
             user,
             device_id,
             await request.json(),
-            sync_ai_processing=request.app.state.ai_on_server(user),
-            load_model=request.app.state.load_model,
             on_finished=_finished_callback(request, user.id),
             log_phase=lambda phase, started, **fields: _log_sync_phase(request, phase, started, **fields),
         )
