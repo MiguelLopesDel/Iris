@@ -467,6 +467,12 @@ function redrawFilterList(list, html) {
   list.querySelectorAll('input').forEach(function(el) { el.checked = ticked.has(el.value); });
 }
 
+// On the document, once: a box works from the moment it is drawn, not only
+// after every list has arrived.
+document.addEventListener('change', function(event) {
+  if (event.target.matches?.('.collection-filter, .concept-filter')) invalidateCache();
+});
+
 async function buildSidebar() {
   try {
     var info = await fetchInfo();
@@ -498,10 +504,6 @@ async function buildSidebar() {
     } else {
       concList.innerHTML = '<span class="filter-empty">' + t('app.nothing_taught') + '</span>';
     }
-
-    document.querySelectorAll('.collection-filter, .concept-filter').forEach(function(el) {
-      el.addEventListener('change', function() { invalidateCache(); });
-    });
   } catch (err) {
     document.getElementById('status-badge').innerHTML = '<i></i>' + t('app.offline');
   }
