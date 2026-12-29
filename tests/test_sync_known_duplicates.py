@@ -92,6 +92,13 @@ with TestClient(server.app) as phone, TestClient(server.app) as browser:
     with TestClient(server.app) as stranger:
         assert stranger.post("/api/sync/known", json={"sha256": [digest]}).status_code == 401
 
+    # An item whose original is gone is not held: the phone may have the only copy.
+    [original] = [path for path in (data / "users" / "1").rglob("*.jpg") if path.read_bytes() == body]
+    (original.parent / "another.txt").write_text("the disk is there")
+    original.unlink()
+    assert phone.post("/api/sync/known", json={"sha256": [digest]}).json() == {"known": []}
+    original.write_bytes(body)
+
     # Sizes: only a file of a size the library holds can be known, so only those need hashing.
     sized = phone.post("/api/sync/known-sizes", json={"sizes": [len(body), len(body) + 1, -3, "9", True]})
     assert sized.status_code == 200, sized.text

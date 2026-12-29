@@ -21,19 +21,6 @@ class UploadCatalogWriter:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
 
-    def find_media_id_by_hash(
-        self,
-        content_hash: str,
-        *,
-        latest_first: bool = False,
-    ) -> int | None:
-        ordering = " ORDER BY id DESC" if latest_first else ""
-        row = self._connection.execute(
-            f"SELECT id FROM media WHERE content_hash = ?{ordering} LIMIT 1",
-            (content_hash,),
-        ).fetchone()
-        return int(row[0]) if row is not None else None
-
     def restore_original(self, media_id: int, file_path: Path, media_root: Path) -> bool:
         """Give an item whose original is gone the same bytes, just received.
 
@@ -70,26 +57,6 @@ class UploadCatalogWriter:
         )
         return int(row[0])
 
-    def find_media_id_of_file(
-        self, content_hash: str, file_path: Path, media_root: Path
-    ) -> int | None:
-        """The item whose original is ``file_path`` itself, if there is one.
-
-        An attempt that stopped after cataloging leaves such an item behind.
-        To the hash alone it looks like another copy of the same content, and
-        deleting "the other copy" would delete the only one.
-        """
-        for media_id, path, storage_path in self._connection.execute(
-            "SELECT id, caminho, storage_path FROM media WHERE content_hash = ? ORDER BY id",
-            (content_hash,),
-        ):
-            places = [Path(path)] if path else []
-            if storage_path:
-                places.append(media_root / storage_path)
-            if any(_same_file(place, file_path) for place in places):
-                return int(media_id)
-        return None
-
     def complete_upload(
         self,
         *,
@@ -121,10 +88,3 @@ class UploadCatalogWriter:
             (upload_id,),
         ).fetchone()
         return int(row[0] or 0)
-
-
-def _same_file(one: Path, other: Path) -> bool:
-    try:
-        return one.samefile(other)
-    except OSError:
-        return one == other

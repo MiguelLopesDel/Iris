@@ -60,6 +60,17 @@ Ao escrever código novo que precisa de outro módulo de implementação:
    registre a exceção em `[exceptions]` **com o motivo** num comentário. Quem
    revisa o PR aprova ou não.
 
+## Operações com um dono só
+
+Algumas perguntas têm consequência: "esta foto já está aqui?" decide se um
+arquivo é recusado ou apagado. Quando cada chamador a respondia com uma
+consulta própria, um deles confundiu "o catálogo lista" com "a biblioteca tem",
+e o único original de uma foto podia ser apagado como cópia de si mesmo.
+
+Cada operação dessas tem um módulo dono, em `[[owned]]` de `architecture.toml`.
+O verificador falha quando a consulta ou a chamada aparece em outro módulo sem
+uma exceção com o motivo.
+
 ## A lista de exceções só diminui
 
 Quando a regra entrou, o código já tinha 300 imports entre implementações e um

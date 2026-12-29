@@ -36,7 +36,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core.accounts.users_db import IrisUser
 from core.library.file_durability import FileDurabilityBusy, FileDurabilityService
-from core.sync.original_files import held_media_id
+from core.sync.original_files import held_media_id, listed_hashes
 from core.sync.sync_db import now_iso
 from core.sync.upload_finalization import record_upload_finalized
 
@@ -221,9 +221,7 @@ class SyncIngestPipeline:
                 )
             }
             hashes = sorted({row[5] for row in rows.values()})
-            known = {row[0] for row in _select_in(
-                connection, "SELECT content_hash FROM media WHERE content_hash IN ({marks})", hashes,
-            )}
+            known = listed_hashes(connection, hashes)
         for item in items:
             row = rows.get(item.upload_id)
             if (
@@ -280,11 +278,7 @@ class SyncIngestPipeline:
                 else:
                     item.filename, item.expected_hash, item.captured_at = row[0], row[2], row[7]
                     candidates.append((item, row))
-            known = {row[0] for row in _select_in(
-                connection,
-                "SELECT content_hash FROM media WHERE content_hash IN ({marks})",
-                sorted({row[2] for _, row in candidates}),
-            )}
+            known = listed_hashes(connection, sorted({row[2] for _, row in candidates}))
             fresh: list[tuple[_Item, Any, Path, Path]] = []
             for item, row in candidates:
                 media_id = (

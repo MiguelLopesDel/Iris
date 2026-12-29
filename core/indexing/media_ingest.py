@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from core.indexing.media_dates import capture_timestamp
+from core.sync.original_files import listed_media_id, media_id_of_file
 from core.sync.sync_db import now_iso
 from core.sync.sync_durability import connect_deferred
 from core.sync.upload_catalog_writer import UploadCatalogWriter
@@ -154,8 +155,8 @@ def _ingest_one(
     if upload is None:
         raise RuntimeError("Processing lease was lost before catalog commit")
 
-    own_id = catalog.find_media_id_of_file(upload["expected_hash"], file_path, media_root)
-    media_id = own_id or catalog.find_media_id_by_hash(upload["expected_hash"])
+    own_id = media_id_of_file(connection, upload["expected_hash"], file_path, media_root)
+    media_id = own_id or listed_media_id(connection, upload["expected_hash"])
     if own_id is not None:
         # An earlier attempt cataloged this very file and stopped before
         # settling the upload. It is not a duplicate: its file must stay.
