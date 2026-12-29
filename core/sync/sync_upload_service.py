@@ -360,7 +360,6 @@ class SyncUploadService:
                         item["filename"],
                         item["size"],
                         item["sha256"],
-                        item["captured_at"],
                         item["source"]["id"],
                         item["source"]["name"],
                         item["source"]["relative_path"],
@@ -369,7 +368,10 @@ class SyncUploadService:
                         item["source"]["generation"],
                         item["source"]["media_kind"],
                     )
-                    recorded = tuple(existing[1:4]) + tuple(existing[6:14])
+                    # Not the date: a computer sends the file's modification
+                    # time, which a copy or a restore changes while the bytes,
+                    # and the id made from them, stay the same.
+                    recorded = tuple(existing[1:4]) + tuple(existing[7:14])
                     if recorded != expected:
                         results.append(
                             {
@@ -383,15 +385,22 @@ class SyncUploadService:
                         state = (
                             "uploading" if existing[5] in {"finalizing", "receiving"} else existing[5]
                         )
-                        results.append(
-                            {
-                                "client_upload_id": client_upload_id,
-                                "upload_id": existing[0],
-                                "offset": existing[4],
-                                "chunk_size": self._ingest_policy.max_bytes,
-                                "state": state,
-                            }
-                        )
+                        answer = {
+                            "client_upload_id": client_upload_id,
+                            "upload_id": existing[0],
+                            "offset": existing[4],
+                            "chunk_size": self._ingest_policy.max_bytes,
+                            "state": state,
+                        }
+                        if state in {"ready", "duplicate"} and (
+                            UploadReservationStore.catalogued_media_id(connection, item["sha256"])
+                            is None
+                        ):
+                            # Stored then, deleted from the library since. A
+                            # background sync leaves it deleted; a person who
+                            # chose the file again wants it back.
+                            answer["removed"] = True
+                        results.append(answer)
                     continue
 
                 media_id = UploadReservationStore.catalogued_media_id(connection, item["sha256"])
