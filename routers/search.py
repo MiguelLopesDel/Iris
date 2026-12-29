@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import threading
@@ -111,10 +110,15 @@ class ClientGone(HTTPException):
         super().__init__(499, "Client closed the request")
 
 
-async def _closed(request: Request) -> None:
-    """Return when the client closes the connection; the body was read by then."""
-    while (await request.receive())["type"] != "http.disconnect":
-        pass
+async def _closed(request: Request, searching: asyncio.Future) -> None:
+    """Return when the client closes the connection, or once the search is over.
+
+    A middleware's ``receive`` can lose a cancellation that arrives together
+    with a message, so the search itself is checked before waiting again.
+    """
+    while not searching.done():
+        if (await request.receive())["type"] == "http.disconnect":
+            return
 
 
 async def _run_search(
@@ -139,7 +143,7 @@ async def _run_search(
         if request is None:
             result = await searching
         else:
-            closed = asyncio.ensure_future(_closed(request))
+            closed = asyncio.ensure_future(_closed(request, searching))
             try:
                 await asyncio.wait({searching, closed}, return_when=asyncio.FIRST_COMPLETED)
                 if not searching.done():
@@ -147,9 +151,9 @@ async def _run_search(
                     raise ClientGone()
                 result = searching.result()
             finally:
+                # Not awaited: the answer never depends on the watcher ending.
+                closed.add_done_callback(lambda watcher: watcher.cancelled() or watcher.exception())
                 closed.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await closed
     if model:
         ops.warm_search_vectors()
     return result

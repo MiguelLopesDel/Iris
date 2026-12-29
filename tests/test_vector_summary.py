@@ -17,6 +17,7 @@ import pytest
 from core.catalog import media_vectors
 from core.catalog.indexer_db import init_db
 from core.catalog.record_catalog import AlignedVectors
+from core.library import read_cost
 from core.search import vector_sidecar
 from core.search.search_engine import IrisEngine
 
@@ -295,6 +296,9 @@ def test_a_direct_scan_scores_the_mapped_rows_where_they_are(tmp_path, monkeypat
         raise AssertionError(f"gathered {len(rows)} rows into a copy")
 
     monkeypatch.setattr(AlignedVectors, "_take", no_copy)
+    # On a busy machine a call measures slower than a short run of rows, which
+    # is then rightly gathered: not what is tested here.
+    monkeypatch.setattr(read_cost, "product_call_seconds", lambda *_: 0.0)
     shuffled = np.random.default_rng(1).permutation(rows)
     np.testing.assert_allclose(matrix._exact(np.sort(rows), query), gathered, rtol=0, atol=1e-6)
     np.testing.assert_allclose(
