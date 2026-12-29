@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # which trees a pull request's run already tested
 
 # A new push to a pull request supersedes the run still going for the old one.
 # Runs on main are never cancelled: every commit there keeps its result.
@@ -17,7 +18,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Two kinds of commit cannot fail the suite: a release (versions and notes),
+  # and a merge whose files are exactly the ones its pull request tested.
+  # The jobs below are then skipped, which counts as passed for required checks.
+  # If anything here fails there is no answer, and they run.
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      suite: ${{ steps.decide.outputs.suite }}
+      tree: ${{ steps.decide.outputs.tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          suite=true
+          # A pull request's checkout is it merged into its base: compare with that base.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then BASE=$(git rev-parse HEAD^1); fi
+          scope=$(python scripts/ci_scope.py "$BASE" HEAD)
+          if [ "$scope" = release ]; then
+            python -m compileall -q core routers scripts desktop server.py
+            suite=false
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Only runs of this repository's own branches count: a fork chooses its artifacts' names.
+            tested=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=tested-$tree" --jq \
+              '[.artifacts[] | select(.workflow_run.head_repository_id == .workflow_run.repository_id)] | length' || echo 0)
+            if [ "$tested" -gt 0 ]; then suite=false; fi
+          fi
+          echo "suite=$suite" >> "$GITHUB_OUTPUT"
+          echo "scope: $scope, full suite: $suite" >> "$GITHUB_STEP_SUMMARY"
+
   verify:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.suite != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,13 +97,33 @@ jobs:
         # modelo multilíngue e a tradução deixar de ser necessária; até lá,
         # ignorar este id mantém o passo capaz de acusar qualquer coisa NOVA,
         # que é o valor dele. Uma CI cronicamente vermelha não é auditoria.
-        run: python -m pip_audit --no-deps --disable-pip -r requirements.txt --ignore-vuln PYSEC-2022-252
+        # CVE-2026-137940 (Pillow) has no fixed release yet. It is in ImageMath's
+        # integer division and modulo, which Iris never calls. Remove this once
+        # Pillow publishes a fix.
+        run: >-
+          python -m pip_audit --no-deps --disable-pip -r requirements.txt
+          --ignore-vuln PYSEC-2022-252 --ignore-vuln CVE-2026-137940
 
   # Independent of verify, so it runs alongside instead of after it: the two
   # take about as long, and in sequence they doubled the wait for every PR.
   release-smoke:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.suite != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build and boot a clean private server
         run: ./scripts/test_release.sh
+
+  # Leaves the tree's name for the push that merges it (see scope).
+  tested:
+    needs: [scope, verify, release-smoke]
+    if: ${{ github.event_name == 'pull_request' && needs.scope.outputs.suite == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ needs.scope.outputs.tree }}" > tree.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tested-${{ needs.scope.outputs.tree }}
+          path: tree.txt
+          retention-days: 14
