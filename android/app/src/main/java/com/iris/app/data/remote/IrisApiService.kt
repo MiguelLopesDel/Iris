@@ -397,7 +397,10 @@ interface IrisApiService {
     suspend fun deletePerson(@Path("person_id") personId: Int): com.iris.app.data.model.PersonChangeResponse
 
     @GET("api/records/{idx}/faces")
-    suspend fun getRecordFaces(@Path("idx") idx: Int): com.iris.app.data.model.RecordFacesResponse
+    suspend fun getRecordFaces(
+        @Path("idx") idx: Int,
+        @Query("db_id") dbId: Int? = null,
+    ): com.iris.app.data.model.RecordFacesResponse
 
     /** Puts a face on a person by hand; grouping never moves it again. */
     @FormUrlEncoded
@@ -428,9 +431,39 @@ interface IrisApiService {
     @GET("api/persons/{person_id}/media")
     suspend fun getPersonMedia(
         @Path("person_id") personId: Int,
+        @Query("limit") limit: Int = 5000,
         /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
         @Query("light") light: Boolean = true,
     ): PersonMediaResponse
+
+    @FormUrlEncoded
+    @POST("api/collections")
+    suspend fun createCollection(@Field("name") name: String): com.iris.app.data.model.AlbumChangeResponse
+
+    @FormUrlEncoded
+    @POST("api/collections/{id}/rename")
+    suspend fun renameCollection(
+        @Path("id") collectionId: Int,
+        @Field("name") name: String
+    ): com.iris.app.data.model.AlbumChangeResponse
+
+    /** Removes the album; its photos stay in the library. */
+    @POST("api/collections/{id}/delete")
+    suspend fun deleteCollection(@Path("id") collectionId: Int): com.iris.app.data.model.AlbumChangeResponse
+
+    /** Every item with a face like this one, closest first. */
+    @GET("api/search/face/by-face/{face_id}")
+    suspend fun searchByFace(
+        @Path("face_id") faceId: Int,
+        @Query("top_k") topK: Int = 200,
+        @Query("light") light: Boolean = true,
+    ): SearchResponse
+
+    /** Groups of equal or nearly equal items. */
+    @GET("api/duplicates")
+    suspend fun getDuplicates(
+        @Query("threshold") threshold: Float,
+    ): com.iris.app.data.model.DuplicatesResponse
 
     @GET("api/collections")
     suspend fun getCollections(): CollectionsResponse

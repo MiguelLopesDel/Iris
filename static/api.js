@@ -505,8 +505,21 @@ export async function listPersons(options = false) {
   return apiGet('/api/persons', params);
 }
 
+// The photos that are documents (ID cards, receipts…), by kind.
+export async function fetchDocumentKinds() {
+  return apiGet('/api/documents', GRID);
+}
+
+export async function fetchDocumentsOfKind(kind, page = 1) {
+  return apiGet(`/api/documents/${encodeURIComponent(kind)}`, { page, per_page: 500, ...GRID });
+}
+
+export async function setCollectionCover(id, dbId) {
+  return apiPost(`/api/collections/${id}/cover`, { db_id: dbId });
+}
+
 export async function getPersonMedia(id, requestOptions = {}) {
-  return apiGet(`/api/persons/${id}/media`, GRID, requestOptions);
+  return apiGet(`/api/persons/${id}/media`, { limit: 5000, ...GRID }, requestOptions);
 }
 
 export async function renamePerson(id, name) {

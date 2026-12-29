@@ -1,5 +1,10 @@
 package com.iris.app.ui.screens.collections
 
+import com.iris.app.ui.components.AlbumNameDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import android.widget.Toast
@@ -99,9 +104,28 @@ fun CollectionsScreen(
     onSmartAlbumClick: (key: String, name: String) -> Unit = { _, _ -> },
     onTrashClick: () -> Unit = {},
     onDocumentsClick: () -> Unit = {},
+    onDuplicatesClick: () -> Unit = {},
     onDeviceFoldersClick: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var naming by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.message) {
+        uiState.message?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.messageShown()
+        }
+    }
+    if (naming) {
+        AlbumNameDialog(
+            title = stringResource(R.string.album_new),
+            onDismiss = { naming = false },
+            onConfirm = { name ->
+                naming = false
+                viewModel.createAlbum(name) { id -> onCollectionClick(id, name) }
+            },
+        )
+    }
     LaunchedEffect(Unit) { viewModel.onShown() }
 
     Scaffold(
@@ -115,6 +139,9 @@ fun CollectionsScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = { naming = true }) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = stringResource(R.string.album_new))
+                    }
                     IconButton(onClick = { viewModel.loadData(isRefresh = true) }) {
                         Icon(imageVector = Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
                     }
@@ -157,6 +184,7 @@ fun CollectionsScreen(
                     onPeopleClick = onPeopleClick,
                     onGroupsClick = onGroupsClick,
                     onDocumentsClick = onDocumentsClick,
+                    onDuplicatesClick = onDuplicatesClick,
                     onDeviceFoldersClick = onDeviceFoldersClick,
                     onTrashClick = onTrashClick,
                     albumsKnown = !uiState.isLoading && uiState.error == null,
@@ -187,6 +215,32 @@ fun CollectionMediaScreen(
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
             viewModel.messageShown()
         }
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    if (renaming) {
+        AlbumNameDialog(
+            title = stringResource(R.string.album_rename),
+            current = uiState.collectionName,
+            onDismiss = { renaming = false },
+            onConfirm = { renaming = false; viewModel.renameAlbum(it) },
+        )
+    }
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text(stringResource(R.string.album_delete_title, uiState.collectionName)) },
+            text = { Text(stringResource(R.string.album_delete_message)) },
+            confirmButton = {
+                TextButton(onClick = { confirmingDelete = false; viewModel.deleteAlbum(onBack) }) {
+                    Text(stringResource(R.string.album_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
     }
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -273,6 +327,21 @@ fun CollectionMediaScreen(
                     }
                 },
                 actions = {
+                    if (viewModel.canChooseCover) {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.selection_more))
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.album_rename)) },
+                                onClick = { menuOpen = false; renaming = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.album_delete)) },
+                                onClick = { menuOpen = false; confirmingDelete = true },
+                            )
+                        }
+                    }
                     IconButton(onClick = { viewModel.loadMembers() }) {
                         Icon(imageVector = Icons.Default.Refresh, contentDescription = stringResource(R.string.common_refresh))
                     }

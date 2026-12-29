@@ -118,12 +118,13 @@ def _faces_enabled(ops: PersonRouteOperations, backend: Any = None) -> bool:
 @router.get("/api/persons/{person_id}/media", response_model=PersonMediaOut)
 async def person_media(
     person_id: int,
+    limit: int = Query(500, ge=1, le=5000, description="How many items to return at most, closest first"),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: PersonRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
     with trace("api.persons.media"):
-        results = await run_in_threadpool(backend.get_person_media, person_id, light=light)
+        results = await run_in_threadpool(backend.get_person_media, person_id, limit, light=light)
         try:
             name = await run_in_threadpool(backend.person_name, person_id)
         except Exception:

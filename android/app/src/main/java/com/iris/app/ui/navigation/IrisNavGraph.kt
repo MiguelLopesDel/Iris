@@ -301,6 +301,7 @@ fun IrisNavGraph(
                 )
                 PersonsScreen(
                     viewModel = viewModel,
+                    onBack = { navController.safePopBackStack() },
                     onPersonClick = { personId, personName ->
                         navController.navigate(NavRoute.PersonMedia.createRoute(personId, personName))
                     }
@@ -345,6 +346,7 @@ fun IrisNavGraph(
                     onGroupsClick = { navController.navigate(NavRoute.Spaces.route) },
                     onTrashClick = { navController.navigate(NavRoute.Trash.route) },
                     onDocumentsClick = { navController.navigate(NavRoute.Documents.route) },
+                    onDuplicatesClick = { navController.navigate(NavRoute.Duplicates.route) },
                     onDeviceFoldersClick = { navController.navigate(NavRoute.DeviceFolders.route) },
                     onSmartAlbumClick = { key, name ->
                         if (key == "all") navController.navigateToTab(NavRoute.Gallery.route)
@@ -547,6 +549,35 @@ fun IrisNavGraph(
                 )
             }
 
+            composable(
+                route = NavRoute.FaceMedia.route,
+                arguments = listOf(navArgument("faceId") { type = NavType.IntType })
+            ) { backStackEntry ->
+                val faceId = backStackEntry.arguments?.getInt("faceId") ?: 0
+                val viewModel: CollectionMediaViewModel = viewModel(
+                    key = "face_$faceId",
+                    factory = CollectionMediaViewModel.Factory(
+                        0, androidx.compose.ui.res.stringResource(com.iris.app.R.string.face_media_title),
+                        application.irisRepository, application.performanceMonitor,
+                        listing = { _ -> application.irisRepository.getSameFacePage(faceId) }
+                    )
+                )
+                CollectionMediaScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.safePopBackStack() },
+                    onMediaClick = { index ->
+                        navController.openServerMedia(viewModel.uiState.value.members, index, viewModel.viewerSource())
+                    }
+                )
+            }
+
+            composable(NavRoute.Duplicates.route) {
+                com.iris.app.ui.screens.duplicates.DuplicatesScreen(
+                    onBack = { navController.safePopBackStack() },
+                    onMediaClick = { records, index -> navController.openServerMedia(records, index) }
+                )
+            }
+
             composable(NavRoute.Documents.route) {
                 com.iris.app.ui.screens.documents.DocumentsScreen(
                     repository = application.irisRepository,
@@ -689,6 +720,7 @@ private fun Viewer(start: ViewerItem, navController: NavHostController, applicat
         onAlbumClick = { albumId, albumName ->
             navController.navigate(NavRoute.CollectionMedia.createRoute(albumId, albumName))
         },
+        onFaceClick = { faceId -> navController.navigate(NavRoute.FaceMedia.createRoute(faceId)) },
         onSubjectClick = { subject -> navController.navigate(NavRoute.SubjectMedia.createRoute(subject)) },
         onSearchText = { text ->
             PendingSearch.set(text)

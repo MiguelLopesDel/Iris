@@ -820,4 +820,22 @@
     <string name="photo_text_copy_selected">Copiar</string>
     <string name="photo_text_copied">Texto copiado</string>
     <string name="photo_text_select_all">Selecionar tudo</string>
+    <string name="album_new">Novo álbum</string>
+    <string name="album_name_label">Nome do álbum</string>
+    <string name="album_name_taken">Já existe um álbum com esse nome.</string>
+    <string name="album_error_change">Não foi possível mudar o álbum. Tente de novo.</string>
+    <string name="album_rename">Renomear álbum</string>
+    <string name="album_delete">Excluir álbum</string>
+    <string name="album_delete_title">Excluir “%1$s”?</string>
+    <string name="album_delete_message">As fotos continuam na biblioteca; só o álbum é removido.</string>
+    <string name="people_find_face">Achar em outras fotos</string>
+    <string name="face_media_title">Mesmo rosto</string>
+    <string name="duplicates_title">Duplicadas</string>
+    <string name="duplicates_exact">Iguais</string>
+    <string name="duplicates_close">Quase iguais</string>
+    <string name="duplicates_error">Não foi possível procurar duplicadas</string>
+    <string name="duplicates_searching">Comparando suas fotos. Pode levar um tempo…</string>
+    <string name="duplicates_none_title">Nenhuma duplicada</string>
+    <string name="duplicates_none_message">O Iris não achou fotos repetidas na sua biblioteca.</string>
+    <string name="duplicates_mark_copies">Marcar as cópias</string>
 </resources>

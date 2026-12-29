@@ -26,6 +26,11 @@ sealed class NavRoute(val route: String) {
     object SubjectMedia : NavRoute("subject_media?name={name}") {
         fun createRoute(subject: String): String = "subject_media?name=${routeArgument(subject)}"
     }
+    /** Photos with a face like one of someone not identified yet. */
+    object FaceMedia : NavRoute("face_media/{faceId}") {
+        fun createRoute(faceId: Int): String = "face_media/$faceId"
+    }
+    object Duplicates : NavRoute("duplicates")
     /** Everything taken from one day to another (ISO dates, both included). */
     object DayMedia : NavRoute("day_media/{from}/{to}") {
         fun createRoute(days: ClosedRange<java.time.LocalDate>): String =

@@ -253,8 +253,8 @@ class LocalBackend(SearchBackend):
         ).fetchone()
         return None if row is None else (row[0] or "")
 
-    def get_person_media(self, person_id: int, *, light: bool = False) -> list[SearchResult]:
-        return self.engine.get_person_media(person_id, light=light)
+    def get_person_media(self, person_id: int, top_k: int = 500, *, light: bool = False) -> list[SearchResult]:
+        return self.engine.get_person_media(person_id, top_k, light=light)
 
     def rename_person(self, person_id: int, name: str) -> None:
         conn = self.engine.db.get_connection()

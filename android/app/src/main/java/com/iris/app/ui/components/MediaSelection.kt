@@ -1,5 +1,6 @@
 package com.iris.app.ui.components
 
+import androidx.compose.runtime.rememberCoroutineScope
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -275,6 +276,24 @@ private fun AlbumPickerDialog(onDismiss: () -> Unit, onPick: (IrisCollection) ->
     val loaded by produceState<Result<List<IrisCollection>>?>(initialValue = null) {
         value = repository.getCollections()
     }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var naming by remember { mutableStateOf(false) }
+    if (naming) {
+        AlbumNameDialog(
+            title = stringResource(R.string.album_new),
+            onDismiss = { naming = false },
+            onConfirm = { name ->
+                naming = false
+                scope.launch {
+                    repository.createCollection(name)
+                        .onSuccess { onPick(IrisCollection(id = it, name = name)) }
+                        .onFailure { Toast.makeText(context, albumError(it), Toast.LENGTH_SHORT).show() }
+                }
+            },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.selection_album_picker_title)) },
@@ -298,7 +317,9 @@ private fun AlbumPickerDialog(onDismiss: () -> Unit, onPick: (IrisCollection) ->
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(onClick = { naming = true }) { Text(stringResource(R.string.album_new)) }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }

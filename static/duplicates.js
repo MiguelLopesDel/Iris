@@ -1,6 +1,6 @@
 /* ── Iris Duplicates module ───────────────────────────────────────────────── */
 
-import { escapeHtml, fetchDuplicates, fetchRecord, mediaUrl } from './api.js?v=75';
+import { escapeHtml, fetchDuplicates, fetchRecord, mediaUrl } from './api.js?v=76';
 const { t, tn } = window.irisI18n;
 
 var viewMode = 'groups'; // 'groups' | 'flat'

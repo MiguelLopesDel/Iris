@@ -85,6 +85,7 @@ fun MediaDetailsSheet(
     onPersonClick: (Int, String) -> Unit,
     onAlbumClick: (Int, String) -> Unit,
     onSubjectClick: (String) -> Unit,
+    onFaceClick: (Int) -> Unit = {},
     onMediaClick: (Int) -> Unit,
     onSearchText: (String) -> Unit,
     onPeopleChanged: () -> Unit = {},
@@ -135,7 +136,13 @@ fun MediaDetailsSheet(
                 }
             }
             if (editingPeople) {
-                MediaPeopleDialog(record = record, onDismiss = { editingPeople = false }, onChanged = onPeopleChanged)
+                MediaPeopleDialog(
+                    record = record,
+                    onDismiss = { editingPeople = false },
+                    onChanged = onPeopleChanged,
+                    onPersonClick = onPersonClick,
+                    onFaceClick = onFaceClick,
+                )
             }
         }
 

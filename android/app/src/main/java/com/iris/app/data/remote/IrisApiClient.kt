@@ -71,8 +71,8 @@ class IrisApiClient(
                 request.url.encodedPath.contains("/api/records")
             )
         val path = request.url.encodedPath
-        val isModelSearch = path.contains("/api/search") &&
-            WORD_SEARCHES.none { path.endsWith(it) }
+        val isModelSearch = path.endsWith("/api/duplicates") ||
+            (path.contains("/api/search") && WORD_SEARCHES.none { path.endsWith(it) })
         if (isModelSearch) {
             // The first search by content may load the model, minutes on a busy
             // hard disk: given up on earlier, it failed just before the answer.

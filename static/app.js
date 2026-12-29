@@ -23,20 +23,20 @@ import {
   addPersonMedia,
   removePersonMedia,
   trashRecords
-} from './api.js?v=75';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=84';
-import { browseOnly } from './gallery_filters.js?v=13';
-import { openDetail } from './detail.js?v=37';
-import { albumNameError, initCollections } from './collections.js?v=63';
-import { initConcepts } from './concepts.js?v=54';
-import { initDuplicates } from './duplicates.js?v=53';
-import { initSystem, uploadDroppedFiles } from './system.js?v=102';
-import { choosePersonToMark, initPersons } from './persons.js?v=25';
-import { initImportReview } from './import-review.js?v=25';
-import { chooseSpaceFor, initSpaces } from './spaces.js?v=24';
-import { initTrash } from './trash.js?v=20';
-import { confirmModal, toast } from './ui.js?v=20';
-import { announceUpdate } from './updates.js?v=19';
+} from './api.js?v=76';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=85';
+import { browseOnly } from './gallery_filters.js?v=14';
+import { openDetail } from './detail.js?v=38';
+import { albumNameError, initCollections, showAlbumNext } from './collections.js?v=64';
+import { initConcepts } from './concepts.js?v=55';
+import { initDuplicates } from './duplicates.js?v=54';
+import { initSystem, uploadDroppedFiles } from './system.js?v=103';
+import { choosePersonToMark, initPersons } from './persons.js?v=26';
+import { initImportReview } from './import-review.js?v=26';
+import { chooseSpaceFor, initSpaces } from './spaces.js?v=25';
+import { initTrash } from './trash.js?v=21';
+import { confirmModal, toast } from './ui.js?v=21';
+import { announceUpdate } from './updates.js?v=20';
 const { t, tn } = window.irisI18n;
 
 window.__irisSelection = window.__irisSelection || new Map();
@@ -457,6 +457,11 @@ window.addEventListener('iris:browse', function(e) {
   document.querySelectorAll('.collection-filter:checked, .concept-filter:checked').forEach((box) => { box.checked = false; });
   browseOnly(e.detail);
   switchTab('gallery');
+});
+
+window.addEventListener('iris:album', function(e) {
+  showAlbumNext(e.detail.id);
+  switchTab('collections');
 });
 
 window.addEventListener('iris:person', function(e) {

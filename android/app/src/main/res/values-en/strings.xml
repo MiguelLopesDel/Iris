@@ -820,4 +820,22 @@
     <string name="photo_text_copy_selected">Copy</string>
     <string name="photo_text_copied">Text copied</string>
     <string name="photo_text_select_all">Select all</string>
+    <string name="album_new">New album</string>
+    <string name="album_name_label">Album name</string>
+    <string name="album_name_taken">There is already an album with that name.</string>
+    <string name="album_error_change">Could not change the album. Try again.</string>
+    <string name="album_rename">Rename album</string>
+    <string name="album_delete">Delete album</string>
+    <string name="album_delete_title">Delete “%1$s”?</string>
+    <string name="album_delete_message">The photos stay in the library; only the album is removed.</string>
+    <string name="people_find_face">Find in other photos</string>
+    <string name="face_media_title">Same face</string>
+    <string name="duplicates_title">Duplicates</string>
+    <string name="duplicates_exact">Identical</string>
+    <string name="duplicates_close">Nearly identical</string>
+    <string name="duplicates_error">Could not look for duplicates</string>
+    <string name="duplicates_searching">Comparing your photos. This can take a while…</string>
+    <string name="duplicates_none_title">No duplicates</string>
+    <string name="duplicates_none_message">Iris found no repeated photos in your library.</string>
+    <string name="duplicates_mark_copies">Mark the copies</string>
 </resources>

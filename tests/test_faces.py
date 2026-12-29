@@ -366,6 +366,27 @@ def test_get_person_media(tmp_path):
     assert results[0].index == 0
 
 
+def test_a_person_in_hundreds_of_photos_is_listed_whole_when_asked(tmp_path):
+    from core.search.search_engine import IrisEngine
+
+    db = tmp_path / "person.db"
+    conn = init_db(db)
+    vec = _unit([1.0, 0.0, 0.0]).astype(np.float32).tobytes()
+    for i in range(620):
+        conn.execute(
+            "INSERT INTO faces (meme_id, bbox, det_score, embedding, created_at) VALUES (?,?,?,?,?)",
+            (_add_meme(conn, f"{i}.jpg"), "[0,0,80,80]", 0.9, vec, "now"),
+        )
+    conn.commit()
+    faces.cluster_faces(conn, threshold=0.5)
+    person_id = faces.list_persons(conn)[0]["id"]
+    conn.close()
+
+    engine = IrisEngine(db_path=str(db), load_model=False)
+    assert len(engine.get_person_media(person_id)) == 500
+    assert len({r.index for r in engine.get_person_media(person_id, 5000, light=True)}) == 620
+
+
 def test_avatar_sized_and_doubtful_faces_are_not_kept(conn):
     """Chat and comment screenshots are full of 16-30 px avatars, each of which
     used to become a one-photo "person"."""

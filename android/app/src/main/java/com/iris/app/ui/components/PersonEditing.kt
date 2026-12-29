@@ -175,7 +175,15 @@ fun PersonPickerDialog(
  * find. Every correction also teaches the grouping. [onChanged] runs after one.
  */
 @Composable
-fun MediaPeopleDialog(record: MediaRecord, onDismiss: () -> Unit, onChanged: () -> Unit) {
+fun MediaPeopleDialog(
+    record: MediaRecord,
+    onDismiss: () -> Unit,
+    onChanged: () -> Unit,
+    /** Opens a person's photos. */
+    onPersonClick: (Int, String) -> Unit = { _, _ -> },
+    /** Opens the photos with a face like this one, of someone not identified. */
+    onFaceClick: (Int) -> Unit = {},
+) {
     val context = LocalContext.current
     val repository = (context.applicationContext as IrisApplication).irisRepository
     val scope = rememberCoroutineScope()
@@ -188,7 +196,7 @@ fun MediaPeopleDialog(record: MediaRecord, onDismiss: () -> Unit, onChanged: () 
     val toast: (Int) -> Unit = { Toast.makeText(context, appString(it), Toast.LENGTH_SHORT).show() }
 
     LaunchedEffect(revision) {
-        faces = repository.getRecordFaces(record.index).getOrDefault(emptyList())
+        faces = repository.getRecordFaces(record.index, record.dbId).getOrDefault(emptyList())
         people = repository.getAllPersons().getOrDefault(emptyList()).associateBy { it.id }
         // The record's list is from when the viewer opened: ask again after a change.
         if (revision > 0) {
@@ -224,11 +232,15 @@ fun MediaPeopleDialog(record: MediaRecord, onDismiss: () -> Unit, onChanged: () 
                             person?.name.isNullOrBlank() -> stringResource(R.string.detail_no_name)
                             else -> person!!.name
                         }
+                        val open = {
+                            onDismiss()
+                            face.personId?.let { onPersonClick(it, person?.name.orEmpty()) } ?: onFaceClick(face.id)
+                        }
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            PersonAvatar(person, faceId = face.id)
+                            Box(Modifier.clickable(onClick = open)) { PersonAvatar(person, faceId = face.id) }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.clickable(onClick = open), verticalAlignment = Alignment.CenterVertically) {
                                     Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (face.confirmed) {
                                         Spacer(Modifier.width(4.dp))
@@ -247,7 +259,11 @@ fun MediaPeopleDialog(record: MediaRecord, onDismiss: () -> Unit, onChanged: () 
                                             fontSize = 13.sp,
                                         )
                                     }
-                                    if (face.personId != null) {
+                                    if (face.personId == null) {
+                                        TextButton(onClick = open) {
+                                            Text(stringResource(R.string.people_find_face), fontSize = 13.sp)
+                                        }
+                                    } else {
                                         TextButton(onClick = {
                                             scope.launch { changed(repository.rejectFace(face.id), R.string.people_rejected) }
                                         }) { Text(stringResource(R.string.people_not_them), fontSize = 13.sp) }
