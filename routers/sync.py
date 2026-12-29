@@ -79,7 +79,7 @@ def _connection(request: Request):
 
 
 @router.get("/devices")
-async def devices(request: Request):
+def devices(request: Request):
     user = _user(request)
     current = getattr(request.state, "iris_device_id", None)
     return {"devices": [
@@ -90,7 +90,7 @@ async def devices(request: Request):
 
 
 @router.delete("/devices/{device_id}")
-async def revoke(request: Request, device_id: str):
+def revoke(request: Request, device_id: str):
     user = _user(request)
     if not revoke_device(request.app.state.users_db_path, user.id, device_id):
         raise HTTPException(404, "Dispositivo não encontrado")

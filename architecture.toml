@@ -87,7 +87,7 @@ allowed = [
 "core.instance.instance_settings" = ["core.library.fs_clone", "core.accounts.pairing", "core.catalog.space_catalog", "core.accounts.users_db"]
 "core.library.library_attach" = ["core.ai.embedding_models", "core.instance.first_setup", "core.instance.instance_lock", "core.accounts.users_db"]
 # upload_reservations: the quota is the one the phone uploads use (usage counter plus queued bytes).
-"core.library.library_intake" = ["core.library.fs_clone", "core.catalog.indexer_db", "core.sync.sync_db", "core.sync.upload_processing_workers", "core.sync.upload_reservations", "core.accounts.users_db"]
+"core.library.library_intake" = ["core.library.fs_clone", "core.catalog.indexer_db", "core.indexing.media_dates", "core.indexing.media_metadata", "core.sync.sync_db", "core.sync.upload_processing_workers", "core.sync.upload_reservations", "core.accounts.users_db"]
 "core.library.library_trash" = ["core.catalog.deleted_registry", "core.catalog.media_vectors"]
 "core.indexing.media_dates" = ["core.indexing.media_metadata"]
 "core.indexing.media_ingest" = ["core.indexing.media_dates", "core.sync.sync_db", "core.sync.sync_durability", "core.sync.upload_catalog_writer"]

@@ -137,7 +137,7 @@ def test_an_item_whose_file_was_already_gone_can_still_be_trashed(library) -> No
 def test_a_failed_move_leaves_the_catalogue_untouched(library, monkeypatch) -> None:
     db, files = library
 
-    def broken_move(source: Path, target: Path) -> None:
+    def broken_move(source: Path, target: Path, staged: Path | None = None) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(library_trash, "_move", broken_move)
@@ -173,6 +173,7 @@ def _across_filesystems(monkeypatch, steps: list[str] | None = None) -> None:
 
     monkeypatch.setattr(os, "replace", replace)
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "link", rename)  # refused across them, as a rename is
     monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(Path, "unlink", unlink)
 
@@ -264,8 +265,8 @@ def _stop_after_the_move(action) -> None:
     move = library_trash._move
     pid = os.fork()
     if pid == 0:  # a real process that ends mid-way, its transaction never committed
-        def then_die(source: Path, target: Path) -> None:
-            move(source, target)
+        def then_die(source: Path, target: Path, staged: Path | None = None) -> None:
+            move(source, target, staged)
             os._exit(0)
 
         library_trash._move = then_die
@@ -325,3 +326,62 @@ def test_the_preview_of_a_purged_photo_goes_with_it(library) -> None:
     library_trash.settle_interrupted_moves(db)
 
     assert list(library_trash.trash_root(db).iterdir()) == []
+
+
+def _two_filesystems(monkeypatch, apart: Path) -> None:
+    """``apart`` is on another filesystem than the rest: no link or rename crosses."""
+    real_link, real_replace = os.link, os.replace
+
+    def crossing(real):
+        def call(source, target):
+            if Path(source).is_relative_to(apart) != Path(target).is_relative_to(apart):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            real(source, target)
+        return call
+
+    monkeypatch.setattr(os, "link", crossing(real_link))
+    monkeypatch.setattr(os, "replace", crossing(real_replace))
+
+
+def test_copying_to_the_trash_does_not_hold_the_library(library, monkeypatch) -> None:
+    """Between disks a video takes many seconds to copy; the account goes on writing meanwhile."""
+    db, files = library
+    photo = files["praia.jpg"]
+    content = photo.read_bytes()
+    _two_filesystems(monkeypatch, photo.parent)
+    real_copy, written = library_trash.shutil.copy2, []
+
+    def copy_while_someone_writes(source, target):
+        with sqlite3.connect(db, timeout=0) as other:  # refused at once if the library is held
+            other.execute("INSERT INTO collections (name, created_at) VALUES (?, '')", (f"album {len(written)}",))
+        written.append(Path(source).name)
+        return real_copy(source, target)
+
+    monkeypatch.setattr(library_trash.shutil, "copy2", copy_while_someone_writes)
+
+    library_trash.move_to_trash(db, {1: photo}, now=T0)
+    assert not photo.exists()
+    library_trash.restore(db, [1])
+
+    assert photo.read_bytes() == content
+    assert written == ["praia.jpg", "praia.jpg"]
+    assert not list(db.parent.rglob("*.part"))
+
+
+def test_a_file_changed_after_its_copy_is_copied_again(library, monkeypatch) -> None:
+    db, files = library
+    photo = files["praia.jpg"]
+    _two_filesystems(monkeypatch, photo.parent)
+    stage = library_trash._stage
+
+    def edited_meanwhile(source, target):
+        staged = stage(source, target)
+        source.write_bytes(b"edited while it was being copied")
+        return staged
+
+    monkeypatch.setattr(library_trash, "_stage", edited_meanwhile)
+    library_trash.move_to_trash(db, {1: photo}, now=T0)
+
+    held = library_trash.trash_root(db) / "1" / "praia.jpg"
+    assert held.read_bytes() == b"edited while it was being copied"
+    assert not list(db.parent.rglob("*.part"))
