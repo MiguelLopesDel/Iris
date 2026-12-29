@@ -25,7 +25,7 @@ import { confirmModal } from './ui.js?v=20';
 import { loadDevices } from './devices.js?v=17';
 import { bindDesktopFolders, loadDesktopFolders } from './desktop_folders.js?v=25';
 import { bindPairingAuthority, loadComputerTrust, loadPairingAuthority, showPairing } from './pairing.js?v=19';
-import { uploadFiles } from './web_upload.js?v=3';
+import { uploadFiles } from './web_upload.js?v=4';
 import { bindSettingsNav, loadAdminAi, loadMyAi, syncAiModeCards, syncSettingsNav } from './settings_ai.js?v=26';
 import { loadUpdates } from './updates.js?v=19';
 const { t, tn } = window.irisI18n;
@@ -36,6 +36,7 @@ let importPoll = null;
 let previousImportStatus = null;
 let systemInfo = null;
 let accountUpload = null;
+let waitingUpload = []; // dropped while another upload runs; sent right after it
 
 export function initSystem() {
   bindSettingsNav();
@@ -309,19 +310,26 @@ function renderUploadProgress(stats) {
 export async function uploadDroppedFiles(files) {
   const info = systemInfo || await fetchInfo().catch(() => null);
   if (!info?.multiuser || !files.length) return false;
+  const picker = document.getElementById('import-files');
   const transfer = new DataTransfer();
-  for (const file of files) transfer.items.add(file);
-  document.getElementById('import-files').files = transfer.files;
+  // During an upload the files join the ones already chosen: a retry with the
+  // button resends all of them, and a second upload never runs beside the first.
+  for (const file of [...(accountUpload ? picker.files : []), ...files]) transfer.items.add(file);
+  picker.files = transfer.files;
+  if (accountUpload) {
+    waitingUpload.push(...files);
+    return true;
+  }
   document.getElementById('import-folder-files').value = '';
   runAccountUpload();
   return true;
 }
 
-async function runAccountUpload() {
+async function runAccountUpload(dropped = null) {
   const status = document.getElementById('import-status');
   const button = document.getElementById('import-start');
   const stopButton = document.getElementById('import-stop');
-  const files = [
+  const files = dropped || [
     ...document.getElementById('import-files').files,
     ...document.getElementById('import-folder-files').files,
   ];
@@ -329,12 +337,13 @@ async function runAccountUpload() {
     status.textContent = t('system.choose_files');
     return;
   }
-  accountUpload = new AbortController();
+  const upload = new AbortController();
+  accountUpload = upload;
   button.disabled = true;
   stopButton.hidden = false;
   window.addEventListener('beforeunload', warnBeforeLeaving);
   try {
-    const result = await uploadFiles(files, { onProgress: renderUploadProgress, signal: accountUpload.signal });
+    const result = await uploadFiles(files, { onProgress: renderUploadProgress, signal: upload.signal });
     renderUploadProgress(result);
     const summary = t('system.upload_sent', { count: number.format(result.sent) })
       + (result.duplicates ? ` · ${t('system.upload_duplicates', { count: number.format(result.duplicates) })}` : '')
@@ -359,6 +368,9 @@ async function runAccountUpload() {
     button.disabled = false;
     stopButton.hidden = true;
   }
+  const next = waitingUpload;
+  waitingUpload = [];
+  if (next.length && !upload.signal.aborted) runAccountUpload(next);
 }
 
 // On a finished import, offer to group the new media into collections based on the

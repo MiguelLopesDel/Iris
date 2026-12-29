@@ -223,3 +223,22 @@ class IdentityOnlyMergeTests(unittest.TestCase):
         ])
 
         self.assertEqual(groups, [["a-copy.jpg", "a.jpg"], ["b-copy.jpg", "b.jpg"]])
+
+    def test_each_member_of_a_group_carries_its_own_id(self) -> None:
+        """Ids with gaps, as after photos left: a position does not give the id."""
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "media.db"
+            _make_db(db_path, [
+                ("gone.jpg", "hash-x", [0.0, 0.0, 1.0]),
+                ("a.jpg", "hash-a", [1.0, 0.0, 0.0]),
+                ("a-copy.jpg", "hash-a", [1.0, 0.0, 0.0]),
+            ])
+            conn = sqlite3.connect(db_path)
+            conn.execute("DELETE FROM media WHERE arquivo = 'gone.jpg'")
+            conn.commit()
+            conn.close()
+            engine = IrisEngine(db_path=db_path, load_model=False)
+            [group] = find_duplicate_groups(engine, require_existing_files=False)
+            self.assertEqual(
+                {item.arquivo: item.db_id for item in group.items}, {"a.jpg": 2, "a-copy.jpg": 3}
+            )

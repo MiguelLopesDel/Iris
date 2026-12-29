@@ -310,10 +310,14 @@ async def get_smart_albums(request: Request):
         engine = getattr(backend, "engine", None)
         conn = engine.db.get_connection() if engine is not None else None
         db_path = str(getattr(engine, "db_path", "") or "")
+        records = backend.get_all_records()
         fav_ids = favorites.favorite_ids(conn, db_path) if (conn is not None and db_path) else None
         cache_key = None
         if conn is not None and db_path:
-            cat_ver = catalog_changes.current(conn)
+            # The state of these records, which follows the database's a moment later.
+            cat_ver = getattr(records, "version", None)
+            if cat_ver is None:
+                cat_ver = catalog_changes.current(conn)
             orig_ver = catalog_changes.origins_version(conn)
             if cat_ver is not None and orig_ver is not None:
                 cache_key = (cat_ver, orig_ver, fav_ids)
@@ -323,7 +327,6 @@ async def get_smart_albums(request: Request):
                     return [dict(item) for item in cached[1]]
 
         sources = smart_albums.source_album_ids(conn) if conn is not None else None
-        records = backend.get_all_records()
         columns = getattr(records, "columns", None)
         dates = (
             np.nan_to_num(np.asarray(columns.file_mtime, dtype=np.float64), nan=0.0)

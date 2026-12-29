@@ -349,19 +349,32 @@ def test_instance_backup_snapshots_reads_summary_without_loading_manifest(
     assert listed[0].bytes_total == summary.bytes_total
 
 
-def test_chromaprint_groups_vectorized_groups_identical_and_near_audio() -> None:
+def _compressed_fingerprint(words: np.ndarray) -> str:
+    """What fpcalc writes for these sub-fingerprints (Chromaprint's compressed format)."""
     import base64
 
-    base = np.arange(1, 33, dtype=">u4")
-    near = base.copy()
-    near[0] ^= np.uint32(1)  # 1 bit diff out of 1024 (< 0.20)
-    far = np.bitwise_xor(base, np.uint32(0xFFFFFFFF))  # 100% diff
+    distances: list[int] = []
+    previous = 0
+    for word in words.tolist():
+        changed, last = word ^ previous, 0
+        for bit in range(1, 33):
+            if changed >> (bit - 1) & 1:
+                distances.append(bit - last)
+                last = bit
+        distances.append(0)
+        previous = word
 
-    def encode(arr: np.ndarray) -> str:
-        return base64.b64encode(arr.tobytes()).decode("ascii")
+    def pack(values: list[int], width: int) -> bytes:
+        number = sum(value << (i * width) for i, value in enumerate(values))
+        return number.to_bytes((len(values) * width + 7) // 8, "little")
 
-    recs = [
-        IndexRecord(
+    data = bytes([1]) + len(words).to_bytes(3, "big") + pack([min(d, 7) for d in distances], 3)
+    data += pack([d - 7 for d in distances if d >= 7], 5)
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _audio_groups(fingerprints: list) -> list[list[int]]:
+    recs = [        IndexRecord(
             index=i,
             db_id=i + 1,
             arquivo=f"a{i}.mp3",
@@ -374,8 +387,48 @@ def test_chromaprint_groups_vectorized_groups_identical_and_near_audio() -> None
             resolved_path=f"a{i}.mp3",
             audio_fingerprint=fp,
         )
-        for i, fp in enumerate([encode(base), encode(base), encode(near), encode(far)])
+        for i, fp in enumerate(fingerprints)
     ]
-    groups = list(duplicates.chromaprint_groups(recs).values())
-    assert len(groups) == 1
-    assert sorted(groups[0]) == [0, 1, 2]
+    return sorted(sorted(group) for group in duplicates.chromaprint_groups(recs).values())
+
+
+def _sound(seed: int, words: int) -> np.ndarray:
+    return np.random.default_rng(seed).integers(0, 2**32, words, dtype=np.uint32)
+
+
+def test_audio_copies_are_grouped_and_other_sounds_are_not() -> None:
+    song = _sound(1, 400)
+    reencoded = song[:-3].copy()  # another format: a few bits and the tail differ
+    reencoded[::5] ^= np.uint32(0b1001)
+    stored = [
+        _compressed_fingerprint(song),
+        _compressed_fingerprint(song).encode(),  # as older versions stored it
+        repr(_compressed_fingerprint(song).encode()),
+        _compressed_fingerprint(reencoded),
+        _compressed_fingerprint(_sound(2, 400)),
+        "not a fingerprint",
+    ]
+    assert _audio_groups(stored) == [[0, 1, 2, 3]]
+
+
+def test_a_clip_is_not_a_duplicate_of_the_song_it_starts() -> None:
+    song = _sound(1, 400)
+    clip = _compressed_fingerprint(song[:60])
+    assert _audio_groups([_compressed_fingerprint(song), clip]) == []
+    assert _audio_groups([_compressed_fingerprint(song), clip, clip]) == [[1, 2]]
+
+
+def test_very_short_sounds_are_duplicates_only_when_equal() -> None:
+    note = _sound(1, 10)
+    similar = note.copy()
+    similar[0] ^= np.uint32(0xFFFF)
+    assert _audio_groups([_compressed_fingerprint(note), _compressed_fingerprint(similar)]) == []
+    assert _audio_groups([_compressed_fingerprint(note)] * 2) == [[0, 1]]
+
+
+def test_the_compressed_fingerprint_is_read_as_chromaprint_reads_it() -> None:
+    chromaprint = pytest.importorskip("chromaprint", exc_type=ImportError)
+    for seed in range(5):
+        text = _compressed_fingerprint(_sound(seed, 50))
+        words = chromaprint.decode_fingerprint(text.encode())[0]
+        assert duplicates._chromaprint_words(text).tolist() == [word & 0xFFFFFFFF for word in words]

@@ -1203,6 +1203,212 @@ def test_a_concept_is_edited_and_confirms_only_its_own_suggestions(server) -> No
         browser.close()
 
 
+class _Held:
+    """Requests to ``pattern`` that wait until released, as on a slow connection."""
+
+    def __init__(self, page, pattern: str) -> None:
+        self._page, self._pattern, self._routes = page, pattern, []
+        page.route(pattern, lambda route: self._routes.append(route))
+
+    def wait(self) -> None:
+        for _ in range(100):
+            if self._routes:
+                return
+            self._page.wait_for_timeout(50)
+        pytest.fail(f"no request to {self._pattern}")
+
+    def release(self) -> None:
+        with self._page.expect_response(self._pattern):
+            for route in self._routes:
+                route.continue_()
+        self._page.unroute(self._pattern)
+
+
+def test_a_photo_moved_to_the_trash_slowly_does_not_take_the_next_one_with_it(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.locator('#gallery-grid .media-card[title="IMG_0020.jpg"] img').click()
+        meta = page.locator("#detail-aside .detail-meta")
+        sync_api.expect(meta).to_contain_text("IMG_0020.jpg")
+        trash = _Held(page, "**/api/trash")
+        page.locator("#detail-aside").get_by_role("button", name="Mover para a lixeira").click()
+        page.locator(".app-modal").get_by_role("button", name="Mover para a lixeira").click()
+        trash.wait()
+        page.keyboard.press("ArrowRight")
+        sync_api.expect(meta).to_contain_text("IMG_0019.jpg")
+        trash.release()
+
+        # The photo on screen stays, and only the one confirmed left the list.
+        sync_api.expect(page.locator("#detail-counter")).to_have_text(f"10 / {ITEMS - 1}")
+        sync_api.expect(meta).to_contain_text("IMG_0019.jpg")
+        page.keyboard.press("ArrowLeft")
+        sync_api.expect(meta).to_contain_text("IMG_0021.jpg")
+        browser.close()
+
+
+def test_a_photo_that_could_not_be_moved_to_the_trash_stays_in_the_viewer(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.locator('#gallery-grid .media-card[title="IMG_0020.jpg"] img').click()
+        meta = page.locator("#detail-aside .detail-meta")
+        sync_api.expect(meta).to_contain_text("IMG_0020.jpg")
+        page.route("**/api/trash", lambda route: route.fulfill(json={"moved": 0, "failed": 1}))
+        page.locator("#detail-aside").get_by_role("button", name="Mover para a lixeira").click()
+        page.locator(".app-modal").get_by_role("button", name="Mover para a lixeira").click()
+        sync_api.expect(page.get_by_text("1 não pôde ser movido.")).to_be_visible()
+        sync_api.expect(meta).to_contain_text("IMG_0020.jpg")
+        sync_api.expect(page.locator("#detail-counter")).to_have_text(f"10 / {ITEMS}")
+        browser.close()
+
+
+def _mark_new_person(page, name: str) -> None:
+    page.locator("#detail-aside .detail-mark-person").click()
+    page.locator(".person-pick-create input").fill(name)
+    page.locator(".person-pick-create button").click()
+
+
+def test_marking_a_person_keeps_the_panel_on_the_photo_shown(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        page.locator('#gallery-grid .media-card[title="IMG_0010.jpg"] img').click()
+        meta = page.locator("#detail-aside .detail-meta")
+        faces = page.locator("#detail-faces")
+        sync_api.expect(meta).to_contain_text("IMG_0010.jpg")
+        # IMG_0011 takes the position this photo was opened at.
+        _trash_elsewhere(page, base, 1)
+        _mark_new_person(page, "Pessoa Um")
+        sync_api.expect(faces).to_contain_text("Pessoa Um")
+        sync_api.expect(meta).to_contain_text("IMG_0010.jpg")
+
+        # Saved slowly, with the user already on the next photo.
+        marking = _Held(page, "**/media/add")
+        _mark_new_person(page, "Pessoa Dois")
+        marking.wait()
+        page.keyboard.press("ArrowRight")
+        sync_api.expect(meta).to_contain_text("IMG_0009.jpg")
+        marking.release()
+        sync_api.expect(page.get_by_text("Pessoa marcada").first).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        sync_api.expect(meta).to_contain_text("IMG_0009.jpg")
+        sync_api.expect(faces).not_to_contain_text("Pessoa Dois")
+        browser.close()
+
+
+@pytest.mark.parametrize("server", [{"items": BATCH * 4, "spacing": 60}], indirect=True)
+def test_a_new_order_shows_every_photo_after_several_batches(server) -> None:
+    base, _media = server
+    titles = "[...document.querySelectorAll('#gallery-grid .media-card')].map((card) => card.title)"
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        tiles = page.locator("#gallery-grid .media-card")
+        sync_api.expect(tiles.first).to_be_visible()
+        for _ in range(100):
+            if tiles.count() >= BATCH * 3:
+                break
+            page.mouse.move(640, 500)
+            page.mouse.wheel(0, 3000)
+            page.wait_for_timeout(50)
+        assert tiles.count() >= BATCH * 3
+
+        page.evaluate("window.scrollTo(0, 0)")
+        page.evaluate(
+            "() => { const box = document.getElementById('gallery-sort-asc');"
+            " box.checked = true; box.dispatchEvent(new Event('change')); }"
+        )
+        sync_api.expect(tiles.first).to_have_attribute("title", "IMG_0000.jpg")
+        for _ in range(150):
+            if tiles.count() >= BATCH * 4:
+                break
+            page.mouse.wheel(0, 3000)
+            page.wait_for_timeout(50)
+        assert page.evaluate(titles) == [f"IMG_{i:04}.jpg" for i in range(BATCH * 4)]
+        browser.close()
+
+
+def test_adding_photos_to_an_album_keeps_the_filters_ticked(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        for name in ("Álbum Um", "Álbum Dois"):
+            assert page.request.post(base + "/api/collections", multipart={"name": name}).status == 200
+        listed = page.request.get(base + "/api/collections").json()["collections"]
+        first = next(album["id"] for album in listed if album["name"] == "Álbum Um")
+        page.request.post(f"{base}/api/collections/{first}/members", multipart={"db_ids": "3,4,5"})
+        page.reload()
+        tiles = page.locator("#gallery-grid .media-card")
+        album = page.locator(f'.collection-filter[value="{first}"]')
+        sync_api.expect(album).to_be_attached()
+        album.evaluate("(box) => { box.checked = true; box.dispatchEvent(new Event('change')); }")
+        sync_api.expect(tiles).to_have_count(3)
+
+        tiles.first.locator(".media-checkbox").check()
+        page.locator("#btn-collection-selected").click()
+        page.locator("#collection-modal-list").get_by_text("Álbum Dois").click()
+        sync_api.expect(page.locator("#collections-list")).to_contain_text("Álbum Dois (1)")
+        # The grid still shows that album alone, and so does the filter.
+        sync_api.expect(album).to_be_checked()
+        sync_api.expect(tiles).to_have_count(3)
+        browser.close()
+
+
+def test_a_group_shows_only_its_own_photos_when_another_answers_late(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        spaces = []
+        for name, photo in (("Grupo Um", 1), ("Grupo Dois", 2)):
+            space = page.request.post(base + "/api/spaces", data={"name": name}).json()["space"]["id"]
+            sent = page.request.post(f"{base}/api/spaces/{space}/items", data={"record_id": photo})
+            assert sent.ok, sent.text()
+            spaces.append(space)
+        held = []
+        page.route(f"**/api/spaces/{spaces[0]}/items*", lambda route: held.append(route))
+        page.evaluate("window.location.hash = 'spaces'")
+        page.locator(f"[data-open-space='{spaces[0]}']").click()
+        sync_api.expect(page.locator("#space-name")).to_have_text("Grupo Um")
+        page.click("#space-back")
+        page.locator(f"[data-open-space='{spaces[1]}']").click()
+        cards = page.locator("#space-items .caption")
+        sync_api.expect(cards).to_have_text(["IMG_0001.jpg"])
+
+        with page.expect_response(f"**/api/spaces/{spaces[0]}/items*"):
+            held[0].continue_()
+        page.wait_for_timeout(300)
+        sync_api.expect(cards).to_have_text(["IMG_0001.jpg"])
+        browser.close()
+
+
+def test_removing_a_concepts_last_page_shows_the_page_before(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        concept = page.request.post(base + "/api/concepts", multipart={"name": "Praia"}).json()["id"]
+        photo = {"db_id": 1, "arquivo": "IMG_0000.jpg", "media_type": "image", "resolved_path": ""}
+
+        # 31 photos until one is removed, 30 to a page.
+        def pages(route):
+            asked = 2 if "page=2" in route.request.url else 1
+            total = 30 if removed else 31
+            count = 30 if asked == 1 else total - 30
+            route.fulfill(json={"page": asked, "per_page": 30, "total": total,
+                                "total_pages": 1 if total == 30 else 2, "records": [photo] * count})
+
+        removed = []
+        page.route(f"**/api/concepts/{concept}/associations*", pages)
+        page.evaluate("window.location.hash = 'concepts'")
+        extras = page.locator(f"#conc-extras-{concept}")
+        extras.wait_for(state="attached")
+        page.evaluate(f"window.__viewAssoc({concept}, 2)")
+        sync_api.expect(extras.locator(".assoc-reject")).to_have_count(1)
+        removed.append(True)
+        page.evaluate(f"window.__viewAssoc({concept})")
+        sync_api.expect(extras.locator(".assoc-reject")).to_have_count(30)
+        browser.close()
+
+
 @pytest.mark.parametrize("server", [{"embeddings": True}], indirect=True)
 def test_similar_items_are_of_the_photo_shown_when_another_left_the_library(server) -> None:
     base, _media = server

@@ -9,6 +9,29 @@ from pathlib import Path
 from fastapi import Request
 from fastapi.responses import FileResponse, Response
 
+# For addresses that name an item by a number each account counts from one: two
+# accounts used in the same browser share them. The browser asks every time and
+# gets a 304 while the bytes are the same, so one never sees the other's copy.
+PER_ACCOUNT = "private, no-cache"
+
+# Types a browser shows without running anything inside them.
+_INERT_TYPES = ("image/", "video/", "audio/")
+
+
+def original_file_headers(media_type: str | None) -> dict[str, str]:
+    """Headers for a file as someone sent it, opened from Iris's own address.
+
+    An SVG or a page can carry scripts, which would run with the session of
+    whoever opens it. It is shown without any script or access to the site.
+    """
+    headers = {"X-Content-Type-Options": "nosniff"}
+    kind = (media_type or "").split(";")[0].strip().lower()
+    if not kind.startswith(_INERT_TYPES) or "xml" in kind:
+        headers["Content-Security-Policy"] = (
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        )
+    return headers
+
 
 def _strip_weak(tag: str) -> str:
     tag = tag.strip()
@@ -45,6 +68,7 @@ def cached_file_response(
     filename: str | None = None,
     content_disposition_type: str = "attachment",
     cache_control: str = "private, max-age=86400",
+    headers: dict[str, str] | None = None,
 ) -> Response:
     """Return a ``FileResponse`` with ``Cache-Control``, or ``304 Not Modified``."""
     stat_result = os.stat(path)
@@ -54,15 +78,15 @@ def cached_file_response(
         filename=filename,
         content_disposition_type=content_disposition_type,
         stat_result=stat_result,
-        headers={"Cache-Control": cache_control},
+        headers={**(headers or {}), "Cache-Control": cache_control},
     )
     etag = response.headers.get("etag")
     last_modified = response.headers.get("last-modified")
     if etag and _is_not_modified(request, etag=etag, last_modified=last_modified):
-        headers = {"ETag": etag, "Cache-Control": cache_control}
+        unchanged = {**(headers or {}), "ETag": etag, "Cache-Control": cache_control}
         if last_modified:
-            headers["Last-Modified"] = last_modified
-        return Response(status_code=304, headers=headers)
+            unchanged["Last-Modified"] = last_modified
+        return Response(status_code=304, headers=unchanged)
     return response
 
 

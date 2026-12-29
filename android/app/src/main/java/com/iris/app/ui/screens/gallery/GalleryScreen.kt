@@ -413,6 +413,7 @@ fun GalleryScreen(
                             serverOnline = uiState.isServerOnline,
                             connectionState = uiState.cloudSyncStatus.connectionState,
                             syncError = uiState.cloudSyncStatus.syncError,
+                            notBackedUp = uiState.cloudSyncStatus.notBackedUp,
                         ),
                         onClick = onBackupClick,
                     )

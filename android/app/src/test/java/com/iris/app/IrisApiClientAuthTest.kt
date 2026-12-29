@@ -13,6 +13,7 @@ import com.iris.app.data.remote.security.InMemoryServerSecurityStore
 import com.iris.app.data.remote.security.ConnectionSecurity
 
 import com.iris.app.data.local.DeviceAuthStore
+import com.iris.app.data.local.DeviceSessionCredentials
 import com.iris.app.data.remote.IrisApiClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -21,6 +22,7 @@ import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -60,6 +62,23 @@ class IrisApiClientAuthTest {
         }
 
         assertEquals("Bearer preview-token", server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test
+    fun signing_out_ends_the_session_on_the_server_that_issued_it() {
+        val client = IrisApiClient(server.url("/").toString(), FakeCredentials(accessToken = null))
+        val origin = IrisApiClient.getOrigin(client.baseUrl)
+        val session = DeviceSessionCredentials("expired", "refresh-token", "device-id", origin)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"ok\":true}"))
+
+        assertTrue(client.endDeviceSession(session))
+        val request = server.takeRequest()
+        assertEquals("/api/auth/devices/logout", request.path)
+        assertEquals("device_id=device-id&refresh_token=refresh-token", request.body.readUtf8())
+
+        // Another server never receives the token.
+        assertFalse(client.endDeviceSession(session.copy(serverOrigin = "https://exemplo.local")))
+        assertEquals(1, server.requestCount)
     }
 
     @Test

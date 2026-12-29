@@ -11,6 +11,7 @@ into a city label. Without ``reverse_geocoder`` we fall back to a coarse coordin
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from datetime import datetime
@@ -142,7 +143,8 @@ def _json_safe(value):
     if isinstance(value, dict):
         return {str(k): _json_safe(v) for k, v in value.items()}
     try:
-        return float(value)  # IFDRational and friends
+        number = float(value)  # IFDRational and friends
+        return number if math.isfinite(number) else str(value)
     except Exception:
         return str(value)[:_MAX_VALUE_CHARS]
 
@@ -241,6 +243,9 @@ def _gps_from_ifd(gps: dict) -> dict | None:
     lat = _dms_to_decimal(gps.get(2), str(gps.get(1, "N")))
     lon = _dms_to_decimal(gps.get(4), str(gps.get(3, "E")))
     if lat is None or lon is None:
+        return None
+    # A camera without a fix writes 0/0, which is not a number.
+    if not (abs(lat) <= 90 and abs(lon) <= 180):
         return None
     return {"lat": lat, "lon": lon}
 

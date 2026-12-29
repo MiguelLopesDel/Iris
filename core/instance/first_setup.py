@@ -82,7 +82,9 @@ def code_matches(data_dir: Path, submitted: str) -> bool:
     if not path.is_file():
         return False
     expected = _normalize(path.read_text(encoding="utf-8"))
-    return bool(expected) and hmac.compare_digest(expected, _normalize(submitted))
+    return bool(expected) and hmac.compare_digest(
+        expected.encode(), _normalize(submitted).encode()
+    )
 
 
 class AttemptLimiter:
@@ -330,6 +332,25 @@ def check_migration_space(legacy: LegacyLibrary, data_dir: Path, destination: Pa
         )
 
 
+def _flush_to_disk(copy: Path) -> None:
+    """Wait until the copy is on the disk: a power cut must not leave it empty with the original gone."""
+    paths = [copy]
+    if copy.is_dir() and not copy.is_symlink():
+        paths.extend(Path(folder) / name for folder, names, files in os.walk(copy) for name in (*names, *files))
+    for path in (*reversed(paths), copy.parent):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            continue
+        descriptor = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        except OSError as exc:
+            # Some network filesystems have no way to flush a folder.
+            if not (path.is_dir() and exc.errno in (errno.EINVAL, errno.ENOTSUP)):
+                raise
+        finally:
+            os.close(descriptor)
+
+
 def _move(source: Path, destination: Path, on_copied=lambda: None) -> None:
     """Move without ever being the cause of the only complete copy disappearing.
 
@@ -351,6 +372,7 @@ def _move(source: Path, destination: Path, on_copied=lambda: None) -> None:
             shutil.copytree(source, destination, symlinks=True)
         else:
             shutil.copy2(source, destination)
+        _flush_to_disk(destination)
     except BaseException:
         if destination.is_dir():
             shutil.rmtree(destination, ignore_errors=True)

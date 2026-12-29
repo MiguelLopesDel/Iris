@@ -203,3 +203,24 @@ def test_smart_albums_are_cached_and_invalidate_on_favorite_toggle(app, monkeypa
     third = {a["key"]: a["count"] for a in _get(app, "/api/albums/smart").json()["albums"]}
     assert third["favorites"] == 2
     assert calls == 2
+
+
+def test_counts_opened_just_after_a_photo_arrives_do_not_stay_behind(app):
+    """The database has the new photo a moment before the gallery follows it."""
+    import server
+
+    def counts():
+        albums = {a["key"]: a["count"] for a in _get(app, "/api/albums/smart").json()["albums"]}
+        years = {y["year"]: y["count"] for y in _get(app, "/api/search/facets").json()["years"]}
+        return albums["all"], sum(years.values())
+
+    before = counts()
+    engine = server._backend.engine
+    with sqlite3.connect(engine.db_path) as conn:
+        insert_media(
+            conn, "INSERT INTO media (arquivo, caminho, file_mtime) VALUES (?, ?, ?)",
+            ("nova.jpg", "/nowhere/nova.jpg", 1.7e9),
+        )
+    assert counts() == before  # not followed yet
+    engine.catch_up()
+    assert counts() == (before[0] + 1, before[1] + 1)

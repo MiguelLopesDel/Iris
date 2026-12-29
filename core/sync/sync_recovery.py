@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
 import threading
+from contextlib import suppress
 from pathlib import Path
 
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.library.library_operation_lock import serialize_library_operations
+from core.library.stored_name import stored_name
 from core.sync.sync_db import append_change, now_iso
 from core.sync.sync_file_ops import matches_original
 from core.sync.upload_finalization import (
@@ -229,7 +232,8 @@ def _settle_interrupted_batches(user, write_registry=None, before: str = "") -> 
             conn.close()
     # After the reset is committed: nothing points to these partial files now.
     for path in reset:
-        path.unlink(missing_ok=True)
+        with suppress(OSError):  # such as a name too long to exist at all
+            path.unlink(missing_ok=True)
 
 
 def _mark_recovery_failure(
@@ -275,6 +279,36 @@ def _mark_recovery_failure(
             conn.close()
 
 
+def _name_too_long(path: Path) -> bool:
+    """Whether the name leaves no room for the copy staged beside it."""
+    staged = f".{path.name}.{'0' * 32}.staging"  # as durable_move_upload names it
+    return len(os.fsencode(staged)) > 255
+
+
+def _record_destination(
+    db_path: Path,
+    upload_id: str,
+    destination: Path,
+    write_registry: SQLiteWriteCoordinatorRegistry | None,
+) -> None:
+    def record(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "UPDATE sync_uploads SET final_path = ?, updated_at = ? "
+            "WHERE id = ? AND state = 'finalizing'",
+            (str(destination), now_iso(), upload_id),
+        )
+
+    if write_registry is not None:
+        write_registry.submit(db_path, record).result()
+        return
+    conn = sqlite3.connect(db_path, timeout=30)
+    try:
+        with conn:
+            record(conn)
+    finally:
+        conn.close()
+
+
 def _recover_finalizing_upload(
     user,
     upload_id: str,
@@ -300,6 +334,18 @@ def _recover_finalizing_upload(
             conn.close()
             return None
         destination = Path(row[4])
+        if _name_too_long(destination) and not destination.exists():
+            # Claimed by a version that did not shorten names: no file can be
+            # written there. Named after this upload alone, so nothing shares it.
+            destination = destination.with_name(f"{upload_id[:8]}-{stored_name(row[0])}")
+            try:
+                _record_destination(user.db_path, upload_id, destination, write_registry)
+            except sqlite3.Error:
+                conn.close()
+                _logger.error(
+                    "sync_recovery_record_failed user_id=%s upload_id=%s", user.id, upload_id
+                )
+                return None
         try:
             move_upload_into_library(
                 Path(row[3]),
@@ -311,6 +357,12 @@ def _recover_finalizing_upload(
             )
         except (OSError, ValueError) as exc:
             conn.close()
+            if isinstance(exc, FileNotFoundError) and not Path(row[3]).exists() and not destination.exists():
+                # Neither the received file nor the stored one exists any more
+                # (deleted by hand, a disk restored without them). Nothing here
+                # can finish it: the device is asked for the bytes again.
+                _ask_for_the_bytes_again(user, upload_id, write_registry)
+                return None
             _logger.error(
                 "sync_recovery_finalize_failed user_id=%s upload_id=%s error_type=%s",
                 user.id,
@@ -355,6 +407,32 @@ def _recover_finalizing_upload(
         return destination if sequence is not None else None
 
 
+def _ask_for_the_bytes_again(
+    user, upload_id: str, write_registry: SQLiteWriteCoordinatorRegistry | None
+) -> None:
+    def reset(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "UPDATE sync_uploads SET state = 'uploading', received_size = 0, final_path = '', "
+            "updated_at = ? WHERE id = ? AND state = 'finalizing'",
+            (now_iso(), upload_id),
+        )
+
+    try:
+        if write_registry is None:
+            conn = sqlite3.connect(user.db_path, timeout=30)
+            try:
+                with conn:
+                    reset(conn)
+            finally:
+                conn.close()
+        else:
+            write_registry.submit(user.db_path, reset).result()
+    except sqlite3.Error:
+        _logger.error("sync_recovery_reset_failed user_id=%s upload_id=%s", user.id, upload_id)
+        return
+    _logger.warning("sync_recovery_upload_reset user_id=%s upload_id=%s", user.id, upload_id)
+
+
 def start_pending_upload_recovery(
     *,
     users_db_path: Path,
@@ -396,18 +474,18 @@ def _run_pending_upload_recovery(
 ) -> None:
     from core.accounts.users_db import list_users
 
-    try:
-        # Account definitions do not change the set of recovery jobs for an
-        # existing process: a restart refreshes this snapshot. Avoid rerunning
-        # users-db migrations every polling interval alongside auth traffic.
-        users = list_users(users_db_path)
-    except Exception as exc:
-        _logger.error("sync_recovery_users_failed error_type=%s", type(exc).__name__)
-        users = None
     # Batch uploads left by a stop were settled at startup, before uploads
     # were accepted (settle_interrupted_batches): a periodic pass never races
     # a request for the same file.
     while not stop_event.is_set():
+        try:
+            # Read on every pass: an account created while the server runs has
+            # uploads to resume too. A plain read; the schema is only checked
+            # once per process.
+            users = list_users(users_db_path)
+        except Exception as exc:
+            _logger.error("sync_recovery_users_failed error_type=%s", type(exc).__name__)
+            users = []
         recover_pending_uploads(
             settle_batches=False,
             users_db_path=users_db_path,

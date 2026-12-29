@@ -601,3 +601,63 @@ print("ok")
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip().endswith("ok")
+
+
+@pytest.mark.parametrize("long_name", ["é" * 122 + ".jpg", "写" * 80 + ".jpg", "a" * 251 + ".jpg"], ids=["accented", "japanese", "ascii"])
+def test_a_long_file_name_does_not_hold_back_its_batch(tmp_path: Path, long_name: str):
+    """Any name a phone may hold is accepted, whichever way it is sent."""
+    user, service = _user(tmp_path), _service()
+    photos = [_photo(index) for index in range(3)]
+    entries = service.reserve_upload_batch(user, DEVICE, 1 << 40, {"ingest": True, "uploads": [{
+        "client_upload_id": f"item-{index}", "filename": long_name if index == 1 else f"{index}.jpg",
+        "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "captured_at": "2026-09-09T12:00:00Z",
+    } for index, data in enumerate(photos)]})["uploads"]
+
+    results = _ingest(
+        service, user, [(entry["upload_id"], len(data)) for entry, data in zip(entries, photos, strict=True)],
+        photos,
+    )
+
+    assert [entry["state"] for entry in results] == ["ready"] * 3
+    assert [path.read_bytes() for path in _cataloged(user)] == photos
+    assert {path.suffix for path in _cataloged(user)} == {".jpg"}
+    with sqlite3.connect(user.db_path) as conn:
+        assert (long_name,) in conn.execute("SELECT arquivo FROM media").fetchall()
+
+
+def _reserve_one(service, user, data: bytes, **changes) -> dict:
+    item = {
+        "client_upload_id": "same-file", "filename": "IMG_0001.jpg", "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(), "captured_at": "2026-09-09T12:00:00Z", **changes,
+    }
+    return service.reserve_upload_batch(user, DEVICE, 1 << 40, {"uploads": [item]})["uploads"][0]
+
+
+def test_a_file_whose_date_changed_is_still_the_file_already_sent(tmp_path: Path):
+    user, service, data = _user(tmp_path), _service(), _photo(1)
+    first = _reserve_one(service, user, data)
+
+    resumed = _reserve_one(service, user, data, captured_at="2026-10-10T08:00:00Z")
+    assert (resumed["upload_id"], resumed["state"]) == (first["upload_id"], "uploading")
+
+    _ingest(service, user, [(first["upload_id"], len(data))], [data])
+    sent = _reserve_one(service, user, data, captured_at="2026-11-11T08:00:00Z")
+    assert sent["state"] == "ready"
+    assert "removed" not in sent
+
+    other = _photo(2)
+    assert _reserve_one(service, user, other)["error_code"] == 409
+
+
+def test_a_file_deleted_since_it_was_sent_is_answered_as_removed(tmp_path: Path):
+    user, service, data = _user(tmp_path), _service(), _photo(1)
+    first = _reserve_one(service, user, data)
+    _ingest(service, user, [(first["upload_id"], len(data))], [data])
+    with sqlite3.connect(user.db_path) as conn:
+        conn.execute("DELETE FROM media")
+
+    again = _reserve_one(service, user, data)
+    assert (again["state"], again["removed"]) == ("ready", True)
+    # Under a new id it is a new upload.
+    assert _reserve_one(service, user, data, client_upload_id="chosen-again")["state"] == "uploading"

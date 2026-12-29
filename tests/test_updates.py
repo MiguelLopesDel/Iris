@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -106,6 +107,24 @@ def test_a_second_request_is_refused_while_one_is_pending_or_running(tmp_path: P
     (folder / updates.STATUS_FILE).write_text(json.dumps({"state": "running"}))
     with pytest.raises(updates.UpdateRequestError, match="andamento"):
         request_update(tmp_path, requested_by="alice")
+
+
+def test_an_update_cut_short_by_the_host_does_not_block_the_next_ones(tmp_path: Path):
+    folder = _install_agent(tmp_path)
+    started = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
+    (folder / updates.STATUS_FILE).write_text(
+        json.dumps({"state": "running", "started_at": "2026-09-01T12:00:00Z"})
+    )
+
+    soon = (started + timedelta(hours=1)).timestamp()
+    assert updates.updater_state(tmp_path, clock=lambda: soon).status["state"] == "running"
+    with pytest.raises(updates.UpdateRequestError, match="andamento"):
+        request_update(tmp_path, requested_by="alice", clock=lambda: soon)
+
+    next_day = (started + timedelta(days=1)).timestamp()
+    assert updates.updater_state(tmp_path, clock=lambda: next_day).status["state"] == "failed"
+    request_update(tmp_path, requested_by="alice", clock=lambda: next_day)
+    assert (folder / updates.REQUEST_FILE).exists()
 
 
 # -- API ---------------------------------------------------------------------------

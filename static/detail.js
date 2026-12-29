@@ -48,8 +48,8 @@ const state = {
   token: 0,      // guards async renders against fast navigation
   abortController: null,
   preloadTimer: null,
-  metadataByIndex: new Map(),
-  similarByIndex: new Map(),
+  metadataByPhoto: new Map(),
+  similarByPhoto: new Map(),
 };
 
 let toggleCatalogCache = null;
@@ -58,8 +58,8 @@ const TOGGLE_CACHE_MS = 30000;
 
 window.addEventListener('iris:library-changed', () => {
   toggleCatalogCache = null;
-  state.metadataByIndex.clear();
-  state.similarByIndex.clear();
+  state.metadataByPhoto.clear();
+  state.similarByPhoto.clear();
 });
 
 function cancelPendingDetailWork() {
@@ -80,8 +80,8 @@ export function openDetail(records, pos) {
   state.records = records;
   state.pos = Math.max(0, Math.min(pos, records.length - 1));
   state.open = true;
-  state.metadataByIndex.clear();
-  state.similarByIndex.clear();
+  state.metadataByPhoto.clear();
+  state.similarByPhoto.clear();
   toggleCatalogCache = null;
   modal.hidden = false;
   modal.classList.remove('immersive');
@@ -98,7 +98,7 @@ function closeDetail() {
   state.open = false;
   state.token++;
   cancelPendingDetailWork();
-  state.metadataByIndex.clear();
+  state.metadataByPhoto.clear();
   teardownVideo();
   modal.hidden = true;
   modal.classList.remove('immersive');
@@ -122,6 +122,16 @@ function teardownVideo() {
     video.load();
   }
   stageMedia.innerHTML = '';
+}
+
+function samePhoto(a, b) {
+  return a.db_id && b.db_id ? a.db_id === b.db_id : a.index === b.index;
+}
+
+// What is kept per photo is kept by its lasting id: a position passes to another
+// photo when one leaves.
+function photoKey(r) {
+  return r.db_id ? `id:${r.db_id}` : r.index;
 }
 
 function hasFile(r) {
@@ -213,6 +223,15 @@ function schedulePreloadNeighbors(token) {
 
 // ── Render orchestration ───────────────────────────────────────────────────
 
+function drawPosition() {
+  const total = state.records.length;
+  counterEl.textContent = total > 1 ? `${state.pos + 1} / ${total}` : '';
+  prevBtn.hidden = total <= 1;
+  nextBtn.hidden = total <= 1;
+  prevBtn.disabled = state.pos <= 0;
+  nextBtn.disabled = state.pos >= total - 1;
+}
+
 async function render() {
   cancelPendingDetailWork();
   const token = ++state.token;
@@ -220,13 +239,7 @@ async function render() {
   state.abortController = controller;
   const { signal } = controller;
   const stub = state.records[state.pos];
-  const total = state.records.length;
-
-  counterEl.textContent = total > 1 ? `${state.pos + 1} / ${total}` : '';
-  prevBtn.hidden = total <= 1;
-  nextBtn.hidden = total <= 1;
-  prevBtn.disabled = state.pos <= 0;
-  nextBtn.disabled = state.pos >= total - 1;
+  drawPosition();
 
   if (stub.media_type) renderStage(stub);
   else teardownVideo();
@@ -342,12 +355,12 @@ async function loadSimilar(r, token, signal) {
   const host = document.getElementById('detail-similar-section');
   const grid = document.getElementById('detail-similar');
   if (!host || !grid) return;
-  let items = state.similarByIndex.get(r.index);
+  let items = state.similarByPhoto.get(photoKey(r));
   if (!items) {
     try {
       const data = await searchSimilar(r.index, { top_k: 13, stage: 'first', db_id: r.db_id || '' }, { signal });
       items = (data.results || []).filter((item) => (r.db_id ? item.db_id !== r.db_id : item.index !== r.index)).slice(0, 12);
-      state.similarByIndex.set(r.index, items);
+      state.similarByPhoto.set(photoKey(r), items);
     } catch (_err) {
       return;
     }
@@ -371,11 +384,11 @@ async function loadSimilar(r, token, signal) {
 
 // When and where the photo was taken, from its metadata, in the heading.
 async function loadWhenWhere(r, token, signal) {
-  let data = state.metadataByIndex.get(r.index);
+  let data = state.metadataByPhoto.get(photoKey(r));
   if (!data) {
     try {
       data = await getRecordMetadata(r.index, { dbId: r.db_id, signal });
-      state.metadataByIndex.set(r.index, data);
+      state.metadataByPhoto.set(photoKey(r), data);
     } catch (err) {
       return; // the file date already heads the panel
     }
@@ -473,10 +486,15 @@ async function trashCurrent(r) {
     { kicker: t('trash.title'), title: t('detail.trash_title'), confirmLabel: t('detail.trash'), danger: true },
   );
   if (!confirmed) return;
+  let result;
   try {
-    await trashRecords([r.db_id]);
+    result = await trashRecords([r.db_id]);
   } catch (err) {
     toast(t('common.error', { message: err.message }), 'error');
+    return;
+  }
+  if (result.failed) {
+    toast(tn('app.trash_failed', result.failed), 'error');
     return;
   }
   toast(t('detail.trashed'), 'success');
@@ -484,18 +502,28 @@ async function trashCurrent(r) {
   // Records are addressed by their position in the catalogue, which is in id
   // order: every one after the photo that left moves up a place.
   const removed = r.index;
-  // Kept by position too: they are now of the photo before.
-  state.similarByIndex.clear();
-  state.metadataByIndex.clear();
+  // The results it holds are named by position.
+  state.similarByPhoto.clear();
+  // The viewer may have moved on, closed or opened another list meanwhile:
+  // the photo that leaves is the one confirmed, wherever it is now.
+  const at = state.records.findIndex((record) => samePhoto(record, r));
+  const wasShown = at === state.pos;
   state.records = state.records
-    .filter((_, i) => i !== state.pos)
+    .filter((_, i) => i !== at)
     .map((record) => (record.index > removed ? { ...record, index: record.index - 1 } : record));
+  if (at >= 0 && at < state.pos) state.pos -= 1;
   if (!state.records.length) {
     closeDetail();
     return;
   }
   state.pos = Math.min(state.pos, state.records.length - 1);
-  render();
+  if (!state.open) return;
+  if (wasShown) {
+    render();
+    return;
+  }
+  // Another photo is on screen: only its place in the list changed.
+  drawPosition();
 }
 
 function wireAsideActions(r) {
@@ -705,11 +733,15 @@ async function loadFaces(r, token, signal) {
 }
 
 // Reads the item again so names and people reflect a change made here.
+// It is asked for by its lasting id, and drawn only while it is the photo on
+// screen: the viewer may have moved on or closed while the change was saved.
 async function refreshAside(r) {
-  const fresh = await fetchRecord(r.index).catch(() => null);
-  if (!fresh) return;
-  state.records[state.pos] = Object.assign({}, state.records[state.pos], fresh);
-  renderAside(fresh, state.token);
+  const fresh = await fetchRecord(r.index, { dbId: r.db_id }).catch(() => null);
+  if (!fresh || (r.db_id && fresh.db_id !== r.db_id)) return;
+  const at = state.records.findIndex((record) => samePhoto(record, r));
+  if (at < 0) return;
+  state.records[at] = Object.assign({}, state.records[at], fresh);
+  if (state.open && at === state.pos) renderAside(state.records[at], state.token);
 }
 
 async function assignFace(r, face) {
@@ -756,8 +788,8 @@ async function loadMetadata(r, btn) {
   btn.textContent = t('common.loading');
   const target = document.getElementById('detail-metadata');
   try {
-    const data = state.metadataByIndex.get(r.index) || await getRecordMetadata(r.index, { dbId: r.db_id, signal: state.abortController?.signal });
-    state.metadataByIndex.set(r.index, data);
+    const data = state.metadataByPhoto.get(photoKey(r)) || await getRecordMetadata(r.index, { dbId: r.db_id, signal: state.abortController?.signal });
+    state.metadataByPhoto.set(photoKey(r), data);
     const c = data.curated || {};
     let html = '';
 

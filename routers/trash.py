@@ -23,7 +23,7 @@ from core.catalog import equivalence_graph
 from core.catalog.api_models import (
     TrashOut,
 )
-from core.imaging.http_cache import cached_file_response
+from core.imaging.http_cache import PER_ACCOUNT, cached_file_response
 from core.instance.perf import trace
 from core.library import library_trash
 from core.search.search_types import IndexRecord
@@ -48,6 +48,8 @@ class TrashRouteOperations:
     record_for_db_id: Any
     reload_backend: Any
     remember_before_removal: Any
+    # The hearts kept in memory: a restored photo may bring one back.
+    forget_favorites: Any = lambda _db_path: None
 
 
 def _ops(request: Request) -> TrashRouteOperations:
@@ -170,13 +172,13 @@ async def trashed_thumbnail(request: Request, item_id: int, ops: TrashRouteOpera
         held = library_trash.trashed_file(_library_db_path(ops), item_id)
     except library_trash.TrashItemNotFound as exc:
         raise HTTPException(404, "Item não encontrado na lixeira") from exc
-    thumb = held.parent / ".thumbnail.jpg"
+    thumb = held.parent / library_trash.PREVIEW_NAME
     if not thumb.exists():
         await run_in_threadpool(ops.generate_thumbnail, str(held), thumb)
     if not thumb.exists():
         raise HTTPException(404, "Sem miniatura")
     return cached_file_response(
-        request, thumb, media_type="image/jpeg", cache_control="private, max-age=3600"
+        request, thumb, media_type="image/jpeg", cache_control=PER_ACCOUNT
     )
 
 
@@ -203,6 +205,7 @@ async def restore_trashed(payload: RestoreTrashIn, ops: TrashRouteOperations = _
         restored += done
         skipped += lost
     if restored:
+        ops.forget_favorites(db_path)
         await run_in_threadpool(_mark_restored_in_graph, ops, restored)
         await run_in_threadpool(_catalog_changed, ops)
     return {

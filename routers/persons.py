@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from core.catalog.api_models import LIGHT_HELP, OkOut, PersonMediaOut, PersonsOut, RecordFacesOut
-from core.imaging.http_cache import cached_bytes_response
+from core.imaging.http_cache import PER_ACCOUNT, cached_bytes_response
 from core.instance.perf import trace
 
 router = APIRouter(tags=["persons"])
@@ -148,7 +148,10 @@ async def rename_person(person_id: int, name: str = Form(""), ops: PersonRouteOp
 async def merge_persons(source_id: int = Form(...), target_id: int = Form(...), ops: PersonRouteOperations = _OPS):
     backend = ops.get_backend()
     with trace("api.persons.merge"):
-        backend.merge_persons(source_id, target_id)
+        try:
+            backend.merge_persons(source_id, target_id)
+        except ValueError as exc:
+            raise HTTPException(404, "Pessoa não encontrada. Atualize a página e tente de novo.") from exc
         return {"ok": True}
 
 
@@ -253,5 +256,5 @@ def face_thumb(request: Request, face_id: int, ops: PersonRouteOperations = _OPS
         if not blob:
             raise HTTPException(404, "Rosto não encontrado.")
         return cached_bytes_response(
-            request, blob, media_type="image/jpeg", cache_control="private, max-age=86400"
+            request, blob, media_type="image/jpeg", cache_control=PER_ACCOUNT
         )

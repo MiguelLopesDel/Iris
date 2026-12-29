@@ -20,6 +20,13 @@ class IngestItemPolicyTest {
     }
 
     @Test
+    fun aRefusedBatchFailsItsPhotosOnlyWhenItIsAboutThem() {
+        for (code in listOf(403, 405, 421, 426, 503)) assertEquals(Action.SEND_AGAIN, IngestItemPolicy.ofRequestError(code))
+        assertEquals(Action.RESERVE_AGAIN, IngestItemPolicy.ofRequestError(404))
+        for (code in listOf(400, 413)) assertEquals(Action.FAIL, IngestItemPolicy.ofRequestError(code))
+    }
+
+    @Test
     fun errorsFollowTheResumablePathsRules() {
         assertEquals(Action.HASH_AGAIN, IngestItemPolicy.ofError(422))
         assertEquals(Action.RESERVE_AGAIN, IngestItemPolicy.ofError(404))

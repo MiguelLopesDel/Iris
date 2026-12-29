@@ -23,6 +23,7 @@ from core.catalog.indexer_db import init_db
 from core.catalog.sqlite_write_coordinator import SQLiteWriteQueueFull
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
+from core.library.stored_name import stored_name
 from core.sync.sync_db import append_change, ensure_tables, now_iso, record_origin
 from core.sync.sync_durability import connect_deferred
 from core.sync.sync_file_ops import VerifiedUploadSource, fsync_directory, matches_original
@@ -360,7 +361,6 @@ class SyncUploadService:
                         item["filename"],
                         item["size"],
                         item["sha256"],
-                        item["captured_at"],
                         item["source"]["id"],
                         item["source"]["name"],
                         item["source"]["relative_path"],
@@ -369,7 +369,10 @@ class SyncUploadService:
                         item["source"]["generation"],
                         item["source"]["media_kind"],
                     )
-                    recorded = tuple(existing[1:4]) + tuple(existing[6:14])
+                    # Not the date: a computer sends the file's modification
+                    # time, which a copy or a restore changes while the bytes,
+                    # and the id made from them, stay the same.
+                    recorded = tuple(existing[1:4]) + tuple(existing[7:14])
                     if recorded != expected:
                         results.append(
                             {
@@ -383,15 +386,22 @@ class SyncUploadService:
                         state = (
                             "uploading" if existing[5] in {"finalizing", "receiving"} else existing[5]
                         )
-                        results.append(
-                            {
-                                "client_upload_id": client_upload_id,
-                                "upload_id": existing[0],
-                                "offset": existing[4],
-                                "chunk_size": self._ingest_policy.max_bytes,
-                                "state": state,
-                            }
-                        )
+                        answer = {
+                            "client_upload_id": client_upload_id,
+                            "upload_id": existing[0],
+                            "offset": existing[4],
+                            "chunk_size": self._ingest_policy.max_bytes,
+                            "state": state,
+                        }
+                        if state in {"ready", "duplicate"} and (
+                            UploadReservationStore.catalogued_media_id(connection, item["sha256"])
+                            is None
+                        ):
+                            # Stored then, deleted from the library since. A
+                            # background sync leaves it deleted; a person who
+                            # chose the file again wants it back.
+                            answer["removed"] = True
+                        results.append(answer)
                     continue
 
                 media_id = UploadReservationStore.catalogued_media_id(connection, item["sha256"])
@@ -1292,7 +1302,8 @@ def _upload_destinations(
     device_token = hashlib.sha256(device_id.encode()).hexdigest()[:12]
     source_token = hashlib.sha256(str(row[8] or "unknown").encode()).hexdigest()[:12]
     directory = user.media_root / "uploads" / device_token / source_token / month
-    return directory, directory / f"{row[2][:12]}-{row[0]}", directory / f"{upload_id[:8]}-{row[0]}"
+    name = stored_name(row[0])
+    return directory, directory / f"{row[2][:12]}-{name}", directory / f"{upload_id[:8]}-{name}"
 
 
 def _referenced_elsewhere(

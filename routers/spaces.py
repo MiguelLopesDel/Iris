@@ -292,7 +292,7 @@ def space_item_thumbnail(request: Request, space_id: int, item_id: int):
 
 @router.get("/{space_id}/items/{item_id}/original")
 def space_item_original(request: Request, space_id: int, item_id: int):
-    from core.imaging.http_cache import cached_file_response
+    from core.imaging.http_cache import cached_file_response, original_file_headers
 
     _member(request, space_id)
     try:
@@ -306,6 +306,7 @@ def space_item_original(request: Request, space_id: int, item_id: int):
         filename=item.original_name,
         content_disposition_type="inline",
         cache_control="private, max-age=86400",
+        headers=original_file_headers(item.mime_type),
     )
 
 

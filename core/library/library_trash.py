@@ -39,6 +39,8 @@ from core.catalog.media_vectors import VECTOR_COLUMNS
 DEFAULT_TRASH_DAYS = 30
 MAX_PAGE = 200
 _BYTES = "__bytes_b64__"
+# The trash view's preview of an item, beside its original in the item's folder.
+PREVIEW_NAME = ".thumbnail.jpg"
 
 
 class TrashItemNotFound(Exception):
@@ -317,10 +319,111 @@ def restore(db_path: Path, meme_ids: list[int]) -> tuple[list[tuple[int, str | N
                 raise
             restored.append((meme_id, entry["content_hash"]))
             if held is not None:
-                _remove_empty(held.parent)
+                _forget_folder(held.parent)
     finally:
         connection.close()
     return restored, skipped
+
+
+def settle_interrupted_moves(db_path: Path) -> int:
+    """Finish or undo moves that a stop cut between the file and the catalogue.
+
+    The file moves first and the transaction commits after. When the server
+    dies in between, the catalogue still says what it said before the move:
+
+    - trashing: the item is in the library and its original in the trash
+      folder. The original goes back; the person can trash it again;
+    - restoring: the entry is in the trash and its original back in place.
+      The catalogue follows, which is what was asked.
+
+    Decided under the write lock, which a live move holds until its commit,
+    so none is mistaken for an interrupted one. Returns the items settled.
+    """
+    root = trash_root(db_path)
+    if not db_path.exists() or not root.is_dir():
+        return 0
+    settled = 0
+    connection = _connect(db_path)
+    try:
+        folders = [path for path in root.iterdir() if path.name.isdigit() and path.is_dir()]
+        for folder in folders:
+            if _in_trash(connection, int(folder.name)) is not None:
+                continue
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if _in_trash(connection, int(folder.name)) is None:
+                    settled += _undo_trashing(connection, folder)
+            finally:
+                connection.execute("COMMIT")
+        # Without its original in the trash folder: a restore that moved it,
+        # or an item whose file was already gone when it was trashed.
+        for row in connection.execute(
+            "SELECT meme_id, trash_path, original_path FROM library_trash "
+            "WHERE trash_path IS NOT NULL AND original_path IS NOT NULL"
+        ).fetchall():
+            if Path(row["trash_path"]).exists() or not Path(row["original_path"]).is_file():
+                continue
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                settled += _finish_restoring(connection, int(row["meme_id"]))
+                connection.execute("COMMIT")
+            except sqlite3.IntegrityError:
+                connection.execute("ROLLBACK")  # its id is taken: left as it is
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+    finally:
+        connection.close()
+    return settled
+
+
+def _in_trash(connection: sqlite3.Connection, meme_id: int) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT * FROM library_trash WHERE meme_id = ?", (meme_id,)
+    ).fetchone()
+
+
+def _undo_trashing(connection: sqlite3.Connection, folder: Path) -> bool:
+    media = connection.execute(
+        "SELECT caminho FROM media WHERE id = ?", (int(folder.name),)
+    ).fetchone()
+    if media is None or not media["caminho"]:
+        # Purged, or restored: only its preview may be left.
+        _forget_folder(folder)
+        return False
+    original = Path(media["caminho"])
+    held = folder / original.name
+    if original.exists() or not held.is_file() or not original.parent.is_dir():
+        return False
+    _move(held, original)
+    _forget_folder(folder)
+    return True
+
+
+def _finish_restoring(connection: sqlite3.Connection, meme_id: int) -> bool:
+    entry = _in_trash(connection, meme_id)
+    if entry is None or Path(entry["trash_path"]).exists():
+        return False
+    original = Path(entry["original_path"])
+    if not original.is_file() or original.stat().st_size != entry["size_bytes"]:
+        return False
+    if connection.execute(
+        "SELECT 1 FROM media WHERE caminho = ? LIMIT 1", (str(original),)
+    ).fetchone() is not None:
+        return False  # another item's file, stored there since
+    _reinsert(connection, json.loads(entry["snapshot"]))
+    connection.execute("DELETE FROM library_trash WHERE meme_id = ?", (meme_id,))
+    if entry["content_hash"]:
+        connection.execute(
+            "DELETE FROM deleted_media WHERE content_hash = ?", (entry["content_hash"],)
+        )
+    return True
+
+
+def _forget_folder(directory: Path) -> None:
+    """Remove an item's own folder: the preview the trash view left, then the folder."""
+    (directory / PREVIEW_NAME).unlink(missing_ok=True)
+    _remove_empty(directory)
 
 
 def _remove_empty(directory: Path) -> None:
@@ -417,6 +520,6 @@ def purge_expired(db_path: Path, days: int, now: datetime | None = None) -> int:
         if row["trash_path"]:
             held = Path(row["trash_path"])
             held.unlink(missing_ok=True)
-            _remove_empty(held.parent)
+            _forget_folder(held.parent)
     return len(due)
 
