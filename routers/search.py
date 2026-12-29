@@ -27,6 +27,7 @@ from fastapi import (
 from starlette.concurrency import run_in_threadpool
 
 from core.catalog.api_models import (
+    ALBUM_HELP,
     LIGHT_HELP,
     SUBJECT_HELP,
     SearchResponseOut,
@@ -227,13 +228,14 @@ async def search_text(
     source: str = Query("", description="camera, screenshots, whatsapp or downloads"),
     person_id: int = Query(0),
     subject: str = Query("", description=SUBJECT_HELP),
+    album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.text"):
-        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         options = ops.options_from_params(
             top_k=top_k,
             threshold=threshold,
@@ -294,13 +296,14 @@ async def search_words(
     source: str = Query(""),
     person_id: int = Query(0),
     subject: str = Query("", description=SUBJECT_HELP),
+    album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     """Search by words in the items' text, with no model: works with the search model off."""
     backend = ops.get_backend()
     with trace("api.search.words"):
-        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         options = ops.options_from_params(
             top_k=top_k,
             media_type=media_type,
@@ -331,6 +334,7 @@ async def search_meaning(
     source: str = Query(""),
     person_id: int = Query(0),
     subject: str = Query("", description=SUBJECT_HELP),
+    album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
@@ -340,7 +344,7 @@ async def search_meaning(
     if encode is None:
         raise HTTPException(409, "A busca por sinônimos está desligada ou ainda está sendo preparada")
     with trace("api.search.meaning"):
-        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         options = ops.options_from_params(
             top_k=top_k,
             media_type=media_type,
@@ -377,12 +381,13 @@ async def search_filename(
     source: str = Query(""),
     person_id: int = Query(0),
     subject: str = Query("", description=SUBJECT_HELP),
+    album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
     with trace("api.search.filename"):
-        allowed_ids = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed_ids = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         query = q.strip()
         options = ops.options_from_params(
             top_k=top_k,
@@ -422,6 +427,7 @@ async def search_image(
     source: str = Form(""),
     person_id: int = Form(0),
     subject: str = Form("", description=SUBJECT_HELP),
+    album: str = Form("", description=ALBUM_HELP),
     group_results: bool = Form(False),
     group_mode: Literal["strict", "balanced", "broad"] | None = Form(None),
     group_threshold: float | None = Form(None),
@@ -432,7 +438,7 @@ async def search_image(
     _require_search_model(ops, )
     backend = ops.get_backend()
     with trace("api.search.image"):
-        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         img = await run_in_threadpool(ops.open_uploaded_image, file)
         options = ops.options_from_params(
             top_k=top_k,
@@ -564,6 +570,7 @@ async def search_similar(
     source: str = Query(""),
     person_id: int = Query(0),
     subject: str = Query("", description=SUBJECT_HELP),
+    album: str = Query("", description=ALBUM_HELP),
     # "first": a quick answer from the regions of the vector summary nearest
     # the item, for a screen to show while the exact one ("full") is asked.
     stage: Literal["first", "full"] = Query("full"),
@@ -573,7 +580,7 @@ async def search_similar(
 ):
     backend = ops.get_backend()
     with trace(f"api.search.similar.{stage}"):
-        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject)
+        allowed = await ops.filter_ids(backend, date_from, date_to, location, source, person_id, subject, album)
         options = ops.options_from_params(
             top_k=top_k,
             threshold=threshold,

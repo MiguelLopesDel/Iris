@@ -24,10 +24,10 @@ import {
   removePersonMedia,
   trashRecords
 } from './api.js?v=75';
-import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=83';
+import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=84';
 import { browseOnly } from './gallery_filters.js?v=13';
 import { openDetail } from './detail.js?v=37';
-import { albumNameError, initCollections } from './collections.js?v=62';
+import { albumNameError, initCollections } from './collections.js?v=63';
 import { initConcepts } from './concepts.js?v=54';
 import { initDuplicates } from './duplicates.js?v=53';
 import { initSystem, uploadDroppedFiles } from './system.js?v=102';
@@ -451,7 +451,10 @@ window.addEventListener('iris:similar', function(e) {
 });
 
 window.addEventListener('iris:browse', function(e) {
-  // A subject or a day of an earlier year: the gallery through that filter alone.
+  // A subject, an album or a day of an earlier year: the gallery through that
+  // filter alone, without the search or the albums ticked for an earlier one.
+  document.getElementById('gallery-search').value = '';
+  document.querySelectorAll('.collection-filter:checked, .concept-filter:checked').forEach((box) => { box.checked = false; });
   browseOnly(e.detail);
   switchTab('gallery');
 });
