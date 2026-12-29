@@ -357,6 +357,12 @@ def _recover_finalizing_upload(
             )
         except (OSError, ValueError) as exc:
             conn.close()
+            if isinstance(exc, FileNotFoundError) and not Path(row[3]).exists() and not destination.exists():
+                # Neither the received file nor the stored one exists any more
+                # (deleted by hand, a disk restored without them). Nothing here
+                # can finish it: the device is asked for the bytes again.
+                _ask_for_the_bytes_again(user, upload_id, write_registry)
+                return None
             _logger.error(
                 "sync_recovery_finalize_failed user_id=%s upload_id=%s error_type=%s",
                 user.id,
@@ -399,6 +405,32 @@ def _recover_finalizing_upload(
             )
             return None
         return destination if sequence is not None else None
+
+
+def _ask_for_the_bytes_again(
+    user, upload_id: str, write_registry: SQLiteWriteCoordinatorRegistry | None
+) -> None:
+    def reset(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "UPDATE sync_uploads SET state = 'uploading', received_size = 0, final_path = '', "
+            "updated_at = ? WHERE id = ? AND state = 'finalizing'",
+            (now_iso(), upload_id),
+        )
+
+    try:
+        if write_registry is None:
+            conn = sqlite3.connect(user.db_path, timeout=30)
+            try:
+                with conn:
+                    reset(conn)
+            finally:
+                conn.close()
+        else:
+            write_registry.submit(user.db_path, reset).result()
+    except sqlite3.Error:
+        _logger.error("sync_recovery_reset_failed user_id=%s upload_id=%s", user.id, upload_id)
+        return
+    _logger.warning("sync_recovery_upload_reset user_id=%s upload_id=%s", user.id, upload_id)
 
 
 def start_pending_upload_recovery(

@@ -724,3 +724,24 @@ def test_an_upload_stuck_on_a_name_too_long_to_store_is_finished(tmp_path: Path,
     server.restart()
 
     _assert_stored_once(server.user, data)
+
+
+def test_an_upload_whose_file_was_lost_while_finishing_is_asked_for_again(tmp_path: Path, monkeypatch):
+    # The server stopped between accepting the photo and storing it, and its
+    # received file did not come back: nothing on the server can finish it.
+    user = _user(tmp_path)
+    server = Server(user, monkeypatch)
+    data = _photo()
+    server.crash_at = "before_move"
+    upload_id = server.reserve(hashlib.sha256(data).hexdigest(), len(data))["upload_id"]
+    server.put(upload_id, 0, data)
+    with pytest.raises(Crash):
+        server.complete(upload_id)
+    for received in (user.db_path.parent / "sync_uploads").rglob("*.part"):
+        received.unlink()
+
+    server.restart()  # recovers what it can
+    status = server.status(upload_id)
+    assert (status["state"], status["offset"]) == ("uploading", 0)
+    assert _sync_like_the_app(server, data, power_loss=False) == "ready"
+    _assert_stored_once(user, data)
