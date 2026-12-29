@@ -72,6 +72,30 @@ def test_a_server_that_was_off_catches_up_the_same_day(setup) -> None:
     assert service.due()
 
 
+def test_a_server_switched_off_every_night_still_gets_its_late_backup(setup) -> None:
+    service, clock, data = setup
+    instance_settings.save(data / "users.db", {"backup_time": "23:30"}, actor_id=1)
+    # A server that has existed for weeks, turned on at 08:00 and off at 23:00.
+    with sqlite3.connect(data / "users.db") as conn:
+        conn.execute("UPDATE users SET created_at = '2026-09-01T00:00:00+00:00'")
+    clock.advance(hours=5)
+    assert service.due()
+    assert service.next_run() == datetime(2026, 9, 22, 23, 30, tzinfo=SP)
+    assert service.run("schedule").status == "ok"
+    assert not service.due()
+    clock.advance(hours=24)
+    assert service.due()
+
+
+def test_a_new_server_owes_no_backup_of_the_day_before(setup) -> None:
+    service, clock, data = setup
+    instance_settings.save(data / "users.db", {"backup_time": "23:30"}, actor_id=1)
+    with sqlite3.connect(data / "users.db") as conn:
+        conn.execute("UPDATE users SET created_at = '2026-09-23T05:00:00+00:00'")
+    clock.advance(hours=5)
+    assert not service.due()
+
+
 def test_manual_backups_do_not_replace_the_scheduled_one(setup) -> None:
     service, clock, _ = setup
     clock.advance(hours=1)

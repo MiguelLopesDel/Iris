@@ -126,7 +126,9 @@ _SQLITE_HEADER = b"SQLite format 3\x00"
 _EXCLUDED_SUFFIXES = (
     ".faiss", ".vec", ".vec.tmp", ".vec.lock", ".sq8", ".sq8.tmp", ".part", "-wal", "-shm", "-journal",
 )
-_EXCLUDED_DIRS = {"thumbnails", "incoming", "sync_uploads", "__pycache__"}
+# Iris makes these inside its own data folder. A folder of the same name among the
+# person's photos holds originals like any other.
+_EXCLUDED_DIRS = {"thumbnails", "incoming", "sync_uploads"}
 
 
 # Passes looking for files that arrived during the backup before giving up:
@@ -242,14 +244,20 @@ class Summary:
 # -- walking the live instance ------------------------------------------------
 
 
-def _excluded(relative: Path) -> bool:
-    if any(part in _EXCLUDED_DIRS for part in relative.parts[:-1]):
+def _excluded(root_name: str, relative: Path) -> bool:
+    folders = relative.parts[:-1]
+    if "__pycache__" in folders:
         return True
+    if root_name == "data" and folders:
+        # data/thumbnails, data/users/1/thumbnails, data/spaces/1/incoming
+        own = folders[2:3] if folders[0] in ("users", "spaces") else folders[:1]
+        if _EXCLUDED_DIRS.intersection(own):
+            return True
     name = relative.name
     return name.startswith(".probe-") or name.endswith(_EXCLUDED_SUFFIXES)
 
 
-def _walk(root: Path) -> Iterator[Path]:
+def _walk(root_name: str, root: Path) -> Iterator[Path]:
     """Regular files under ``root``, sorted, without following symlinks."""
     for directory, subdirs, files in os.walk(root):
         subdirs.sort()
@@ -258,7 +266,7 @@ def _walk(root: Path) -> Iterator[Path]:
             if path.is_symlink() or not path.is_file():
                 continue
             relative = path.relative_to(root)
-            if not _excluded(relative):
+            if not _excluded(root_name, relative):
                 yield relative
 
 
@@ -1052,7 +1060,7 @@ def _create(
             manifest.files.append(entry)
 
         for name, root in sorted(roots.items()):
-            for relative in _walk(root):
+            for relative in _walk(name, root):
                 capture(name, root, relative)
 
         def capture_arrivals() -> None:
@@ -1064,7 +1072,7 @@ def _create(
                 found = [
                     (name, root, relative)
                     for name, root in sorted(roots.items())
-                    for relative in _walk(root)
+                    for relative in _walk(name, root)
                     if root / relative not in scanned
                 ]
                 if not found:

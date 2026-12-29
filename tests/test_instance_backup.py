@@ -1412,6 +1412,30 @@ def test_databases_command_completes_a_copied_tree(
             assert hashlib.sha256(written.read_bytes()).hexdigest() == entry["sha256"]
 
 
+def test_photos_in_a_folder_named_like_one_of_the_servers_are_backed_up(
+    instance: dict[str, Path], tmp_path: Path
+) -> None:
+    media = instance["data"] / "users" / "1" / "media"
+    names = ("incoming", "thumbnails", "sync_uploads")
+    with sqlite3.connect(instance["data"] / "users" / "1" / "iris.db") as conn:
+        for name in names:
+            photo = media / "Viagem" / name / f"{name}.jpg"
+            photo.parent.mkdir(parents=True)
+            photo.write_bytes(name.encode())
+            conn.execute("INSERT INTO media (arquivo, caminho) VALUES (?, ?)", (photo.name, str(photo)))
+    # The server's own, next to it, are still left out.
+    (instance["data"] / "users" / "1" / "sync_uploads").mkdir(exist_ok=True)
+    (instance["data"] / "users" / "1" / "sync_uploads" / "half.bin").write_bytes(b"half")
+
+    summary = instance_backup.create(_roots(instance), tmp_path / "backups", now=T0)
+
+    paths = {f"{e['root']}/{e['path']}" for e in _manifest(summary.snapshot)["files"]}
+    for name in names:
+        assert f"data/users/1/media/Viagem/{name}/{name}.jpg" in paths
+    assert not any(path.startswith(("data/users/1/thumbnails", "data/users/1/sync_uploads")) for path in paths)
+    assert instance_backup.verify(summary.snapshot) == []
+
+
 def test_a_full_backup_writes_its_own_copy_of_every_file(instance: dict[str, Path], tmp_path: Path) -> None:
     dest = tmp_path / "backups"
     first = instance_backup.create(_roots(instance), dest, now=T0)
