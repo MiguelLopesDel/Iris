@@ -70,7 +70,14 @@ class IrisApiClient(
                 request.url.encodedPath.contains("/api/info") ||
                 request.url.encodedPath.contains("/api/records")
             )
-        if (isBrowseRequest) {
+        val path = request.url.encodedPath
+        val isModelSearch = path.contains("/api/search") &&
+            WORD_SEARCHES.none { path.endsWith(it) }
+        if (isModelSearch) {
+            // The first search by content may load the model, minutes on a busy
+            // hard disk: given up on earlier, it failed just before the answer.
+            chain.withReadTimeout(180, TimeUnit.SECONDS).proceed(request)
+        } else if (isBrowseRequest) {
             chain
                 .withConnectTimeout(8, TimeUnit.SECONDS)
                 .withReadTimeout(15, TimeUnit.SECONDS)
@@ -580,6 +587,8 @@ class IrisApiClient(
     }
 
     companion object {
+        /** Searches answered without a model: they fail as promptly as any other request. */
+        private val WORD_SEARCHES = listOf("/words", "/filename", "/random", "/facets", "/warm")
         /** The local answer when a server did not prove its identity ("misdirected request"). */
         const val IDENTITY_MISMATCH_CODE = 421
         /** A paired identity cannot protect credentials sent over cleartext HTTP. */

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iris.app.R
+import com.iris.app.data.LibraryChanges
 import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.Person
@@ -23,6 +24,7 @@ import com.iris.app.ui.state.isServerUnreachable
 import com.iris.app.ui.state.isUnreadableResponse
 import com.iris.app.ui.text.appString
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,8 +59,8 @@ enum class SearchMode(val usesSearchModel: Boolean) {
         get() = if (usesSearchModel) NEURAL_DEBOUNCE_MS else INSTANT_DEBOUNCE_MS
 
     companion object {
-        const val INSTANT_DEBOUNCE_MS = 180L
-        const val NEURAL_DEBOUNCE_MS = 420L
+        const val INSTANT_DEBOUNCE_MS = 300L
+        const val NEURAL_DEBOUNCE_MS = 600L
     }
 }
 
@@ -92,7 +94,17 @@ data class SearchUiState(
     val offerPhotoSearch: Boolean = false,
     /** Set when results come from a photo/face upload rather than text. */
     val visualSearch: VisualSearchQuery? = null,
+    /** A search is running. What the previous one found stays in [results] until it answers. */
     val isSearching: Boolean = false,
+    /** Meanwhile, [results] are the items holding the words; the search by content is still running. */
+    val wordsMeanwhile: Boolean = false,
+    /** The search by content did not answer: [results] are the items holding the words. */
+    val contentUnanswered: Boolean = false,
+    /** There are more results than those in [results]. */
+    val canLoadMore: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    /** Counts the answers shown: a new one puts the grid back at its top, more of the same does not. */
+    val answer: Int = 0,
     val error: String? = null,
     val hasSearched: Boolean = false,
     /** Set when the server did not take part: [results] are this phone's own photos and videos. */
@@ -134,11 +146,17 @@ data class SearchUiState(
                 hasSearched = false,
                 error = null,
                 isSearching = false,
+                wordsMeanwhile = false,
+                contentUnanswered = false,
+                canLoadMore = false,
+                isLoadingMore = false,
             )
             text.length < MIN_QUERY_LENGTH -> copy(
                 query = newQuery,
                 visualSearch = null,
                 isSearching = false,
+                wordsMeanwhile = false,
+                isLoadingMore = false,
             )
             else -> copy(
                 query = newQuery,
@@ -158,6 +176,22 @@ data class SearchUiState(
         const val MIN_QUERY_LENGTH = 2
     }
 }
+
+/** Everything a text or filter search depends on: two equal ones have the same answer. */
+private data class Asked(
+    val query: String,
+    val mode: SearchMode,
+    val mediaType: String,
+    val filters: SearchFilters,
+    val threshold: Float,
+    val balance: Float,
+    val textBonus: Float,
+    val lexicalWeight: Float,
+    val synonyms: Boolean,
+)
+
+private fun List<MediaRecord>.ofType(type: String): List<MediaRecord> =
+    if (type == "all") this else filter { it.mediaType.equals(type, ignoreCase = true) }
 
 private data class VisualSearchPayload(
     val kind: VisualSearchKind,
@@ -191,6 +225,18 @@ class SearchViewModel(
     private var preferences = SearchPreferences.DEFAULT
     private var lastVisualPayload: VisualSearchPayload? = null
 
+    /** What the search now running was asked, to not start the same one again. */
+    private var running: Asked? = null
+
+    /** What [SearchUiState.results] answer, to ask for more of it; null when there is no more to ask. */
+    private var shown: Asked? = null
+    private var shownPage = 1
+    private var shownTopK = FIRST_RESULTS
+
+    /** The answer to a random or face search, which the server does not narrow by type. */
+    private var unfiltered: List<MediaRecord>? = null
+    private var lastWarm = 0L
+
     /** The last request found no server: the phone answers first, and the server is still asked. */
     private var serverAway = false
 
@@ -201,6 +247,9 @@ class SearchViewModel(
                 _uiState.update { it.withPreferences(saved) }
             }
         }
+        viewModelScope.launch {
+            LibraryChanges.trashed.collect { gone -> dropTrashed(gone) }
+        }
         refreshCapabilities()
         var previousSession = dataSource.sessionIdentity.value
         viewModelScope.launch {
@@ -208,6 +257,7 @@ class SearchViewModel(
                 if (identity == previousSession) return@collect
                 previousSession = identity
                 searchJob.cancel()
+                forgetSearch()
                 lastVisualPayload = null
                 _uiState.value = SearchUiState().withPreferences(preferences)
                 if (identity != null) {
@@ -231,8 +281,22 @@ class SearchViewModel(
         }
     }
 
+    /** The search field was tapped: the server gets a head start on loading the search model. */
+    fun onSearchFocused(now: Long = System.currentTimeMillis()) {
+        if (dataSource.sessionIdentity.value == null || now - lastWarm < WARM_EVERY_MS) return
+        lastWarm = now
+        viewModelScope.launch { dataSource.warmSearch() }
+    }
+
+    private fun forgetSearch() {
+        running = null
+        shown = null
+        unfiltered = null
+    }
+
     fun onQueryChange(newQuery: String) {
         searchJob.cancel()
+        forgetSearch()
         lastVisualPayload = null
         _uiState.update { it.withQuery(newQuery) }
         // Clearing the text with filters on lists what the filters keep.
@@ -262,6 +326,10 @@ class SearchViewModel(
         val visual = lastVisualPayload
         when {
             visual != null && visual.kind == VisualSearchKind.IMAGE -> runVisualSearch(visual)
+            unfiltered != null -> _uiState.update {
+                val kept = unfiltered.orEmpty().ofType(type)
+                it.copy(results = kept, total = kept.size, answer = it.answer + 1)
+            }
             _uiState.value.canSearch -> performSearch()
         }
     }
@@ -302,6 +370,9 @@ class SearchViewModel(
                     activeResultMode = null,
                     hasSearched = false,
                     isSearching = false,
+                    canLoadMore = false,
+                    wordsMeanwhile = false,
+                    contentUnanswered = false,
                 )
             }
         }
@@ -310,6 +381,18 @@ class SearchViewModel(
     fun setBalance(balance: Float) {
         _uiState.update { it.copy(balance = balance) }
         viewModelScope.launch { saveBalance(balance) }
+    }
+
+    private fun dropTrashed(gone: Set<Int>) {
+        unfiltered = unfiltered?.filterNot { it.dbId in gone }
+        _uiState.update { state ->
+            val kept = state.results.filterNot { it.dbId in gone }
+            state.copy(
+                results = kept,
+                closeInMeaning = state.closeInMeaning.filterNot { it.dbId in gone },
+                total = (state.total - (state.results.size - kept.size)).coerceAtLeast(0),
+            )
+        }
     }
 
     /** Drops results that left the library (moved to the trash from a selection). */
@@ -345,6 +428,7 @@ class SearchViewModel(
 
     fun clearVisualSearch() {
         searchJob.cancel()
+        forgetSearch()
         lastVisualPayload = null
         _uiState.update {
             it.copy(
@@ -359,6 +443,9 @@ class SearchViewModel(
                 hasSearched = false,
                 error = null,
                 isSearching = false,
+                canLoadMore = false,
+                wordsMeanwhile = false,
+                contentUnanswered = false,
             )
         }
         if (!_uiState.value.filters.isEmpty) {
@@ -368,6 +455,7 @@ class SearchViewModel(
 
     private fun runVisualSearch(payload: VisualSearchPayload) {
         val requestedSession = dataSource.sessionIdentity.value ?: return
+        forgetSearch()
         searchJob.launch(viewModelScope) {
             val state = _uiState.value
             _uiState.update {
@@ -402,11 +490,19 @@ class SearchViewModel(
             }
             result.onSuccess { resp ->
                 if (dataSource.sessionIdentity.value != requestedSession) return@onSuccess
+                val face = payload.kind == VisualSearchKind.FACE
+                if (face) unfiltered = resp.results
+                val found = if (face) resp.results.ofType(_uiState.value.mediaType) else resp.results
                 _uiState.update {
                     it.copy(
-                        results = resp.results,
+                        results = found,
                         closeInMeaning = emptyList(),
-                        total = resp.total,
+                        answer = it.answer + 1,
+                        wordsMeanwhile = false,
+                        contentUnanswered = false,
+                        canLoadMore = false,
+                        isLoadingMore = false,
+                        total = if (face) found.size else resp.total,
                         untranslated = false,
                         offerPhotoSearch = false,
                         isSearching = false,
@@ -436,6 +532,7 @@ class SearchViewModel(
             return
         }
         lastVisualPayload = null
+        forgetSearch()
         searchJob.launch(viewModelScope) {
             _uiState.update {
                 it.copy(
@@ -452,11 +549,18 @@ class SearchViewModel(
             }
             dataSource.searchRandom(count = 30).onSuccess { resp ->
                 if (dataSource.sessionIdentity.value != requestedSession) return@onSuccess
+                unfiltered = resp.results
+                val found = resp.results.ofType(_uiState.value.mediaType)
                 _uiState.update {
                     it.copy(
-                        results = resp.results,
+                        results = found,
                         closeInMeaning = emptyList(),
-                        total = resp.total,
+                        answer = it.answer + 1,
+                        wordsMeanwhile = false,
+                        contentUnanswered = false,
+                        canLoadMore = false,
+                        isLoadingMore = false,
+                        total = found.size,
                         isSearching = false,
                         hasSearched = true,
                         error = null
@@ -499,105 +603,91 @@ class SearchViewModel(
         val effectiveMode = (modeOverride ?: state.mode).let { candidate ->
             if (candidate.isAvailable(state.capabilities)) candidate else SearchMode.QUICK
         }
-        val filterParams = filters.toQuery()
-        val mediaType = state.mediaType
+        val asked = Asked(
+            query = q,
+            mode = effectiveMode,
+            mediaType = state.mediaType,
+            filters = filters,
+            threshold = state.threshold,
+            balance = state.balance,
+            textBonus = state.textBonus,
+            lexicalWeight = state.lexicalWeight,
+            synonyms = state.capabilities.annotationSynonyms,
+        )
+        // The keyboard's search key right after typing: the same search is already on its way.
+        if (searchJob.isActive && running == asked) return
         val capabilities = state.capabilities
 
         searchJob.launch(viewModelScope) {
+            running = asked
+            shown = null
+            unfiltered = null
+            // What is on the screen stays there until this search answers.
             _uiState.update {
                 it.copy(
                     isSearching = true,
                     error = null,
                     visualSearch = null,
-                    closeInMeaning = emptyList(),
-                    offerPhotoSearch = false,
-                    untranslated = false,
+                    wordsMeanwhile = false,
+                    contentUnanswered = false,
+                    canLoadMore = false,
+                    isLoadingMore = false,
                 )
             }
 
             val phoneShown = serverAway && searchPhone(q, state, requestedSession)
 
-            val result = when {
-                // No text: what the filters keep, newest first, like the gallery.
-                q.isBlank() -> dataSource.getRecords(
-                    page = 1,
-                    perPage = FILTERED_PAGE,
-                    sortBy = "data",
-                    mediaType = mediaType,
-                    filters = filterParams,
-                ).map { SearchResponse(total = it.total, results = it.records) }
-
-                effectiveMode == SearchMode.QUICK -> dataSource.searchWords(
-                    query = q,
-                    fields = "all",
-                    mediaType = mediaType,
-                    filters = filterParams,
-                )
-
-                effectiveMode == SearchMode.WRITTEN -> dataSource.searchWords(
-                    query = q,
-                    fields = "written",
-                    mediaType = mediaType,
-                    filters = filterParams,
-                )
-
-                effectiveMode == SearchMode.COMPLETE -> dataSource.searchText(
-                    query = q,
-                    threshold = state.threshold,
-                    balance = state.balance,
-                    textBonus = state.textBonus,
-                    lexicalWeight = state.lexicalWeight,
-                    mediaType = mediaType,
-                    filters = filterParams,
-                )
-
-                effectiveMode == SearchMode.SCENE -> dataSource.searchText(
-                    query = q,
-                    threshold = state.threshold,
-                    balance = 1.0f,
-                    textBonus = 0.0f,
-                    lexicalWeight = 0.0f,
-                    mediaType = mediaType,
-                    filters = filterParams,
-                )
-
-                effectiveMode == SearchMode.DESCRIPTION -> if (capabilities.annotationSynonyms) {
-                    dataSource.searchMeaning(
-                        query = q,
-                        strict = false,
-                        mediaType = mediaType,
-                        filters = filterParams,
-                    )
-                } else {
-                    dataSource.searchText(
-                        query = q,
-                        threshold = state.threshold,
-                        balance = 0.0f,
-                        textBonus = 0.0f,
-                        lexicalWeight = 0.0f,
-                        mediaType = mediaType,
-                        filters = filterParams,
-                    )
+            // A search by content may first load the model, a minute or more on a
+            // hard disk: the items holding the words are shown in the meantime.
+            val meanwhile = if (q.isNotBlank() && effectiveMode.usesSearchModel && !phoneShown) {
+                launch {
+                    delay(WORDS_MEANWHILE_AFTER_MS)
+                    dataSource.searchWords(
+                        query = q, fields = "all", mediaType = asked.mediaType, filters = filters.toQuery(),
+                    ).onSuccess { words ->
+                        if (dataSource.sessionIdentity.value != requestedSession) return@onSuccess
+                        _uiState.update {
+                            it.copy(
+                                results = words.results.distinctBy { item -> item.index },
+                                closeInMeaning = emptyList(),
+                                total = words.total,
+                                untranslated = false,
+                                offerPhotoSearch = false,
+                                activeResultMode = SearchMode.QUICK,
+                                phoneOnly = null,
+                                wordsMeanwhile = true,
+                                hasSearched = true,
+                                answer = it.answer + 1,
+                            )
+                        }
+                    }
                 }
-
-                else -> dataSource.searchFilename(
-                    query = q,
-                    mediaType = mediaType,
-                    filters = filterParams,
-                )
+            } else {
+                null
             }
+
+            val result = ask(asked, page = 1, topK = FIRST_RESULTS)
+            meanwhile?.cancelAndJoin()
 
             val response = result.getOrElse { ex ->
                 if (dataSource.sessionIdentity.value != requestedSession) return@launch
-                serverAway = isServerUnreachable(ex)
+                running = null
+                serverAway = isServerUnreachable(ex) && !_uiState.value.wordsMeanwhile
                 if (serverAway && (phoneShown || searchPhone(q, state, requestedSession))) return@launch
                 _uiState.update {
-                    it.copy(
-                        isSearching = false,
-                        hasSearched = true,
-                        phoneOnly = null,
-                        error = formatSearchError(ex),
-                    )
+                    if (it.wordsMeanwhile) {
+                        it.copy(isSearching = false, wordsMeanwhile = false, contentUnanswered = true)
+                    } else {
+                        it.copy(
+                            isSearching = false,
+                            hasSearched = true,
+                            phoneOnly = null,
+                            results = emptyList(),
+                            closeInMeaning = emptyList(),
+                            total = 0,
+                            error = formatSearchError(ex),
+                        )
+                    }
                 }
                 return@launch
             }
@@ -610,10 +700,13 @@ class SearchViewModel(
                 effectiveMode == SearchMode.QUICK &&
                 capabilities.semanticSearch &&
                 response.total < FEW_WORD_RESULTS
+            shown = asked
+            shownPage = 1
+            shownTopK = FIRST_RESULTS
 
             _uiState.update {
                 it.copy(
-                    results = response.results,
+                    results = response.results.distinctBy { item -> item.index },
                     closeInMeaning = emptyList(),
                     total = response.total,
                     untranslated = response.untranslated,
@@ -621,29 +714,124 @@ class SearchViewModel(
                     activeResultMode = if (q.isBlank()) null else effectiveMode,
                     phoneOnly = null,
                     isSearching = false,
+                    wordsMeanwhile = false,
+                    canLoadMore = hasMore(asked, response, FIRST_RESULTS, loaded = response.results.size),
                     hasSearched = true,
                     error = null,
+                    answer = it.answer + 1,
                 )
             }
 
             // Below the photos found by words, ask for annotations close in meaning without
             // delaying the initial word results. Any failure leaves the word matches untouched.
+            // Only once the typing stops: each of these runs a model on the server.
             if (q.isNotBlank() && effectiveMode == SearchMode.QUICK && capabilities.annotationSynonyms) {
+                delay(MEANING_AFTER_MS)
                 dataSource.searchMeaning(
                     query = q,
                     strict = true,
-                    mediaType = mediaType,
-                    filters = filterParams,
+                    mediaType = asked.mediaType,
+                    filters = filters.toQuery(),
                 ).onSuccess { meaning ->
                     if (dataSource.sessionIdentity.value != requestedSession) return@onSuccess
-                    val shown = response.results.mapTo(HashSet(response.results.size)) { it.index }
-                    val close = meaning.results
-                        .filter { it.index !in shown }
-                        .take(MAX_CLOSE_IN_MEANING)
-                    if (close.isNotEmpty()) {
-                        _uiState.update { it.copy(closeInMeaning = close) }
+                    _uiState.update { state ->
+                        val listed = state.results.mapTo(HashSet(state.results.size)) { it.index }
+                        val close = meaning.results
+                            .filter { listed.add(it.index) }
+                            .take(MAX_CLOSE_IN_MEANING)
+                        if (close.isEmpty()) state else state.copy(closeInMeaning = close)
                     }
                 }
+            }
+        }
+    }
+
+    /** One text or filter search. Lists by filters alone come in pages; the others by how many are wanted. */
+    private suspend fun ask(asked: Asked, page: Int, topK: Int): Result<SearchResponse> {
+        val q = asked.query
+        val filterParams = asked.filters.toQuery()
+        val mediaType = asked.mediaType
+        suspend fun byContent(balance: Float, textBonus: Float, lexicalWeight: Float) = dataSource.searchText(
+            query = q,
+            topK = topK,
+            threshold = asked.threshold,
+            balance = balance,
+            textBonus = textBonus,
+            lexicalWeight = lexicalWeight,
+            mediaType = mediaType,
+            filters = filterParams,
+        )
+        if (q.isBlank()) {
+            // No text: what the filters keep, newest first, like the gallery.
+            return dataSource.getRecords(
+                page = page,
+                perPage = FILTERED_PAGE,
+                sortBy = "data",
+                mediaType = mediaType,
+                filters = filterParams,
+            ).map { SearchResponse(total = it.total, results = it.records) }
+        }
+        return when (asked.mode) {
+            SearchMode.QUICK, SearchMode.WRITTEN -> dataSource.searchWords(
+                query = q,
+                fields = if (asked.mode == SearchMode.WRITTEN) "written" else "all",
+                topK = topK,
+                mediaType = mediaType,
+                filters = filterParams,
+            )
+            SearchMode.COMPLETE -> byContent(asked.balance, asked.textBonus, asked.lexicalWeight)
+            SearchMode.SCENE -> byContent(balance = 1.0f, textBonus = 0.0f, lexicalWeight = 0.0f)
+            SearchMode.DESCRIPTION -> if (asked.synonyms) {
+                dataSource.searchMeaning(
+                    query = q, strict = false, topK = topK, mediaType = mediaType, filters = filterParams,
+                )
+            } else {
+                byContent(balance = 0.0f, textBonus = 0.0f, lexicalWeight = 0.0f)
+            }
+            SearchMode.FILENAME -> dataSource.searchFilename(
+                query = q, topK = topK, mediaType = mediaType, filters = filterParams,
+            )
+        }
+    }
+
+    private fun hasMore(asked: Asked, response: SearchResponse, topK: Int, loaded: Int): Boolean =
+        if (asked.query.isBlank()) response.results.isNotEmpty() && loaded < response.total
+        // The server counts what it returns: a full answer is all there is to tell there may be more.
+        else response.results.size >= topK && topK < MOST_RESULTS
+
+    /** The end of the grid came near: more of the same search, below what is shown. */
+    fun loadMore() {
+        val asked = shown ?: return
+        val state = _uiState.value
+        if (!state.canLoadMore || state.isLoadingMore || state.isSearching) return
+        val requestedSession = dataSource.sessionIdentity.value ?: return
+        val page = shownPage + 1
+        val topK = (shownTopK + MORE_RESULTS).coerceAtMost(MOST_RESULTS)
+        _uiState.update { it.copy(isLoadingMore = true) }
+        // Takes the place of a search close in meaning still waiting, never of a new search.
+        searchJob.launch(viewModelScope) {
+            val answer = ask(asked, page, topK)
+            if (dataSource.sessionIdentity.value != requestedSession || shown != asked) return@launch
+            answer.onSuccess { response ->
+                shownPage = page
+                shownTopK = topK
+                _uiState.update { current ->
+                    // Only added to: what is on the screen keeps its place.
+                    val known = current.results.mapTo(HashSet()) { it.index }
+                    val all = current.results + response.results.filter { known.add(it.index) }
+                    val listed = all.mapTo(HashSet()) { it.index }
+                    current.copy(
+                        results = all,
+                        closeInMeaning = current.closeInMeaning.filterNot { it.index in listed },
+                        total = if (asked.query.isBlank()) response.total else all.size,
+                        canLoadMore = hasMore(asked, response, topK, loaded = all.size),
+                        isLoadingMore = false,
+                    )
+                }
+            }.onFailure {
+                // What was found stays. The grid asks again while its end is in view: not at once.
+                delay(RETRY_MORE_AFTER_MS)
+                _uiState.update { it.copy(isLoadingMore = false) }
             }
         }
     }
@@ -680,6 +868,11 @@ class SearchViewModel(
                 isSearching = false,
                 hasSearched = true,
                 error = null,
+                wordsMeanwhile = false,
+                contentUnanswered = false,
+                canLoadMore = false,
+                isLoadingMore = false,
+                answer = it.answer + 1,
             )
         }
         return true
@@ -703,6 +896,17 @@ class SearchViewModel(
         const val FILTERED_PAGE = 200
         /** Fewer word-search results than this, and a one-tap photo search is offered. */
         const val FEW_WORD_RESULTS = 12
+        /** Results a search shows at first, and how many more each time the end comes near. */
+        const val FIRST_RESULTS = 50
+        const val MORE_RESULTS = 100
+        /** The most the server returns for one search. */
+        const val MOST_RESULTS = 500
+        /** A search by content not answered by then shows the items holding the words meanwhile. */
+        const val WORDS_MEANWHILE_AFTER_MS = 700L
+        /** How long the typing must have stopped before asking for matches close in meaning. */
+        const val MEANING_AFTER_MS = 500L
+        const val RETRY_MORE_AFTER_MS = 5_000L
+        const val WARM_EVERY_MS = 60_000L
         /** At most this many close-in-meaning matches are shown below quick word results. */
         const val MAX_CLOSE_IN_MEANING = 24
     }

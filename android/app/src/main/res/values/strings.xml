@@ -453,6 +453,9 @@
     <string name="search_placeholder_filename">Parte do nome do arquivo…</string>
     <string name="search_filters">Filtros</string>
     <string name="search_loading">Buscando…</string>
+    <string name="search_words_meanwhile">Resultados pelas palavras. A busca pelo conteúdo ainda está rodando…</string>
+    <string name="search_content_unanswered">A busca pelo conteúdo não respondeu. Estes são os resultados pelas palavras.</string>
+    <string name="search_more_below">role para ver mais</string>
     <string name="search_loading_visual">Analisando imagem…</string>
     <string name="search_failed">Falha na busca</string>
     <string name="search_empty_title">Encontre qualquer foto ou vídeo</string>

@@ -453,6 +453,9 @@
     <string name="search_placeholder_filename">Part of the file name…</string>
     <string name="search_filters">Filters</string>
     <string name="search_loading">Searching…</string>
+    <string name="search_words_meanwhile">Matches by words. The search by content is still running…</string>
+    <string name="search_content_unanswered">The search by content did not answer. These are the matches by words.</string>
+    <string name="search_more_below">scroll for more</string>
     <string name="search_loading_visual">Analyzing image…</string>
     <string name="search_failed">Search failed</string>
     <string name="search_empty_title">Find any photo or video</string>

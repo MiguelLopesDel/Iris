@@ -248,6 +248,7 @@ internal fun MediaDetailScreen(
             viewModel.loadSimilars()
             viewModel.loadBackupState()
         }
+        DisposableEffect(viewModel) { onDispose { viewModel.stopLoadingSimilars() } }
     }
 
     ViewerScaffold(

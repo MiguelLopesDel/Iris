@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,6 +52,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -62,13 +64,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -99,6 +106,7 @@ import com.iris.app.ui.theme.IrisTextMuted
 import com.iris.app.ui.theme.IrisTextSoft
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -147,6 +155,31 @@ fun SearchScreen(
     val selection = rememberSelection<Int>()
     val selectedRecords = remember(selection.keys, uiState.results, uiState.closeInMeaning) {
         uiState.allResults.filter { it.index in selection.keys && it.dbId != null }
+    }
+
+    // A new answer starts at its top; coming back from a photo keeps the place.
+    val gridState = rememberLazyGridState()
+    var answerShown by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.answer) {
+        if (answerShown != uiState.answer) {
+            answerShown = uiState.answer
+            gridState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val layout = gridState.layoutInfo
+            val last = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= 0 && last >= layout.totalItemsCount - LOAD_MORE_AHEAD
+        }.distinctUntilChanged().collect { nearEnd -> if (nearEnd) viewModel.loadMore() }
+    }
+    LaunchedEffect(uiState.canLoadMore, uiState.isLoadingMore) {
+        // More arrived and the end is still near: the flow above saw no change.
+        val layout = gridState.layoutInfo
+        val last = layout.visibleItemsInfo.lastOrNull()?.index ?: return@LaunchedEffect
+        if (uiState.canLoadMore && !uiState.isLoadingMore && last >= layout.totalItemsCount - LOAD_MORE_AHEAD) {
+            viewModel.loadMore()
+        }
     }
 
     Scaffold(
@@ -250,6 +283,7 @@ fun SearchScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onFocusChanged { if (it.isFocused) viewModel.onSearchFocused() }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
@@ -391,16 +425,43 @@ fun SearchScreen(
             }
 
             // Results count + optional "search also by what the photo shows" CTA
-            if (uiState.results.isNotEmpty() || uiState.closeInMeaning.isNotEmpty()) {
+            val hasResults = uiState.results.isNotEmpty() || uiState.closeInMeaning.isNotEmpty()
+            Box(modifier = Modifier.fillMaxWidth().height(2.dp)) {
+                if (uiState.isSearching && hasResults) {
+                    LinearProgressIndicator(
+                        color = IrisAccent,
+                        trackColor = IrisSurface,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (uiState.wordsMeanwhile || uiState.contentUnanswered) {
+                Text(
+                    text = stringResource(
+                        if (uiState.wordsMeanwhile) R.string.search_words_meanwhile
+                        else R.string.search_content_unanswered
+                    ),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = IrisTextSoft,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                )
+            }
+            if (hasResults) {
                 val countText = countPluralResource(R.plurals.search_result_count, uiState.total, uiState.total)
                 val modeSuffix = uiState.activeResultMode?.let { " · ${stringResource(it.labelRes())}" }.orEmpty()
+                val moreSuffix = if (uiState.canLoadMore) " · ${stringResource(R.string.search_more_below)}" else ""
                 val untranslatedSuffix = if (uiState.untranslated) {
                     " · ${stringResource(R.string.search_untranslated)}"
                 } else {
                     ""
                 }
                 Text(
-                    text = "$countText$modeSuffix$untranslatedSuffix",
+                    text = if (uiState.isSearching && !uiState.wordsMeanwhile) {
+                        stringResource(R.string.search_loading)
+                    } else {
+                        "$countText$modeSuffix$untranslatedSuffix$moreSuffix"
+                    },
                     fontSize = 12.sp,
                     color = IrisTextSoft,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -439,7 +500,7 @@ fun SearchScreen(
 
             // Results area
             when {
-                uiState.isSearching -> {
+                uiState.isSearching && !hasResults -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -540,6 +601,7 @@ fun SearchScreen(
 
                 else -> {
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Adaptive(110.dp),
                         contentPadding = PaddingValues(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -566,6 +628,17 @@ fun SearchScreen(
                                 } else null,
                                 selected = if (selection.active && selectable) record.index in selection.keys else null,
                             )
+                        }
+
+                        if (uiState.isLoadingMore) {
+                            item(key = "loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = IrisAccent, modifier = Modifier.size(24.dp))
+                                }
+                            }
                         }
 
                         if (uiState.closeInMeaning.isNotEmpty()) {
@@ -743,6 +816,9 @@ private data class PickedImage(
     val filename: String,
     val mimeType: String,
 )
+
+/** Items from the end of the grid at which more results are asked for. */
+private const val LOAD_MORE_AHEAD = 18
 
 private const val DIRECT_UPLOAD_MAX_BYTES = 1_500_000
 private const val MAX_VISUAL_SEARCH_DIMENSION = 1600

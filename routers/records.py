@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
-from fastapi import APIRouter, Form, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from core.catalog import catalog_changes, catalog_views
@@ -1281,8 +1281,18 @@ def get_favorites(
         }
 
 
+def _keep_metadata(backend: Any, db_id: int, raw: str, curated: dict[str, Any]) -> None:
+    try:
+        backend.replace_record_metadata_json(db_id, raw, json.dumps(curated, ensure_ascii=False))
+    except Exception:
+        # Read from the file again the next time.
+        logger.warning("record_metadata_store_failed db_id=%s", db_id, exc_info=True)
+
+
 @router.get("/api/records/{idx}/metadata", response_model=RecordMetadataOut)
-def get_record_metadata(request: Request, idx: int, db_id: int | None = Query(None, ge=1)):
+def get_record_metadata(
+    request: Request, idx: int, background: BackgroundTasks, db_id: int | None = Query(None, ge=1)
+):
     """Return stored metadata and full metadata read from the original."""
     operations = _operations(request)
     backend = operations.get_backend()
@@ -1307,14 +1317,9 @@ def get_record_metadata(request: Request, idx: int, db_id: int | None = Query(No
             extracted = extract_metadata(path)
             curated = merge_file_metadata(curated, extracted) if curated else extracted
             if record.db_id:
-                try:
-                    backend.replace_record_metadata_json(
-                        record.db_id,
-                        raw,
-                        json.dumps(curated, ensure_ascii=False),
-                    )
-                except Exception:
-                    logger.warning("record_metadata_store_failed db_id=%s", record.db_id, exc_info=True)
+                # Kept after the answer is sent: the write waits its turn behind
+                # an import, and the person only asked to read.
+                background.add_task(_keep_metadata, backend, record.db_id, raw, curated)
 
         full = extract_full_metadata(path) if path_exists else {}
         return {"curated": curated, "full": full, "path_exists": path_exists}

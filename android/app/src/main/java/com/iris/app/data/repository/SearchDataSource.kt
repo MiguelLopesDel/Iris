@@ -84,6 +84,9 @@ interface SearchDataSource {
     ): Result<SearchResponse>
 
     suspend fun searchRandom(count: Int = 30): Result<SearchResponse>
+
+    /** A search is about to be typed: the server may load what it needs. Never fails. */
+    suspend fun warmSearch() {}
 }
 
 class RepositorySearchDataSource(
@@ -212,4 +215,6 @@ class RepositorySearchDataSource(
 
     override suspend fun searchRandom(count: Int): Result<SearchResponse> =
         repository.searchRandom(count = count)
+
+    override suspend fun warmSearch() = repository.warmSearch()
 }

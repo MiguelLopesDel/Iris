@@ -29,13 +29,13 @@ class MediaDetailViewModelTest {
             return detailAnswer(idx, dbId)
         }
 
-        override suspend fun getRecordMetadata(idx: Int): Result<RecordMetadataResponse> {
+        override suspend fun getRecordMetadata(idx: Int, dbId: Int?): Result<RecordMetadataResponse> {
             metadataCalls += idx
             return Result.success(RecordMetadataResponse())
         }
 
-        override suspend fun searchSimilar(idx: Int, topK: Int): Result<SearchResponse> {
-            similarCalls += idx
+        override suspend fun searchSimilar(idx: Int, topK: Int, dbId: Int?, quick: Boolean): Result<SearchResponse> {
+            if (!quick) similarCalls += idx
             return Result.success(SearchResponse())
         }
 
