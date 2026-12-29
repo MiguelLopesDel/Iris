@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.spaces
 
+import com.iris.app.ui.state.userMessage
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -44,7 +45,7 @@ class SpacesViewModel(private val repository: IrisRepository) : ViewModel() {
             repository.credentialsStore.sessionIdentity.collect { identity ->
                 if (identity == previousSession) return@collect
                 previousSession = identity
-                if (identity == null) _uiState.value = SpacesUiState(error = "AUTH_REQUIRED")
+                if (identity == null) _uiState.value = SpacesUiState(error = appString(R.string.error_auth_required_backup))
                 else {
                     _uiState.value = SpacesUiState()
                     load()
@@ -66,7 +67,7 @@ class SpacesViewModel(private val repository: IrisRepository) : ViewModel() {
                 .onFailure { e ->
                     if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onFailure
                     _uiState.update {
-                        it.copy(isLoading = false, error = e.localizedMessage ?: appString(R.string.spaces_error_load_groups))
+                        it.copy(isLoading = false, error = userMessage(e, appString(R.string.spaces_error_load_groups)))
                     }
                 }
         }
@@ -86,7 +87,7 @@ class SpacesViewModel(private val repository: IrisRepository) : ViewModel() {
                 }
                 .onFailure { e ->
                     if (repository.credentialsStore.sessionIdentity.value == requestedSession) {
-                        showNotice(e.localizedMessage ?: appString(R.string.spaces_error_create))
+                        showNotice(userMessage(e, appString(R.string.spaces_error_create)))
                     }
                 }
         }
@@ -168,6 +169,8 @@ class SpaceViewModel(
             clearPrivateState()
             return
         }
+        // From the start: until the photos are asked for, the screen said the group had none.
+        _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
             repository.getSpace(spaceId).onSuccess { space ->
                 if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onSuccess
@@ -216,7 +219,7 @@ class SpaceViewModel(
             _uiState.update { it.copy(items = result.items, nextBefore = result.nextBefore, isLoading = false) }
         }.onFailure { e ->
             if (repository.credentialsStore.sessionIdentity.value != requestedSession) return@onFailure
-            _uiState.update { it.failedToLoad(e.localizedMessage ?: appString(R.string.spaces_error_load_one)) }
+            _uiState.update { it.failedToLoad(userMessage(e, appString(R.string.spaces_error_load_one))) }
         }
     }
 
@@ -255,7 +258,7 @@ class SpaceViewModel(
                 }
                 .onFailure { e ->
                     if (repository.credentialsStore.sessionIdentity.value == requestedSession) {
-                        showNotice(e.localizedMessage ?: appString(R.string.spaces_error_save))
+                        showNotice(userMessage(e, appString(R.string.spaces_error_save)))
                     }
                 }
         }
@@ -273,7 +276,7 @@ class SpaceViewModel(
                 }
                 .onFailure { e ->
                     if (repository.credentialsStore.sessionIdentity.value == requestedSession) {
-                        showNotice(e.localizedMessage ?: appString(R.string.spaces_error_remove))
+                        showNotice(userMessage(e, appString(R.string.spaces_error_remove)))
                     }
                 }
         }
@@ -347,7 +350,7 @@ class SpaceViewModel(
                 }
                 .onFailure { e ->
                     if (repository.credentialsStore.sessionIdentity.value == requestedSession) {
-                        showNotice(e.localizedMessage ?: appString(R.string.spaces_error_leave))
+                        showNotice(userMessage(e, appString(R.string.spaces_error_leave)))
                     }
                 }
         }
@@ -355,7 +358,7 @@ class SpaceViewModel(
 
     private fun clearPrivateState() {
         contentJob.cancel()
-        _uiState.value = SpaceUiState(spaceId = spaceId, name = "", error = "AUTH_REQUIRED")
+        _uiState.value = SpaceUiState(spaceId = spaceId, name = "", error = appString(R.string.error_auth_required_backup))
     }
 
     fun showNotice(message: String?) {

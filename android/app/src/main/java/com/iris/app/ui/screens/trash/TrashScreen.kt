@@ -141,6 +141,7 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
                         )
                     }
                     items(uiState.items, key = { it.id }) { item ->
+                        if (item.id == uiState.items.last().id) LaunchedEffect(item.id) { viewModel.loadMore() }
                         Column(
                             Modifier.combinedClickable(
                                 onClick = { if (selection.active) selection.toggle(item.id) else restoring = item },
@@ -202,7 +203,7 @@ fun TrashScreen(viewModel: TrashViewModel, onBack: () -> Unit) {
             title = { Text(stringResource(R.string.trash_restore_all_title)) },
             text = { Text(stringResource(R.string.trash_restore_all_message)) },
             confirmButton = {
-                TextButton(onClick = { viewModel.restore(uiState.items.map { it.id }); restoringAll = false }) {
+                TextButton(onClick = { viewModel.restoreAll(); restoringAll = false }) {
                     Text(stringResource(R.string.trash_restore_all), color = IrisAccent)
                 }
             },

@@ -433,7 +433,11 @@ fun GalleryScreen(
             // shows the chips to go back.
             GalleryTypeChips(
                 selected = uiState.mediaType,
-                onSelect = viewModel::setMediaType,
+                onSelect = { type ->
+                    // The chosen items may not be of the new kind: none stays chosen out of sight.
+                    selected = emptySet()
+                    viewModel.setMediaType(type)
+                },
                 onJumpToMonth = if (uiState.isDeviceLoggedIn) ({ choosingMonth = true }) else null,
             )
 

@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.spaces
 
+import com.iris.app.ui.state.userMessage
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -558,7 +559,10 @@ fun SpacePickerDialog(
             val result = loaded
             when {
                 result == null -> CircularProgressIndicator(color = IrisAccent)
-                result.isFailure -> Text(result.exceptionOrNull()?.localizedMessage ?: stringResource(R.string.spaces_error_load_groups))
+                result.isFailure -> {
+                    val fallback = stringResource(R.string.spaces_error_load_groups)
+                    Text(result.exceptionOrNull()?.let { userMessage(it, fallback) } ?: fallback)
+                }
                 else -> {
                     val spaces = result.getOrDefault(emptyList()).filter { it.canAdd }
                     if (spaces.isEmpty()) {

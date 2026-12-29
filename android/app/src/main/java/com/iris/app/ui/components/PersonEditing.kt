@@ -192,7 +192,7 @@ fun MediaPeopleDialog(record: MediaRecord, onDismiss: () -> Unit, onChanged: () 
         people = repository.getAllPersons().getOrDefault(emptyList()).associateBy { it.id }
         // The record's list is from when the viewer opened: ask again after a change.
         if (revision > 0) {
-            repository.getRecordDetail(record.index).onSuccess { fresh -> marked = fresh.persons.filter { it.marked } }
+            repository.getRecordDetail(record.index, record.dbId).onSuccess { fresh -> marked = fresh.persons.filter { it.marked } }
         }
     }
 

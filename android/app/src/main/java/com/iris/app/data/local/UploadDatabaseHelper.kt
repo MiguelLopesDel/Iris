@@ -608,6 +608,18 @@ class UploadDatabaseHelper(
         }
     }
 
+    /** Items an older version gave up on because the library was full go back to the queue. */
+    suspend fun requeueQuotaFailures(accountKey: String): Int = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("state", UploadJobState.QUEUED.name)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update(
+            "upload_jobs", values, "account_key = ? AND state = ? AND error_message LIKE ?",
+            arrayOf(accountKey, UploadJobState.FAILED.name, "%Cota da biblioteca excedida%"),
+        )
+    }
+
     suspend fun resetUploadProgress(accountKey: String, id: Long) = withContext(Dispatchers.IO) {
         writableDatabase.let { db ->
             val values = ContentValues().apply {

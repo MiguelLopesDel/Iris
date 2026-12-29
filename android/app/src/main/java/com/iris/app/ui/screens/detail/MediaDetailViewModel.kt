@@ -159,13 +159,23 @@ class MediaDetailViewModel(
         }
     }
 
+    /**
+     * Where [record] is in the catalogue now. These actions name an item by
+     * its position, which moves when others are added or removed: the one
+     * kept since the item was opened could name its neighbour.
+     */
+    private suspend fun positionOf(record: MediaRecord): Result<Int> {
+        val dbId = record.dbId ?: return Result.success(record.index)
+        return source.getRecordDetail(record.index, dbId = dbId).map { it.index }
+    }
+
     /** Hearts or un-hearts the item at once, and takes it back if the server refuses. */
     fun toggleFavorite() {
         val record = _uiState.value.record ?: return
         val wanted = !record.favorite
         _uiState.update { it.copy(record = it.record?.copy(favorite = wanted)) }
         workScope.launch {
-            source.setFavorite(record.index, wanted).onFailure {
+            positionOf(record).mapCatching { source.setFavorite(it, wanted).getOrThrow() }.onFailure {
                 _uiState.update {
                     it.copy(
                         record = it.record?.copy(favorite = !wanted),
@@ -201,7 +211,7 @@ class MediaDetailViewModel(
         val requestedSession = source.sessionIdentity.value ?: return
         workScope.launch {
             _uiState.update { it.copy(isRenaming = true, notice = null) }
-            source.renameRecord(record.index, newName)
+            positionOf(record).mapCatching { source.renameRecord(it, newName).getOrThrow() }
                 .onSuccess {
                     if (source.sessionIdentity.value != requestedSession) return@onSuccess
                     // O nome vem do servidor (extensão preservada, colisão

@@ -43,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -147,8 +146,10 @@ fun RowScope.LibrarySelectionActions(
     val context = LocalContext.current
     val application = context.applicationContext as IrisApplication
     val repository = application.irisRepository
-    val scope = rememberCoroutineScope()
-    val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    // Not the bar's own scope: finishing the selection removes the bar, which
+    // cancelled the request it had just started.
+    val scope = application.userActionScope
+    val toast: (String) -> Unit = { Toast.makeText(application, it, Toast.LENGTH_SHORT).show() }
     val shareAll = rememberMediaShareAll(toast)
     val dbIds = records.mapNotNull { record -> record.dbId.takeIf { record.deviceUri == null } }
     var pickingSpace by remember { mutableStateOf(false) }

@@ -85,3 +85,17 @@ internal object ViewerSequence {
         sequence.indexOfFirst { it.key == savedKey }.takeIf { it >= 0 }
             ?: sequence.indexOfFirst { it.key == start.key }.coerceAtLeast(0)
 }
+
+/** One viewer screen's own [ViewerSequence], for as long as the screen is in the back stack. */
+internal class KeptSequence : androidx.lifecycle.ViewModel() {
+    private var start: ViewerItem? = null
+    private var sequence: List<ViewerItem> = emptyList()
+
+    fun of(start: ViewerItem): List<ViewerItem> {
+        if (this.start != start) {
+            this.start = start
+            sequence = ViewerSequence.around(start)
+        }
+        return sequence
+    }
+}

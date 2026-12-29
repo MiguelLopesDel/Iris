@@ -117,6 +117,8 @@ class MediaSyncWorker(
             val requeued = app.syncUploadManager.bindServerInstance(accountKey, healthResult.getOrNull()?.instanceId)
             if (requeued > 0) Log.i(TAG, "Server installation changed; requeued=$requeued")
 
+            app.dbHelper.requeueQuotaFailures(accountKey)
+
             val canRunMediaWork = !isPeriodic || BackgroundSyncPolicy.shouldRunMediaWork(
                 wifiOnly = syncSettings.wifiOnly,
                 chargingOnly = syncSettings.chargingOnly,
@@ -139,6 +141,14 @@ class MediaSyncWorker(
                 autoBackupEnabled = syncSettings.autoBackupEnabled,
                 forceScan = forceScan,
             )
+            // This work only asks for a network, and Android would let it go on
+            // over mobile data or on battery after the check above. The one-time
+            // work carries the user's limits, and stops when they no longer hold.
+            if (isPeriodic && shouldProcessMediaQueue && (syncSettings.wifiOnly || syncSettings.chargingOnly)) {
+                enqueueBackground(applicationContext, syncSettings)
+                outcome = SyncRunOutcome.COMPLETED
+                return Result.success()
+            }
             val queueCompleted = when {
                 !canRunMediaWork -> true
                 shouldProcessMediaQueue -> {

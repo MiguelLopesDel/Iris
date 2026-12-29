@@ -1,5 +1,6 @@
 package com.iris.app.data.sync
 
+import kotlinx.serialization.SerializationException
 import android.net.Uri
 import com.iris.app.data.local.UploadDatabaseHelper
 import com.iris.app.data.model.LocalUploadJob
@@ -62,6 +63,8 @@ internal class ResumableUploadTransfer(
         var readFailed = false
         val job = try {
             withCurrentContent(queued)
+        } catch (_: MediaUnreadableException) {
+            return@withContext markUnreadable(queued)
         } catch (_: IOException) {
             readFailed = true
             null
@@ -79,6 +82,8 @@ internal class ResumableUploadTransfer(
             // link; only its absence on the device tells the two apart.
             result == ItemResult.RETRY && readFailed &&
                 !context.mediaPayloadSource.isAvailable(Uri.parse(queued.localUri)) -> markSourceMissing(queued)
+            result == ItemResult.RETRY && readFailed &&
+                context.mediaPayloadSource.isRefused(Uri.parse(queued.localUri)) -> markUnreadable(queued)
             else -> result
         }
     }
@@ -100,7 +105,6 @@ internal class ResumableUploadTransfer(
         if (job.hashedWithLocation != context.mediaPayloadSource.locationAccessGranted()) {
             return refreshContent(job)
         }
-        if (!job.uploadId.isNullOrBlank()) return job
         val uri = Uri.parse(job.localUri)
         val size = context.mediaPayloadSource.sizeOf(uri) ?: return job
         if (size == job.byteSize) return job
@@ -122,7 +126,7 @@ internal class ResumableUploadTransfer(
         )
     }
 
-    private suspend fun markUnreadable(job: LocalUploadJob): ItemResult {
+    internal suspend fun markUnreadable(job: LocalUploadJob): ItemResult {
         context.dbHelper.updateJobState(
             context.accountKey, job.id, UploadJobState.FAILED, UNREADABLE_MESSAGE,
         )
@@ -333,6 +337,8 @@ internal class ResumableUploadTransfer(
                 withContext(NonCancellable) { db.updateJobState(accountKey, job.id, UploadJobState.QUEUED) }
                 throw CancellationException("Device session changed during media sync")
             }
+            // Not JSON: a proxy or sign-in page answered for the server. Nothing is wrong with the item.
+            if (failure is SerializationException) return@withContext ItemResult.RETRY
             db.updateJobState(accountKey, job.id, UploadJobState.FAILED,
                 failure.localizedMessage ?: UploadFailure.UNKNOWN.stored())
             ItemResult.FAILED
@@ -351,7 +357,8 @@ internal class ResumableUploadTransfer(
             ItemResult.RETRY
         }
         HttpFailureAction.SEND_AGAIN -> {
-            context.dbHelper.updateJobState(accountKey, job.id, UploadJobState.QUEUED)
+            // The reason stays with the item while it waits: a full library is for the user to solve.
+            context.dbHelper.updateJobState(accountKey, job.id, UploadJobState.QUEUED, message.takeIf { code == QUOTA_STATUS })
             ItemResult.RETRY
         }
         HttpFailureAction.FAIL -> {
@@ -386,12 +393,17 @@ internal class ResumableUploadTransfer(
         internal fun httpFailureAction(code: Int, remoteUploadStarted: Boolean): HttpFailureAction = when {
             // The server forgot an upload it had started: reserve it again.
             code == 404 && remoteUploadStarted -> HttpFailureAction.RESERVE_AGAIN
+            // Refusing the reservation itself, the only 413 is a full library: it ends when there is room again.
+            code == QUOTA_STATUS && !remoteUploadStarted -> HttpFailureAction.SEND_AGAIN
             code == 401 || code == 409 || isTransientHttpStatus(code) -> HttpFailureAction.SEND_AGAIN
             else -> HttpFailureAction.FAIL
         }
 
         /** The server's answer when the received bytes do not match the declared hash. */
         const val HASH_MISMATCH_STATUS = 422
+
+        /** The server's answer to a reservation that does not fit the library's quota. */
+        const val QUOTA_STATUS = 413
 
         /** Stored for a file Android does not let the app read; shown through [UploadFailure.describe]. */
         val UNREADABLE_MESSAGE = UploadFailure.UNREADABLE.stored()

@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.persons
 
+import com.iris.app.ui.state.userMessage
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -45,7 +46,7 @@ class PersonsViewModel(
             repository.credentialsStore.sessionIdentity.collect { identity ->
                 if (identity == previousSession) return@collect
                 previousSession = identity
-                if (identity == null) _uiState.value = PersonsUiState(error = "AUTH_REQUIRED")
+                if (identity == null) _uiState.value = PersonsUiState(error = appString(R.string.error_auth_required_backup))
                 else {
                     _uiState.value = PersonsUiState()
                     loadPersons()
@@ -74,7 +75,7 @@ class PersonsViewModel(
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
-                        error = ex.localizedMessage ?: appString(R.string.persons_error_load)
+                        error = userMessage(ex, appString(R.string.persons_error_load))
                     )
                 }
             }
@@ -140,7 +141,7 @@ class PersonMediaViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        error = ex.localizedMessage ?: appString(R.string.person_media_error_load_person)
+                        error = userMessage(ex, appString(R.string.person_media_error_load_person))
                     )
                 }
             }
@@ -148,7 +149,7 @@ class PersonMediaViewModel(
     }
 
     private fun clearPrivateState() {
-        _uiState.value = PersonMediaUiState(personId = personId, personName = "", error = "AUTH_REQUIRED")
+        _uiState.value = PersonMediaUiState(personId = personId, personName = "", error = appString(R.string.error_auth_required_backup))
     }
 
     /** "Not this person" for [dbIds]: they leave, and grouping learns it. Returns how many left. */
