@@ -1170,4 +1170,34 @@ def test_a_duplicates_list_opens_each_photo_after_another_was_trashed(server) ->
         _trash_elsewhere(page, base, 1)
         page.evaluate("window.dispatchEvent(new CustomEvent('iris:detail', {detail: {index: 10, db_id: 11}}))")
         sync_api.expect(page.locator("#detail-aside .detail-meta")).to_contain_text("IMG_0010.jpg")
+
+
+def test_a_concept_is_edited_and_confirms_only_its_own_suggestions(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        ids = [
+            page.request.post(base + "/api/concepts", multipart={"name": name}).json()["id"]
+            for name in ('Bolo "de" festa', "Praia")
+        ]
+        # The match itself needs the AI: each concept is suggested its own photo.
+        def suggest(photo: int):
+            match = {"db_id": photo, "arquivo": f"IMG_{photo}.jpg", "media_type": "image"}
+            return lambda route: route.fulfill(json={"matches": [match]})
+
+        for concept, photo in zip(ids, (3, 4), strict=True):
+            page.route(f"**/api/concepts/{concept}/matches*", suggest(photo))
+        page.evaluate("window.location.hash = 'concepts'")
+        first, second = (page.locator(f"#conc-panel-{concept}") for concept in ids)
+
+        first.get_by_role("button", name="Editar").click()
+        sync_api.expect(page.locator(f"#edit-name-{ids[0]}")).to_have_value('Bolo "de" festa')
+
+        for concept in ids:
+            page.evaluate(f"window.__autoMatch({concept}).then(() => window.__runAutoMatch({concept}))")
+        sync_api.expect(page.locator(".match-confirm")).to_have_count(2)
+        with page.expect_request(f"**/api/concepts/{ids[1]}/confirm") as sent:
+            second.get_by_role("button", name="Confirmar seleção").click()
+        body = sent.value.post_data or ""
+        assert "\r\n4\r\n" in body and "3,4" not in body
         browser.close()

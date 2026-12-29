@@ -27,7 +27,7 @@ import {
 import { initGallery, invalidateCache, onLibraryChanged, runGallerySimilar, runGalleryRandom, runGalleryFaceSearch, runGalleryPerson, runGalleryFaceByFace, runGalleryFaceByRecord, warmSearchOnFocus } from './gallery.js?v=80';
 import { openDetail } from './detail.js?v=34';
 import { albumNameError, initCollections } from './collections.js?v=59';
-import { initConcepts } from './concepts.js?v=52';
+import { initConcepts } from './concepts.js?v=53';
 import { initDuplicates } from './duplicates.js?v=52';
 import { initSystem, uploadDroppedFiles } from './system.js?v=100';
 import { choosePersonToMark, initPersons } from './persons.js?v=25';
