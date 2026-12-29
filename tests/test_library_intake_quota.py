@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import sqlite3
 from pathlib import Path
 
@@ -10,7 +12,9 @@ import pytest
 from core.accounts.auth import hash_password
 from core.accounts.users_db import create_user
 from core.catalog.indexer_db import init_db
+from core.library import fs_clone
 from core.library.library_intake import LibraryQuotaExceeded, save_copy
+from core.sync.sync_db import now_iso
 
 
 @pytest.fixture()
@@ -62,3 +66,37 @@ def test_import_upload_quota_reads_the_counter(alice, monkeypatch) -> None:
 
     _no_walk(monkeypatch)
     assert SyncUploadService.remaining_quota(alice, 1000) == 900
+
+
+def test_a_save_cut_by_a_full_disk_leaves_no_half_photo_for_the_next_try(
+    alice, tmp_path: Path, monkeypatch
+) -> None:
+    data = b"whole photo " * 1000
+    sha = hashlib.sha256(data).hexdigest()
+    source = tmp_path / "IMG_0004.jpg"
+    source.write_bytes(data)
+
+    def disk_full(origin, destination):
+        Path(destination).write_bytes(data[:100])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(fs_clone.shutil, "copyfile", disk_full)
+        with pytest.raises(OSError):
+            _save(alice, source, sha, quota=10**6)
+    assert [path for path in alice.media_root.rglob("*") if path.is_file()] == []
+
+    assert _save(alice, source, sha, quota=10**6).path.read_bytes() == data
+
+
+def test_a_half_photo_left_by_an_older_version_is_not_taken_for_the_photo(alice, tmp_path: Path) -> None:
+    data = b"whole photo " * 1000
+    sha = hashlib.sha256(data).hexdigest()
+    source = tmp_path / "IMG_0004.jpg"
+    source.write_bytes(data)
+    half = alice.media_root / "shared" / now_iso()[:7] / f"{sha[:12]}-IMG_0004.jpg"
+    half.parent.mkdir(parents=True)
+    half.write_bytes(data[:100])
+
+    assert _save(alice, source, sha, quota=10**6).path.read_bytes() == data
+    assert half.read_bytes() == data[:100]

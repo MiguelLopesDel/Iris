@@ -18,7 +18,8 @@ from typing import Any
 
 from core.accounts.users_db import IrisUser
 from core.catalog.indexer_db import init_db
-from core.library.fs_clone import clone_file
+from core.library.file_digest import FileDigest
+from core.library.fs_clone import clone_whole_file
 from core.sync.sync_db import append_change, ensure_tables, now_iso
 from core.sync.upload_processing_workers import UploadProcessingWorkers
 from core.sync.upload_reservations import UploadReservationStore
@@ -57,6 +58,10 @@ def _known(conn: sqlite3.Connection, sha256: str) -> Intake | None:
     return None
 
 
+def _holds(path: Path, size: int, sha256: str) -> bool:
+    return path.stat().st_size == size and FileDigest.sha256(path) == sha256
+
+
 def save_copy(
     user: IrisUser,
     source: Path,
@@ -86,9 +91,13 @@ def save_copy(
         destination_dir = user.media_root / "shared" / month
         destination_dir.mkdir(parents=True, exist_ok=True)
         destination = destination_dir / f"{sha256[:12]}-{name}"
-        if not destination.exists():
-            clone_file(source, destination, strategy)
         upload_id = uuid.uuid4().hex
+        if destination.exists() and not _holds(destination, size, sha256):
+            # Something else is there, such as the start of a copy that an
+            # older version left behind: keep it and store this one beside it.
+            destination = destination_dir / f"{sha256[:12]}-{upload_id[:8]}-{name}"
+        if not destination.exists():
+            clone_whole_file(source, destination, strategy, size)
         with conn:
             conn.execute(
                 """INSERT INTO sync_uploads

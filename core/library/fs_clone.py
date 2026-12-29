@@ -160,6 +160,33 @@ def clone_file(source: Path, destination: Path, strategy: str) -> str:
     return "copy"
 
 
+def clone_whole_file(source: Path, destination: Path, strategy: str, size: int) -> str:
+    """Like :func:`clone_file`, but ``destination`` appears only complete and on disk.
+
+    A copy cut by a full disk or a crash would otherwise stay under the final
+    name and be taken for the whole file by the next attempt.
+    """
+    partial = destination.with_name(f".{uuid.uuid4().hex}.part")
+    try:
+        method = clone_file(source, partial, strategy)
+        if partial.stat().st_size != size:
+            raise OSError(errno.EIO, "the clone does not have the expected size")
+        with partial.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(partial, destination)
+    finally:
+        partial.unlink(missing_ok=True)
+    directory = os.open(destination.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    except OSError as exc:
+        if exc.errno not in _UNSUPPORTED:
+            raise
+    finally:
+        os.close(directory)
+    return method
+
+
 def main(argv: list[str]) -> int:
     directory = Path(argv[1] if len(argv) > 1 else "data")
     requested = argv[2] if len(argv) > 2 else os.environ.get("IRIS_SPACE_STORAGE", "auto")
