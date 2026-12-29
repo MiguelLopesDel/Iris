@@ -7,7 +7,7 @@ from pytest import MonkeyPatch
 from core.accounts.users_db import create_user
 from core.ai.embedding_models import DEFAULT_MODEL
 from core.catalog.indexer_db import init_db
-from core.search.backend_registry import BackendRegistry
+from core.search.backend_registry import BackendRegistry, cache_size_from
 
 
 def test_registry_keeps_backends_separate_and_evicts_lru(tmp_path: Path, monkeypatch):
@@ -432,3 +432,25 @@ with TestClient(server.app) as client:
         check=False,
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+def test_every_account_keeps_its_library_when_no_size_is_chosen(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """With fewer places than people, each one's next request read a whole catalogue again."""
+    users_db = tmp_path / "users.db"
+    built: list[str] = []
+
+    def fake_backend(*, db_path, **_kwargs):
+        built.append(db_path)
+        return object()
+
+    monkeypatch.setattr("core.search.backend_registry.create_backend", fake_backend)
+    registry = BackendRegistry(users_db, cache_size=cache_size_from(""), load_model=False)
+    people = [create_user(users_db, tmp_path, username=f"conta{n}", password_hash="hash") for n in range(9)]
+    for _round in range(3):
+        for person in people:
+            registry.get(person.id)
+    assert len(built) == 9
+
+
+def test_the_installers_cache_size_is_kept() -> None:
+    assert [cache_size_from(v) for v in ("2", "", None, "0", "muitas")] == [2, None, None, None, None]

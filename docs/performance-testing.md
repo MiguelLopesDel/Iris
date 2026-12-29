@@ -358,9 +358,9 @@ com a credencial de uma conta. Compare os relatórios e `docker stats`.
 - Se busca p95 cresce com mais requisições simultâneas que CPUs e CPU/GPU fica
   ocupada, a fila de busca é o limitador esperado. Fixar `IRIS_SEARCH_WORKERS`
   só faz sentido depois de medir.
-- Se há RAM/VRAM crescente ao alternar usuários, o problema é o cache de engines:
-  cada engine hoje pode carregar seu próprio modelo. Não aumente
-  `IRIS_ENGINE_CACHE_SIZE` até medir memória.
+- `IRIS_ENGINE_CACHE_SIZE` vazio guarda uma biblioteca por conta (de 4 a 24). Um
+  número menor que as contas em uso ao mesmo tempo faz cada pedido reler um
+  catálogo; o modelo de IA é um só para todas.
 - Se o servidor está folgado, mas o cliente remoto tem p95 alto, compare com o teste
   rodado no host. A diferença é rede/Wi-Fi/upload, não FAISS.
 - Qualquer 429, 5xx, timeout ou queda de `docker stats` é falha do teste, mesmo que a

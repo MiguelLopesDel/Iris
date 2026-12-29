@@ -8,7 +8,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
-from core.accounts.users_db import IrisUser, get_user_by_id
+from core.accounts.users_db import IrisUser, count_users, get_user_by_id
 from core.ai import compute_device
 from core.ai.model_migration import library_model
 from core.catalog.indexer_db import init_db
@@ -17,6 +17,22 @@ from core.search.backend import create_backend
 from core.search.search_backend import SearchBackend
 
 logger = logging.getLogger(__name__)
+
+
+# Without a size chosen by the installer: every account's library is kept, from
+# at least this many places (accounts are added while the server runs) up to a
+# bound. One more library costs some megabytes; one too few, with everyone's
+# page asking for changes every few seconds, had each request read a whole
+# catalogue again.
+_AUTO_SMALLEST, _AUTO_LARGEST = 4, 24
+
+
+def cache_size_from(value: str | None) -> int | None:
+    """``IRIS_ENGINE_CACHE_SIZE`` as a size; None (empty, 0 or not a number) follows the accounts."""
+    try:
+        return int(value or 0) or None
+    except ValueError:
+        return None
 
 
 class BackendRegistry:
@@ -39,14 +55,14 @@ class BackendRegistry:
         self,
         users_db_path,
         *,
-        cache_size: int = 1,
+        cache_size: int | None = 1,
         load_model: bool = True,
         on_new_backend: Callable[[Path], None] | None = None,
         refresh_delay: float = 2.0,
         on_refresh: Callable[[int], None] | None = None,
     ):
         self.users_db_path = users_db_path
-        self.cache_size = max(1, cache_size)
+        self._cache_size = None if cache_size is None else max(1, cache_size)
         self.load_model = load_model
         # Told the library's database path whenever a backend is built for it,
         # so caches keyed by that path drop what the previous backend saw.
@@ -69,6 +85,13 @@ class BackendRegistry:
         # Bumped by invalidate(): a background build started before it may
         # miss what the person just did, so it is discarded.
         self._epochs: dict[int, int] = {}
+
+    @property
+    def cache_size(self) -> int:
+        """How many libraries are held: the size given, or one per account."""
+        if self._cache_size is not None:
+            return self._cache_size
+        return min(max(count_users(self.users_db_path), _AUTO_SMALLEST), _AUTO_LARGEST)
 
     def get_user(self, user_id: int) -> IrisUser | None:
         return get_user_by_id(self.users_db_path, user_id)
@@ -137,7 +160,8 @@ class BackendRegistry:
             self._on_new_backend(user.db_path)
         self._backends.pop(user_id, None)
         self._backends[user_id] = backend
-        while len(self._backends) > self.cache_size:
+        size = self.cache_size
+        while len(self._backends) > size:
             # Do not manually close here. A request that already holds the object
             # may still be searching; Python releases the evicted backend safely
             # when the final request reference is gone.

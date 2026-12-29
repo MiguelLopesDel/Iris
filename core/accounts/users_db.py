@@ -272,6 +272,13 @@ def list_users(path: Path) -> list[IrisUser]:
     return [_from_row(row) for row in rows]
 
 
+def count_users(path: Path) -> int:
+    if not path.exists():
+        return 0
+    with _connect(path) as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+
 def recently_active_user_ids(path: Path, limit: int) -> list[int]:
     """Accounts with a live device or browser session, most recently seen first."""
     if not path.exists() or limit <= 0:
