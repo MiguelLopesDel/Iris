@@ -48,6 +48,8 @@ class TrashRouteOperations:
     record_for_db_id: Any
     reload_backend: Any
     remember_before_removal: Any
+    # The hearts kept in memory: a restored photo may bring one back.
+    forget_favorites: Any = lambda _db_path: None
 
 
 def _ops(request: Request) -> TrashRouteOperations:
@@ -203,6 +205,7 @@ async def restore_trashed(payload: RestoreTrashIn, ops: TrashRouteOperations = _
         restored += done
         skipped += lost
     if restored:
+        ops.forget_favorites(db_path)
         await run_in_threadpool(_mark_restored_in_graph, ops, restored)
         await run_in_threadpool(_catalog_changed, ops)
     return {

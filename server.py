@@ -909,6 +909,7 @@ def _reload_backend(config: dict[str, Any] | None = None) -> SearchBackend:
                 load_model=bool(_active_config["load_model"]),
             )
             _ensure_web_enrichment_tables(backend)
+            favorites.forget(db_path)
             _backend = backend
             _invalidate_view_caches()
             return backend
@@ -4301,6 +4302,7 @@ app.state.trash_route_operations = TrashRouteOperations(
     record_for_db_id=_record_for_db_id,
     reload_backend=_reload_backend,
     remember_before_removal=_remember_before_removal,
+    forget_favorites=favorites.forget,
 )
 app.state.duplicates_route_operations = DuplicatesRouteOperations(
     get_backend=_get_backend,

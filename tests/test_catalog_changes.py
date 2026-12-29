@@ -386,3 +386,37 @@ def test_counts_start_from_a_catalogue_that_had_none(tmp_path):
     conn.commit()
     conn.close()
     assert catalog_changes.item_counts(init_db(db))[0] == 42
+
+
+def test_two_connections_upgrading_a_library_at_once_both_open_it(tmp_path):
+    from core.catalog import indexer_db
+
+    path = tmp_path / "iris.db"
+    indexer_db.init_db(path).close()
+    with sqlite3.connect(path) as conn:
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
+            conn.execute(f'DROP TRIGGER "{name}"')
+        for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL AND tbl_name = 'media'"
+        ).fetchall():
+            conn.execute(f'DROP INDEX "{name}"')
+        for column in ("thumb_hash", "file_ext", "changed_seq"):
+            conn.execute(f"ALTER TABLE media DROP COLUMN {column}")
+
+    class Slower(sqlite3.Connection):
+        """The other connection finishes the upgrade just after this one looked at the columns."""
+
+        def execute(self, sql, *args):
+            rows = super().execute(sql, *args)
+            if sql.startswith("PRAGMA table_") and "(media)" in sql and not self.in_transaction:
+                seen = rows.fetchall()
+                indexer_db.init_db(path).close()
+                return iter(seen)
+            return rows
+
+    conn = sqlite3.connect(path, factory=Slower)
+    indexer_db.migrate_schema(conn)
+    conn.close()
+    with sqlite3.connect(path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_xinfo(media)")}
+    assert {"thumb_hash", "file_ext", "changed_seq"} <= columns
