@@ -1,4 +1,4 @@
-"""Whether the library has a content, the one place that answers it.
+"""Whether the library has a content, and the one door to delete a copy of it.
 
 Two different questions, easy to mistake for each other:
 
@@ -10,13 +10,22 @@ Two different questions, easy to mistake for each other:
 
 Asked with a query of its own in each caller, the second passed for the first,
 and the only copy of a photo could be deleted as a duplicate of itself.
-``scripts/check_architecture.py`` keeps the queries here.
+
+Deciding wrongly must not be enough to lose a photo either, so received files
+leave the disk only through :func:`discard_copy`, which checks the decision
+against the disk, and :func:`discard_unfinished`.
+``scripts/check_architecture.py`` keeps the queries and the deletions here.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
+
+_logger = logging.getLogger("iris.sync")
 
 _MAX_VARIABLES = 500  # of one query, under SQLite's limit
 
@@ -94,19 +103,64 @@ def _same_file(one: Path, other: Path) -> bool:
         return one == other
 
 
-def _original_is_missing(connection: sqlite3.Connection, media_id: int, media_root: Path) -> bool:
-    """Whether the item's file is in none of the places the server looks for it.
+def discard_copy(db_path: Path, media_root: Path, path: Path) -> bool:
+    """Delete ``path``, a copy of a photo the library holds; False when it had to stay.
 
-    False when that cannot be told: a disk that is not mounted looks the same
-    as a library that lost every file, and must not ask for all of it again.
+    Whatever the caller believed, it goes only if an item has these very bytes
+    in another file, read now. A spare file costs space; a deleted original is
+    gone. Call it after the commit that settled the upload.
     """
+    if not path.exists():
+        return True
+    content_hash = _sha256(path)
+    with closing(sqlite3.connect(db_path, timeout=30)) as connection:
+        originals = _originals_of(connection, content_hash, media_root)
+    for original in originals:
+        try:
+            if original.resolve() != path.resolve() and _sha256(original) == content_hash:
+                path.unlink(missing_ok=True)
+                return True
+        except OSError:
+            continue  # not readable: no proof that the photo is safe there
+    _logger.warning("sync_copy_kept reason=no_other_original")
+    return False
+
+
+def discard_unfinished(path: Path) -> None:
+    """Delete a file whose bytes never became a photo: cut short, or not what was declared.
+
+    The device was never told it is safe, so it still has the photo.
+    """
+    path.unlink(missing_ok=True)
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _originals_of(connection: sqlite3.Connection, content_hash: str, media_root: Path) -> list[Path]:
+    """The files on disk that items of this content point to."""
+    ids = connection.execute(
+        "SELECT id FROM media WHERE content_hash = ? ORDER BY id", (content_hash,)
+    ).fetchall()
+    return [
+        place for (media_id,) in ids
+        for place in _places(connection, int(media_id), media_root)[0] if place.is_file()
+    ]
+
+
+def _places(
+    connection: sqlite3.Connection, media_id: int, media_root: Path
+) -> tuple[list[Path], list[Path]]:
+    """Where the server looks for an item's file, in its order, and the folders those are in."""
     row = connection.execute(
         "SELECT m.caminho, m.relative_path, m.storage_path, l.root_path FROM media m "
         "LEFT JOIN media_libraries l ON l.id = m.library_id WHERE m.id = ?",
         (media_id,),
     ).fetchone()
     if row is None:
-        return False
+        return [], []
     path, relative_path, storage_path, library_root = row
     places: list[Path] = []
     if storage_path and library_root:
@@ -115,7 +169,16 @@ def _original_is_missing(connection: sqlite3.Connection, media_id: int, media_ro
         places.append(media_root / relative_path)
     if path:
         places += [Path(path), media_root / Path(path).name]
+    return places, [media_root, *([Path(library_root)] if library_root else [])]
+
+
+def _original_is_missing(connection: sqlite3.Connection, media_id: int, media_root: Path) -> bool:
+    """Whether the item's file is in none of the places the server looks for it.
+
+    False when that cannot be told: a disk that is not mounted looks the same
+    as a library that lost every file, and must not ask for all of it again.
+    """
+    places, roots = _places(connection, media_id, media_root)
     if not places or any(place.exists() for place in places):
         return False
-    roots = [media_root, *([Path(library_root)] if library_root else [])]
     return all(root.is_dir() and any(root.iterdir()) for root in roots)

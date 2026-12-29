@@ -24,7 +24,12 @@ from core.catalog.sqlite_write_coordinator import SQLiteWriteQueueFull
 from core.catalog.sqlite_write_registry import SQLiteWriteCoordinatorRegistry
 from core.indexing.ingest_policy import IngestPolicy
 from core.library.stored_name import stored_name
-from core.sync.original_files import held_media_id, listed_media_id
+from core.sync.original_files import (
+    discard_copy,
+    discard_unfinished,
+    held_media_id,
+    listed_media_id,
+)
 from core.sync.sync_db import append_change, ensure_tables, now_iso, record_origin
 from core.sync.sync_durability import connect_deferred
 from core.sync.sync_file_ops import VerifiedUploadSource, fsync_directory, matches_original
@@ -695,7 +700,7 @@ class SyncUploadService:
             if scratch is not None:
                 # A scratch file of synthetic bytes, never media: it is removed
                 # outright rather than sent to any trash.
-                scratch.unlink(missing_ok=True)
+                discard_unfinished(scratch)
         return {
             "bytes": received,
             "server_seconds": round(time.perf_counter() - started, 4),
@@ -854,7 +859,7 @@ class SyncUploadService:
             outcomes, claimed = self._submit_write(user, claim_batch)
             for finalization in claimed:
                 for path in finalization.leftovers:
-                    path.unlink(missing_ok=True)
+                    discard_copy(user.db_path, user.media_root, path)
             claimed = [finalization for finalization in claimed if finalization.answer is None]
 
             moved = self._move_into_library(user, claimed, outcomes, log_phase)
