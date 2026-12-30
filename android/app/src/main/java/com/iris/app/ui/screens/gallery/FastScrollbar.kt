@@ -164,7 +164,8 @@ internal fun FastScrollbar(
     }
 
     fun dragTo(y: Float) {
-        dragFraction = (y / trackHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        // The thumb's middle under the finger: the ends are reached half a thumb before the edge.
+        dragFraction = ((y - thumbHeightPx / 2) / (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)).coerceIn(0f, 1f)
         if (latestRail != null) return
         val total = gridState.layoutInfo.totalItemsCount
         if (total > 0) {
@@ -175,8 +176,7 @@ internal fun FastScrollbar(
 
     // Read during placement: scrolling moves the thumb without composing it again.
     // While the place asked for is read, the thumb stays where the finger left it.
-    fun thumbY() = (trackHeightPx * (if (isDragging || opening) dragFraction else scrollFraction) - thumbHeightPx / 2)
-        .coerceIn(0f, (trackHeightPx - thumbHeightPx).coerceAtLeast(0f))
+    fun thumbY() = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f) * (if (isDragging || opening) dragFraction else scrollFraction)
 
     Box(
         modifier = modifier
