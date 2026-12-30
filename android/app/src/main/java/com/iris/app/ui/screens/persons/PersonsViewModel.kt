@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.iris.app.R
+import com.iris.app.data.LibraryChanges
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.Person
 import com.iris.app.data.repository.IrisRepository
@@ -113,6 +114,17 @@ class PersonMediaViewModel(
                 else {
                     _uiState.value = PersonMediaUiState(personId, initialPersonName)
                     loadMedia()
+                }
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            LibraryChanges.trashed.collect { gone ->
+                _uiState.update { state ->
+                    val kept = state.media.filterNot { it.dbId in gone }
+                    state.copy(media = kept, total = (state.total - (state.media.size - kept.size)).coerceAtLeast(0))
                 }
             }
         }

@@ -28,8 +28,10 @@ import kotlinx.coroutines.withContext
 interface MediaDetailSource {
     val sessionIdentity: StateFlow<String?>
     suspend fun getRecordDetail(idx: Int, dbId: Int? = null): Result<MediaRecord>
-    suspend fun getRecordMetadata(idx: Int): Result<RecordMetadataResponse>
-    suspend fun searchSimilar(idx: Int, topK: Int = 30): Result<SearchResponse>
+    suspend fun getRecordMetadata(idx: Int, dbId: Int? = null): Result<RecordMetadataResponse>
+    suspend fun searchSimilar(
+        idx: Int, topK: Int = 30, dbId: Int? = null, quick: Boolean = false,
+    ): Result<SearchResponse>
     suspend fun setFavorite(idx: Int, favorite: Boolean): Result<Unit>
     suspend fun moveToTrash(dbIds: List<Int>): Result<Int>
     suspend fun renameRecord(idx: Int, name: String): Result<Unit>
@@ -39,8 +41,9 @@ interface MediaDetailSource {
 class IrisMediaDetailSource(private val repository: IrisRepository) : MediaDetailSource {
     override val sessionIdentity: StateFlow<String?> get() = repository.credentialsStore.sessionIdentity
     override suspend fun getRecordDetail(idx: Int, dbId: Int?) = repository.getRecordDetail(idx, dbId)
-    override suspend fun getRecordMetadata(idx: Int) = repository.getRecordMetadata(idx)
-    override suspend fun searchSimilar(idx: Int, topK: Int) = repository.searchSimilar(idx, topK)
+    override suspend fun getRecordMetadata(idx: Int, dbId: Int?) = repository.getRecordMetadata(idx, dbId)
+    override suspend fun searchSimilar(idx: Int, topK: Int, dbId: Int?, quick: Boolean) =
+        repository.searchSimilar(idx, topK, dbId, quick)
     override suspend fun setFavorite(idx: Int, favorite: Boolean) = repository.setFavorite(idx, favorite)
     override suspend fun moveToTrash(dbIds: List<Int>) = repository.moveToTrash(dbIds)
     override suspend fun renameRecord(idx: Int, name: String) = repository.renameRecord(idx, name)
@@ -93,6 +96,7 @@ class MediaDetailViewModel(
     // Declared before init, which calls loadDetail(): a property initialised
     // after it would still be null there.
     private val detailJob = LatestJob()
+    private val similarsJob = LatestJob()
 
     init {
         val initialSession = source.sessionIdentity.value
@@ -195,7 +199,7 @@ class MediaDetailViewModel(
             source.moveToTrash(listOf(dbId))
                 .onSuccess {
                     if (source.sessionIdentity.value != requestedSession) return@onSuccess
-                    LibraryChanges.changed()
+                    LibraryChanges.movedToTrash(listOf(dbId))
                     _uiState.update { it.copy(isTrashing = false, notice = appString(R.string.viewer_notice_trashed)) }
                     onMoved()
                 }
@@ -268,7 +272,7 @@ class MediaDetailViewModel(
     private fun loadMetadata(requestedSession: String, liveIndex: Int) {
         workScope.launch {
             _uiState.update { it.copy(isLoadingMetadata = true) }
-            source.getRecordMetadata(liveIndex).onSuccess { meta ->
+            source.getRecordMetadata(liveIndex, dbId = _uiState.value.record?.dbId).onSuccess { meta ->
                 if (source.sessionIdentity.value != requestedSession) return@onSuccess
                 _uiState.update { it.copy(metadata = meta, isLoadingMetadata = false) }
             }.onFailure {
@@ -286,15 +290,27 @@ class MediaDetailViewModel(
         val liveRecord = state.record ?: return
         if (state.isLoadingSimilars || state.similarRecords.isNotEmpty()) return
         val requestedSession = source.sessionIdentity.value ?: return
-        workScope.launch {
+        similarsJob.launch(workScope) {
             _uiState.update { it.copy(isLoadingSimilars = true) }
-            source.searchSimilar(liveRecord.index, topK = 15).onSuccess { resp ->
+            // A quick answer first: the exact one reads far more from the server's disk.
+            source.searchSimilar(liveRecord.index, topK = 15, dbId = liveRecord.dbId, quick = true).onSuccess { resp ->
+                if (source.sessionIdentity.value != requestedSession) return@onSuccess
+                _uiState.update { it.copy(similarRecords = resp.results) }
+            }
+            source.searchSimilar(liveRecord.index, topK = 15, dbId = liveRecord.dbId).onSuccess { resp ->
                 if (source.sessionIdentity.value != requestedSession) return@onSuccess
                 _uiState.update { it.copy(similarRecords = resp.results, isLoadingSimilars = false) }
             }.onFailure {
                 _uiState.update { it.copy(isLoadingSimilars = false) }
             }
         }
+    }
+
+    /** The panel closed or the person swiped on: the server stops looking for this one. */
+    fun stopLoadingSimilars() {
+        if (!_uiState.value.isLoadingSimilars) return
+        similarsJob.cancel()
+        _uiState.update { it.copy(isLoadingSimilars = false, similarRecords = emptyList()) }
     }
 
     private fun clearPrivateState() {

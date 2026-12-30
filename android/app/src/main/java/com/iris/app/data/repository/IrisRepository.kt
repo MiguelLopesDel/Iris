@@ -377,8 +377,8 @@ class IrisRepository(
         Unit
     }
 
-    suspend fun getRecordMetadata(idx: Int): Result<RecordMetadataResponse> = runCatchingCancellable {
-        apiClient.apiService.getRecordMetadata(idx)
+    suspend fun getRecordMetadata(idx: Int, dbId: Int? = null): Result<RecordMetadataResponse> = runCatchingCancellable {
+        apiClient.apiService.getRecordMetadata(idx, dbId)
     }
 
     suspend fun searchText(
@@ -513,8 +513,24 @@ class IrisRepository(
         )
     }
 
-    suspend fun searchSimilar(idx: Int, topK: Int = 30): Result<SearchResponse> = runCatchingCancellable {
-        apiClient.apiService.searchSimilar(idx = idx, topK = topK)
+    /** [quick] asks for a fast approximate answer, to show while the exact one is worked out. */
+    suspend fun searchSimilar(
+        idx: Int,
+        topK: Int = 30,
+        dbId: Int? = null,
+        quick: Boolean = false,
+    ): Result<SearchResponse> = runCatchingCancellable {
+        apiClient.apiService.searchSimilar(
+            idx = idx, topK = topK, dbId = dbId, stage = if (quick) "first" else "full",
+        )
+    }
+
+    /**
+     * Tells the server a search is about to be typed, so it starts loading the
+     * model now. Only a head start: a failure costs nothing.
+     */
+    suspend fun warmSearch() {
+        runCatchingCancellable { apiClient.apiService.warmSearch() }
     }
 
     suspend fun searchRandom(count: Int = 24): Result<SearchResponse> = runCatchingCancellable {

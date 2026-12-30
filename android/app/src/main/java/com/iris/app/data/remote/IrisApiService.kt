@@ -266,7 +266,8 @@ interface IrisApiService {
 
     @GET("api/records/{idx}/metadata")
     suspend fun getRecordMetadata(
-        @Path("idx") idx: Int
+        @Path("idx") idx: Int,
+        @Query("db_id") dbId: Int? = null
     ): RecordMetadataResponse
 
     @GET("api/search")
@@ -351,9 +352,16 @@ interface IrisApiService {
     suspend fun searchSimilar(
         @Path("idx") idx: Int,
         @Query("top_k") topK: Int = 30,
+        @Query("db_id") dbId: Int? = null,
+        /** "first" is a quick approximate answer; "full" the exact one. */
+        @Query("stage") stage: String = "full",
         /** Only what a grid shows (no item text, no persons): the viewer asks for the item itself. */
         @Query("light") light: Boolean = true,
     ): SearchResponse
+
+    /** The person is about to search: the server loads the search model ahead. */
+    @POST("api/search/warm")
+    suspend fun warmSearch(): retrofit2.Response<okhttp3.ResponseBody>
 
     @GET("api/search/random")
     suspend fun searchRandom(

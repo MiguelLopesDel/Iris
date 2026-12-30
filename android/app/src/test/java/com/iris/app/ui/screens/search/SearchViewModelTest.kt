@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.search
 
+import com.iris.app.data.LibraryChanges
 import com.iris.app.data.model.IrisCollection
 import com.iris.app.data.model.MediaRecord
 import com.iris.app.data.model.Person
@@ -13,6 +14,7 @@ import com.iris.app.data.repository.SearchDataSource
 import com.iris.app.data.search.PhoneSearch
 import com.iris.app.data.search.PhoneSearchResult
 import com.iris.app.data.search.PhoneTextCoverage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +68,11 @@ class SearchViewModelTest {
         val filenameCalls = mutableListOf<String>()
         val visualCalls = mutableListOf<VisualCall>()
 
+        val topKs = mutableListOf<Int>()
+        var contentGate: CompletableDeferred<Unit>? = null
+        var warmed = 0
+        override suspend fun warmSearch() { warmed++ }
+
         var wordsAnswer: (String, String) -> Result<SearchResponse> = { q, _ ->
             Result.success(SearchResponse(query = q, total = 0, results = emptyList()))
         }
@@ -114,6 +121,7 @@ class SearchViewModelTest {
             filters: Map<String, String>,
         ): Result<SearchResponse> {
             wordCalls += WordCall(query, fields, mediaType)
+            topKs += topK
             return wordsAnswer(query, fields)
         }
 
@@ -140,6 +148,7 @@ class SearchViewModelTest {
             filters: Map<String, String>,
         ): Result<SearchResponse> {
             textCalls += TextCall(query, balance, textBonus, lexicalWeight)
+            contentGate?.await()
             return textAnswer(query)
         }
 
@@ -452,6 +461,137 @@ class SearchViewModelTest {
         assertNull(vm.uiState.value.visualSearch)
         assertTrue(vm.uiState.value.results.isEmpty())
         assertFalse(vm.uiState.value.hasSearched)
+    }
+
+    private fun byContent() = FakeSearchDataSource(ServerCapabilities(semanticSearch = true)).apply {
+        wordsAnswer = { q, _ -> Result.success(SearchResponse(query = q, total = 1, results = listOf(record(1)))) }
+        textAnswer = { q -> Result.success(SearchResponse(query = q, total = 1, results = listOf(record(5)))) }
+    }
+
+    @Test
+    fun `while the server prepares the search by content, the matches by words are shown`() = runTest {
+        val source = byContent().apply { contentGate = CompletableDeferred() }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.setMode(SearchMode.COMPLETE)
+        vm.onQueryChange("praia")
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.wordsMeanwhile)
+        assertTrue(vm.uiState.value.isSearching)
+        assertEquals(listOf(1), vm.uiState.value.results.map { it.index })
+
+        source.contentGate!!.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.wordsMeanwhile)
+        assertFalse(vm.uiState.value.isSearching)
+        assertEquals(listOf(5), vm.uiState.value.results.map { it.index })
+    }
+
+    @Test
+    fun `a search by content that fails keeps the matches by words and says so`() = runTest {
+        val source = byContent().apply {
+            contentGate = CompletableDeferred()
+            textAnswer = { Result.failure(RuntimeException("timeout")) }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.setMode(SearchMode.COMPLETE)
+        vm.onQueryChange("praia")
+        advanceUntilIdle()
+        source.contentGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.contentUnanswered)
+        assertNull(vm.uiState.value.error)
+        assertEquals(listOf(1), vm.uiState.value.results.map { it.index })
+    }
+
+    @Test
+    fun `typing on keeps the previous results until the next answer`() = runTest {
+        val vm = SearchViewModel(byContent())
+        advanceUntilIdle()
+        vm.onQueryChange("pra")
+        advanceUntilIdle()
+        vm.onQueryChange("praia")
+        advanceTimeBy(SearchMode.INSTANT_DEBOUNCE_MS - 10)
+        assertEquals(listOf(1), vm.uiState.value.results.map { it.index })
+    }
+
+    @Test
+    fun `the search key does not start again the search already running`() = runTest {
+        val source = byContent().apply { contentGate = CompletableDeferred() }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.setMode(SearchMode.COMPLETE)
+        vm.onQueryChange("praia")
+        advanceUntilIdle()
+        vm.performSearch()
+        advanceUntilIdle()
+        assertEquals(1, source.textCalls.size)
+    }
+
+    @Test
+    fun `reaching the end asks for more and only adds to what is shown`() = runTest {
+        val source = byContent()
+        source.wordsAnswer = { q, _ ->
+            val items = (1..minOf(120, source.topKs.last())).map(::record)
+            Result.success(SearchResponse(query = q, total = items.size, results = items))
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.onQueryChange("praia")
+        advanceUntilIdle()
+        assertEquals(50, vm.uiState.value.results.size)
+        assertTrue(vm.uiState.value.canLoadMore)
+        val answer = vm.uiState.value.answer
+
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals((1..120).toList(), vm.uiState.value.results.map { it.index })
+        assertFalse(vm.uiState.value.canLoadMore)
+        assertEquals(answer, vm.uiState.value.answer)
+    }
+
+    @Test
+    fun `a photo moved to the trash leaves the results`() = runTest {
+        val source = byContent().apply {
+            wordsAnswer = { q, _ ->
+                Result.success(SearchResponse(query = q, total = 2, results = listOf(record(1), record(2))))
+            }
+        }
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.onQueryChange("praia")
+        advanceUntilIdle()
+        LibraryChanges.movedToTrash(listOf(2))
+        advanceUntilIdle()
+        assertEquals(listOf(1), vm.uiState.value.results.map { it.index })
+        assertEquals(1, vm.uiState.value.total)
+    }
+
+    @Test
+    fun `the type chips narrow random items`() = runTest {
+        val vm = SearchViewModel(FakeSearchDataSource())
+        advanceUntilIdle()
+        vm.searchRandom()
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.results.size)
+        vm.setMediaType("video")
+        assertTrue(vm.uiState.value.results.isEmpty())
+        vm.setMediaType("all")
+        assertEquals(2, vm.uiState.value.results.size)
+    }
+
+    @Test
+    fun `tapping the field gives the server a head start, once in a while`() = runTest {
+        val source = FakeSearchDataSource()
+        val vm = SearchViewModel(source)
+        advanceUntilIdle()
+        vm.onSearchFocused(now = 100_000)
+        vm.onSearchFocused(now = 110_000)
+        advanceUntilIdle()
+        assertEquals(1, source.warmed)
     }
 
     companion object {

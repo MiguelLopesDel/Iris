@@ -253,7 +253,7 @@ fun RowScope.LibrarySelectionActions(
                     scope.launch {
                         repository.moveToTrash(dbIds)
                             .onSuccess { moved ->
-                                LibraryChanges.changed()
+                                LibraryChanges.movedToTrash(dbIds)
                                 onLibraryChanged()
                                 toast(appPlural(R.plurals.gallery_trashed_count, moved, moved))
                             }

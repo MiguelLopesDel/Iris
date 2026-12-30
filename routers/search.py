@@ -103,18 +103,57 @@ def _require_search_model(ops: SearchRouteOperations, ) -> None:
         raise HTTPException(409, "A busca pelo conteúdo está desligada nas configurações de IA")
 
 
-async def _run_search(ops: SearchRouteOperations, callable_: Any, *args: Any, model: bool = True) -> Any:
+class ClientGone(HTTPException):
+    """The person moved on (typed another letter, left the screen) before the search was over."""
+
+    def __init__(self) -> None:
+        super().__init__(499, "Client closed the request")
+
+
+async def _closed(request: Request, searching: asyncio.Future) -> None:
+    """Return when the client closes the connection, or once the search is over.
+
+    A middleware's ``receive`` can lose a cancellation that arrives together
+    with a message, so the search itself is checked before waiting again.
+    """
+    while not searching.done():
+        if (await request.receive())["type"] == "http.disconnect":
+            return
+
+
+async def _run_search(
+    ops: SearchRouteOperations, callable_: Any, *args: Any, model: bool = True, request: Request | None = None
+) -> Any:
     """Run blocking model/FAISS work away from FastAPI's event-loop thread.
 
     Background work (translation, the server's own AI) waits while it runs
     (core/polite.FOREGROUND): beside it, a model made a search several times slower.
     The model's queue is kept small for the machine; a search without a model
     (``model=False``) takes its own queue instead of waiting in that one.
+
+    With ``request``, a search whose client left is taken out of the queue: a
+    search as you type sends one per pause, and the last one, the only one
+    anybody waits for, stood behind all the abandoned ones. One already
+    running ends by itself.
     """
     loop = asyncio.get_running_loop()
     executor = ops.search_executor if model else (ops.word_search_executor or ops.search_executor)
     with FOREGROUND.active():
-        result = await loop.run_in_executor(executor, callable_, *args)
+        searching = loop.run_in_executor(executor, callable_, *args)
+        if request is None:
+            result = await searching
+        else:
+            closed = asyncio.ensure_future(_closed(request, searching))
+            try:
+                await asyncio.wait({searching, closed}, return_when=asyncio.FIRST_COMPLETED)
+                if not searching.done():
+                    searching.cancel()
+                    raise ClientGone()
+                result = searching.result()
+            finally:
+                # Not awaited: the answer never depends on the watcher ending.
+                closed.add_done_callback(lambda watcher: watcher.cancelled() or watcher.exception())
+                closed.cancel()
     if model:
         ops.warm_search_vectors()
     return result
@@ -230,6 +269,7 @@ async def search_text(
     subject: str = Query("", description=SUBJECT_HELP),
     album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
+    request: Request = None,  # type: ignore[assignment]
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
@@ -249,7 +289,7 @@ async def search_text(
         )
         options.allowed_db_ids = allowed
         options.light = light
-        results = await _run_search(ops, backend.search_text, q.strip(), options)
+        results = await _run_search(ops, backend.search_text, q.strip(), options, request=request)
         return {
             "query": q,
             "total": len(results),
@@ -298,6 +338,7 @@ async def search_words(
     subject: str = Query("", description=SUBJECT_HELP),
     album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
+    request: Request = None,  # type: ignore[assignment]
     ops: SearchRouteOperations = _OPS,
 ):
     """Search by words in the items' text, with no model: works with the search model off."""
@@ -312,7 +353,7 @@ async def search_words(
         )
         options.allowed_db_ids = allowed
         options.light = light
-        results = await _run_search(ops, backend.search_words, q.strip(), options, fields, model=False)
+        results = await _run_search(ops, backend.search_words, q.strip(), options, fields, model=False, request=request)
         return {
             "query": q,
             "total": len(results),
@@ -336,6 +377,7 @@ async def search_meaning(
     subject: str = Query("", description=SUBJECT_HELP),
     album: str = Query("", description=ALBUM_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
+    request: Request = None,  # type: ignore[assignment]
     ops: SearchRouteOperations = _OPS,
 ):
     """Search Iris's annotations by what they mean, in any language; works with the search model off."""
@@ -360,7 +402,7 @@ async def search_meaning(
                 floor = phrase_index.CLOSE if strict else phrase_index.ABOUT
                 return backend.search_phrases(q, encode(wanted.strip()), options, floor)
 
-            results = await _run_search(ops, search)
+            results = await _run_search(ops, search, request=request)
         return {
             "query": q,
             "total": len(results),
@@ -433,6 +475,7 @@ async def search_image(
     group_threshold: float | None = Form(None),
     show_singletons: bool = Form(True),
     light: bool = Form(False, description=LIGHT_HELP),
+    request: Request = None,  # type: ignore[assignment]
     ops: SearchRouteOperations = _OPS,
 ):
     _require_search_model(ops, )
@@ -452,7 +495,7 @@ async def search_image(
         )
         options.allowed_db_ids = allowed
         options.light = light
-        results = await _run_search(ops, backend.search_image, img, options)
+        results = await _run_search(ops, backend.search_image, img, options, request=request)
         response = {
             "filename": file.filename,
             "total": len(results),
@@ -576,6 +619,7 @@ async def search_similar(
     stage: Literal["first", "full"] = Query("full"),
     db_id: int | None = Query(None, ge=1, description=_ITEM_ID_HELP),
     light: bool = Query(False, description=LIGHT_HELP),
+    request: Request = None,  # type: ignore[assignment]
     ops: SearchRouteOperations = _OPS,
 ):
     backend = ops.get_backend()
@@ -593,7 +637,7 @@ async def search_similar(
         )
         options = replace(options, allowed_db_ids=allowed, first_stage=stage == "first", light=light)
         idx = _current_position(backend, idx, db_id)
-        results = await _run_search(ops, backend.search_similar, idx, options)
+        results = await _run_search(ops, backend.search_similar, idx, options, request=request)
         return {
             "source_index": idx,
             "total": len(results),
