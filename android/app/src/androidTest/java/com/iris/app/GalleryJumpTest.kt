@@ -288,6 +288,8 @@ class GalleryJumpTest {
                 .or(hasContentDescription("VID_", substring = true))
                 .or(hasContentDescription("PHONE_", substring = true))
         ).fetchSemanticsNodes()
+            // The grid keeps some cards that left the screen, with the place they had.
+            .filter { it.layoutInfo.isPlaced }
             .filter { it.positionInRoot.y + it.size.height / 2 in grid.top..grid.bottom }
             .sortedWith(compareBy({ it.positionInRoot.y }, { it.positionInRoot.x }))
             .mapNotNull { node ->

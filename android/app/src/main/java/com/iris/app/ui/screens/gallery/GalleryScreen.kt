@@ -181,15 +181,14 @@ fun GalleryScreen(
             val totalItems = gridState.layoutInfo.totalItemsCount
             val visible = gridState.layoutInfo.visibleItemsInfo
             val lastVisibleIndex = visible.lastOrNull()?.index ?: 0
-            // About two screens before the end, so a fling lands on loaded
+            // Some screens before the end, so a fling lands on loaded
             // items; a fixed few rows exposed server latency on every scroll.
             GridPrefetch.shouldLoadMore(lastVisibleIndex, visible.size, totalItems)
         }
     }
 
     // The thumbnails of about one screen below the last one shown, fetched
-    // into the disk cache once a scroll settles so fast flings dedicate the
-    // UI thread and Coil workers solely to what is on screen (GridPrefetch, ImagePrefetcher).
+    // into the disk cache (GridPrefetch, ImagePrefetcher).
     val thumbnailPrefetcher = rememberImagePrefetcher(GridPrefetch.THUMBNAILS_AT_ONCE)
     val prefetchClient = (galleryContext.applicationContext as IrisApplication).apiClient
     val jumping = uiState.jumpingTo != null
@@ -233,8 +232,8 @@ fun GalleryScreen(
             }
     }
 
-    // Update disk-cache prefetching only when the grid is settled (not mid-fling),
-    // avoiding per-frame Coil cancellation and ImageRequest allocation churn.
+    // Moving, the thumbnails ahead follow every half screen, not every frame:
+    // waiting for the grid to settle, a steady scroll always met blank squares.
     LaunchedEffect(gridState, jumping) {
         if (jumping) {
             firstShown = null
@@ -245,20 +244,18 @@ fun GalleryScreen(
                 ?.takeIf { it.isNotBlank() && record.deviceUri == null && record.localCopyUri == null }
                 ?.let(prefetchClient::resolveThumbnailUrl)
         snapshotFlow {
-            if (gridState.isScrollInProgress) {
-                null
-            } else {
-                listOf(
-                    gridState.firstVisibleItemIndex,
-                    gridState.layoutInfo.visibleItemsInfo.size,
-                    latestRecords.size,
-                    latestRecords.firstOrNull()?.gridKey,
-                )
-            }
+            val moving = gridState.isScrollInProgress
+            val first = gridState.firstVisibleItemIndex
+            listOf(
+                moving,
+                if (moving) first / GridPrefetch.MOVING_STEP else first,
+                if (moving) 0 else gridState.layoutInfo.visibleItemsInfo.size,
+                latestRecords.size,
+                latestRecords.firstOrNull()?.gridKey,
+            )
         }
             .distinctUntilChanged()
-            .collect { settled ->
-                if (settled == null) return@collect
+            .collect {
                 val records = latestRecords
                 val positions = latestPositions
                 val visible = gridState.layoutInfo.visibleItemsInfo
@@ -289,8 +286,12 @@ fun GalleryScreen(
     // the page means each landed page re-evaluates whether to fetch the next.
     val place = uiState.place
     var selected by remember { mutableStateOf(emptySet<Any>()) }
-    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping) {
-        if (shouldLoadMore) {
+    // And on the first page being read again (opening, a library that changed):
+    // a next page asked meanwhile is refused, and nobody asked for it afterwards.
+    // Not while the server is failing: each failed request would then ask for another.
+    val busy = (uiState.isLoading || uiState.isRefreshing) && uiState.error == null
+    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping, busy) {
+        if (shouldLoadMore && !busy) {
             viewModel.loadNextPage(keepAll = selected.isNotEmpty())
         }
     }
@@ -335,6 +336,11 @@ fun GalleryScreen(
             viewModel.clearNotice()
         }
     }
+    // The whole library's days, for the rail at the side: what is loaded is only a part of it.
+    LaunchedEffect(uiState.isDeviceLoggedIn, uiState.mediaType, uiState.typeCounts) {
+        if (uiState.isDeviceLoggedIn && uiState.typeCounts.isNotEmpty()) viewModel.loadTimeline()
+    }
+    val rail = remember(uiState.timeline.answer) { uiState.timeline.answer?.let(::LibraryRail)?.takeUnless { it.isEmpty } }
     var choosingMonth by rememberSaveable { mutableStateOf(false) }
 
     // A filter replaces the dataset; keeping the old offset makes a successful
@@ -624,20 +630,16 @@ fun GalleryScreen(
 
                                 // Outrunning the download used to look exactly
                                 // like reaching the end of the library: the grid
-                                // simply stopped, with nothing to say more was
-                                // coming. This states it, and says how much.
-                                if (if (place != null) place.hasOlder else uiState.records.size < uiState.totalRecords) {
+                                // simply stopped, with nothing to say more was coming.
+                                if (if (place != null) place.hasOlder else uiState.page < uiState.totalPages) {
                                     item(
                                         key = "loading-more",
                                         contentType = "loading-footer",
                                         span = { GridItemSpan(maxLineSpan) }
                                     ) {
-                                        LoadingMoreFooter(
-                                            // After a jump, what is loaded does not start at the
-                                            // first item: a count would say nothing.
-                                            if (place != null) stringResource(R.string.gallery_loading)
-                                            else stringResource(R.string.gallery_loading_more, uiState.records.size, uiState.totalRecords)
-                                        )
+                                        // No count: the items loaded include the phone's own,
+                                        // so it never matched the library's total in the header.
+                                        LoadingMoreFooter(stringResource(R.string.gallery_loading))
                                     }
                                 }
                             }
@@ -646,6 +648,24 @@ fun GalleryScreen(
                                 FastScrollbar(
                                     gridState = gridState,
                                     sections = sections,
+                                    rail = rail,
+                                    dateAtTop = {
+                                        val top = gridState.firstVisibleItemIndex
+                                        gridState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { info ->
+                                            if (info.index < top) null
+                                            else latestPositions[info.key]?.let(latestRecords::getOrNull)?.galleryDate
+                                        }
+                                    },
+                                    opening = jumping,
+                                    onOpen = { entry ->
+                                        selected = emptySet()
+                                        if (entry != null) {
+                                            viewModel.jumpToMonth(entry)
+                                        } else {
+                                            viewModel.backToNewest()
+                                            updateScope.launch { gridState.scrollToItem(0) }
+                                        }
+                                    },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .fillMaxHeight()
@@ -790,152 +810,6 @@ private fun DateSectionHeader(label: String) {
         color = MaterialTheme.colorScheme.onBackground,
         modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
     )
-}
-
-/**
- * Google-Photos-style fast-scroll rail on the trailing edge: drag anywhere on
- * it to jump through the whole gallery instead of flinging repeatedly, with a
- * date bubble showing where a release would land. Fades in on scroll/drag and
- * out after a second of inactivity so it doesn't sit on screen permanently.
- */
-@Composable
-private fun FastScrollbar(
-    gridState: LazyGridState,
-    sections: List<DateSection>,
-    modifier: Modifier = Modifier
-) {
-    if (sections.isEmpty()) return
-    val coroutineScope = rememberCoroutineScope()
-    val density = LocalDensity.current
-
-    // Mirrors the LazyGridScope item order built above (1 header slot + one
-    // grid item per record per section) so a drag fraction maps back to the
-    // same date the grid actually laid out at that position.
-    val sectionFlatCounts = remember(sections) { sections.map { it.size } }
-    val totalFlatItems = remember(sectionFlatCounts) { sectionFlatCounts.sum().coerceAtLeast(1) }
-
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    var trackHeightPx by remember { mutableFloatStateOf(0f) }
-    val thumbHeightPx = with(density) { 32.dp.toPx() }
-
-    val scrollFraction by remember {
-        derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            if (total <= 1) 0f
-            else (gridState.firstVisibleItemIndex.toFloat() / (total - 1).toFloat()).coerceIn(0f, 1f)
-        }
-    }
-
-    // Keyed on isScrollInProgress (flips only at gesture start/stop) rather
-    // than scrollFraction, which changes on nearly every frame while
-    // scrolling — keying the effect on that relaunched a coroutine per frame.
-    var recentlyScrolled by remember { mutableStateOf(false) }
-    LaunchedEffect(gridState.isScrollInProgress) {
-        if (gridState.isScrollInProgress) {
-            recentlyScrolled = true
-        } else {
-            delay(1200)
-            recentlyScrolled = false
-        }
-    }
-    val thumbAlpha by animateFloatAsState(
-        targetValue = if (isDragging || recentlyScrolled) 1f else 0f,
-        label = "scrubberAlpha"
-    )
-
-    // Read the moving position during placement, not composition. Ordinary
-    // scrolling should move the thumb without rebuilding its content.
-    fun activeFraction() = if (isDragging) dragFraction else scrollFraction
-    fun thumbY() = (trackHeightPx * activeFraction() - thumbHeightPx / 2)
-        .coerceIn(0f, (trackHeightPx - thumbHeightPx).coerceAtLeast(0f))
-    val activeLabel = if (isDragging) {
-        labelForFraction(sections, sectionFlatCounts, totalFlatItems, dragFraction)
-    } else {
-        ""
-    }
-
-    fun seekTo(y: Float) {
-        val fraction = (y / trackHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        dragFraction = fraction
-        val total = gridState.layoutInfo.totalItemsCount
-        if (total > 0) {
-            val targetIndex = (fraction * (total - 1)).roundToInt().coerceIn(0, total - 1)
-            coroutineScope.launch { gridState.scrollToItem(targetIndex) }
-        }
-    }
-    // Keep the long-lived gesture handler bound to the current paginated grid.
-    val latestSeekTo by rememberUpdatedState<(Float) -> Unit>(::seekTo)
-
-    Box(
-        modifier = modifier
-            .width(32.dp)
-            .onSizeChanged { trackHeightPx = it.height.toFloat() }
-            // Only while the thumb shows: hidden, this strip over the last column
-            // took the taps meant for its photos.
-            .then(if (!isDragging && !recentlyScrolled) Modifier else Modifier.pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        isDragging = true
-                        latestSeekTo(offset.y)
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        latestSeekTo(change.position.y)
-                    },
-                    onDragEnd = { isDragging = false },
-                    onDragCancel = { isDragging = false }
-                )
-            })
-    ) {
-        if (isDragging) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset {
-                        IntOffset(
-                            x = -32.dp.roundToPx(),
-                            y = (thumbY() + thumbHeightPx / 2 - 16.dp.toPx()).roundToInt()
-                        )
-                    }
-                    .background(IrisAccent, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = activeLabel,
-                    color = IrisOnAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .graphicsLayer { alpha = thumbAlpha }
-                .offset { IntOffset(x = 0, y = thumbY().roundToInt()) }
-                .width(4.dp)
-                .height(32.dp)
-                .background(IrisAccent, RoundedCornerShape(2.dp))
-        )
-    }
-}
-
-private fun labelForFraction(
-    sections: List<DateSection>,
-    flatCounts: List<Int>,
-    totalFlatItems: Int,
-    fraction: Float
-): String {
-    val targetIndex = (fraction * totalFlatItems).toInt().coerceIn(0, totalFlatItems - 1)
-    var cumulative = 0
-    for (i in flatCounts.indices) {
-        cumulative += flatCounts[i]
-        if (targetIndex < cumulative) return sections[i].label
-    }
-    return sections.last().label
 }
 
 /**

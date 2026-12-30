@@ -7,10 +7,10 @@ import org.junit.Test
 
 class GridPrefetchTest {
     @Test
-    fun `the next page is asked two screens before the end`() {
-        // 18 items on screen, 48 loaded: 30 left below is under two screens.
-        assertTrue(GridPrefetch.shouldLoadMore(lastVisible = 17, visibleCount = 18, total = 48))
-        assertFalse(GridPrefetch.shouldLoadMore(lastVisible = 17, visibleCount = 18, total = 60))
+    fun `the next page is asked four screens before the end`() {
+        // 18 items on screen, 84 loaded: 66 left below is under four screens.
+        assertTrue(GridPrefetch.shouldLoadMore(lastVisible = 17, visibleCount = 18, total = 84))
+        assertFalse(GridPrefetch.shouldLoadMore(lastVisible = 17, visibleCount = 18, total = 96))
     }
 
     @Test

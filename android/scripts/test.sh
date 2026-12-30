@@ -6,11 +6,12 @@ project_dir="$(cd -- "$script_dir/.." && pwd)"
 cd "$project_dir"
 
 usage() {
-    echo "Usage: $0 {fast|build|device|device-smoke|compose-smoke|maestro-smoke|ui-matrix-jvm|ui-matrix-emulator|benchmark-sync}" >&2
+    echo "Usage: $0 {fast|build|device|device-smoke|device-gallery|compose-smoke|maestro-smoke|ui-matrix-jvm|ui-matrix-emulator|benchmark-sync}" >&2
     echo "  fast    Run deterministic JVM tests (no Android device required)." >&2
     echo "  build   Compile the debug APK after the fast tests." >&2
     echo "  device  Run instrumentation tests on an emulator; never use a personal phone." >&2
     echo "  device-smoke  Run UI smoke tests in the isolated .lab app on an emulator." >&2
+    echo "  device-gallery  Scroll the gallery of a large synthetic library on an emulator; screenshots in build/screens." >&2
     echo "  compose-smoke Run isolated Compose semantics tests on an emulator." >&2
     echo "  maestro-smoke Run Compose semantics tests and checked-in Maestro flows." >&2
     echo "  ui-matrix-jvm Run Robolectric Compose layout matrix and UI state-machine tests." >&2
@@ -75,7 +76,7 @@ case "${1:-fast}" in
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
         "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
         run_instrument \
-            -e class com.iris.app.AuthenticatedMediaTransportTest,com.iris.app.MediaDownloaderTest,com.iris.app.InterfaceSmokeTest,com.iris.app.GalleryJumpTest,com.iris.app.AccountScopedUploadQueueTest,com.iris.app.AccountScopedSyncSettingsTest,com.iris.app.CloudSyncStatusRepositoryTest,com.iris.app.SyncRunHistoryTest \
+            -e class com.iris.app.AuthenticatedMediaTransportTest,com.iris.app.MediaDownloaderTest,com.iris.app.InterfaceSmokeTest,com.iris.app.GalleryJumpTest,com.iris.app.GalleryRailTest,com.iris.app.AccountScopedUploadQueueTest,com.iris.app.AccountScopedSyncSettingsTest,com.iris.app.CloudSyncStatusRepositoryTest,com.iris.app.SyncRunHistoryTest \
             com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
         ;;
     device-smoke)
@@ -95,6 +96,28 @@ case "${1:-fast}" in
         run_instrument \
             -e class com.iris.app.InterfaceSmokeTest \
             com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner
+        ;;
+    device-gallery)
+        if ! command -v adb >/dev/null 2>&1; then
+            echo "adb is required for emulator tests." >&2
+            exit 1
+        fi
+        adb_command="$(command -v adb)"
+        emulator_serial="$("$adb_command" devices | awk '$1 ~ /^emulator-/ && $2 == "device" { print $1; exit }')"
+        if [ -z "$emulator_serial" ]; then
+            echo "Start an Android emulator first. This command refuses to run on a personal phone." >&2
+            exit 1
+        fi
+        ./gradlew assembleLab assembleLabAndroidTest
+        "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/lab/app-lab.apk
+        "$adb_command" -s "$emulator_serial" install -r -t app/build/outputs/apk/androidTest/lab/app-lab-androidTest.apk
+        gallery_status=0
+        run_instrument \
+            -e class com.iris.app.GalleryRailTest,com.iris.app.GalleryJumpTest \
+            com.iris.app.lab.test/androidx.test.runner.AndroidJUnitRunner || gallery_status=$?
+        mkdir -p build
+        "$adb_command" -s "$emulator_serial" pull /sdcard/Android/data/com.iris.app.lab/files/screens build/ || true
+        exit "$gallery_status"
         ;;
     compose-smoke)
         if ! command -v adb >/dev/null 2>&1; then
