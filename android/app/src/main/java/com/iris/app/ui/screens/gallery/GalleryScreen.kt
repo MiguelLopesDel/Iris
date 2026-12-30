@@ -286,8 +286,12 @@ fun GalleryScreen(
     // the page means each landed page re-evaluates whether to fetch the next.
     val place = uiState.place
     var selected by remember { mutableStateOf(emptySet<Any>()) }
-    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping) {
-        if (shouldLoadMore) {
+    // And on the first page being read again (opening, a library that changed):
+    // a next page asked meanwhile is refused, and nobody asked for it afterwards.
+    // Not while the server is failing: each failed request would then ask for another.
+    val busy = (uiState.isLoading || uiState.isRefreshing) && uiState.error == null
+    LaunchedEffect(shouldLoadMore, uiState.page, uiState.error, place?.version, uiState.isServerOnline, jumping, busy) {
+        if (shouldLoadMore && !busy) {
             viewModel.loadNextPage(keepAll = selected.isNotEmpty())
         }
     }

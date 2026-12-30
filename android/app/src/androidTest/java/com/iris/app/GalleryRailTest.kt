@@ -15,6 +15,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.iris.app.data.LibraryChanges
 import com.iris.app.data.remote.IrisApiClient
 import com.iris.app.ui.screens.gallery.GALLERY_GRID_TAG
 import com.iris.app.ui.screens.gallery.GALLERY_RAIL_LABEL_TAG
@@ -98,6 +99,7 @@ class GalleryRailTest {
     fun scrolling_down_never_waits_for_the_next_page() {
         picture("1-open")
         assertEquals(1, compose.onAllNodes(hasText("16.200 fotos · 1.800 vídeos")).fetchSemanticsNodes().size)
+        waitForQuiet()
         val waits = mutableListOf<Int>()
         repeat(15) { swipe ->
             compose.onNodeWithTag(GALLERY_GRID_TAG).performTouchInput {
@@ -107,6 +109,25 @@ class GalleryRailTest {
             if (swipe % 5 == 4) picture("2-scrolled-$swipe")
         }
         assertTrue("met the end of what was loaded at swipes $waits; pages ${library.pages}", waits.isEmpty())
+    }
+
+    @Test
+    fun the_next_page_comes_though_the_first_is_being_read_again() {
+        // The library changes all along, as while a backup runs, and each time the gallery reads its start again.
+        repeat(8) {
+            LibraryChanges.changed()
+            compose.onNodeWithTag(GALLERY_GRID_TAG).performTouchInput {
+                swipeUp(startY = bottom - 40f, endY = top + 40f, durationMillis = 180)
+            }
+        }
+        compose.onNodeWithTag(GALLERY_GRID_TAG).performTouchInput {
+            swipeUp(startY = bottom - 40f, endY = top + 40f, durationMillis = 180)
+        }
+        waitFor("the pages after the first") { library.pages.any { it.startsWith("2/72") || it.startsWith("3/72") } }
+        waitFor("the end of the wait") {
+            compose.onAllNodes(hasText("Carregando mais", substring = true)).fetchSemanticsNodes().none { it.layoutInfo.isPlaced }
+        }
+        picture("7-changing-library")
     }
 
     @Test
@@ -186,6 +207,8 @@ class GalleryRailTest {
         val grid = compose.onNode(hasTestTag(GALLERY_GRID_TAG)).fetchSemanticsNode().boundsInRoot
         compose.onAllNodes(hasContentDescription("IMG_", substring = true).or(hasContentDescription("VID_", substring = true)))
             .fetchSemanticsNodes()
+            // The grid keeps some cards that left the screen, with the place they had.
+            .filter { it.layoutInfo.isPlaced }
             .filter { it.positionInRoot.y + it.size.height / 2 in grid.top..grid.bottom }
             .sortedWith(compareBy({ it.positionInRoot.y }, { it.positionInRoot.x }))
             .mapNotNull { node ->
