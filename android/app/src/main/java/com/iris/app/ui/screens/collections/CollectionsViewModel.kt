@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.collections
 
+import com.iris.app.ui.components.albumError
 import com.iris.app.ui.state.userMessage
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -32,7 +33,9 @@ data class CollectionsUiState(
     val selectedTab: Int = 0, // 0 = Coleções, 1 = Conceitos
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    /** Something to tell once: an album that could not be made. */
+    val message: String? = null
 )
 
 /**
@@ -99,6 +102,19 @@ class CollectionsViewModel(
      */
     fun onShown() {
         if (shownBefore) loadData() else shownBefore = true
+    }
+
+    /** Makes an album; [onCreated] opens it. */
+    fun createAlbum(name: String, onCreated: (Int) -> Unit) {
+        viewModelScope.launch {
+            repository.createCollection(name)
+                .onSuccess(onCreated)
+                .onFailure { cause -> _uiState.update { it.copy(message = albumError(cause)) } }
+        }
+    }
+
+    fun messageShown() {
+        _uiState.update { it.copy(message = null) }
     }
 
     fun setTab(tab: Int) {
@@ -273,6 +289,25 @@ class CollectionMediaViewModel(
 
     /** Only a person's own album has a cover to choose: not a smart album or a kind of document. */
     val canChooseCover: Boolean get() = collectionId > 0 && documentKind == null && smartAlbum == null && listing == null
+
+    fun renameAlbum(name: String) {
+        if (!canChooseCover) return
+        viewModelScope.launch {
+            repository.renameCollection(collectionId, name)
+                .onSuccess { _uiState.update { it.copy(collectionName = name) } }
+                .onFailure { cause -> _uiState.update { it.copy(message = albumError(cause)) } }
+        }
+    }
+
+    /** Removes the album, not its photos; [onDeleted] leaves the screen. */
+    fun deleteAlbum(onDeleted: () -> Unit) {
+        if (!canChooseCover) return
+        viewModelScope.launch {
+            repository.deleteCollection(collectionId)
+                .onSuccess { onDeleted() }
+                .onFailure { cause -> _uiState.update { it.copy(message = albumError(cause)) } }
+        }
+    }
 
     /** "Usar como capa": the album shows [record] as its cover from now on. */
     fun useAsCover(record: MediaRecord) {

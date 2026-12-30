@@ -180,7 +180,7 @@ class SearchBackend(ABC):
         return None if person is None else (person.get("name") or "")
 
     @abstractmethod
-    def get_person_media(self, person_id: int, *, light: bool = False) -> list[SearchResult]: pass
+    def get_person_media(self, person_id: int, top_k: int = 500, *, light: bool = False) -> list[SearchResult]: pass
 
     @abstractmethod
     def rename_person(self, person_id: int, name: str) -> None: pass

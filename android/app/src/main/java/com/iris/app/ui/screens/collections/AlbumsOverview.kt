@@ -1,5 +1,6 @@
 package com.iris.app.ui.screens.collections
 
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -108,6 +109,7 @@ fun AlbumsOverview(
     onPeopleClick: () -> Unit,
     onGroupsClick: () -> Unit,
     onDocumentsClick: () -> Unit,
+    onDuplicatesClick: () -> Unit = {},
     onDeviceFoldersClick: () -> Unit,
     onTrashClick: () -> Unit,
     /** False while the albums are not known (loading, no server): none is not the same as unknown. */
@@ -121,6 +123,7 @@ fun AlbumsOverview(
         MoreEntry(Icons.Outlined.Person, stringResource(R.string.collections_tab_people), null, onPeopleClick),
         MoreEntry(Icons.Outlined.Groups, stringResource(R.string.collections_tab_shared), null, onGroupsClick),
         MoreEntry(Icons.Outlined.Description, stringResource(R.string.collections_shortcut_documents), null, onDocumentsClick),
+        MoreEntry(Icons.Outlined.ContentCopy, stringResource(R.string.duplicates_title), null, onDuplicatesClick),
         gifs?.let { MoreEntry(Icons.Outlined.Gif, gifsName, it.count) { onSmartAlbumClick(it.key, gifsName) } },
         MoreEntry(Icons.Outlined.PhoneAndroid, stringResource(R.string.collections_shortcut_on_phone), null, onDeviceFoldersClick),
         MoreEntry(Icons.Outlined.Delete, stringResource(R.string.trash_title), null, onTrashClick),

@@ -88,6 +88,7 @@ import com.iris.app.ui.theme.IrisTextSoft
 @Composable
 fun PersonsScreen(
     viewModel: PersonsViewModel,
+    onBack: () -> Unit = {},
     onPersonClick: (Int, String) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -110,6 +111,11 @@ fun PersonsScreen(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
+                    }
                 },
                 actions = {
                     IconButton(onClick = { viewModel.loadPersons(isRefresh = true) }) {

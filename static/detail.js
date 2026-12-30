@@ -28,9 +28,9 @@ import {
   searchSimilar,
   setFavorite,
   trashRecords,
-} from './api.js?v=75';
-import { confirmModal, openModal, promptModal, toast } from './ui.js?v=20';
-import { choosePersonToMark, pickPersonModal } from './persons.js?v=25';
+} from './api.js?v=76';
+import { confirmModal, openModal, promptModal, toast } from './ui.js?v=21';
+import { choosePersonToMark, pickPersonModal } from './persons.js?v=26';
 const { t, tn } = window.irisI18n;
 
 const modal = document.getElementById('detail-modal');
@@ -590,13 +590,7 @@ async function loadToggles(r, token, signal) {
     const inCol = new Set((r.collections || []).map((c) => c.id));
     const inConc = new Set((r.concepts || []).filter((c) => c.confirmed).map((c) => c.id));
 
-    renderToggleChips(
-      document.getElementById('detail-cols'), colData.collections || [], inCol,
-      async (id, add) => {
-        await setAlbumMember(id, r.db_id, add);
-        toast(t(add ? 'detail.album_added' : 'detail.album_removed'), 'success');
-      },
-    );
+    renderAlbumChips(document.getElementById('detail-cols'), colData.collections || [], inCol, r);
     renderToggleChips(
       document.getElementById('detail-concs'), concData.concepts || [], inConc,
       async (id, add) => {
@@ -606,6 +600,59 @@ async function loadToggles(r, token, signal) {
     );
   } catch (err) {
     if (err?.name !== 'AbortError') console.warn('detail toggles failed', err);
+  }
+}
+
+// The albums the photo is in: the name opens the album, as in the app, and ✕
+// takes the photo out. The others wait behind "add to an album".
+function renderAlbumChips(container, albums, inAlbum, r) {
+  if (!container) return;
+  container.innerHTML = '';
+  const change = async (album, add) => {
+    try {
+      await setAlbumMember(album.id, r.db_id, add);
+      if (add) inAlbum.add(album.id); else inAlbum.delete(album.id);
+      r.collections = albums.filter((a) => inAlbum.has(a.id)).map((a) => ({ id: a.id, name: a.name }));
+      toast(t(add ? 'detail.album_added' : 'detail.album_removed'), 'success');
+      if (container.isConnected) renderAlbumChips(container, albums, inAlbum, r);
+    } catch (err) {
+      toast(t('common.error', { message: err.message }), 'error');
+    }
+  };
+  const chip = (label, title, run, className = 'detail-chip') => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = className;
+    btn.textContent = label;
+    if (title) { btn.title = title; btn.setAttribute('aria-label', title); }
+    btn.addEventListener('click', run);
+    return btn;
+  };
+  for (const album of albums.filter((a) => inAlbum.has(a.id))) {
+    const pair = document.createElement('span');
+    pair.className = 'detail-chip-pair';
+    pair.append(
+      chip(album.name, t('common.open_named', { name: album.name }), () => {
+        closeDetail();
+        window.dispatchEvent(new CustomEvent('iris:album', { detail: { id: album.id } }));
+      }, 'detail-chip active'),
+      chip('✕', t('detail.leave_album', { name: album.name }), () => change(album, false)),
+    );
+    container.append(pair);
+  }
+  const others = albums.filter((a) => !inAlbum.has(a.id));
+  if (others.length) {
+    const more = document.createElement('details');
+    more.className = 'detail-more-albums';
+    const summary = document.createElement('summary');
+    summary.textContent = t('detail.add_to_album');
+    const list = document.createElement('div');
+    list.className = 'detail-chips';
+    list.append(...others.map((album) => chip(`+ ${album.name}`, '', () => change(album, true))));
+    more.append(summary, list);
+    container.append(more);
+  } else if (!albums.length) {
+    container.innerHTML = `<span class="detail-empty">${t('detail.none')}</span>`;
   }
 }
 

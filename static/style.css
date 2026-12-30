@@ -2816,6 +2816,20 @@ body.detail-open {
   cursor: pointer;
 }
 
+.detail-chip-pair {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.detail-more-albums {
+  flex-basis: 100%;
+}
+
+.detail-more-albums summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+
 .detail-chip:hover {
   border-color: rgba(var(--accent-rgb), 0.35);
 }

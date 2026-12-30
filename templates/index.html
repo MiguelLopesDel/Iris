@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0d12">
   <title data-i18n="app.page_title">Iris — Biblioteca visual inteligente</title>
-  <script src="/static/locales/pt.js?v=33"></script>
-  <script src="/static/locales/en.js?v=33"></script>
+  <script src="/static/locales/pt.js?v=34"></script>
+  <script src="/static/locales/en.js?v=34"></script>
   <script src="/static/i18n.js?v=2"></script>
   <script src="/static/theme.js?v=2"></script>
   <script src="/static/experience.js?v=1"></script>
-  <link rel="stylesheet" href="/static/style.css?v=107">
+  <link rel="stylesheet" href="/static/style.css?v=108">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -291,6 +291,10 @@
         <section id="smart-albums-section" class="smart-albums-section" hidden>
           <span class="eyebrow" data-i18n="albums.smart_title">Da sua biblioteca</span>
           <div id="smart-albums" class="album-grid smart-albums"></div>
+        </section>
+        <section id="documents-section" class="smart-albums-section" hidden>
+          <span class="eyebrow" data-i18n="albums.documents">Documentos</span>
+          <div id="document-kinds" class="album-grid smart-albums"></div>
         </section>
         <div class="section-lead section-lead-compact">
           <div>
@@ -1166,7 +1170,7 @@
 <div id="toast-container"></div>
 
 <script>irisI18n.apply();</script>
-<script type="module" src="/static/app.js?v=158"></script>
+<script type="module" src="/static/app.js?v=159"></script>
 
 </body>
 </html>

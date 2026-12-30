@@ -132,6 +132,7 @@ internal fun MediaDetailScreen(
     onPersonClick: (Int, String) -> Unit,
     onAlbumClick: (Int, String) -> Unit,
     onSubjectClick: (String) -> Unit,
+    onFaceClick: (Int) -> Unit = {},
     onSearchText: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -330,6 +331,7 @@ internal fun MediaDetailScreen(
                     onPersonClick = onPersonClick,
                     onAlbumClick = onAlbumClick,
                     onSubjectClick = onSubjectClick,
+                    onFaceClick = onFaceClick,
                     onMediaClick = { index ->
                         showDetails = false
                         ViewerSequence.setRecords(uiState.similarRecords)

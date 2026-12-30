@@ -571,8 +571,8 @@ class IrisRepository(
         Unit
     }
 
-    suspend fun getRecordFaces(idx: Int): Result<List<com.iris.app.data.model.DetectedFace>> = runCatchingCancellable {
-        apiClient.apiService.getRecordFaces(idx).faces
+    suspend fun getRecordFaces(idx: Int, dbId: Int? = null): Result<List<com.iris.app.data.model.DetectedFace>> = runCatchingCancellable {
+        apiClient.apiService.getRecordFaces(idx, dbId).faces
     }
 
     suspend fun assignFace(faceId: Int, personId: Int): Result<Unit> = runCatchingCancellable {
@@ -594,6 +594,31 @@ class IrisRepository(
     suspend fun removePersonMedia(personId: Int, dbIds: List<Int>): Result<Int> = runCatchingCancellable {
         apiClient.apiService.removePersonMedia(personId, com.iris.app.data.model.PersonMediaIdsRequest(dbIds)).count
     }
+
+    /** Makes an album and answers its id. Fails with HTTP 409 when the name is taken. */
+    suspend fun createCollection(name: String): Result<Int> = runCatchingCancellable {
+        apiClient.apiService.createCollection(name.trim()).collectionId ?: error("album without id")
+    }
+
+    suspend fun renameCollection(collectionId: Int, name: String): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.renameCollection(collectionId, name.trim())
+        Unit
+    }
+
+    /** Removes the album only: its photos stay in the library. */
+    suspend fun deleteCollection(collectionId: Int): Result<Unit> = runCatchingCancellable {
+        apiClient.apiService.deleteCollection(collectionId)
+        Unit
+    }
+
+    /** The items with a face like [faceId], closest first, as a list of a single page. */
+    suspend fun getSameFacePage(faceId: Int): Result<RecordsResponse> = runCatchingCancellable {
+        val found = apiClient.apiService.searchByFace(faceId).results
+        RecordsResponse(page = 1, totalPages = 1, total = found.size, records = found)
+    }
+
+    suspend fun getDuplicates(threshold: Float): Result<List<com.iris.app.data.model.DuplicateGroup>> =
+        runCatchingCancellable { apiClient.apiService.getDuplicates(threshold).groups }
 
     suspend fun getCollections(): Result<List<IrisCollection>> = runCatchingCancellable {
         apiClient.apiService.getCollections().collections

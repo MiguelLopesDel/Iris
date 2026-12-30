@@ -352,6 +352,69 @@ def test_albums_show_their_cover_and_open_as_a_grid_of_photos(server) -> None:
         browser.close()
 
 
+def test_a_photo_leads_to_its_albums_and_can_be_their_cover(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        ids = {}
+        for name in ("Álbum Um", "Álbum Dois"):
+            ids[name] = page.request.post(base + "/api/collections", multipart={"name": name}).json()["collection_id"]
+        page.request.post(f"{base}/api/collections/{ids['Álbum Um']}/members", multipart={"db_ids": "29,30"})
+        page.reload()
+        page.locator("#gallery-grid .media-card img").first.click()
+
+        albums = page.locator("#detail-cols")
+        albums.get_by_text("+ Adicionar a um álbum").click()
+        albums.get_by_role("button", name="+ Álbum Dois").click()
+        leave = albums.get_by_role("button", name="Tirar do álbum Álbum Dois")
+        sync_api.expect(leave).to_be_visible()
+        leave.click()
+        sync_api.expect(leave).to_have_count(0)
+
+        # The name opens the album; it doesn't take the photo out of it.
+        albums.get_by_role("button", name="Abrir Álbum Um").click()
+        sync_api.expect(page.locator(".album-head h2")).to_have_text("Álbum Um")
+        photos = page.locator(".album-photos .media-card")
+        sync_api.expect(photos).to_have_count(2)
+
+        for position in (0, 1):
+            choose = photos.nth(position).locator("[data-album-cover]")
+            chosen = int(choose.get_attribute("data-album-cover"))
+            with page.expect_response("**/cover"):
+                photos.nth(position).hover()
+                choose.click()
+            listed = page.request.get(base + "/api/collections").json()["collections"]
+            album = next(c for c in listed if c["id"] == ids["Álbum Um"])
+            members = page.request.get(f"{base}/api/collections/{ids['Álbum Um']}/members").json()["records"]
+            photo = next(r for r in members if r["db_id"] == chosen)
+            assert album["cover_url"] == photo["thumbnail_url"]
+        browser.close()
+
+
+def test_documents_are_browsed_by_kind_and_cannot_be_edited_as_albums(server) -> None:
+    base, _media = server
+    with sync_api.sync_playwright() as playwright:
+        browser, page = _signed_in_gallery(playwright, base)
+        photos = page.request.get(base + "/api/records?per_page=12").json()["records"]
+        page.route("**/api/documents?*", lambda route: route.fulfill(json={
+            "total": 3, "kinds": [{"key": "receipt", "title": "Comprovantes", "count": 3, "cover": photos[0]}]}))
+
+        def of_kind(route):
+            second = "page=2" in route.request.url
+            route.fulfill(json={"page": 2 if second else 1, "per_page": 500, "total": 3, "total_pages": 2,
+                                "records": photos[2:3] if second else photos[:2]})
+
+        page.route("**/api/documents/receipt?*", of_kind)
+        page.evaluate("window.location.hash = 'collections'")
+        kind = page.locator("#document-kinds .album-card", has_text="Comprovantes")
+        kind.click()
+        sync_api.expect(page.locator(".album-photos .media-card")).to_have_count(3)
+        sync_api.expect(page.locator("[data-album-rename], [data-album-remove], [data-album-cover]")).to_have_count(0)
+        page.get_by_role("button", name="← Álbuns").click()
+        sync_api.expect(kind).to_be_visible()
+        browser.close()
+
+
 def test_a_taken_album_name_is_explained_where_it_was_typed(server) -> None:
     base, _media = server
     taken = "Já existe um álbum chamado “Praia”."
