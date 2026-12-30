@@ -11,6 +11,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
@@ -40,6 +41,9 @@ internal class SyntheticLibrary(
     /** The pages of the gallery asked for, as "page/size". */
     val pages = CopyOnWriteArrayList<String>()
 
+    /** How many times the days of the library were answered. */
+    val timelines = AtomicInteger()
+
     fun of(mediaType: String) = when (mediaType) {
         "video" -> items.filter { it.isVideo }
         "image" -> items.filterNot { it.isVideo }
@@ -67,6 +71,7 @@ internal class SyntheticLibrary(
             path == "/api/sync/changes" -> """{"changes":[],"next_cursor":0,"has_more":false}"""
             path == "/api/records/on-this-day" -> """{"date":"2026-01-01","years":[]}"""
             path == "/api/records/timeline" -> {
+                timelines.incrementAndGet()
                 val shown = of(mediaType)
                 var offset = 0
                 val buckets = shown.groupBy(::monthOf).map { (month, of) ->

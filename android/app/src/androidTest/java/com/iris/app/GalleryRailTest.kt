@@ -111,6 +111,8 @@ class GalleryRailTest {
 
     @Test
     fun the_rail_covers_the_whole_library_and_says_the_date() {
+        waitForQuiet()
+        assertTrue("the days were never asked", library.timelines.get() > 0)
         showRail(up = true)
         val rail = compose.onNodeWithTag(GALLERY_RAIL_TAG)
         rail.performTouchInput {
@@ -191,6 +193,15 @@ class GalleryRailTest {
                     ?.firstOrNull { it.startsWith("IMG_") || it.startsWith("VID_") }
             }
     }.getOrDefault(emptyList())
+
+    /** Until the server has not been asked for a while. */
+    private fun waitForQuiet() {
+        var before = -1
+        waitFor("a quiet server") {
+            Thread.sleep(1_500)
+            (server.requestCount == before).also { before = server.requestCount }
+        }
+    }
 
     private fun waitFor(what: String, condition: () -> Boolean) {
         try {
