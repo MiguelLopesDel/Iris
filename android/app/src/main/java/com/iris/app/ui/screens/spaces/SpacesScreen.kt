@@ -363,10 +363,12 @@ fun SpaceScreen(
 
     opened?.let { item ->
         SpaceItemViewer(
-            item = item,
+            items = uiState.items,
+            start = item,
             onClose = { opened = null },
-            onSave = { viewModel.saveToLibrary(item) },
-            onRemove = { viewModel.remove(item) { opened = null } },
+            onNearEnd = viewModel::loadMore,
+            onSave = viewModel::saveToLibrary,
+            onRemove = { viewModel.remove(it) {} },
             onNotice = { viewModel.showNotice(it) },
         )
     }
@@ -468,66 +470,8 @@ private fun SpaceThumbnail(item: SpaceItem, selected: Boolean?, onClick: () -> U
     }
 }
 
-/** Full-screen view of one shared item, with what the role allows. */
 @Composable
-private fun SpaceItemViewer(
-    item: SpaceItem,
-    onClose: () -> Unit,
-    onSave: () -> Unit,
-    onRemove: () -> Unit,
-    onNotice: (String) -> Unit,
-) {
-    val apiClient = (LocalContext.current.applicationContext as IrisApplication).apiClient
-    val download = rememberMediaDownload(onNotice)
-    var confirmRemove by remember { mutableStateOf(false) }
-    BackHandler(onBack = onClose)
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AsyncImage(
-            // Videos show their poster: playback is from the downloaded file.
-            model = apiClient.resolveThumbnailUrl(if (item.isVideo) item.thumbnailUrl else item.originalUrl),
-            contentDescription = item.name,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Row(
-            Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.55f)).statusBarsPadding().padding(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back), tint = Color.White)
-            }
-            Column {
-                Text(item.name, color = Color.White, fontSize = 15.sp)
-                item.addedByUsername?.let { Text(stringResource(R.string.spaces_added_by, it), color = IrisTextSoft, fontSize = 12.sp) }
-            }
-        }
-        Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f)).navigationBarsPadding().padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            ViewerAction(Icons.Default.LibraryAdd, stringResource(R.string.spaces_action_save), onSave)
-            ViewerAction(Icons.Default.Download, stringResource(R.string.spaces_action_download)) {
-                download(apiClient.resolveThumbnailUrl(item.originalUrl), item.name)
-            }
-            if (item.canRemove) ViewerAction(Icons.Default.Delete, stringResource(R.string.common_remove)) { confirmRemove = true }
-        }
-    }
-
-    if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text(stringResource(R.string.spaces_remove_title)) },
-            text = { Text(stringResource(R.string.spaces_remove_message)) },
-            confirmButton = { TextButton(onClick = { confirmRemove = false; onRemove() }) { Text(stringResource(R.string.common_remove)) } },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text(stringResource(R.string.common_cancel)) } },
-        )
-    }
-}
-
-@Composable
-private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+internal fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 4.dp),

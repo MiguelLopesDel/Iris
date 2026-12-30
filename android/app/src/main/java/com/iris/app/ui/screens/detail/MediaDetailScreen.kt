@@ -570,7 +570,7 @@ private fun DevicePage(item: ViewerItem.Device, isCurrent: Boolean, gestures: Pa
 // Custom data source and shutter colour are Media3 APIs marked unstable.
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-private fun VideoStage(
+internal fun VideoStage(
     mediaUrl: String,
     okHttpClient: okhttp3.OkHttpClient,
     audio: Boolean = false,

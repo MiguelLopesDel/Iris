@@ -52,6 +52,7 @@ data class SpaceItem(
     @SerialName("original_url") val originalUrl: String? = null,
 ) {
     val isVideo: Boolean get() = mediaType == "video"
+    val isAudio: Boolean get() = mediaType == "audio"
 }
 
 @Serializable

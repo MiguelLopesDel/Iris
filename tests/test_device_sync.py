@@ -323,7 +323,7 @@ with TestClient(server.app) as client:
     assert page.json()["total"] == 3
     record = next(item for item in page.json()["records"] if item["arquivo"] == "photo.jpg")
     assert record["arquivo"] == "photo.jpg"
-    assert record["thumbnail_url"].startswith("/thumbs/0/")
+    assert record["thumbnail_url"].startswith("/thumbs/item/")
     assert client.get(record["thumbnail_url"], headers=headers).status_code == 200
     db = sqlite3.connect(data / "users" / "1" / "iris.db")
     row = db.execute("SELECT embedding, desc_embedding FROM media LEFT JOIN media_vectors ON media_id = media.id").fetchone()

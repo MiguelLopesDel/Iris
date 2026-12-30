@@ -158,7 +158,7 @@ def test_a_light_list_reads_no_text_and_carries_the_grid(library, monkeypatch, p
         assert {name for name in GRID if item.get(name) is None} <= {"thumbnail_url"}
     assert items[0]["thumb_hash"] == "hash"
     assert items[0]["media_type"] == "image"
-    assert items[0]["thumbnail_url"].startswith(f"/thumbs/{items[0]['index']}/")
+    assert items[0]["thumbnail_url"].startswith(f"/thumbs/item/{items[0]['db_id']}/")
 
 
 @pytest.mark.parametrize(("path", "params", "key"), LISTS)

@@ -225,7 +225,9 @@ with TestClient(server.app) as alice, TestClient(server.app) as bob:
     pack = users["alice"].db_path.parent / "thumbnails" / "pack.bin"
     size = pack.stat().st_size
     assert alice.post("/api/trash", data={"db_ids": "1"}).json()["moved"] == 1
-    assert alice.get(a[1]).status_code == 404  # its place now holds another item
+    assert alice.get(a[1]).status_code == 404  # in the trash
+    # The others keep their address, so nothing is downloaded again.
+    assert urls(alice) == {2: a[2]}
     assert alice.post("/api/trash/restore", json={"ids": [1]}).json()["restored"] == [1]
     assert urls(alice)[1] == a[1]
     again = alice.get(a[1])
