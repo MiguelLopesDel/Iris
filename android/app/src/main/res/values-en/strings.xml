@@ -494,7 +494,6 @@
     <string name="gallery_empty_message">No photos or videos on this device or in the Iris library.</string>
     <string name="gallery_no_device_access_message">Allow access to photos and videos to show them alongside the Iris library.</string>
     <string name="gallery_allow_access">Allow access to photos</string>
-    <string name="gallery_loading_more">Loading more… %1$d of %2$d</string>
     <string name="gallery_date_same_year_pattern">MMMM d</string>
     <string name="gallery_date_other_year_pattern">MMMM d, yyyy</string>
     <string name="gallery_jump_title">Go to a date</string>

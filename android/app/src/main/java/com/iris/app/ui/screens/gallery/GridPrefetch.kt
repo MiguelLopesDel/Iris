@@ -18,11 +18,14 @@ internal object GridPrefetch {
     /** How many of them at the same time; the rest wait their turn. */
     const val THUMBNAILS_AT_ONCE = 4
 
+    /** While the grid moves, the thumbnails ahead are looked at again every this many items. */
+    const val MOVING_STEP = 12
+
     /**
      * Whether to ask for the next page: when fewer than [screens] screens of
      * items (and at least [MIN_AHEAD]) are left below the last one shown.
      */
-    fun shouldLoadMore(lastVisible: Int, visibleCount: Int, total: Int, screens: Int = 2): Boolean {
+    fun shouldLoadMore(lastVisible: Int, visibleCount: Int, total: Int, screens: Int = 4): Boolean {
         if (total <= 0) return false
         val ahead = maxOf(MIN_AHEAD, visibleCount * screens)
         return lastVisible >= total - ahead

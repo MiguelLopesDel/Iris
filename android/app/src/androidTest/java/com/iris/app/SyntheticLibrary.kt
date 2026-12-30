@@ -10,6 +10,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
@@ -20,7 +21,12 @@ import okio.Buffer
  * one in ten a video. It pages and counts by month as Iris does, and may
  * change while the app reads it.
  */
-internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispatcher() {
+internal class SyntheticLibrary(
+    count: Int,
+    private val newest: Instant,
+    /** How long each page and thumbnail takes to answer, as over a real network. */
+    private val latencyMillis: Long = 0,
+) : Dispatcher() {
 
     data class Item(val id: Int, val seconds: Long) {
         val isVideo: Boolean get() = id % 10 == 0
@@ -51,6 +57,7 @@ internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispa
         val mediaType = url.queryParameter("media_type") ?: "all"
         if (path.startsWith("/thumbs/")) {
             return MockResponse().setHeader("Content-Type", "image/png")
+                .setHeadersDelay(latencyMillis, TimeUnit.MILLISECONDS)
                 .setBody(Buffer().write(drawing(path.split("/")[2].toInt())))
         }
         val record = Regex("/api/records/(\\d+)").matchEntire(path)?.groupValues?.get(1)?.toInt()
@@ -84,7 +91,8 @@ internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispa
             path.endsWith("/metadata") -> """{"index":0,"exists":true,"curated":{},"full":{}}"""
             else -> return MockResponse().setResponseCode(404).setBody("""{"detail":"not in the fixture"}""")
         }
-        return MockResponse().setHeader("Content-Type", "application/json; charset=utf-8").setBody(json)
+        return MockResponse().setHeader("Content-Type", "application/json; charset=utf-8")
+            .setHeadersDelay(latencyMillis, TimeUnit.MILLISECONDS).setBody(json)
     }
 
     private fun page(shown: List<Item>, asked: Int, size: Int): String {
@@ -98,7 +106,15 @@ internal class SyntheticLibrary(count: Int, private val newest: Instant) : Dispa
     }
 
     /** As in Iris, a position in the catalogue: what is removed moves the later ones. */
-    private fun index(item: Item): Int = items.count { it.id < item.id }
+    private fun index(item: Item): Int {
+        val now = items
+        val known = indexes.takeIf { it.first === now }
+            ?: (now to now.map { it.id }.sorted().withIndex().associate { (position, id) -> id to position }).also { indexes = it }
+        return known.second.getValue(item.id)
+    }
+
+    @Volatile
+    private var indexes: Pair<List<Item>, Map<Int, Int>> = emptyList<Item>() to emptyMap()
 
     private fun json(item: Item): String =
         """{"index":${index(item)},"db_id":${item.id},"arquivo":"${item.name}","file_mtime":${item.seconds},"file_size":1000,""" +
